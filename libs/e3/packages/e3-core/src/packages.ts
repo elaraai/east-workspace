@@ -37,6 +37,7 @@ import type { PackageObject } from '@elaraai/e3-types';
 import { ExportStoppedError, PackageInvalidError, PackageNotFoundError } from './errors.js';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
 import { readManifest, readRecordStateObject } from './dataset-open.js';
+import { programObjects } from './execution/programs.js';
 import { hashMemo, storageMemoKey } from './memo.js';
 import { computeHash } from './objects.js';
 import { withRunningWork } from './running-work.js';
@@ -1025,8 +1026,9 @@ function latin1Text(bytes: Uint8Array): string {
  * Visits every object a package consists of, each once.
  *
  * @remarks
- * The package object, then what it names: each task with its program or
- * command, the functions and value its output folds with, and its
+ * The package object, then what it names: each task with its program — of a
+ * two-pass one, its functions too — or command, the functions and value its
+ * output folds with, and its
  * environment — a loop's with each task of its step, as a task of its own;
  * each function with its IR and environment; each record with its
  * mutations, index declarations and migrations; and the stored value of each
@@ -1072,6 +1074,14 @@ export async function walkPackageObjects(
     }
   };
 
+  // A task's program, a mutation's or a load's: the one object it is, or, of a
+  // two-pass program, its functions and the first's merge with it.
+  const addProgram = async (programHash: string): Promise<string[]> => {
+    const objects = await programObjects(storage, repo, programHash);
+    for (const hash of objects) await add(hash);
+    return objects;
+  };
+
   // An environment spec, and every blob it names: manifest, lockfile, sdists.
   // One an older SDK exported is refused, and its package exported again.
   const addEnvironment = async (envHash: string): Promise<void> => {
@@ -1106,8 +1116,7 @@ export async function walkPackageObjects(
     const body = task.body;
     switch (body.type) {
       case 'east':
-        await add(body.value.program);
-        await addNamedIn(body.value.program);
+        for (const hash of await addProgram(body.value.program)) await addNamedIn(hash);
         break;
       case 'command':
         await add(body.value.commandIr);
@@ -1154,7 +1163,7 @@ export async function walkPackageObjects(
       const mutation = decodeMutationObject(await storage.objects.read(repo, mutationHash));
       await add(mutation.bodyIr);
       // A mutation deployed before the delta existed names no program.
-      if (mutation.programIr !== '') await add(mutation.programIr);
+      if (mutation.programIr !== '') await addProgram(mutation.programIr);
     }
     for (const indexHash of record.indexes.values()) await addRecordIndex(indexHash);
     // A deploy of the import runs the steps a workspace has not applied: a
@@ -1168,8 +1177,8 @@ export async function walkPackageObjects(
     for (const source of record.sources.values()) {
       if (source.kind.type === 'load') {
         await add(source.kind.value.bodyIr);
-        await add(source.kind.value.primaryIr);
-        if (source.kind.value.deltaIr !== '') await add(source.kind.value.deltaIr);
+        await addProgram(source.kind.value.primaryIr);
+        if (source.kind.value.deltaIr !== '') await addProgram(source.kind.value.deltaIr);
       }
     }
   }

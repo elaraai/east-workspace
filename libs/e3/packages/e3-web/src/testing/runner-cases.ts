@@ -54,7 +54,11 @@ import {
 } from '@elaraai/east';
 import {
   ExecutionOwnerType,
+  TASK_OBJECT_KIND,
+  TWO_PASS_PROGRAM_KIND,
+  TaskObjectType,
   decodeTaskObject,
+  encodeTwoPassProgram,
   manifestByteSize,
   manifestElementCount,
   type ExecutionOwner,
@@ -649,6 +653,23 @@ const exiting = East.asyncFunction([], NullType, ($) => {
 /** How many words. */
 const countWords = East.function([WordsType], IntegerType, ($, words) => words.size());
 
+/** The first function of a program of two: emits each word as it comes, once a time it is there. */
+const eachWord = East.function([WordsType, FunctionType([StringType, IntegerType], NullType)], NullType, ($, words, emit) => {
+  $.for(words, ($, word) => {
+    $(emit(word, 1n));
+  });
+});
+
+/** Makes one of two counts of a word. */
+const together = East.function([StringType, IntegerType, IntegerType], IntegerType, ($, _word, a, b) => a.add(b));
+
+/** The second: emits each word once, with its share of the words in hundredths. */
+const shares = East.function([CountsType, WordsType, FunctionType([StringType, IntegerType], NullType)], NullType, ($, counts, words, emit) => {
+  $.for(counts, ($, count, word) => {
+    $(emit(word, count.multiply(100n).divide(words.size())));
+  });
+});
+
 /** Counts for ever, never yielding its thread. */
 const runaway = East.function([], IntegerType, ($) => {
   const i = $.let(0n);
@@ -724,6 +745,37 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
       // 132 072 emissions of i % 1000: past the 131 072 a run holds.
       equal(result.outputHash, await datasetWrite(setup.storage, setup.repo, remainders(131_072 + 1_000, 1000), IntDictType),
         'the output is the one run the merge wrote');
+    },
+  },
+  {
+    name: 'runs a program of two functions on a worker, the second over what the first emitted, and records one that does not read an error',
+    run: async (setup) => {
+      const runner = setup.runner(setup.pool());
+      const { storage, repo } = setup;
+      const put = (bytes: Uint8Array): Promise<string> => storage.objects.write(repo, bytes);
+      const program = encodeTwoPassProgram({
+        kind: TWO_PASS_PROGRAM_KIND, first: { program: await put(ir(eachWord)), merge: some(await put(ir(together))) },
+        second: { program: await put(ir(shares)), inputs: [0n] }, type: toEastTypeValue(CountsType),
+      });
+      const taskOf = async (bytes: Uint8Array): Promise<string> => put(encodeBeast2For(TaskObjectType)({
+        kind: TASK_OBJECT_KIND, body: variant('east', { program: await put(bytes) }), runner: PLATFORM_FREE,
+        inputs: [{ path: [], index: none, source: none, partition: none }], output: { path: [], kind: variant('dict', { merge: none }) },
+        role: variant('data', null), environment: none,
+      }));
+      const inputHashes = await datasets(setup, [[WordsType, ['pear', 'fig', 'pear', 'apple']]]);
+      const expected = await datasetWrite(storage, repo, new SortedMap([['apple', 25n], ['fig', 25n], ['pear', 50n]], compareFor(StringType)), CountsType);
+      const taskHash = await taskOf(program);
+      for (const met of [false, true]) {
+        const result = await runner.execute(storage, taskHash, inputHashes, { force: true });
+        equal(result.state, 'success', result.error ?? '');
+        equal(result.outputHash, expected, `each word's share, by a page that has ${met ? 'met' : 'not met'} the program`);
+      }
+
+      const cut = await taskOf(program.subarray(0, program.length - 40));
+      const refused = await runner.execute(storage, cut, inputHashes);
+      equal(refused.state, 'error');
+      ok(/^Failed to read the task's program: .*the program does not decode/.test(refused.error ?? ''), `the error says what does not read: ${refused.error}`);
+      equal((await recordOf(setup, cut, inputHashes, refused.executionId))?.type, 'error');
     },
   },
   {
@@ -1227,19 +1279,30 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
     },
   },
   {
-    name: 'commits a Save whose patch no worker could run, the e3 worker applying it, and its program\'s log saying why',
+    name: 'fails a Save whose patch no worker could run, nothing of it written and its record and log saying why, and commits it once one can',
     run: async (setup) => {
+      const why = 'the unit worker could not run the unit: out of memory';
       const heard: Launch[] = [];
       const runner = hearing(setup.runner(setup.pool({
         units: takingPatches((id, answer) => answer({ kind: 'broken', id, message: 'out of memory' })),
       })), heard);
-      await deploy(setup, setup.runner(setup.pool()));
-      equal((await saveJobs(setup, runner, jobsOf(0), jobsOf(50))).kind, 'committed');
-      await assertJobs(setup, jobsOf(50), 'the jobs are what was saved');
-      deepEqual(heard.map(({ apply }) => apply), [{ kind: 'left', why: 'the unit worker could not run the unit: out of memory' }]);
+      const working = setup.runner(setup.pool());
+      await deploy(setup, working);
+      const failed = await saveJobs(setup, runner, jobsOf(0), jobsOf(50));
+      ok(failed.kind === 'failed' && failed.exitCode === -1, `the Save ended ${failed.kind}`);
+      ok(/^e3: the patch could not be run: the unit worker could not run the unit: out of memory; job 0 is primary, [0-9a-f]{64}; job 1 is /.test(failed.stderr),
+        `it says why, and what the patch was applied to: ${JSON.stringify(failed.stderr)}`);
+      await assertJobs(setup, jobsOf(0), 'the record holds what it held');
+
+      deepEqual(heard.map(({ execution, apply }) => [execution.state, apply.kind]), [['error', 'left']]);
       const { spec, execution } = heard[0]!;
-      equal(await logOf(setup, spec.taskHash, spec.inputHashes, execution, 'stderr'),
-        'e3: the launch did not apply the delta, so e3 applies it in its own process: the unit worker could not run the unit: out of memory\n');
+      const record = await recordOf(setup, spec.taskHash, spec.inputHashes, execution.executionId);
+      ok(record?.type === 'error' && record.value.message === why, `its program's execution is recorded error, naming why: ${record?.type}`);
+      equal(await logOf(setup, spec.taskHash, spec.inputHashes, execution, 'stderr'), failed.stderr, 'its log says the same');
+
+      // The failure is no answer the cache keeps: the same Save runs again.
+      equal((await saveJobs(setup, working, jobsOf(0), jobsOf(50))).kind, 'committed');
+      await assertJobs(setup, jobsOf(50), 'the jobs are what was saved');
     },
   },
   {

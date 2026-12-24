@@ -533,6 +533,15 @@ long east_resident_kb(void);
  * descriptor left open. Every file east-c creates is opened through it. */
 FILE *east_fopen_write(const char *path, const char *mode);
 
+/* Opens the file at `path` for reading, as fopen(path, "rb") does; NULL with
+ * errno set as fopen sets it (src/file_create.c). It is for a file another
+ * process places while this one runs. A host renames a segment into place
+ * whole, and on Windows the rename still holds the file, with delete access,
+ * for a moment after its new name can be seen: fopen, which shares no file with
+ * such a holder, is refused with EACCES. This shares the file with every
+ * holder, as POSIX always does. */
+FILE *east_fopen_read(const char *path);
+
 /* Run the program entry point. East evaluation can recurse deeply, so the
  * binary is linked with a large stack reserve (see -Wl,--stack in the east-c
  * CMakeLists); this simply invokes fn on that stack. A worker-thread variant

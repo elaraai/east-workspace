@@ -4,16 +4,25 @@
  */
 
 /**
- * The merge of a merge unit's parts (issue #770), over a {@link UnitIO}.
+ * The merge of a merge unit's parts (issue #770), and the one part a set or a
+ * dict output is written as, over a {@link UnitIO}.
  *
  * Canonical Set or Dict collections of one type in — sorted, indexed beast2 v5
  * blobs, or manifest directories, as a unit's parts are staged — and one
  * canonical collection out, merged by `mergeBeast2For`: every part is read
  * segment by segment through ranged reads, and the output is written through
  * the canonical element writer, so it is byte-identical to what that writer
- * writes for the merged value. Memory is one decoded segment per part plus one
- * open output segment. This module opens and checks the parts, reads the key
- * range and loads the fold, refusing each in the words east-c and east-py use.
+ * writes for the merged value. Memory is one decoded segment for each part read
+ * at once plus one open output segment, and no more than RUN_MERGE_FAN_IN are:
+ * a merge of more is done in rounds (SPEC.md, *Sorted runs and merges*), what
+ * each round writes kept beside the output until the next has read it. This
+ * module opens and checks the parts, reads the key range and loads the fold,
+ * refusing each in the words east-c and east-py use.
+ *
+ * What a program emits into a set or a dict comes through here too
+ * ({@link openUnitPart}): its RunSorter closes a run each time it fills, and
+ * the runs are merged into the output's one part by the same rounds, in the
+ * process that wrote them.
  *
  * Equal keys across parts fold in part order: with a merge function (Dict
  * parts) `acc = merge(key, acc, value)`; in union mode (Set parts) the first
@@ -47,8 +56,12 @@ import type { PlatformFunction } from "./platform.js";
 import type { EastIR } from "./eastir.js";
 import { printTypeValue } from "./compile/runtime.js";
 import {
+  Beast2ManifestWriter,
+  Beast2RunSorter,
   MAGIC_BYTES_V5,
+  RUN_MERGE_FAN_IN,
   decodeBeast2For,
+  decodeCollectionManifest,
   mergeBeast2For,
   readBeast2Extents,
   readBeast2ExtentsSync,
@@ -57,6 +70,7 @@ import {
   readBeast2Type,
   type Beast2ManifestSink,
   type Beast2ManifestSource,
+  type Beast2MergeOptions,
   type Beast2MergeStats,
   type Beast2SyncRangeReader,
   type CollectionManifest,
@@ -64,7 +78,7 @@ import {
 import { readSourceMapSectionV5 } from "./serialization/beast2/v5/codec.js";
 import { readTypeSection } from "./serialization/beast2/v5/type-section.js";
 import { BufferReader } from "./serialization/binary-utils.js";
-import { type UnitIO, loadUnitProgram, readUnitRange, segmentPath } from "./runner_io.js";
+import { type UnitIO, loadUnitProgram, manifestDirectory, manifestSource, outputDirectory, readUnitRange, segmentPath } from "./runner_io.js";
 
 /** A compiled `(K, V, V) -> V` fold of equal keys. */
 export type UnitMergeFunction = (key: unknown, acc: unknown, value: unknown) => unknown;
@@ -151,6 +165,158 @@ export interface UnitMergeOptions {
   /** Whether the unit's host places a manifest part's segments as they are
    *  read: the unit's `fetch`. */
   fetch?: boolean;
+  /** The directory what each round writes is kept in, where there are more
+   *  parts than are read at once: made then, and removed once the merge is
+   *  done. It must hold nothing. */
+  runs?: string;
+}
+
+/** One of what a merge reads: a part it was given, or what it, or the sorter
+ *  before it, wrote on the way. */
+interface MergeInput {
+  /** The part's file. */
+  readonly path: string;
+  readonly source: Beast2SyncRangeReader | Beast2ManifestSource;
+  /** Whether the runner wrote it for itself, and removes it once read. */
+  readonly own: boolean;
+}
+
+/** A run, or what a round merged, written as the manifest directory at `path`
+ *  in the runner's own directory: no host places its segments. */
+function ownInput(io: UnitIO, path: string): MergeInput {
+  return { path, source: manifestSource(io, path, decodeCollectionManifest(io.read(path)), false), own: true };
+}
+
+/**
+ * Merges sorted collections of one type into one, no more than
+ * RUN_MERGE_FAN_IN read at once: with more, in rounds, each round's
+ * consecutive inputs in groups of that many and a group of one passed on as it
+ * is, so keys fold in the inputs' order whatever the rounds.
+ *
+ * @param io - the unit's files
+ * @param type - the collections' type
+ * @param inputs - what is merged, in the order equal keys fold
+ * @param output - the sink the merged collection is written through
+ * @param options - the fold, the key range and the output's source map
+ * @param runs - where a round's output is kept, which is removed, with what it
+ *   holds, once the merge is done; a merge of no more inputs than are read at
+ *   once needs none
+ * @returns the account, over every round: inputs merged, entries written,
+ *   keys folded
+ * @throws {Error} When there are more inputs than are read at once, and no
+ *   directory for the rounds; and what a merge of them throws.
+ */
+function mergeInRounds(
+  io: UnitIO,
+  type: EastTypeValue,
+  inputs: readonly MergeInput[],
+  output: Beast2ManifestSink | ((bytes: Uint8Array) => void),
+  options: Beast2MergeOptions,
+  runs: string | undefined,
+): Beast2MergeStats {
+  if (inputs.length > RUN_MERGE_FAN_IN && runs === undefined) {
+    throw new Error(`merge: ${inputs.length} inputs merge in rounds of ${RUN_MERGE_FAN_IN}, and there is no directory to keep them in`);
+  }
+  let left = inputs;
+  let folds = 0;
+  /** Merges a group, of which the first is `at` among those left. */
+  const mergeGroup = (group: readonly MergeInput[], at: number, sink: Beast2ManifestSink | ((bytes: Uint8Array) => void)): number => {
+    const stats = mergeBeast2For(type, { ...options, labels: group.map((input) => input.path), first: at })(group.map((input) => input.source), sink);
+    folds += stats.folds;
+    for (const input of group) {
+      if (!input.own) continue;
+      io.remove(input.path);
+      io.remove(`${input.path}.segments`);
+    }
+    return stats.entries;
+  };
+  for (let round = 1; left.length > RUN_MERGE_FAN_IN; round++) {
+    const merged: MergeInput[] = [];
+    for (let at = 0; at < left.length; at += RUN_MERGE_FAN_IN) {
+      const group = left.slice(at, at + RUN_MERGE_FAN_IN);
+      if (group.length === 1) {
+        merged.push(group[0]!);
+        continue;
+      }
+      const path = `${runs}/${round}-${merged.length}.beast2`;
+      mergeGroup(group, at, manifestDirectory(io, path));
+      merged.push(ownInput(io, path));
+    }
+    left = merged;
+  }
+  const entries = mergeGroup(left, 0, output);
+  if (runs !== undefined) io.remove(runs);
+  return { inputs: inputs.length, entries, folds };
+}
+
+/** Where what a program emits into a set or a dict goes. */
+export interface UnitPart {
+  /** Takes one element: a Set's, or a Dict's `[key, value]`. */
+  add(element: unknown): void;
+  /** Writes the part, every element added. */
+  finish(): void;
+}
+
+/** How a part folds equal keys, and what it is written under. */
+export interface UnitPartOptions {
+  /** A Dict's: equal keys fold with it, in the order they were added. */
+  merge?: UnitMergeFunction;
+  /** A Set's: equal elements collapse. */
+  union?: boolean;
+  /** The source map a collection holding functions is written under. */
+  sourceMap?: SourceMap | null;
+}
+
+/**
+ * Opens the one part a set or a dict output is written as, the manifest
+ * directory `<dir>/0.beast2`: elements go in in any order, and out comes the
+ * sorted collection, its equal keys folded — the empty one when none went in.
+ *
+ * @remarks
+ * A RunSorter takes the elements, and what it holds is bounded: it closes a run
+ * each time it fills. An output it never fills for is its last run, written
+ * where the part goes. Otherwise the runs are written in `<dir>.runs/` and,
+ * once every element is in, merged into the part in the order they began
+ * (at most RUN_MERGE_FAN_IN read at once), and removed. Elements added in key
+ * order are one run however many they are, which is the part: it is moved
+ * there, and nothing reads it again.
+ *
+ * @param io - the unit's files
+ * @param dir - the output's directory, which must hold nothing
+ * @param type - the collection's type
+ * @param options - the fold and the source map
+ * @returns the part
+ * @throws {Error} When either directory holds anything already; as an element
+ *   goes in, or as the part is written, when it cannot be encoded, a key
+ *   repeats without a fold, or the fold throws.
+ */
+export function openUnitPart(io: UnitIO, dir: string, type: EastTypeValue, options: UnitPartOptions): UnitPart {
+  const part = `${outputDirectory(io, dir)}/0.beast2`;
+  const runs = `${dir}.runs`;
+  const { merge, union, sourceMap } = options;
+  const fold = { ...(merge !== undefined && { merge }), ...(union !== undefined && { union }) };
+  const written = { parallel: true, sourceMap: isDataTypeValue(type) ? null : sourceMap ?? null };
+  const kept: string[] = [];
+  const sorter = new Beast2RunSorter(type, (run, last) => {
+    if (run === 0 && last) return manifestDirectory(io, part);
+    if (run === 0) outputDirectory(io, runs);
+    const path = `${runs}/0-${run}.beast2`;
+    kept.push(path);
+    return manifestDirectory(io, path);
+  }, { ...fold, ...written });
+  return {
+    add: (element) => sorter.add(element as never),
+    finish: () => {
+      sorter.finish();
+      if (sorter.runs === 0) new Beast2ManifestWriter(type, manifestDirectory(io, part), written).finish();
+      else if (kept.length === 1) {
+        // Its objects first, so the manifest never names one that is not there
+        io.move(`${kept[0]}.segments`, `${part}.segments`);
+        io.move(kept[0]!, part);
+        io.remove(runs);
+      } else if (kept.length > 0) mergeInRounds(io, type, kept.map((path) => ownInput(io, path)), manifestDirectory(io, part), { ...fold, ...written }, runs);
+    },
+  };
 }
 
 /** The keys a merge covers: `[from, to)`, a bound `undefined` when open —
@@ -165,29 +331,6 @@ interface KeyRange {
 interface OpenedPart {
   type: EastTypeValue;
   source: Beast2SyncRangeReader | Beast2ManifestSource;
-}
-
-/**
- * The segments of the manifest directory at `path`, each read through ranged
- * reads on its file in `<path>.segments/`, the layout e3 stages parts in, and
- * asked for as it is first read when the unit's host places segments as they
- * are read.
- */
-function manifestSource(io: UnitIO, path: string, manifest: CollectionManifest, fetch: boolean): Beast2ManifestSource {
-  return {
-    manifest,
-    segment(i) {
-      const file = segmentPath(path, manifest.entries[i]!.hash);
-      io.segment(file, fetch);
-      let size: number;
-      try {
-        size = io.size(file);
-      } catch {
-        throw new Error(`beast2 v5: manifest segment ${file} cannot be read`);
-      }
-      return { size, read: (offset, length) => readUnitRange(io, file, offset, length) };
-    },
-  };
 }
 
 /**
@@ -283,21 +426,22 @@ function readKeyRange(io: UnitIO, path: string, keyType: EastTypeValue): KeyRang
 
 /**
  * Merges a merge unit's sorted Set or Dict parts of one type into one
- * canonical collection.
+ * canonical collection, in rounds where there are more than RUN_MERGE_FAN_IN.
  *
  * @param io - the unit's files
  * @param parts - the parts, in the order equal keys fold; at least one
  * @param output - the sink a manifest directory is written through, or the
  *   blob's bytes as they are produced
- * @param options - the fold, its platforms, the key range, and the unit's
- *   `fetch`
+ * @param options - the fold, its platforms, the key range, the unit's `fetch`,
+ *   and where the rounds of a merge of many parts are kept
  * @returns the account: parts merged, entries written, keys folded
  * @throws {Error} With the merge's message — a part of another type than part
  *   0's, an Array part, keys that do not ascend, a fold whose signature does
  *   not match the parts, a range blob of another shape than the bounds over
  *   the parts' key type, a file that cannot be read, a shared key without a
  *   fold — leaving the output unfinalised (no terminator or index, or no
- *   manifest). Nothing is written before every part has opened.
+ *   manifest). Nothing is written before every part has opened. And when there
+ *   are more parts than are read at once and no directory for their rounds.
  */
 export function mergeUnitParts(
   io: UnitIO,
@@ -322,15 +466,15 @@ export function mergeUnitParts(
   const range = options.range !== undefined ? readKeyRange(io, options.range, keyType) : { from: undefined, to: undefined };
   const opened = [first];
   for (let i = 1; i < parts.length; i++) opened.push(openPart(io, parts[i]!, i, type, fetch));
+  const runs = parts.length > RUN_MERGE_FAN_IN && options.runs !== undefined ? outputDirectory(io, options.runs) : undefined;
 
-  return mergeBeast2For(type, {
+  return mergeInRounds(io, type, opened.map((part, i) => ({ path: parts[i]!, source: part.source, own: false })), output, {
     ...(merge !== undefined && { merge }),
     union: options.union ?? false,
     from: range.from,
     to: range.to,
-    labels: parts,
     // Frames deflate on worker threads, where the host has them (#763).
     parallel: true,
     ...(!isDataTypeValue(type) && { sourceMap: loadUnitPartSourceMap(io, parts[0]!) }),
-  })(opened.map((part) => part.source), output);
+  }, runs);
 }

@@ -6,25 +6,25 @@
 /**
  * Test helpers for the e3 SDK's specs: East values written as East prints
  * them and read by its parser, an assertion over decoded East values, the
- * seeded stream a spec draws its rows from, what every index's spec asks
- * of its programs — the entries a build emits, the delta a write emits, and
- * that the one maintains what the other rebuilds — and an exported package's
- * zip read back: its entries, and its task objects. The SDK's own modules
- * never import this one; its specs do.
+ * seeded stream a spec draws its rows from, a generated program run as its
+ * unit runs it, what every index's spec asks of its programs — the entries a
+ * build emits, the delta a write emits, and that the one maintains what the
+ * other rebuilds — and an exported package's zip read back: its entries, and
+ * its task objects. The SDK's own modules never import this one; its specs do.
  */
 
 import assert from 'node:assert/strict';
 import * as path from 'node:path';
 import yauzl from 'yauzl';
 import {
-  DateTimeType, DictType, East, SortedMap, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2PagedFor, equalFor, parseFor, printFor,
-  printType, variant,
-  type EastType, type ValueTypeOf,
+  DateTimeType, DictType, East, SortedMap, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, encodeBeast2PagedFor, equalFor,
+  parseFor, printFor, printType, variant,
+  type EastType, type EastTypeValue, type ValueTypeOf,
 } from '@elaraai/east';
 import { decodePackageObject, decodeTaskObject, type PackageObject, type TaskObject } from '@elaraai/e3-types';
 import { export_ } from './export.js';
 import { package_ } from './package.js';
-import { buildMutationProgram, indexBuildProgram } from './record-programs.js';
+import { buildMutationProgram, indexBuildProgram, isTwoPass, type GeneratedProgram } from './record-programs.js';
 import type { MutationDef, RecordDef, RecordIndexDef } from './types.js';
 
 // A seeded stream of numbers in [0, 1) (mulberry32), the same rows on every
@@ -160,6 +160,46 @@ export function indexEntries(recordType: EastType, def: RecordIndexDef, rows: un
   return out;
 }
 
+/**
+ * A generated program as its unit runs it, in this process: one function, or
+ * two in turn.
+ *
+ * What the first of two emits is written as it is emitted, so a value changed
+ * afterwards is read as it was then, and put in the order of its keys. A key
+ * emitted again is made one by the program's merge, the earlier first, or
+ * refused, in the runner's words, where the program has none. The runners' own
+ * are held to the same in e3-core's specs.
+ *
+ * @param program - The program
+ * @returns It, called with its inputs and the emit its output is given to
+ */
+export function compiledProgram(program: GeneratedProgram): (...inputsAndEmit: unknown[]) => unknown {
+  if (!isTwoPass(program)) return program.compile([]) as (...inputsAndEmit: unknown[]) => unknown;
+  const first = program.first.compile([]) as (...inputsAndEmit: unknown[]) => unknown;
+  const merge = program.merge?.compile([]) as ((key: unknown, earlier: unknown, later: unknown) => unknown) | undefined;
+  const second = program.second.compile([]) as (...inputsAndEmit: unknown[]) => unknown;
+  const { inputs: parameters } = program.first.ir.value.type.value as { inputs: EastTypeValue[] };
+  const { inputs: [keyType, valueType] } = parameters.at(-1)!.value as { inputs: [EastTypeValue, EastTypeValue] };
+  const order = compareFor(keyType) as (a: unknown, b: unknown) => 1 | 0 | -1;
+  const encode = encodeBeast2For(valueType) as (value: unknown) => Uint8Array;
+  const decode = decodeBeast2For(valueType) as (bytes: Uint8Array) => unknown;
+  return (...inputsAndEmit) => {
+    const inputs = inputsAndEmit.slice(0, -1);
+    const written = new SortedMap<unknown, Uint8Array>(undefined, order);
+    first(...inputs, (key: unknown, value: unknown) => {
+      const bytes = encode(value);
+      const held = written.get(key);
+      if (held !== undefined && merge === undefined) {
+        throw new Error(`beast2 v5: duplicate Dict key emitted: ${(printFor(keyType) as (key: unknown) => string)(key)} — Dict keys must be unique`);
+      }
+      written.set(key, held === undefined ? bytes : encode(merge!(key, decode(held), decode(bytes))));
+      return null;
+    });
+    const emitted = new SortedMap([...written].map(([key, bytes]) => [key, decode(bytes)] as const), order);
+    return second(emitted, ...program.inputs.map((at) => inputs[at]), inputsAndEmit.at(-1));
+  };
+}
+
 /** One entry of a write's delta: the target it changes — `primary`, or an index's name — its key there, and its op. */
 export interface WrittenChange {
   readonly target: string;
@@ -181,10 +221,9 @@ export interface WrittenChange {
 export function writtenDelta(rec: RecordDef, patch: MutationDef, before: unknown, after: unknown): WrittenChange[] {
   const state: EastType = rec.type;
   const diff = East.compile(East.patchesFor(state).diff, []) as (a: unknown, b: unknown) => unknown;
-  const run = buildMutationProgram(rec, patch).compile([]) as (
-    state: unknown, patch: unknown, emit: (key: variant<string, unknown>, op: variant<string, variant<string, unknown>>) => null) => unknown;
+  const run = compiledProgram(buildMutationProgram(rec, patch));
   const changes: WrittenChange[] = [];
-  run(before, diff(before, after), (key, op) => {
+  run(before, diff(before, after), (key: variant<string, unknown>, op: variant<string, variant<string, unknown>>) => {
     changes.push({ target: key.type, key: key.value, op: op.value });
     return null;
   });

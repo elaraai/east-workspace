@@ -9,11 +9,12 @@ import { dirname, join } from "node:path";
 import {
     ArrayType, BlobType, BooleanType, DateTimeType, DictType, FloatType, FunctionType, IntegerType, NullType, OptionType, SetType, StringType, StructType, VariantType,
     ConflictError, East, EastError, EastTypeValueType, SortedMap, SortedSet, applyFor, compareFor, dictPatchOpsType, diffFor, equalFor, none, printFor, setPatchOpsType, some, toEastTypeValue, variant,
-    Beast2ElementWriter, Beast2ManifestWriter, Beast2RunSorter, RUN_MAX_BYTES, UnitOutcomeType, UnitType, InMemoryUnitIO, executeUnit,
+    Beast2ElementWriter, Beast2ManifestWriter, Beast2RunSorter, RUN_MAX_BYTES, RUN_MAX_COUNT, RUN_MERGE_FAN_IN, UnitOutcomeType, UnitType, InMemoryUnitIO, executeUnit, unitSteps,
     SEGMENT_MAX_BYTES, SEGMENT_MAX_COUNT, SEGMENT_MIN_BYTES, SEGMENT_MIN_COUNT, SEGMENT_TARGET_BYTES, SEGMENT_TARGET_COUNT, segmentBoundaryHash, sha256Hex,
     decodeBeast2FenceFor, decodeBeast2For, decodeCollectionManifest, encodeBeast2FenceFor, encodeBeast2For, encodeBeast2PagedFor, encodeBeast2SegmentsFor, encodeCollectionManifest, encodeEastIR,
     intakeBeast2For, mergeBeast2For, openBeast2LazyFor, readBeast2Extents, spliceBeast2, spliceBeast2Tail,
-    type AsyncEastIR, type Beast2ManifestSource, type Beast2RunSorterOptions, type CollectionManifest, type EastIR, type EastType, type EastTypeValue, type UnitDecode, type UnitOutput, type ValueTypeOf,
+    type AsyncEastIR, type Beast2ManifestSink, type Beast2ManifestSource, type Beast2MergeOptions, type Beast2RunSorterOptions, type CollectionManifest, type EastIR, type EastType, type EastTypeValue,
+    type UnitDecode, type UnitOutput, type UnitPatchOps, type UnitStep, type ValueTypeOf,
 } from "../src/index.js";
 import { generateFuzzValues, randomType, randomValueFor, seedFuzz } from "../src/fuzz.js";
 import { canonicalTypeValue } from "../src/type_of_type.js";
@@ -47,8 +48,12 @@ const RunnerCaseType = StructType({
      *  directory, with its bytes. Empty for a failure, whose partial output
      *  no reader takes. */
     outputs: ArrayType(StructType({ path: StringType, bytes: BlobType })),
-    /** Paths the unit must not write: the run after its last. */
+    /** Paths the unit must not write, or must not leave: a second part, the runs
+     *  a part was merged from, the output of a step it does not reach. */
     absent: ArrayType(StringType),
+    /** For each step the unit begins, the patch jobs that had nothing to
+     *  apply. */
+    unchanged: ArrayType(ArrayType(IntegerType)),
 });
 
 /** A case: its directory, the files it holds, and what executing it must
@@ -56,7 +61,10 @@ const RunnerCaseType = StructType({
 interface RunnerCase {
     dir: string;
     files: Map<string, Uint8Array>;
-    expected: ValueTypeOf<typeof RunnerCaseType>;
+    expected: Omit<ValueTypeOf<typeof RunnerCaseType>, "unchanged">;
+    /** The jobs that had nothing to apply, for each step begun; without it the
+     *  unit begins one step, which leaves none. */
+    unchanged?: bigint[][];
     /** For a patch: the segments of its bases the unit must read, which are
      *  the ones the case stages. A runner that reads another fails for want of
      *  its file; the TypeScript runner is held here to reading every one. */
@@ -64,6 +72,9 @@ interface RunnerCase {
 }
 
 const cases: RunnerCase[] = [];
+
+/** What a case's `case.beast2` holds. */
+const expectationOf = (c: RunnerCase): ValueTypeOf<typeof RunnerCaseType> => ({ ...c.expected, unchanged: c.unchanged ?? [[]] });
 
 type Program = EastIR<any[], any>;
 
@@ -104,6 +115,46 @@ function addRuns(files: Map<string, Uint8Array>, dir: string, type: EastType, el
 function manifestSource(files: Map<string, Uint8Array>, path: string): Beast2ManifestSource {
     const manifest = decodeCollectionManifest(files.get(path)!);
     return { manifest, segment: (i) => files.get(`${path}.segments/${manifest.entries[i]!.hash}.beast2`)! };
+}
+
+/** The sink that adds a manifest directory at `path` to `files`. */
+const sinkTo = (files: Map<string, Uint8Array>, path: string): Beast2ManifestSink => ({
+    object: (hash, bytes) => { files.set(`${path}.segments/${hash}.beast2`, bytes.slice()); },
+    manifest: (bytes) => { files.set(path, bytes.slice()); },
+});
+
+/** Merges `parts` into the manifest directory at `path` as every runner does:
+ *  all at once where there are no more than RUN_MERGE_FAN_IN, and otherwise in
+ *  rounds, each round's consecutive parts in groups of that many, a group of
+ *  one passed on as it is. */
+function addMerged(files: Map<string, Uint8Array>, path: string, type: EastType, parts: readonly (Uint8Array | Beast2ManifestSource)[], options: Beast2MergeOptions): void {
+    let left = [...parts];
+    while (left.length > RUN_MERGE_FAN_IN) {
+        const merged: (Uint8Array | Beast2ManifestSource)[] = [];
+        for (let at = 0; at < left.length; at += RUN_MERGE_FAN_IN) {
+            const group = left.slice(at, at + RUN_MERGE_FAN_IN);
+            if (group.length === 1) {
+                merged.push(group[0]!);
+                continue;
+            }
+            const round = new Map<string, Uint8Array>();
+            mergeBeast2For(type, options)(group, sinkTo(round, "part.beast2"));
+            merged.push(manifestSource(round, "part.beast2"));
+        }
+        left = merged;
+    }
+    mergeBeast2For(type, options)(left, sinkTo(files, path));
+}
+
+/** Adds the one part a set or a dict output is, `<dir>/0.beast2`, to `files`:
+ *  the runs a RunSorter writes for `elements`, merged, or the empty collection
+ *  when there are none. Returns how many runs there were. */
+function addPart(files: Map<string, Uint8Array>, dir: string, type: EastType, elements: Iterable<unknown>, options: Beast2RunSorterOptions): number {
+    const closed = new Map<string, Uint8Array>();
+    const runs = addRuns(closed, "runs", type, elements, options);
+    if (runs === 0) addManifest(files, `${dir}/0.beast2`, type, [], options.sourceMap ?? null);
+    else addMerged(files, `${dir}/0.beast2`, type, Array.from({ length: runs }, (_, run) => manifestSource(closed, `runs/${run}.beast2`)), options);
+    return runs;
 }
 
 /** What a program emits when TypeScript runs it on `inputs`: elements, or
@@ -186,7 +237,7 @@ describe("runner protocol corpus", () => {
                 mkdirSync(dirname(file), { recursive: true });
                 writeFileSync(file, bytes);
             }
-            writeFileSync(join(root, c.dir, "case.beast2"), encodeBeast2For(RunnerCaseType)(c.expected));
+            writeFileSync(join(root, c.dir, "case.beast2"), encodeBeast2For(RunnerCaseType)(expectationOf(c)));
         }
         writeFileSync(join(root, "index.beast2"), encodeBeast2For(ArrayType(StringType))(cases.map((c) => c.dir)));
     });
@@ -338,7 +389,7 @@ describe("runner protocol corpus", () => {
             }
         });
 
-        test("a Set emitted in random order, with repeats, as sorted runs", () => {
+        test("a Set emitted in random order, with repeats, its runs merged", () => {
             // 7919 is prime to 100,000: the keys come permuted, and each of
             // the first 40,000 twice, across the element cap.
             const program = East.function([EmitString], NullType, ($, emit) => {
@@ -349,13 +400,12 @@ describe("runner protocol corpus", () => {
             const type = SetType(StringType);
             const emitted = emissionsOf(program, [], false);
             const out = new Map<string, Uint8Array>();
-            const runs = addRuns(out, "out", type, emitted, { union: true });
-            assert.equal(runs, 2, "the element cap closes a run");
+            assert.equal(addPart(out, "out", type, emitted, { union: true }), 2, "the element cap closes a run");
 
-            // The runs merge to the Writer's blob of the sorted value.
-            const chunks: Uint8Array[] = [];
-            mergeBeast2For(type, { union: true })([0, 1].map((run) => manifestSource(out, `out/${run}.beast2`)), (bytes) => { chunks.push(bytes.slice()); });
-            assert.deepEqual(new Uint8Array(Buffer.concat(chunks)), encodeBeast2PagedFor(type)(new SortedSet(emitted as string[], compareFor(StringType))));
+            // The part is the Writer's directory of the sorted value.
+            const whole = new Map<string, Uint8Array>();
+            addManifest(whole, "out/0.beast2", type, new SortedSet(emitted as string[], compareFor(StringType)));
+            assert.deepEqual(out, whole);
 
             cases.push({
                 dir: "set-random",
@@ -369,11 +419,11 @@ describe("runner protocol corpus", () => {
                         result: "result.beast2",
                     })],
                 ]),
-                expected: { name: "a Set emitted in random order, with repeats, as sorted runs", outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/2.beast2"] },
+                expected: { name: "a Set emitted in random order, with repeats, its runs merged", outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2", "out.runs/0-0.beast2", "out.runs/0-1.beast2"] },
             });
         });
 
-        test("a Dict emitted in random order, its repeated keys summed, as sorted runs", () => {
+        test("a Dict emitted in random order, its repeated keys summed, its runs merged", () => {
             // The first 150,000 keys are distinct (7919 is prime to 150,000),
             // so the fold table steps aside at its first spill, and the element
             // cap closes the runs, a key repeating within and across them.
@@ -387,15 +437,14 @@ describe("runner protocol corpus", () => {
             const merge = sum.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown;
             const emitted = emissionsOf(program, [], true) as [string, bigint][];
             const out = new Map<string, Uint8Array>();
-            const runs = addRuns(out, "out", type, emitted, { merge });
-            assert.equal(runs, 2, "the element cap closes a run");
+            assert.equal(addPart(out, "out", type, emitted, { merge }), 2, "the element cap closes a run");
 
-            // The runs merge to the Writer's blob of the folded value.
+            // The part is the Writer's directory of the folded value.
             const folded = new SortedMap<string, bigint>(undefined, compareFor(StringType));
             for (const [key, value] of emitted) folded.set(key, (folded.get(key) ?? 0n) + value);
-            const chunks: Uint8Array[] = [];
-            mergeBeast2For(type, { merge })([0, 1].map((run) => manifestSource(out, `out/${run}.beast2`)), (bytes) => { chunks.push(bytes.slice()); });
-            assert.deepEqual(new Uint8Array(Buffer.concat(chunks)), encodeBeast2PagedFor(type)(folded));
+            const whole = new Map<string, Uint8Array>();
+            addManifest(whole, "out/0.beast2", type, folded.entries());
+            assert.deepEqual(out, whole);
 
             cases.push({
                 dir: "dict-sum",
@@ -410,7 +459,105 @@ describe("runner protocol corpus", () => {
                         result: "result.beast2",
                     })],
                 ]),
-                expected: { name: "a Dict emitted in random order, its repeated keys summed, as sorted runs", outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/2.beast2"] },
+                expected: { name: "a Dict emitted in random order, its repeated keys summed, its runs merged", outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2", "out.runs/0-0.beast2", "out.runs/0-1.beast2"] },
+            });
+        });
+
+        test("a Dict of floats summed within three runs and across them", () => {
+            // Each key's values are huge, their negatives and small, so how they
+            // group shows in the sum: within a run as the RunSorter folds them,
+            // then across the runs in the order they began.
+            const program = East.function([EmitStringFloat], NullType, ($, emit) => {
+                const values = $.const([1e16, 0.1, -1e16, 3.3, 7e15], ArrayType(FloatType));
+                $.for(East.Array.range(0n, 280_000n), ($, i) => {
+                    $(emit(East.str`k${i.multiply(7919n).remainder(100_000n)}`, values.get(i.divide(7n).remainder(5n))));
+                });
+            }).toIR();
+            const sum = East.function([StringType, FloatType, FloatType], FloatType, (_$, _key, acc, value) => acc.add(value)).toIR();
+            const type = DictType(StringType, FloatType);
+            const out = new Map<string, Uint8Array>();
+            assert.equal(addPart(out, "out", type, emissionsOf(program, [], true), { merge: sum.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown }), 3, "three runs");
+            cases.push({
+                dir: "dict-floats-runs",
+                files: new Map([
+                    ["program.beast2", encodeEastIR(program)],
+                    ["sum.beast2", encodeEastIR(sum)],
+                    ["unit.beast2", encodeBeast2For(UnitType)({
+                        work: variant("run", { program: "program.beast2", inputs: [], output: variant("dict", { dir: "out", merge: some("sum.beast2") }), decode: variant("lazy", null) }),
+                        platforms: [],
+                        threads: 1n,
+                        fetch: false,
+                        result: "result.beast2",
+                    })],
+                ]),
+                expected: { name: "a Dict of floats summed within three runs and across them", outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2", "out.runs/0-0.beast2", "out.runs/0-2.beast2"] },
+            });
+        });
+
+        test("a Set and a Dict emitted in key order past the element cap, each one run put where its part goes", () => {
+            // Every run goes on with the one before it, so there is one of them
+            // all, which is the part, and none is left beside it.
+            const n = 2n * BigInt(RUN_MAX_COUNT) + 1_000n;
+            const setProgram = East.function([EmitInteger], NullType, ($, emit) => {
+                $.for(East.Array.range(0n, n), ($, i) => {
+                    $(emit(i));
+                });
+            }).toIR();
+            const dictProgram = East.function([EmitStringInteger], NullType, ($, emit) => {
+                $.for(East.Array.range(0n, n), ($, i) => {
+                    $(emit(East.str`k${i.add(1_000_000n)}`, i.remainder(97n)));
+                });
+            }).toIR();
+            const outputs: [dir: string, named: string, program: Program, output: UnitOutput, type: EastType, pairs: boolean, options: Beast2RunSorterOptions, threads: bigint][] = [
+                ["set-in-order", "a Set emitted in key order past the element cap", setProgram, variant("set", "out"), SetType(IntegerType), false, { union: true }, 1n],
+                ["dict-in-order", "a Dict emitted in key order past the element cap", dictProgram, variant("dict", { dir: "out", merge: none }), DictType(StringType, IntegerType), true, {}, 1n],
+                ["dict-in-order-threads-4", "a Dict emitted in key order past the element cap, on four threads", dictProgram, variant("dict", { dir: "out", merge: none }), DictType(StringType, IntegerType), true, {}, 4n],
+            ];
+            for (const [dir, name, program, output, type, pairs, options, threads] of outputs) {
+                const emitted = emissionsOf(program, [], pairs);
+                const out = new Map<string, Uint8Array>();
+                assert.equal(addPart(out, "out", type, emitted, options), 1, `${name}: one run`);
+                const whole = new Map<string, Uint8Array>();
+                addManifest(whole, "out/0.beast2", type, emitted);
+                assert.deepEqual(out, whole, `${name}: the Writer's directory of what was emitted`);
+                cases.push({
+                    dir,
+                    files: new Map([
+                        ["program.beast2", encodeEastIR(program)],
+                        ["unit.beast2", encodeBeast2For(UnitType)({
+                            work: variant("run", { program: "program.beast2", inputs: [], output, decode: variant("lazy", null) }),
+                            platforms: [],
+                            threads,
+                            fetch: false,
+                            result: "result.beast2",
+                        })],
+                    ]),
+                    expected: { name, outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2", "out.runs/0-0.beast2", `out.runs/0-0.beast2.segments/${decodeCollectionManifest(out.get("out/0.beast2")!).header}.beast2`] },
+                });
+            }
+        });
+
+        test("a Dict key two runs hold without a merge fails, naming it", () => {
+            // The first key emitted again once its run has closed: the merge of
+            // the runs meets it, and says what the RunSorter says within one.
+            const program = East.function([EmitStringInteger], NullType, ($, emit) => {
+                $.for(East.Array.range(0n, 131_080n), ($, i) => {
+                    $(emit(East.str`k${i.remainder(131_079n)}`, i));
+                });
+            }).toIR();
+            cases.push({
+                dir: "dict-duplicate-runs",
+                files: new Map([
+                    ["program.beast2", encodeEastIR(program)],
+                    ["unit.beast2", encodeBeast2For(UnitType)({
+                        work: variant("run", { program: "program.beast2", inputs: [], output: variant("dict", { dir: "out", merge: none }), decode: variant("lazy", null) }),
+                        platforms: [],
+                        threads: 1n,
+                        fetch: false,
+                        result: "result.beast2",
+                    })],
+                ]),
+                expected: { name: "a Dict key two runs hold without a merge fails, naming it", outcome: variant("failed", { message: `beast2 v5: duplicate Dict key emitted: "k0" — Dict keys must be unique`, locations: [] }), outputs: [], absent: ["out/0.beast2"] },
             });
         });
 
@@ -444,8 +591,28 @@ describe("runner protocol corpus", () => {
             });
         });
 
-        test("a Dict that emits nothing writes no run", () => {
+        test("a Set and a Dict that emit nothing are the empty collection", () => {
+            const nothing = East.function([EmitString], NullType, (_$, _emit) => null).toIR();
+            const emptySet = new Map<string, Uint8Array>();
+            assert.equal(addPart(emptySet, "out", SetType(StringType), [], { union: true }), 0);
+            cases.push({
+                dir: "set-empty",
+                files: new Map([
+                    ["program.beast2", encodeEastIR(nothing)],
+                    ["unit.beast2", encodeBeast2For(UnitType)({
+                        work: variant("run", { program: "program.beast2", inputs: [], output: variant("set", "out"), decode: variant("lazy", null) }),
+                        platforms: [],
+                        threads: 1n,
+                        fetch: false,
+                        result: "result.beast2",
+                    })],
+                ]),
+                expected: { name: "a Set that emits nothing is the empty Set", outcome: variant("ok", null), outputs: [...emptySet].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2"] },
+            });
+
             const program = East.function([EmitStringInteger], NullType, (_$, _emit) => null).toIR();
+            const out = new Map<string, Uint8Array>();
+            assert.equal(addPart(out, "out", DictType(StringType, IntegerType), [], {}), 0);
             cases.push({
                 dir: "dict-empty",
                 files: new Map([
@@ -458,7 +625,7 @@ describe("runner protocol corpus", () => {
                         result: "result.beast2",
                     })],
                 ]),
-                expected: { name: "a Dict that emits nothing writes no run", outcome: variant("ok", null), outputs: [], absent: ["out/0.beast2"] },
+                expected: { name: "a Dict that emits nothing is the empty Dict", outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2"] },
             });
         });
 
@@ -935,6 +1102,54 @@ describe("runner protocol corpus", () => {
             });
         });
 
+        test("more parts than are read at once, merged in rounds", () => {
+            // A part holds five keys, each a huge value, its negative or a small
+            // one, so the sum of a key shows which parts were merged together.
+            const type = DictType(StringType, FloatType);
+            const sum = East.function([StringType, FloatType, FloatType], FloatType, (_$, _key, acc, value) => acc.add(value)).toIR();
+            const merge = sum.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown;
+            const values = [1e16, 0.1, -1e16, 3.3, 7e15, -0.7, 1.1];
+            const partOf = (j: number): Uint8Array => encodeBeast2PagedFor(type)(new SortedMap(
+                Array.from({ length: 5 }, (_, i) => [`k${i}`, values[(3 * j + i) % values.length]!] as [string, number]), compareFor(StringType)));
+            const range = { from: some("k1"), to: some("k4") };
+            for (const [count, ranged] of [[RUN_MERGE_FAN_IN, false], [RUN_MERGE_FAN_IN + 1, false], [RUN_MERGE_FAN_IN + 8, false], [RUN_MERGE_FAN_IN + 8, true], [1_100, false]] as const) {
+                const parts = Array.from({ length: count }, (_, j) => partOf(j));
+                const bounds = ranged ? { from: "k1", to: "k4" } : {};
+                const out = new Map<string, Uint8Array>();
+                addMerged(out, "out/0.beast2", type, parts, { merge, ...bounds });
+                if (count > RUN_MERGE_FAN_IN) {
+                    const flat = new Map<string, Uint8Array>();
+                    mergeBeast2For(type, { merge, ...bounds })(parts, sinkTo(flat, "out/0.beast2"));
+                    // One part over is a group of its own, passed on as it is
+                    // and folded in last, as one merge of them all folds it.
+                    if (count === RUN_MERGE_FAN_IN + 1) assert.deepEqual(out, flat, `${count} parts: the last is passed on as it is`);
+                    else assert.notDeepEqual(out, flat, `${count} parts: the rounds show in the sums`);
+                }
+                cases.push({
+                    dir: `merge-rounds-${count}${ranged ? "-range" : ""}`,
+                    files: new Map([
+                        ["sum.beast2", encodeEastIR(sum)],
+                        ...parts.map((bytes, j) => [`part-${j}.beast2`, bytes] as [string, Uint8Array]),
+                        ["range.beast2", encodeBeast2For(StructType({ from: OptionType(StringType), to: OptionType(StringType) }))(range)],
+                        ["unit.beast2", encodeBeast2For(UnitType)({
+                            work: variant("merge", { parts: parts.map((_, j) => `part-${j}.beast2`), range: ranged ? some("range.beast2") : none, output: variant("dict", { dir: "out", merge: some("sum.beast2") }) }),
+                            platforms: [],
+                            threads: 1n,
+                            fetch: false,
+                            result: "result.beast2",
+                        })],
+                    ]),
+                    // The parts are the unit's to read, and stay where they are.
+                    expected: {
+                        name: `${count} parts summed${ranged ? " over a key range" : ""}, no more than ${RUN_MERGE_FAN_IN} read at once`,
+                        outcome: variant("ok", null),
+                        outputs: [...out, ["part-0.beast2", parts[0]!] as const].map(([path, bytes]) => ({ path, bytes })),
+                        absent: ["out/1.beast2", "out.runs/1-0.beast2"],
+                    },
+                });
+            }
+        });
+
         test("fold partials, folded in order from zero", () => {
             const add = East.function([FloatType, FloatType], FloatType, (_$, acc, value) => acc.add(value)).toIR();
             const combine = add.compile([]) as (acc: number, value: number) => number;
@@ -1231,6 +1446,131 @@ describe("runner protocol corpus", () => {
         });
     });
 
+    describe("steps", () => {
+        const RowsType = DictType(StringType, IntegerType);
+        const stringOrder = compareFor(StringType);
+        const rows = new SortedMap(Array.from({ length: 20_000 }, (_, i) => [`k${String(i).padStart(7, "0")}`, BigInt(i)] as [string, bigint]), stringOrder);
+        /** Every third row, its value doubled. */
+        const writesOf = East.function([RowsType, EmitStringInteger], NullType, ($, rows, emit) => {
+            $.for(rows, ($, value, key) => {
+                $.if(value.remainder(3n).equals(0n), ($) => {
+                    $(emit(key, value.multiply(2n)));
+                });
+            });
+        }).toIR();
+        /** What the writes add to the rows they are of, found by key. */
+        const addedOf = East.function([RowsType, RowsType], IntegerType, ($, writes, rows) => {
+            const added = $.let(0n);
+            $.for(writes, ($, value, key) => {
+                $.assign(added, added.add(value).subtract(rows.get(key)));
+            });
+            return added;
+        }).toIR();
+        const failing = East.function([RowsType], IntegerType, ($, rows) => {
+            $.if(rows.size().greaterThan(0n), ($) => {
+                $.error(East.str`${rows.size()} rows are too many`);
+            });
+            return 0n;
+        }).toIR();
+        const programs: [string, Uint8Array][] = [["writes-of.beast2", encodeEastIR(writesOf)], ["added-of.beast2", encodeEastIR(addedOf)], ["failing.beast2", encodeEastIR(failing)]];
+
+        const [lazily, whole] = DECODES as [UnitDecode, UnitDecode];
+        const emitWrites = (decode: UnitDecode = lazily): UnitStep => variant("run", { program: "writes-of.beast2", inputs: ["rows.beast2"], output: variant("dict", { dir: "writes", merge: none }), decode });
+        const sumWrites = (decode: UnitDecode = lazily): UnitStep => variant("run", { program: "added-of.beast2", inputs: ["writes/0.beast2", "rows.beast2"], output: variant("value", "added.beast2"), decode });
+        const fail: UnitStep = variant("run", { program: "failing.beast2", inputs: ["rows.beast2"], output: variant("value", "failed.beast2"), decode: lazily });
+
+        const writes = new SortedMap([...rows].filter(([, value]) => value % 3n === 0n).map(([key, value]) => [key, 2n * value] as [string, bigint]), compareFor(StringType));
+        const wrote = new Map<string, Uint8Array>();
+        assert.equal(addPart(wrote, "writes", RowsType, emissionsOf(writesOf, [rows], true), {}), 1);
+        const summed = new Map<string, Uint8Array>();
+        addValue(summed, "added.beast2", IntegerType, addedOf.compile([])(writes, rows));
+
+        /** The files of a unit of these steps over the rows. */
+        const steppedFiles = (steps: UnitStep[], options: { fetch?: boolean; threads?: bigint; files?: [string, Uint8Array][] } = {}): Map<string, Uint8Array> => {
+            const files = new Map<string, Uint8Array>([...programs, ...(options.files ?? [])]);
+            addManifest(files, "rows.beast2", RowsType, rows.entries());
+            files.set("unit.beast2", encodeBeast2For(UnitType)({ work: variant("steps", steps), platforms: [], threads: options.threads ?? 1n, fetch: options.fetch ?? false, result: "result.beast2" }));
+            return files;
+        };
+        /** A case of these steps, which all end `ok`, and the files they write. */
+        const stepped = (dir: string, name: string, steps: UnitStep[], out: Map<string, Uint8Array>[], options: { fetch?: boolean; threads?: bigint; files?: [string, Uint8Array][] } = {}): void => {
+            cases.push({
+                dir,
+                files: steppedFiles(steps, options),
+                expected: { name, outcome: variant("ok", null), outputs: out.flatMap((written) => [...written].map(([path, bytes]) => ({ path, bytes }))), absent: [] },
+                unchanged: steps.map(() => []),
+            });
+        };
+
+        test("a step reads what the one before it wrote, and the input they share", () => {
+            stepped("steps-two", "a program's Dict read by the next step's program, over one input", [emitWrites(), sumWrites()], [wrote, summed]);
+            stepped("steps-two-whole", "two steps over one input decoded whole", [emitWrites(whole), sumWrites(whole)], [wrote, summed]);
+            // Read two ways, the input is opened twice.
+            stepped("steps-two-ways", "two steps over one input, the first lazily and the second decoded whole", [emitWrites(), sumWrites(whole)], [wrote, summed]);
+            stepped("steps-fetch", "two steps of a host that places segments as they are read", [emitWrites(), sumWrites()], [wrote, summed], { fetch: true });
+            stepped("steps-one", "a unit whose steps are one is that step", [emitWrites()], [wrote]);
+            stepped("steps-threads-4", "two steps on four threads", [emitWrites(), sumWrites()], [wrote, summed], { threads: 4n });
+        });
+
+        test("a step reads in key order what the one before it emitted in none, past what one run holds", () => {
+            // 7919 is prime to 100,000: the keys come permuted, 40,000 of them
+            // twice, and a key's texts join in the order they were emitted.
+            const TextsType = DictType(StringType, StringType);
+            const EmitText = FunctionType([StringType, StringType], NullType);
+            const emitTexts = East.function([EmitText], NullType, ($, emit) => {
+                $.for(East.Array.range(0n, 140_000n), ($, i) => {
+                    $(emit(East.str`k${i.multiply(7919n).remainder(100_000n)}`, East.str`${i.remainder(9n)}`));
+                });
+            }).toIR();
+            const join = East.function([StringType, StringType, StringType], StringType, (_$, _key, held, more) => held.concat(more)).toIR();
+            /** The keys emitted twice. */
+            const joinedOf = East.function([TextsType, EmitText], NullType, ($, texts, emit) => {
+                $.for(texts, ($, text, key) => {
+                    $.if(text.length().greaterThan(1n), ($) => {
+                        $(emit(key, text));
+                    });
+                });
+            }).toIR();
+
+            const texts = new Map<string, Uint8Array>();
+            assert.equal(addPart(texts, "texts", TextsType, emissionsOf(emitTexts, [], true), { merge: join.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown }), 2, "the element cap closes a run");
+            const joined = new SortedMap<string, string>(undefined, stringOrder);
+            for (let i = 0; i < 40_000; i++) joined.set(`k${(i * 7919) % 100_000}`, `${i % 9}${(i + 100_000) % 9}`);
+            const twice = new Map<string, Uint8Array>();
+            addManifest(twice, "joined/0.beast2", TextsType, joined.entries());
+            stepped("steps-two-runs", "a Dict emitted in no key order past what one run holds, its repeated keys joined, read by the next step's program", [
+                variant("run", { program: "emit-texts.beast2", inputs: [], output: variant("dict", { dir: "texts", merge: some("join.beast2") }), decode: lazily }),
+                variant("run", { program: "joined-of.beast2", inputs: ["texts/0.beast2"], output: variant("dict", { dir: "joined", merge: none }), decode: lazily }),
+            ], [texts, twice], { files: [["emit-texts.beast2", encodeEastIR(emitTexts)], ["join.beast2", encodeEastIR(join)], ["joined-of.beast2", encodeEastIR(joinedOf)]] });
+        });
+
+        test("steps of other kinds: a delivery taken in, and parts merged, then read", () => {
+            const taken = new Map<string, Uint8Array>();
+            addManifest(taken, "taken.beast2", RowsType, writes.entries());
+            stepped("steps-intake", "a delivery taken in, then read by a program", [
+                variant("intake", { input: "delivery.beast2", type: "type.beast2", segments: none, output: "taken.beast2" }),
+                variant("run", { program: "added-of.beast2", inputs: ["taken.beast2", "rows.beast2"], output: variant("value", "added.beast2"), decode: lazily }),
+            ], [taken, summed], { files: [["delivery.beast2", encodeBeast2PagedFor(RowsType)(writes)], ["type.beast2", encodeBeast2For(EastTypeValueType)(toEastTypeValue(RowsType))]] });
+
+            const halves = [0, 1].map((half) => encodeBeast2PagedFor(RowsType)(new SortedMap([...writes].filter((_, i) => i % 2 === half), compareFor(StringType))));
+            stepped("steps-merge", "parts merged, then read by a program", [
+                variant("merge", { parts: ["half-0.beast2", "half-1.beast2"], range: none, output: variant("dict", { dir: "writes", merge: none }) }),
+                sumWrites(),
+            ], [wrote, summed], { files: [["half-0.beast2", halves[0]!], ["half-1.beast2", halves[1]!]] });
+        });
+
+        test("a step that fails ends the unit, and none after it is begun", () => {
+            const err = errorOf(failing, [rows]);
+            assert.ok(err.location.length > 0, "the error names where it was raised");
+            const failed = (dir: string, name: string, steps: UnitStep[], begun: number, message: string, locations: typeof err.location, absent: string[]): void => {
+                cases.push({ dir, files: steppedFiles(steps), expected: { name, outcome: variant("failed", { message, locations }), outputs: [], absent }, unchanged: Array.from({ length: begun }, () => []) });
+            };
+            failed("steps-failed-first", "the first of two steps fails", [fail, emitWrites()], 1, err.eastMessage, err.location, ["failed.beast2", "writes/0.beast2"]);
+            failed("steps-failed-middle", "the second of three steps fails", [emitWrites(), fail, sumWrites()], 2, err.eastMessage, err.location, ["failed.beast2", "added.beast2"]);
+            failed("steps-none", "a unit whose steps are none", [], 0, "exec: a unit does at least one step, and its steps are none", [], []);
+        });
+    });
+
     describe("patch", () => {
         // A patch unit's cases. One that ends `ok` stages its base as e3 stages
         // one: the manifest, and of the segments only those the job must read
@@ -1251,17 +1591,23 @@ describe("runner protocol corpus", () => {
         const apply = (type: EastType, before: unknown, ops: unknown): unknown =>
             (applyFor(type) as (base: unknown, patch: unknown) => unknown)(before, variant("patch", ops));
 
-        type UnitJob = { base: string; ops: string; fold: string | null; output: string };
+        /** A job as a unit names it: its ops in a file of its own, or an arm of
+         *  a delta. */
+        type UnitJob = { base: string; ops: string | UnitPatchOps; fold: string | null; output: string };
+        /** The step that runs these jobs. */
+        const patchStep = (jobs: UnitJob[]): UnitStep => variant("patch", {
+            jobs: jobs.map((job) => ({ base: job.base, ops: typeof job.ops === "string" ? variant("file", job.ops) : job.ops, fold: job.fold === null ? none : some(job.fold), output: job.output })),
+        });
         const patchUnit = (jobs: UnitJob[], options: { threads?: bigint; fetch?: boolean; platforms?: string[] } = {}): Uint8Array =>
             encodeBeast2For(UnitType)({
-                work: variant("patch", { jobs: jobs.map((job) => ({ base: job.base, ops: job.ops, fold: job.fold === null ? none : some(job.fold), output: job.output })) }),
+                work: patchStep(jobs),
                 platforms: options.platforms ?? [],
                 threads: options.threads ?? 1n,
                 fetch: options.fetch ?? false,
                 result: "result.beast2",
             });
         /** The one job most cases run. */
-        const ONE: UnitJob = { base: "base.beast2", ops: "ops.beast2", fold: null, output: "out.beast2" };
+        const ONE = { base: "base.beast2", ops: "ops.beast2", fold: null, output: "out.beast2" };
 
         /** Adds a patch's base to `files` as e3 stages one: its manifest at
          *  `path` and, of its segments, those at the positions given — all of
@@ -1333,7 +1679,16 @@ describe("runner protocol corpus", () => {
             /** How the ops are staged: one blob (the default), a blob of
              *  several segments, or a manifest directory. */
             staged?: "paged" | "manifest";
+            /** The changes of the case's delta the ops are, where they are not
+             *  in a file of their own; and that delta, where it is another than
+             *  most cases' one. */
+            from?: { arm: string; source?: string; sum?: boolean; delta?: string };
         };
+        /** The delta a case's jobs read: where a step that emits one leaves it. */
+        const DELTA = "delta/0.beast2";
+        /** A job's ops, as a unit names an arm of a delta. */
+        const armOf = (from: NonNullable<Job["from"]>): UnitPatchOps =>
+            variant("delta", { delta: from.delta ?? DELTA, arm: from.arm, source: from.source === undefined ? none : some(from.source), sum: from.sum ?? false });
 
         /** A job's ops as a unit reads them: decoded from bytes of their own, so no
          *  object in them is one the base holds. Ops built in memory beside a base —
@@ -1363,20 +1718,40 @@ describe("runner protocol corpus", () => {
         /** Stages a job's ops, and its fold if it has one. */
         const addOps = (files: Map<string, Uint8Array>, job: Job, ops: string, fold: string): void => {
             const type = job.fold?.changes ?? opsTypeOf(job.type);
-            if (job.staged === "manifest") addManifest(files, ops, type, job.ops.entries());
-            else files.set(ops, (job.staged === "paged" ? encodeBeast2PagedFor(type) : encodeBeast2For(type))(job.ops as never));
+            if (job.from === undefined) {
+                if (job.staged === "manifest") addManifest(files, ops, type, job.ops.entries());
+                else files.set(ops, (job.staged === "paged" ? encodeBeast2PagedFor(type) : encodeBeast2For(type))(job.ops as never));
+            }
             if (job.fold !== undefined) files.set(fold, encodeEastIR(job.fold.program));
         };
 
-        /** A case whose every job writes its output. */
-        const patched = (dir: string, name: string, jobs: Job[], options: { threads?: bigint; fetch?: boolean } = {}): void => {
+        /** What a unit's jobs come to, and the files they need. */
+        type Staged = {
+            files: Map<string, Uint8Array>;
+            outputs: { path: string; bytes: Uint8Array }[];
+            absent: string[];
+            reads: string[];
+            jobs: UnitJob[];
+            /** The jobs whose delta holds no change of theirs. */
+            unchanged: bigint[];
+        };
+        /** Stages jobs, and works out what they come to. Of a job that has
+         *  nothing to apply nothing is staged, its base included. */
+        const stage = (jobs: Job[], fetch = false): Staged => {
             const files = new Map<string, Uint8Array>();
             const outputs: { path: string; bytes: Uint8Array }[] = [];
             const absent: string[] = [];
             const reads: string[] = [];
+            const unchanged: bigint[] = [];
             const unitJobs = jobs.map((job, j): UnitJob => {
                 const tag = jobs.length === 1 ? "" : `-${j}`;
                 const [base, ops, fold, out] = [`base${tag}.beast2`, `ops${tag}.beast2`, `fold${tag}.beast2`, `out${tag}.beast2`];
+                const named: UnitJob = { base, ops: job.from === undefined ? ops : armOf(job.from), fold: job.fold === undefined ? null : fold, output: out };
+                if (job.from !== undefined && job.ops.size === 0) {
+                    unchanged.push(BigInt(j));
+                    absent.push(out);
+                    return named;
+                }
                 const stored = new Map<string, Uint8Array>();
                 const baseManifest = addBase(stored, base, job.type, job.before);
                 const expected = new Map<string, Uint8Array>();
@@ -1400,13 +1775,27 @@ describe("runner protocol corpus", () => {
                 }
                 // No header object: the result's is the base's.
                 absent.push(`${out}.segments/${outManifest.header}.beast2`);
-                if (options.fetch === true) {
+                if (fetch) {
                     for (const entry of baseManifest.entries) absent.push(`${base}.segments/${entry.hash}.beast2.want`);
                 }
-                return { base, ops, fold: job.fold === undefined ? null : fold, output: out };
+                return named;
             });
-            files.set("unit.beast2", patchUnit(unitJobs, options));
-            cases.push({ dir, files, expected: { name, outcome: variant("ok", null), outputs, absent }, reads });
+            return { files, outputs, absent, reads, jobs: unitJobs, unchanged };
+        };
+
+        /** A case whose every job writes its output, or has nothing to apply:
+         *  its ops staged beside it, or in the delta given. */
+        const patched = (dir: string, name: string, jobs: Job[], options: { threads?: bigint; fetch?: boolean; delta?: Map<string, Uint8Array> } = {}): void => {
+            const staged = stage(jobs, options.fetch);
+            for (const [path, bytes] of options.delta ?? []) staged.files.set(path, bytes);
+            staged.files.set("unit.beast2", patchUnit(staged.jobs, options));
+            cases.push({
+                dir,
+                files: staged.files,
+                expected: { name, outcome: variant("ok", null), outputs: staged.outputs, absent: staged.absent },
+                unchanged: [staged.unchanged],
+                reads: staged.reads,
+            });
         };
 
         /** A case that leaves no manifest: its files as given, a unit of the
@@ -2318,6 +2707,522 @@ describe("runner protocol corpus", () => {
             platforms.set("unit.beast2", patchUnit([ONE], { platforms: ["pkg"] }));
             unwritten("patch-platforms", "a patch unit that names platforms", platforms,
                 variant("failed", { message: "exec: patch: a patch calls no platform function, and its unit names platforms", locations: [] }));
+            // Refused before its step is begun.
+            cases.at(-1)!.unchanged = [];
+        });
+
+        describe("an arm of a delta", () => {
+            // A delta as a record's is: an arm for each collection a write
+            // changes, and the cases that refuse the write. The record's rows are
+            // of three sources, told apart by their key's case. It has an index
+            // of its rows under their sites, and each site's totals: kept for
+            // each source, and for all of them together. `names` is a collection
+            // whose keys name no source.
+            const RowKey = VariantType({ erp: StringType, own: IntegerType, web: StringType });
+            const SOURCES = ["erp", "own", "web"] as const;
+            type Source = typeof SOURCES[number];
+            const SiteRowType = StructType({ site: StringType, ms: IntegerType, note: StringType });
+            const EntryKey = StructType({ ik: StringType, k: RowKey });
+            const TotalKey = StructType({ ik: StringType, k: NullType });
+            const TotalsOf = StructType({ count: IntegerType, ms: IntegerType });
+            const RowsType = DictType(RowKey, SiteRowType);
+            const EntriesType = DictType(EntryKey, NullType);
+            const SiteTotalsType = DictType(TotalKey, TotalsOf);
+            const DeltaKey = VariantType({
+                $conflict: StringType, $external: StringType,
+                by_site: EntryKey, names: StringType, primary: RowKey, time: StructType({ ik: StringType, k: StringType }),
+            });
+            const DeltaOp = VariantType({
+                $conflict: NullType, $external: NullType,
+                by_site: dictPatchOpsType(NullType), names: setPatchOpsType(StringType), primary: dictPatchOpsType(SiteRowType), time: VariantType({ add: TotalsOf }),
+            });
+            const DeltaType = DictType(DeltaKey, DeltaOp);
+            type SiteRow = ValueTypeOf<typeof SiteRowType>;
+            type RowId = ValueTypeOf<typeof RowKey>;
+            type TotalId = ValueTypeOf<typeof TotalKey>;
+            type DeltaId = ValueTypeOf<typeof DeltaKey>;
+            type Rows = SortedMap<RowId, SiteRow>;
+            type SiteTotals = SortedMap<TotalId, ValueTypeOf<typeof TotalsOf>>;
+            type Delta = SortedMap<DeltaId, unknown>;
+
+            /** Adds a change to a site's totals: a site left with no row has
+             *  none. */
+            const addTotals = East.function([TotalKey, OptionType(TotalsOf), TotalsOf], OptionType(TotalsOf), ($, key, held, change) => {
+                const before = $.const(held.match({ none: (_$) => East.value({ count: 0n, ms: 0n }, TotalsOf), some: (_$, totals) => totals }));
+                const count = $.const(before.count.add(change.count));
+                $.if(count.lessThan(0n), ($) => {
+                    $.error(East.str`fewer than no rows at ${key.ik}`);
+                });
+                $.if(count.equals(0n), ($) => {
+                    $.return(none);
+                });
+                return some({ count, ms: before.ms.add(change.ms) });
+            }).toIR();
+
+            const rowsOf = (entries: Iterable<[RowId, SiteRow]>): Rows => new SortedMap(entries, compareFor(RowKey));
+            const ofSource = (rows: Rows, source: Source): Rows => rowsOf([...rows].filter(([k]) => k.type === source));
+            /** The index of some rows under their sites. */
+            const entriesOf = (rows: Rows): SortedMap<ValueTypeOf<typeof EntryKey>, null> =>
+                new SortedMap([...rows].map(([k, row]): [ValueTypeOf<typeof EntryKey>, null] => [{ ik: row.site, k }, null]), compareFor(EntryKey));
+            const noTotals = (): SiteTotals => new SortedMap(undefined, compareFor(TotalKey));
+            /** Each site's totals over some rows. */
+            const totalsOf = (rows: Rows): SiteTotals => {
+                const totals = noTotals();
+                for (const row of rows.values()) {
+                    const at = { ik: row.site, k: null };
+                    const held = totals.get(at) ?? { count: 0n, ms: 0n };
+                    totals.set(at, { count: held.count + 1n, ms: held.ms + row.ms });
+                }
+                return totals;
+            };
+            /** What takes one set of totals to another: each site's difference,
+             *  where there is one. */
+            const totalsBetween = (before: SiteTotals, after: SiteTotals): SiteTotals => {
+                const changes = noTotals();
+                for (const at of [...before.keys(), ...after.keys()]) {
+                    const [a, b] = [before.get(at) ?? { count: 0n, ms: 0n }, after.get(at) ?? { count: 0n, ms: 0n }];
+                    if (a.count !== b.count || a.ms !== b.ms) changes.set(at, { count: b.count - a.count, ms: b.ms - a.ms });
+                }
+                return changes;
+            };
+
+            const newDelta = (entries?: Iterable<[DeltaId, unknown]>): Delta => new SortedMap(entries, compareFor(DeltaKey));
+            const fold = { program: addTotals, changes: SiteTotalsType };
+            /** The write that takes the record's rows from `before` to `after`:
+             *  its delta, and the jobs that apply it — to each source's part of
+             *  each collection, and last to the totals of all the sources. */
+            const writeOf = (before: Rows, after: Rows): { jobs: Job[]; delta: Delta } => {
+                const delta = newDelta();
+                const jobs: Job[] = [];
+                for (const source of SOURCES) {
+                    const held = entriesOf(ofSource(before, source));
+                    const ops = opsBetween(EntriesType, held, entriesOf(ofSource(after, source)));
+                    for (const [k, op] of ops) delta.set(variant("by_site", k), variant("by_site", op));
+                    jobs.push({ type: EntriesType, before: held, ops, from: { arm: "by_site", source } });
+                }
+                for (const source of SOURCES) {
+                    const held = ofSource(before, source);
+                    const ops = opsBetween(RowsType, held, ofSource(after, source));
+                    for (const [k, op] of ops) delta.set(variant("primary", k), variant("primary", op));
+                    jobs.push({ type: RowsType, before: held, ops, from: { arm: "primary", source } });
+                }
+                for (const source of SOURCES) {
+                    const held = totalsOf(ofSource(before, source));
+                    const ops = totalsBetween(held, totalsOf(ofSource(after, source)));
+                    for (const [k, change] of ops) delta.set(variant("time", { ik: k.ik, k: source }), variant("time", variant("add", change)));
+                    jobs.push({ type: SiteTotalsType, before: held, ops, fold, from: { arm: "time", source } });
+                }
+                const held = totalsOf(before);
+                jobs.push({ type: SiteTotalsType, before: held, ops: totalsBetween(held, totalsOf(after)), fold, from: { arm: "time", sum: true } });
+                return { jobs, delta };
+            };
+            const deltaFiles = (delta: Delta, path = DELTA): Map<string, Uint8Array> => {
+                const files = new Map<string, Uint8Array>();
+                addManifest(files, path, DeltaType, delta.entries());
+                return files;
+            };
+
+            /** The key of a source's row `i`. */
+            const rowKeyOf = (source: Source, i: number): RowId => {
+                switch (source) {
+                    case "erp": return variant("erp", `erp-${key(i)}`);
+                    case "own": return variant("own", BigInt(i));
+                    case "web": return variant("web", `web-${key(i)}`);
+                }
+            };
+            /** A key just after another's, of its source. */
+            const keyAfter = (k: RowId): RowId => {
+                switch (k.type) {
+                    case "erp": return variant("erp", `${k.value}+`);
+                    case "own": return variant("own", k.value + 1n);
+                    case "web": return variant("web", `${k.value}+`);
+                }
+            };
+            /** A record of this many rows of each source, over 300 sites. */
+            const recordOf = (sizes: Record<Source, number>, next: () => number): Rows => rowsOf(SOURCES.flatMap((source) =>
+                Array.from({ length: sizes[source] }, (_, i): [RowId, SiteRow] => [rowKeyOf(source, 2 * i), { site: `site-${next() % 300}`, ms: BigInt(next() % 100_000), note: `row ${i}` }])));
+            /** The rows once one in `every` of the sources named is deleted,
+             *  moved to another site, given another note, or followed by a new
+             *  one. */
+            const editedRows = (rows: Rows, sources: readonly Source[], every: number, next: () => number): Rows => {
+                const after = rowsOf(rows);
+                for (const [k, row] of rows) {
+                    if (!sources.includes(k.type) || next() % every !== 0) continue;
+                    switch (next() % 4) {
+                        case 0: after.delete(k); break;
+                        case 1: after.set(k, { ...row, site: `site-${next() % 300}` }); break;
+                        case 2: after.set(k, { ...row, note: `${row.note}!` }); break;
+                        default: after.set(keyAfter(k), { site: `site-${next() % 300}`, ms: BigInt(next() % 100_000), note: "new" });
+                    }
+                }
+                return after;
+            };
+            const record = recordOf({ erp: 6_000, own: 3_000, web: 4_000 }, rng(0xde17a));
+
+            test("each source's changes to each collection, and their sum", () => {
+                const every = writeOf(record, editedRows(record, SOURCES, 3, rng(1)));
+                assert.ok(decodeCollectionManifest(deltaFiles(every.delta).get(DELTA)!).entries.length > 3, "the delta spans segments");
+                assert.equal(every.jobs.length, 10);
+                assert.ok(every.jobs.every((job) => job.ops.size > 0), "every job has changes to apply");
+                patched("patch-delta", "a write of three sources' rows: each source's part of each collection, and the totals of all", every.jobs, { delta: deltaFiles(every.delta) });
+                patched("patch-delta-threads-4", "a write of three sources' rows, on four threads", every.jobs, { delta: deltaFiles(every.delta), threads: 4n });
+                const own = writeOf(record, editedRows(record, ["own"], 400, rng(2)));
+                patched("patch-delta-one-source", "a write of one source's rows: the other sources' collections are unchanged, and not read", own.jobs, { delta: deltaFiles(own.delta) });
+                patched("patch-delta-fetch", "a write of one source's rows, of a host that places segments as they are read", own.jobs, { delta: deltaFiles(own.delta), fetch: true });
+                const nothing = writeOf(record, record);
+                patched("patch-delta-empty", "a delta that holds no change: every job is unchanged", nothing.jobs, { delta: deltaFiles(nothing.delta) });
+            });
+
+            test("the changes of an arm whose keys are not asked for a source", () => {
+                const after = editedRows(record, SOURCES, 50, rng(3));
+                const names = new SortedSet(Array.from({ length: 5_000 }, (_, i) => key(2 * i)), stringOrder);
+                const renamed = new SortedSet([...names].filter((_, i) => i % 7 !== 0).concat("a", "z"), stringOrder);
+                const changes: [string, EastType, unknown, unknown][] = [
+                    ["by_site", EntriesType, entriesOf(record), entriesOf(after)],
+                    ["names", NamesType, names, renamed],
+                    ["primary", RowsType, record, after],
+                ];
+                const delta = newDelta();
+                const jobs = changes.map(([arm, type, held, becomes]): Job => {
+                    const ops = opsBetween(type, held, becomes);
+                    for (const [k, op] of ops) delta.set(variant(arm, k) as DeltaId, variant(arm, op));
+                    return { type, before: held, ops, from: { arm } };
+                });
+                patched("patch-delta-arms", "three collections' changes, a Set's among them, each an arm whole", jobs, { delta: deltaFiles(delta) });
+            });
+
+            test("an arm whose keys end in a String that no job asks for as a source", () => {
+                // A record of one source, whose rows are under String keys: its
+                // index's entries end in the row's key, and so do the keys of the
+                // index a job patches.
+                const PlainEntry = StructType({ ik: StringType, k: StringType });
+                const PlainEntries = DictType(PlainEntry, NullType);
+                const PlainDelta = DictType(VariantType({ by_name: PlainEntry, primary: StringType }), VariantType({ by_name: dictPatchOpsType(NullType), primary: dictPatchOpsType(RowType) }));
+                type PlainId = ValueTypeOf<typeof PlainDelta.key>;
+                const named = (rows: SortedMap<string, Row>): SortedMap<ValueTypeOf<typeof PlainEntry>, null> =>
+                    new SortedMap([...rows].map(([k, held]): [ValueTypeOf<typeof PlainEntry>, null] => [{ ik: `${held.name.length}`, k }, null]), compareFor(PlainEntry));
+                const before = tableOf(4_000);
+                const after = new SortedMap([...before].filter((_, i) => i % 5 !== 0).concat([["z", { id: -1n, name: "the last" }]]), stringOrder);
+                const delta = new SortedMap<PlainId, unknown>(undefined, compareFor(PlainDelta.key));
+                const changes: [string, EastType, unknown, unknown][] = [["by_name", PlainEntries, named(before), named(after)], ["primary", TableType, before, after]];
+                const jobs = changes.map(([arm, type, held, becomes]): Job => {
+                    const ops = opsBetween(type, held, becomes);
+                    for (const [k, op] of ops) delta.set(variant(arm, k) as PlainId, variant(arm, op));
+                    return { type, before: held, ops, from: { arm } };
+                });
+                const files = new Map<string, Uint8Array>();
+                addManifest(files, DELTA, PlainDelta, delta.entries());
+                patched("patch-delta-entry-keys", "an index's changes under its rows' String keys: the keys as they stand", jobs, { delta: files });
+            });
+
+            const largest = 2n ** 63n - 1n;
+            const rowAt = (source: Source, i: number, site: string, ms: bigint): [RowId, SiteRow] => [rowKeyOf(source, i), { site, ms, note: "" }];
+
+            test("sums that cancel, that pass an Integer on the way, and that come to one past it", () => {
+                // A row of each of two sites, each gone from one source and come
+                // to the other.
+                const swapped = writeOf(rowsOf([rowAt("erp", 1, "x", 5n), rowAt("web", 1, "y", 7n)]), rowsOf([rowAt("web", 2, "x", 5n), rowAt("erp", 2, "y", 7n)]));
+                assert.equal(swapped.jobs.at(-1)!.ops.size, 0);
+                patched("patch-delta-sum-cancels", "changes of two sources that come to nothing together: the totals of all are unchanged", swapped.jobs, { delta: deltaFiles(swapped.delta) });
+                const partly = writeOf(rowsOf([rowAt("erp", 1, "x", 5n), rowAt("web", 1, "y", 7n)]), rowsOf([rowAt("web", 2, "x", 5n), rowAt("erp", 2, "y", 8n)]));
+                assert.equal(partly.jobs.at(-1)!.ops.size, 1);
+                patched("patch-delta-sum-cancels-one", "changes of two sources that come to nothing at one of two sites", partly.jobs, { delta: deltaFiles(partly.delta) });
+
+                const beside = rowAt("web", 1, "x", 0n);
+                const over = writeOf(rowsOf([beside]), rowsOf([rowAt("erp", 1, "x", largest), rowAt("own", 1, "x", 5n), rowAt("web", 1, "x", -10n)]));
+                patched("patch-delta-sum-passes", "a sum past the largest Integer until its last source's change", over.jobs, { delta: deltaFiles(over.delta) });
+
+                const past = writeOf(rowsOf([beside]), rowsOf([rowAt("erp", 1, "x", largest), rowAt("own", 1, "x", 5n), beside]));
+                const staged = stage(past.jobs.slice(0, -1));
+                addBase(staged.files, "base-9.beast2", SiteTotalsType, totalsOf(rowsOf([beside])));
+                staged.files.set("fold-9.beast2", encodeEastIR(addTotals));
+                for (const [path, bytes] of deltaFiles(past.delta)) staged.files.set(path, bytes);
+                staged.files.set("unit.beast2", patchUnit([...staged.jobs, { base: "base-9.beast2", ops: armOf({ arm: "time", sum: true }), fold: "fold-9.beast2", output: "out-9.beast2" }]));
+                unwritten("patch-delta-sum-past", "a sum no Integer holds: the conflict of the job that adds it", staged.files,
+                    variant("conflict", { job: 9n, message: `the ms of the changes under ${printFor(TotalKey)({ ik: "x", k: null })} come to ${largest + 5n}, which no Integer holds`, locations: [] }),
+                    Array.from({ length: 10 }, (_, j) => `out-${j}.beast2`));
+            });
+
+            test("the totals of all applied alone", () => {
+                // Their job reads the segments its arm may lie in, by the
+                // delta's fences, and the others are not there.
+                const write = writeOf(record, editedRows(record, SOURCES, 3, rng(4)));
+                const files = deltaFiles(write.delta);
+                const { entries } = decodeCollectionManifest(files.get(DELTA)!);
+                const arms = entries.map((entry) => (decodeBeast2FenceFor(DeltaKey)(entry.fence) as DeltaId).type);
+                let left = 0;
+                entries.forEach((entry, i) => {
+                    if (i + 1 < entries.length && stringOrder(arms[i + 1]!, "time") < 0) {
+                        files.delete(`${DELTA}.segments/${entry.hash}.beast2`);
+                        left++;
+                    }
+                });
+                assert.ok(left > 1 && left < entries.length, `${left} of ${entries.length} segments left out`);
+                patched("patch-delta-sum-alone", "a job that sums applied alone: the changes of the other arms are not its unit's to take", [write.jobs.at(-1)!], { delta: files });
+            });
+
+            const small = recordOf({ erp: 40, own: 30, web: 20 }, rng(5));
+            const smallWrite = writeOf(small, editedRows(small, SOURCES, 2, rng(6)));
+            test("a source no change is of, two deltas, and operations in a file beside them", () => {
+                // Any text may be a source of keys that end in a String.
+                const other: Job = { type: SiteTotalsType, before: totalsOf(small), ops: noTotals(), fold, from: { arm: "time", source: "crm" } };
+                patched("patch-delta-source-of-none", "a source, named by text, that no change is of: unchanged", [other, ...smallWrite.jobs], { delta: deltaFiles(smallWrite.delta) });
+                const more = writeOf(small, editedRows(small, ["web"], 2, rng(7)));
+                assert.ok(more.delta.size > 0);
+                const inAnother = more.jobs.map((job): Job => ({ ...job, from: { ...job.from!, delta: "more/0.beast2" } }));
+                const inFile = onTable(tableOps(table, [[insideOf(table, 1), "update"]]));
+                patched("patch-delta-two", "jobs of two deltas, and one whose operations are in a file between them", [...smallWrite.jobs, inFile, ...inAnother],
+                    { delta: new Map([...deltaFiles(smallWrite.delta), ...deltaFiles(more.delta, "more/0.beast2")]) });
+            });
+
+            /** The jobs of a write as a unit names them, with nothing staged. */
+            const namedJobs = (jobs: Job[]): UnitJob[] => jobs.map((job, j) => ({ base: `base-${j}.beast2`, ops: armOf(job.from!), fold: job.fold === undefined ? null : `fold-${j}.beast2`, output: `out-${j}.beast2` }));
+
+            test("a delta that refuses the write", () => {
+                // No base and no fold is staged: nothing of a job is read.
+                type Refusal = ["$conflict" | "$external", string];
+                const refusing = (dir: string, name: string, texts: Refusal[], refusal: { case: string; message: string }, changes: Delta = smallWrite.delta): void => {
+                    const files = deltaFiles(newDelta([...changes, ...texts.map(([c, text]): [DeltaId, unknown] => [c === "$conflict" ? variant("$conflict", text) : variant("$external", text), variant(c, null)])]));
+                    const jobs = namedJobs(smallWrite.jobs);
+                    files.set("unit.beast2", patchUnit(jobs));
+                    unwritten(dir, name, files, variant("refused", refusal), jobs.map((job) => job.output));
+                };
+                refusing("patch-delta-refused", "a delta that holds a conflict beside its changes", [["$conflict", "row 7 is not as it was"]], { case: "$conflict", message: "row 7 is not as it was" });
+                refusing("patch-delta-refused-alone", "a delta that holds a conflict and no change", [["$conflict", "stale"]], { case: "$conflict", message: "stale" }, newDelta());
+                refusing("patch-delta-refused-several", "a delta of several conflicts: the first in key order", [["$conflict", "b"], ["$conflict", "a"], ["$conflict", "c"]], { case: "$conflict", message: "a" });
+                refusing("patch-delta-refused-both", "a delta of two refusing cases: the last case's first", [["$external", "z"], ["$conflict", "a"], ["$external", "y"]], { case: "$external", message: "y" });
+                refusing("patch-delta-refused-many", "a delta of thousands of conflicts, over segments, and one of the case after",
+                    [...Array.from({ length: 5_000 }, (_, i): Refusal => ["$conflict", key(i)]), ["$external", "no"]], { case: "$external", message: "no" });
+            });
+
+            test("a change no job takes, and one two take", () => {
+                const outputs = Array.from({ length: 10 }, (_, j) => `out-${j}.beast2`);
+                const taking = (dir: string, name: string, jobs: Job[], delta: Delta, message: string): void => {
+                    const staged = stage(jobs);
+                    for (const [path, bytes] of deltaFiles(delta)) staged.files.set(path, bytes);
+                    staged.files.set("unit.beast2", patchUnit(staged.jobs));
+                    unwritten(dir, name, staged.files, variant("failed", { message, locations: [] }), outputs);
+                };
+                const web = [...smallWrite.delta.keys()].find((k) => k.type === "by_site" && k.value.k.type === "web")!;
+                taking("patch-delta-untaken-source", "changes of a source no job takes", smallWrite.jobs.filter((job) => job.from!.source !== "web"), smallWrite.delta,
+                    `patch: no job takes the delta's change under ${printFor(DeltaKey)(web)}`);
+                const named = newDelta([...smallWrite.delta, [variant("names", "x"), variant("names", variant("insert", null))]]);
+                taking("patch-delta-untaken-arm", "a change of an arm no job takes", smallWrite.jobs, named, `patch: no job takes the delta's change under ${printFor(DeltaKey)(variant("names", "x"))}`);
+                // Two jobs over one source, and one over a source and the arm whole.
+                taking("patch-delta-taken-twice", "two jobs that take one source's changes of an arm", [...smallWrite.jobs, smallWrite.jobs[4]!], smallWrite.delta,
+                    "patch: job 10: it takes changes of arm 'primary' that job 4 takes");
+                taking("patch-delta-taken-whole", "a job that takes an arm whole, after one that takes a source's part of it",
+                    [...smallWrite.jobs, { ...smallWrite.jobs[4]!, from: { arm: "primary" } }], smallWrite.delta, "patch: job 10: it takes changes of arm 'primary' that job 3 takes");
+            });
+
+            test("a change the collection refuses", () => {
+                // Row 0 of the source is not the row the delta deletes.
+                const at = 4;
+                const held = [...smallWrite.jobs[at]!.before as Rows];
+                const [stale] = held.find(([k]) => smallWrite.jobs[at]!.ops.get(k)?.type === "delete")!;
+                const now = rowsOf(held.map(([k, row]) => [k, k === stale ? { ...row, ms: row.ms + 1n } : row]));
+                const staged = stage(smallWrite.jobs);
+                addBase(staged.files, `base-${at}.beast2`, RowsType, now);
+                for (const [path, bytes] of deltaFiles(smallWrite.delta)) staged.files.set(path, bytes);
+                staged.files.set("unit.beast2", patchUnit(staged.jobs));
+                unwritten("patch-delta-conflict", "a delete of a row the source no longer holds so: its job's conflict", staged.files,
+                    variant("conflict", { job: BigInt(at), message: conflictOf(RowsType, now, smallWrite.jobs[at]!.ops), locations: [] }), staged.jobs.map((job) => job.output));
+            });
+
+            test("a delta, or an arm, that is not one", () => {
+                /** A unit of one job over a delta: job 0's refusal of it. */
+                const refusedArm = (dir: string, name: string, from: NonNullable<Job["from"]>, message: string, options: { delta?: Map<string, Uint8Array>; fold?: Program; base?: [EastType, unknown] } = {}): void => {
+                    const files = new Map<string, Uint8Array>(options.delta ?? deltaFiles(smallWrite.delta));
+                    const [type, value] = options.base ?? [RowsType, small];
+                    addBase(files, ONE.base, type, value);
+                    if (options.fold !== undefined) files.set("fold.beast2", encodeEastIR(options.fold));
+                    files.set("unit.beast2", patchUnit([{ ...ONE, ops: armOf(from), fold: options.fold === undefined ? null : "fold.beast2" }]));
+                    refusedPatch(dir, name, files, message);
+                };
+                const notAManifest = "the delta is not a Dict's manifest";
+                refusedArm("patch-delta-blob", "a delta in one blob, not a manifest", { arm: "primary" }, notAManifest, { delta: new Map([[DELTA, encodeBeast2PagedFor(DeltaType)(smallWrite.delta as never)]]) });
+                refusedArm("patch-delta-not-beast2", "a delta that is no beast2", { arm: "primary" }, notAManifest, { delta: new Map([[DELTA, new TextEncoder().encode("id,name\n1,a\n")]]) });
+                const other = (type: EastType, value: Iterable<unknown>): Map<string, Uint8Array> => {
+                    const files = new Map<string, Uint8Array>();
+                    addManifest(files, DELTA, type, value);
+                    return files;
+                };
+                refusedArm("patch-delta-set", "a delta that is a Set's manifest", { arm: "primary" }, notAManifest, { delta: other(NamesType, new SortedSet(["a"], stringOrder)) });
+                refusedArm("patch-delta-keys", "a delta keyed by no variant", { arm: "primary" }, `the delta holds ${printType(TotalsType)}, and a delta is a Dict of variants of the same cases`, { delta: other(TotalsType, new SortedMap([["a", 1n]], stringOrder)) });
+                const Uneven = DictType(VariantType({ a: StringType, b: StringType }), VariantType({ a: NullType, c: NullType }));
+                refusedArm("patch-delta-cases", "a delta whose operations have other cases than its keys", { arm: "a" }, `the delta holds ${printType(Uneven)}, and a delta is a Dict of variants of the same cases`,
+                    { delta: other(Uneven, [[variant("a", "x"), variant("a", null)]]) });
+                const Odd = DictType(VariantType({ $odd: IntegerType, primary: StringType }), VariantType({ $odd: NullType, primary: NullType }));
+                refusedArm("patch-delta-refusal-type", "a delta whose refusing case holds no String", { arm: "primary" }, "the delta's case '$odd' says why a write is refused, and holds no String", { delta: other(Odd, []) });
+
+                refusedArm("patch-delta-no-arm", "an arm the delta does not have", { arm: "totals" }, "the delta has no arm 'totals'");
+                refusedArm("patch-delta-refusing-arm", "a refusing case asked for as an arm", { arm: "$conflict" }, "the delta has no arm '$conflict'");
+                refusedArm("patch-delta-no-source", "a source of an arm whose keys name none", { arm: "names", source: "erp" }, "the keys of arm 'names' do not say whose their changes are", { base: [NamesType, new SortedSet(["a"], stringOrder)] });
+                refusedArm("patch-delta-unknown-source", "a source no key of the arm can name", { arm: "primary", source: "crm" }, "arm 'primary' has no source 'crm'");
+                refusedArm("patch-delta-unknown-entry-source", "a source no entry of the arm can name", { arm: "by_site", source: "crm" }, "arm 'by_site' has no source 'crm'", { base: [EntriesType, entriesOf(small)] });
+                const malformedSum = "a sum adds a fold's changes, each a struct of Integers, under keys that end in the String their source is, and names no source";
+                const totals: [EastType, unknown] = [SiteTotalsType, totalsOf(small)];
+                refusedArm("patch-delta-sum-no-fold", "a sum with no fold", { arm: "time", sum: true }, malformedSum, { base: totals });
+                refusedArm("patch-delta-sum-source", "a sum of one source", { arm: "time", source: "erp", sum: true }, malformedSum, { base: totals, fold: addTotals });
+                refusedArm("patch-delta-sum-entries", "a sum under keys that name their source by a case", { arm: "by_site", sum: true }, malformedSum, { base: [EntriesType, entriesOf(small)], fold: addTotals });
+
+                refusedArm("patch-delta-other-base", "an arm of another collection than the base", { arm: "primary" }, opsOfAnother(DictType(RowKey, dictPatchOpsType(SiteRowType)), TableType), { base: [TableType, tableOf(3)] });
+                refusedArm("patch-delta-fold-of-patches", "a fold over an arm of patch operations", { arm: "primary" }, `fold: expected a function (K, Option<V>, A) -> Option<V> over the base (K = ${printType(RowKey)}, V = ${printType(SiteRowType)}), got ${printType(FunctionType([TotalKey, OptionType(TotalsOf), TotalsOf], OptionType(TotalsOf)))}`, { fold: addTotals });
+                const counting = East.function([TotalKey, OptionType(TotalsOf), IntegerType], OptionType(TotalsOf), (_$, _key, held, _change) => held).toIR();
+                refusedArm("patch-delta-fold-change", "a fold that takes another change than the arm holds", { arm: "time", source: "erp" }, changesOfAnother(SiteTotalsType, DictType(TotalKey, IntegerType)), { base: totals, fold: counting });
+
+                // A segment of the delta that does not read.
+                const files = deltaFiles(smallWrite.delta);
+                const [entry] = decodeCollectionManifest(files.get(DELTA)!).entries;
+                const at = `${DELTA}.segments/${entry!.hash}.beast2`;
+                files.set(at, files.get(at)!.subarray(0, 40));
+                refusedArm("patch-delta-truncated", "a delta with a segment cut short", { arm: "primary" }, unreadable, { delta: files });
+
+                // A job finds its arm by the fences. Here the arm is the delta's
+                // first, and its segment is named last: found by such fences the
+                // arm holds nothing, and the sum would go unapplied, uncounted.
+                const SumsFirst = DictType(VariantType({ a: StructType({ ik: StringType, k: StringType }), names: StringType }), VariantType({ a: VariantType({ add: TotalsOf }), names: setPatchOpsType(StringType) }));
+                const moved = other(SumsFirst, [
+                    [variant("a", { ik: "x", k: "erp" }), variant("a", variant("add", { count: 1n, ms: 1n }))],
+                    ...Array.from({ length: 9_000 }, (_, i) => [variant("names", key(i)), variant("names", variant("insert", null))]),
+                ]);
+                const manifest = decodeCollectionManifest(moved.get(DELTA)!);
+                assert.ok(manifest.entries.length > 3, "the delta spans segments");
+                moved.set(DELTA, encodeCollectionManifest({ ...manifest, entries: [...manifest.entries.slice(1), manifest.entries[0]!] }));
+                refusedArm("patch-delta-fences-unordered", "a delta whose fences do not ascend", { arm: "a", sum: true }, unreadable, { delta: moved, base: totals, fold: addTotals });
+            });
+
+            test("writes drawn from seeds", () => {
+                for (let seed = 1; seed <= 24; seed++) {
+                    const next = rng(Math.imul(seed, 0x9e3779b1));
+                    const size = (): number => [0, 1, 7, 60, 900, 2_600][next() % 6]!;
+                    const before = recordOf({ erp: size(), own: size(), web: size() }, next);
+                    const sources = SOURCES.filter(() => next() % 3 !== 0);
+                    const every = [1, 2, 9, 200][next() % 4]!;
+                    const write = writeOf(before, editedRows(before, sources, every, next));
+                    patched(`patch-delta-seed-${seed}`, `seed ${seed}: ${before.size} rows, one in ${every} of ${sources.length} sources changed`, write.jobs, { delta: deltaFiles(write.delta), threads: next() % 2 === 0 ? 1n : 4n });
+                }
+            });
+
+            test("a program's delta, applied by the step after it", () => {
+                // The program deletes each own row of even ms, and says what
+                // that takes from its site's totals.
+                const program = East.function([RowsType, FunctionType([DeltaKey, DeltaOp], NullType)], NullType, ($, rows, emit) => {
+                    $.for(rows, ($, row, key) => {
+                        $.if(row.ms.remainder(2n).equals(0n), ($) => {
+                            $(emit(variant("primary", key), variant("primary", variant("delete", row))));
+                            $(emit(variant("by_site", { ik: row.site, k: key }), variant("by_site", variant("delete", null))));
+                            $(emit(variant("time", { ik: row.site, k: "own" }), variant("time", variant("add", { count: -1n, ms: row.ms.negate() }))));
+                        });
+                    });
+                }).toIR();
+                const refusing = East.function([RowsType, FunctionType([DeltaKey, DeltaOp], NullType)], NullType, ($, rows, emit) => {
+                    $(emit(variant("$conflict", East.str`${rows.size()} rows, and one was expected`), variant("$conflict", null)));
+                }).toIR();
+                const merge = East.function([DeltaKey, DeltaOp, DeltaOp], DeltaOp, ($, _key, a, b) => {
+                    const held = $.const(a.unwrap("time").unwrap("add"));
+                    const more = $.const(b.unwrap("time").unwrap("add"));
+                    return variant("time", variant("add", { count: held.count.add(more.count), ms: held.ms.add(more.ms) }));
+                }).toIR();
+                const own = ofSource(record, "own");
+                const write = writeOf(record, rowsOf([...record].filter(([k, row]) => k.type !== "own" || row.ms % 2n !== 0n)));
+                const emitted = new Map<string, Uint8Array>();
+                addPart(emitted, "delta", DeltaType, emissionsOf(program, [own], true), { merge: merge.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown });
+                assert.deepEqual(emitted, deltaFiles(write.delta), "the program emits the write's delta");
+
+                const emit: UnitStep = variant("run", { program: "program.beast2", inputs: ["rows.beast2"], output: variant("dict", { dir: "delta", merge: some("merge.beast2") }), decode: variant("lazy", null) });
+                const unitOf = (staged: Staged, body: Program, options: { fetch?: boolean; threads?: bigint } = {}): Map<string, Uint8Array> => {
+                    const files = new Map(staged.files);
+                    files.set("program.beast2", encodeEastIR(body));
+                    files.set("merge.beast2", encodeEastIR(merge));
+                    addManifest(files, "rows.beast2", RowsType, own.entries());
+                    files.set("unit.beast2", encodeBeast2For(UnitType)({ work: variant("steps", [emit, patchStep(staged.jobs)]), platforms: [], threads: options.threads ?? 1n, fetch: options.fetch ?? false, result: "result.beast2" }));
+                    return files;
+                };
+                for (const [dir, name, options] of [
+                    ["steps-patch", "a program's delta applied by the step after it", {}],
+                    ["steps-patch-fetch", "a program's delta applied by the step after it, of a host that places segments as they are read", { fetch: true }],
+                    ["steps-patch-threads-4", "a program's delta applied by the step after it, on four threads", { threads: 4n }],
+                ] as const) {
+                    const staged = stage(write.jobs, "fetch" in options);
+                    cases.push({
+                        dir,
+                        files: unitOf(staged, program, options),
+                        expected: { name, outcome: variant("ok", null), outputs: [...[...emitted].map(([path, bytes]) => ({ path, bytes })), ...staged.outputs], absent: staged.absent },
+                        unchanged: [[], staged.unchanged],
+                        reads: staged.reads,
+                    });
+                }
+
+                // What a program writes, the changes that come of it, and those
+                // applied: three steps, over rows two of them read. The writes
+                // come greatest key first and each in two parts, and the
+                // changes are those of the one step above only where the parts
+                // joined in the order they were emitted.
+                const WritesType = DictType(RowKey, StringType);
+                const writesOf = East.function([RowsType, FunctionType([RowKey, StringType], NullType)], NullType, ($, rows, emit) => {
+                    $.for(rows, ($, _row, key) => {
+                        const at = $.const(key.unwrap("own").negate().add(5_998n));
+                        $(emit(variant("own", at), "wri"));
+                        $(emit(variant("own", at), "te"));
+                    });
+                }).toIR();
+                const join = East.function([RowKey, StringType, StringType], StringType, (_$, _key, held, more) => held.concat(more)).toIR();
+                const changesOf = East.function([WritesType, RowsType, FunctionType([DeltaKey, DeltaOp], NullType)], NullType, ($, writes, rows, emit) => {
+                    $.for(writes, ($, text, key) => {
+                        const row = $.const(rows.get(key));
+                        $.if(text.equals("write").and(() => row.ms.remainder(2n).equals(0n)), ($) => {
+                            $(emit(variant("primary", key), variant("primary", variant("delete", row))));
+                            $(emit(variant("by_site", { ik: row.site, k: key }), variant("by_site", variant("delete", null))));
+                            $(emit(variant("time", { ik: row.site, k: "own" }), variant("time", variant("add", { count: -1n, ms: row.ms.negate() }))));
+                        });
+                    });
+                }).toIR();
+                const wrote = new Map<string, Uint8Array>();
+                addPart(wrote, "writes", WritesType, emissionsOf(writesOf, [own], true), { merge: join.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown });
+                for (const [dir, name, options] of [
+                    ["steps-writes-patch", "a program's writes, the changes they come to, and those applied", {}],
+                    ["steps-writes-patch-fetch", "a program's writes, the changes they come to, and those applied, of a host that places segments as they are read", { fetch: true }],
+                ] as const) {
+                    const staged = stage(write.jobs, "fetch" in options);
+                    const files = unitOf(staged, changesOf);
+                    files.set("writes-of.beast2", encodeEastIR(writesOf));
+                    files.set("join.beast2", encodeEastIR(join));
+                    files.set("unit.beast2", encodeBeast2For(UnitType)({
+                        work: variant("steps", [
+                            variant("run", { program: "writes-of.beast2", inputs: ["rows.beast2"], output: variant("dict", { dir: "writes", merge: some("join.beast2") }), decode: variant("lazy", null) }),
+                            variant("run", { program: "program.beast2", inputs: ["writes/0.beast2", "rows.beast2"], output: variant("dict", { dir: "delta", merge: some("merge.beast2") }), decode: variant("lazy", null) }),
+                            patchStep(staged.jobs),
+                        ]),
+                        platforms: [],
+                        threads: 1n,
+                        fetch: "fetch" in options,
+                        result: "result.beast2",
+                    }));
+                    cases.push({
+                        dir,
+                        files,
+                        expected: { name, outcome: variant("ok", null), outputs: [...[...wrote, ...emitted].map(([path, bytes]) => ({ path, bytes })), ...staged.outputs], absent: staged.absent },
+                        unchanged: [[], [], staged.unchanged],
+                        reads: staged.reads,
+                    });
+                }
+
+                // The step after refuses what the program emitted: the unit's
+                // outcome is that step's.
+                const outputs = write.jobs.map((_, j) => `out-${j}.beast2`);
+                const refused = stage(write.jobs);
+                unwritten("steps-patch-refused", "a program that emits why it writes nothing: the step after it is refused", unitOf(refused, refusing), variant("refused", { case: "$conflict", message: "3000 rows, and one was expected" }), outputs);
+                cases.at(-1)!.unchanged = [[], []];
+                const at = 4;
+                const gone = write.jobs[at]!.ops.keys().next().value;
+                const now = rowsOf([...own].filter(([k]) => k !== gone));
+                const stale = stage(write.jobs);
+                addBase(stale.files, `base-${at}.beast2`, RowsType, now);
+                unwritten("steps-patch-conflict", "a program's delta over a collection that has moved: the step after it conflicts", unitOf(stale, program),
+                    variant("conflict", { job: BigInt(at), message: conflictOf(RowsType, now, write.jobs[at]!.ops), locations: [] }), outputs);
+                cases.at(-1)!.unchanged = [[], []];
+            });
         });
 
         describe("patch: a differential fuzzer", () => {
@@ -2878,7 +3783,7 @@ describe("runner protocol corpus", () => {
                 assert.equal(again.dir, first.dir);
                 assert.deepEqual([...again.files.keys()], [...first.files.keys()], "the same files, in the same order");
                 for (const [path, bytes] of first.files) assert.deepEqual(again.files.get(path), bytes, `${path} holds the same bytes`);
-                assert.deepEqual(encode(again.expected), encode(first.expected), "the same expectation");
+                assert.deepEqual(encode(expectationOf(again)), encode(expectationOf(first)), "the same expectation");
                 assert.deepEqual(again.reads, first.reads, "the same segments read");
             });
 
@@ -2918,7 +3823,7 @@ describe("runner protocol corpus", () => {
                         const written = c.expected.outputs.filter((output) => output.path.includes(".segments/")).length;
                         count(`segments a case that writes its output writes: ${written >= 2 ? "2+" : written}`);
                     }
-                    bytes += encode(c.expected).length;
+                    bytes += encode(expectationOf(c)).length;
                     for (const file of c.files.values()) bytes += file.length;
                 }
                 for (const [what, n] of [...counts].sort(([x], [y]) => x.localeCompare(y))) t.diagnostic(`${what}: ${n}`);
@@ -2946,20 +3851,25 @@ describe("runner protocol corpus", () => {
                     platforms: (name) => { throw new Error(`the corpus names no platform package, not ${name}`); },
                 });
                 assert.ok(equalOutcome(result.outcome, c.expected.outcome), `${c.dir}: the outcome ${printOutcome(result.outcome)}`);
+                assert.deepEqual(result.steps.map((step) => step.unchanged), expectationOf(c).unchanged, `${c.dir}: the steps begun, and the jobs of each that had nothing to apply`);
                 assert.equal(result.peakBytes, 0n, `${c.dir}: an IO that measures nothing reports no peak`);
                 for (const output of c.expected.outputs) assert.deepEqual(io.files.get(output.path), output.bytes, `${c.dir}: ${output.path}`);
                 for (const path of c.expected.absent) assert.ok(!io.files.has(path), `${c.dir}: ${path} is not written`);
+                // The runs a part is merged from are the runner's own, beside
+                // the output; and a step reads what an earlier one wrote.
+                const own = (path: string): boolean => path.includes(".runs/");
+                const there = (path: string): boolean => c.files.has(path) || own(path) || (unit.work.type === "steps" && io.files.has(path));
                 for (const [path, fetch] of io.asked) {
-                    assert.equal(fetch, unit.fetch, `${c.dir}: ${path} is asked for as the unit says`);
-                    assert.ok(c.files.has(path), `${c.dir}: ${path} is staged, so no host is asked for it`);
+                    assert.equal(fetch, unit.fetch && !own(path), `${c.dir}: ${path} is asked for as the unit says`);
+                    assert.ok(there(path), `${c.dir}: ${path} is staged, so no host is asked for it`);
                 }
                 for (const path of io.wanted) {
                     assert.ok(unit.fetch, `${c.dir}: ${path} is asked for ahead only of a host that places segments`);
                     assert.ok(c.files.has(path), `${c.dir}: ${path} is staged, so no host is asked for it`);
                 }
-                if (c.reads !== undefined && unit.work.type === "patch") {
+                if (c.reads !== undefined) {
                     // Of its bases: ops staged as a manifest are read whole.
-                    const bases = unit.work.value.jobs.map((job) => `${job.base}.segments/`);
+                    const bases = unitSteps(unit.work).flatMap((step) => step.type === "patch" ? step.value.jobs.map((job) => `${job.base}.segments/`) : []);
                     const read = io.asked.map(([path]) => path).filter((path) => bases.some((base) => path.startsWith(base)));
                     assert.deepEqual(read.sort(), [...c.reads].sort(), `${c.dir}: the segments read are the ones the unit must read`);
                 }

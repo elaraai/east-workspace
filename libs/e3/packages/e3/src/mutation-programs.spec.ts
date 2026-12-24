@@ -7,28 +7,30 @@
  * The three write forms and the one program each generates.
  *
  * What is asserted here is the DELTA — the program is only interesting for
- * what it emits — so every test runs the compiled program, reads the
- * `(key, op)` pairs off its emit, and sorts them by the delta's key as the
- * runner's RunSorter does. Three properties are load-bearing and none is
- * visible from the type: no key is emitted twice, since the delta is a dict
- * with no merge; in the delta's canonical order every target's ops are one
- * contiguous ascending run, since variant cases compare by NAME; and an index
- * entry whose key MOVED is a delete plus an insert rather than an update,
- * because `{ik, k}` is the entry's identity.
+ * what it emits — so every test runs the program as its unit does, an `edit`'s
+ * two functions in turn, reads the `(key, op)` pairs off its emit, and sorts
+ * them by the delta's key as the runner's RunSorter does. Three properties are
+ * load-bearing and none is visible from the type: no key is emitted twice, but
+ * for a total of a write that moves more of them than a program sums at once;
+ * in the delta's canonical order every target's ops are one contiguous
+ * ascending run, since variant cases compare by NAME; and an index entry whose
+ * key MOVED is a delete plus an insert rather than an update, because
+ * `{ik, k}` is the entry's identity.
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DateTimeType, DictType, East, IntegerType, NullType, SetType, SortedMap, SortedSet, StringType, StructType,
-  compareFor, equalFor, isVariant, parseFor, printFor, toEastTypeValue, variant, type EastType, type ValueTypeOf,
+  ArrayType, DateTimeType, DictType, East, IntegerType, NullType, OptionType, PatchType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
+  compareFor, diffFor, equalFor, isVariant, parseFor, printFor, some, toEastTypeValue, variant, type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import { DELTA_CONFLICT, RecordSummaryOpType, editTypeOf, mutationDeltaType } from '@elaraai/e3-types';
 import e3 from './index.js';
 import { record } from './record.js';
 import type { MutationBuilder, MutationDraft } from './record-builders.js';
 import { buildMutationProgram, deltaTargets } from './record-programs.js';
-import type { MutationDef, RecordDef } from './types.js';
+import { at, compiledProgram, indexEntries } from './test-helpers.js';
+import type { MutationDef, RecordDef, RecordIndexDef } from './types.js';
 
 const RowType = StructType({ status: StringType, due: IntegerType, title: StringType });
 const PlansType = DictType(StringType, RowType);
@@ -81,7 +83,7 @@ interface Emitted {
  *  key as the runner sorts them, none emitted twice. */
 function emitted(rec: RecordDef, mut: MutationDef, state: ValueTypeOf<EastType>, args: ValueTypeOf<EastType>[]): Emitted[] {
   const out: [unknown, unknown][] = [];
-  const run = buildMutationProgram(rec, mut).compile([]);
+  const run = compiledProgram(buildMutationProgram(rec, mut));
   run(state, ...args, (key: unknown, op: unknown) => {
     out.push([key, op]);
     return null;
@@ -90,7 +92,7 @@ function emitted(rec: RecordDef, mut: MutationDef, state: ValueTypeOf<EastType>,
   const compare = compareFor(toEastTypeValue(mutationDeltaType(targets).key));
   out.sort(([a], [b]) => compare(a, b));
   for (let i = 1; i < out.length; i++) {
-    assert.notEqual(compare(out[i - 1]![0], out[i]![0]), 0, 'the delta is a dict with no merge: no key is emitted twice');
+    assert.notEqual(compare(out[i - 1]![0], out[i]![0]), 0, 'no key is emitted twice');
   }
   const printers = new Map(targets.map((target) => [target.name, printFor(toEastTypeValue(target.keyType))]));
   printers.set(DELTA_CONFLICT, printFor(toEastTypeValue(StringType)));
@@ -284,6 +286,177 @@ describe('the edit form', () => {
     assert.deepEqual(shape(emitted(rec, drop, counts, [])), ['primary:"a"=delete']);
   });
 
+  /** One of a body's writes, as an argument says it. */
+  const StepType = VariantType({
+    delete: StringType, set: StructType({ key: StringType, value: IntegerType }), update: StructType({ key: StringType, before: IntegerType, after: IntegerType }),
+  });
+  /** A mutation that makes the writes it is given, in order. */
+  const stepping = () => writing(East.function([CountsType, ArrayType(StepType), EditCounts], NullType, ($, _state, steps, edit) => {
+    $.for(steps, ($, step) => {
+      $.match(step, {
+        delete: ($, key) => { $(edit.delete(key)); },
+        set: ($, { key, value }) => { $(edit.set(key, value)); },
+        update: ($, { key, before, after }) => { $(edit.update(key, variant('replace', { before, after }))); },
+      });
+    });
+  }));
+  const deleted = (key: string) => variant('delete', key);
+  const set = (key: string, value: bigint) => variant('set', { key, value });
+  const updated = (key: string, before: bigint, after: bigint) => variant('update', { key, before, after });
+
+  it('takes a set in place of what the body did with the row before, and a second delete as the first', () => {
+    const { rec, write } = stepping();
+    const of = (...steps: unknown[]): string[] => shape(emitted(rec, write, counts, [steps]));
+    assert.deepEqual(of(deleted('a'), set('a', 5n)), ['primary:"a"=update']);
+    assert.deepEqual(of(deleted('a'), set('a', 1n)), [], 'back to the row held');
+    assert.deepEqual(of(deleted('zz'), set('zz', 5n)), ['primary:"zz"=insert']);
+    assert.deepEqual(of(deleted('a'), deleted('a')), ['primary:"a"=delete']);
+  });
+
+  it('leaves nothing of a row the record does not hold, set and deleted again: what the body does with it next stands as if it were the first', () => {
+    const { rec, write } = stepping();
+    const of = (...steps: unknown[]) => emitted(rec, write, counts, [[set('zz', 5n), deleted('zz'), ...steps]]);
+    assert.deepEqual(shape(of(set('zz', 7n))), ['primary:"zz"=insert']);
+    assert.equal(conflictOf(of(deleted('zz'))), 'delete of "zz", which the record does not hold');
+    assert.equal(conflictOf(of(updated('zz', 5n, 6n))), 'update of "zz", which the record does not hold');
+  });
+
+  it('fails a body that updates a row it deleted, whatever it does with the row after', () => {
+    const { rec, write } = stepping();
+    for (const after of [[], [set('a', 5n)], [deleted('a')]]) {
+      assert.throws(() => emitted(rec, write, counts, [[deleted('a'), updated('a', 1n, 2n), ...after]]),
+        /update of "a", which this mutation already deleted/);
+    }
+  });
+
+  it('fails a body whose patch does not fit what it had made of the row, naming the row, whatever comes after', () => {
+    const unfit = (key: string) => new RegExp(`update of "${key}", whose patch does not fit what this mutation had made of the row: `);
+    // After a set
+    const { rec, write } = stepping();
+    assert.throws(() => emitted(rec, write, counts, [[set('b', 5n), updated('b', 6n, 7n)]]), unfit('b'));
+    // After a set and an update of it: the two updates made one first would have lost what the second was made against
+    assert.throws(() => emitted(rec, write, counts, [[set('b', 5n), updated('b', 5n, 7n), updated('b', 8n, 9n)]]), unfit('b'));
+    // And a set after it does not undo it
+    assert.throws(() => emitted(rec, write, counts, [[set('b', 5n), updated('b', 6n, 7n), set('b', 9n)]]), unfit('b'));
+    // After an update: the same element inserted twice
+    const TagsType = DictType(StringType, SetType(StringType));
+    const tags = record('tags', TagsType, {
+      initial: new Map(),
+      mutations: (mutation) => ({
+        tag: mutation.edit(East.function([TagsType, editTypeOf(TagsType)], NullType, ($, _state, edit) => {
+          const late = $.const(variant('patch', new Map([['late', variant('insert', null)]])), PatchType(SetType(StringType)));
+          $(edit.update('p1', late));
+          $(edit.update('p1', late));
+        })),
+      }),
+    });
+    assert.throws(() => emitted(tags, tags.mutations.tag, new SortedMap([['p1', new Set<string>()]], compareFor(StringType)), []), unfit('p1'));
+  });
+
+  it('writes the first stale row as the conflict, and no other; and fails a body that must fail, whichever row is stale', () => {
+    const { rec, write } = stepping();
+    const of = (...steps: unknown[]) => emitted(rec, write, counts, [steps]);
+    // Two stale rows, the later in key order written first, and a row that is not, after them
+    const two = of(deleted('y'), deleted('A'), set('z', 1n));
+    assert.deepEqual(two.map(({ conflict }) => conflict), ['delete of "A", which the record does not hold'], 'one conflict, and nothing after it');
+    // A row before the stale one is written by then, and the conflict sorts first
+    const [refusal, ...written] = of(set('a', 9n), deleted('y'));
+    assert.equal(refusal!.conflict, 'delete of "y", which the record does not hold');
+    assert.deepEqual(shape(written), ['primary:"a"=update']);
+    const failing = [deleted('b'), updated('b', 2n, 3n)];
+    for (const stale of ['A', 'y']) {
+      assert.throws(() => of(deleted(stale), ...failing), /update of "b", which this mutation already deleted/, `a stale row at "${stale}"`);
+    }
+  });
+
+  it('comes to what the writes come to one after another, however many there are of a row', () => {
+    const { rec, write } = stepping();
+    /** What the writes so far come to for a row: none, where the body made it and deleted it again. */
+    type Pending = { kind: 'set'; value: bigint } | { kind: 'delete' } | { kind: 'update'; before: bigint; after: bigint };
+    let state = 0x3b9aca07;
+    const below = (n: number): number => {
+      state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+      return Math.floor((state / 2 ** 32) * n);
+    };
+    const seen = { ops: 0, conflicts: 0, refused: 0 };
+    for (let round = 0; round < 600; round++) {
+      const pending = new SortedMap<string, Pending>(undefined, compareFor(StringType));
+      const refused = new SortedSet<string>(undefined, compareFor(StringType));
+      const steps = Array.from({ length: 1 + below(24) }, () => {
+        const key = ['a', 'b', 'y', 'z'][below(4)]!;
+        const was = pending.get(key);
+        const what = below(6);
+        if (what === 0) {
+          if (was?.kind === 'set' && !counts.has(key)) pending.delete(key);
+          else pending.set(key, { kind: 'delete' });
+          return deleted(key);
+        }
+        if (what <= 2) {
+          const value = BigInt(below(5));
+          pending.set(key, { kind: 'set', value });
+          return set(key, value);
+        }
+        // An update of the row as the body has left it, or as the record holds it
+        const before = was?.kind === 'set' ? was.value : was?.kind === 'update' ? was.after : counts.get(key) ?? 0n;
+        const after = before + 1n;
+        if (was?.kind === 'delete') refused.add(key);
+        else if (was?.kind === 'set') pending.set(key, { kind: 'set', value: after });
+        else pending.set(key, { kind: 'update', before: was?.kind === 'update' ? was.before : before, after });
+        return updated(key, before, after);
+      });
+
+      const run = (): string[] => emitted(rec, write, counts, [steps]).map(({ keyValue, op, conflict }) => {
+        if (conflict !== undefined) return conflict;
+        const { type, value } = partOf(op);
+        const patch = type === 'update' ? partOf(value).value as { before: bigint; after: bigint } : undefined;
+        return `${keyValue as string} ${type} ${patch === undefined ? value : `${patch.before} ${patch.after}`}`;
+      });
+      const [failing] = refused;
+      if (failing !== undefined) {
+        assert.throws(run, (err) => String(err).includes(`update of "${failing}", which this mutation already deleted`));
+        seen.refused++;
+        continue;
+      }
+
+      const expected: string[] = [];
+      let conflict: string | undefined;
+      for (const [key, left] of pending) {
+        const held = counts.get(key);
+        if (held === undefined && left.kind !== 'set') conflict = `${left.kind} of "${key}", which the record does not hold`;
+        else if (left.kind === 'delete') expected.push(`${key} delete ${held}`);
+        else if (left.kind === 'update') expected.push(`${key} update ${left.before} ${left.after}`);
+        else if (held === undefined) expected.push(`${key} insert ${left.value}`);
+        else if (held !== left.value) expected.push(`${key} update ${held} ${left.value}`);
+        if (conflict !== undefined) break;
+      }
+      assert.deepEqual(run(), conflict === undefined ? expected : [conflict, ...expected]);
+      if (conflict === undefined) seen.ops++; else seen.conflicts++;
+    }
+    assert.ok(seen.ops > 50 && seen.conflicts > 50 && seen.refused > 50, `each happens: ${JSON.stringify(seen)}`);
+  });
+
+  it('writes a row as it was when it was set, and each row once, in key order, whatever order they were set in', () => {
+    const ListsType = DictType(StringType, ArrayType(IntegerType));
+    const rec = record('lists', ListsType, {
+      initial: new Map(),
+      mutations: (mutation) => ({
+        write: mutation.edit(East.function([ListsType, editTypeOf(ListsType)], NullType, ($, _state, edit) => {
+          const row = $.let([1n], ArrayType(IntegerType));
+          $(edit.set('z', row));
+          $(row.pushLast(2n));
+          $(edit.set('a', row));
+          $(row.pushLast(3n));
+        })),
+      }),
+    });
+    const order: unknown[] = [];
+    compiledProgram(buildMutationProgram(rec, rec.mutations.write))(new SortedMap([], compareFor(StringType)), (key: unknown, op: unknown) => {
+      order.push([partOf(key).value, [...partOf(partOf(op).value).value as bigint[]]]);
+      return null;
+    });
+    assert.deepEqual(order, [['a', [1n, 2n]], ['z', [1n]]]);
+  });
+
   it('refuses, at definition time, a body that is not (state, …args, edit) => Null', () => {
     assert.throws(() => writing(East.function([CountsType, StringType], NullType, ($) => { void $; })),
       /LAST parameter must be the edit capability/);
@@ -411,6 +584,148 @@ describe('index maintenance inside the delta', () => {
       'by_tag:(ik="c", k="t1")=insert',
       'primary:"t1"=update',
     ]);
+  });
+});
+
+describe('an index declared by its fields, and a write that leaves some of them as they were (#2100)', () => {
+  const EventRow = StructType({
+    status: StringType, team: StringType, press: StringType, tags: SetType(StringType), start: OptionType(DateTimeType), end: DateTimeType, note: StringType,
+  });
+  const EventsType = DictType(StringType, EventRow);
+  type Event = ValueTypeOf<typeof EventRow>;
+  const rec = record('events', EventsType, {
+    initial: new Map(),
+    indexes: (index) => ({
+      by_status: index.on(['status']),
+      by_tag: index.on(['tags', 'team']),
+      running: index.interval({ on: ['team'], from: 'start', to: 'end' }),
+      // Declared by one field twice: the field its events end at leads it, and one is both ends of an event
+      ending: index.interval({ on: ['end'], from: 'start', to: 'end' }),
+      ended: index.interval({ from: 'end', to: 'end' }),
+      press_months: index.summary({ on: ['status'], key: 'press', from: 'start', to: 'end', tile: 'month' }),
+      months: index.totals({ on: ['team'], from: 'start', to: 'end', tile: 'month' }),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+  });
+  /** The fields each index of entries is declared by. */
+  const reads: Readonly<Record<string, readonly string[]>> = {
+    by_status: ['status'], by_tag: ['tags', 'team'], running: ['team', 'start', 'end'], ending: ['start', 'end'], ended: ['end'],
+  };
+
+  const held: Event = {
+    status: 'late', team: 'red', press: 'P-1', tags: new Set(['a', 'b']), start: some(at('2026-09-30T06:00:00.000')), end: at('2026-10-02T06:00:00.000'), note: 'was',
+  };
+  const moved: Event = {
+    status: 'ok', team: 'blue', press: 'P-2', tags: new Set(['b', 'c']), start: some(at('2026-08-30T06:00:00.000')), end: at('2026-10-09T06:00:00.000'), note: 'is',
+  };
+  const fields = Object.keys(EventRow.fields) as (keyof Event)[];
+  /** A row for every choice of fields: its key, the fields a write moves, and the row it leaves. */
+  const rows = Array.from({ length: 2 ** fields.length }, (_, choice) => {
+    const moves = fields.filter((_, place) => (choice >> place) % 2 === 1);
+    const left: Event = { ...held, ...Object.fromEntries(moves.map((field) => [field, moved[field]])) };
+    return { key: `e${choice.toString(2).padStart(fields.length, '0')}`, moves, left };
+  });
+  const state = (rowOf: (row: (typeof rows)[number]) => Event) => new SortedMap(rows.map((row) => [row.key, rowOf(row)] as const), compareFor(StringType));
+  const before = state(() => held);
+  const after = state(({ left }) => left);
+
+  /** What a write changes of an index: each entry it deletes or inserts, or each total's `add`. */
+  const written = (out: Emitted[], index: RecordIndexDef): string[] => out
+    .filter(({ target }) => target === index.name)
+    .map(({ key, op }) => `${key} ${index.summary === undefined ? partOf(op).type : printFor(RecordSummaryOpType)(op as never)}`)
+    .sort();
+  /** The same, as the index's build gives it: what it files of the rows before the write, and after it. */
+  const rebuilt = (index: RecordIndexDef): string[] => {
+    const print = printFor(toEastTypeValue(StructType({ ik: index.keyType, k: index.summary === undefined ? StringType : NullType })));
+    const [was, is] = [before, after].map((of) => indexEntries(rec.type, index, of).map(([entry, value]) => [print(entry), value] as const));
+    if (index.summary === undefined) {
+      const [gone, come] = [new Set(was!.map(([key]) => key)), new Set(is!.map(([key]) => key))];
+      return [...[...gone].filter((key) => !come.has(key)).map((key) => `${key} delete`), ...[...come].filter((key) => !gone.has(key)).map((key) => `${key} insert`)].sort();
+    }
+    const sums = new Map<string, { count: bigint; ms: bigint }>();
+    for (const [sign, given] of [[-1n, was!], [1n, is!]] as const) {
+      for (const [key, value] of given) {
+        const { count, ms } = value as { count: bigint; ms: bigint };
+        const sum = sums.get(key) ?? { count: 0n, ms: 0n };
+        sums.set(key, { count: sum.count + sign * count, ms: sum.ms + sign * ms });
+      }
+    }
+    return [...sums].filter(([, { count, ms }]) => count !== 0n || ms !== 0n).map(([key, sum]) => `${key} ${printFor(RecordSummaryOpType)(variant('add', sum))}`).sort();
+  };
+
+  /** Holds every index, as a write of the rows by these patches leaves it, to its rebuild. */
+  const assertRebuilt = (patchOf: (row: (typeof rows)[number]) => unknown): Emitted[] => {
+    const ops = new SortedMap<string, unknown>(rows.map((row) => [row.key, variant('update', patchOf(row))] as const), compareFor(StringType));
+    const out = emitted(rec, rec.mutations.patch, before, [variant('patch', ops)]);
+    assert.equal(conflictOf(out), undefined);
+    for (const index of Object.values<RecordIndexDef>(rec.indexes)) {
+      const expected = rebuilt(index);
+      assert.ok(expected.length > 0, `the write changes ${index.name}`);
+      assert.deepEqual(written(out, index), expected, index.name);
+    }
+    return out;
+  };
+
+  it('changes each index as its rebuild does, whichever fields a row\'s patch changes, and nothing of one that reads none of them', () => {
+    const diff = diffFor(EventRow);
+    const out = assertRebuilt(({ left }) => diff(held, left));
+    for (const [name, fields] of Object.entries(reads)) {
+      const changed = new Set(out.filter(({ target }) => target === name).map(({ keyValue }) => (keyValue as { k: string }).k));
+      assert.deepEqual([...changed].sort(), rows.filter(({ moves }) => moves.some((field) => fields.includes(field))).map(({ key }) => key).sort(), name);
+    }
+  });
+
+  it('takes a row replaced, or a field replaced, as a change of it, however little it changes', () => {
+    assertRebuilt(({ left }) => variant('replace', { before: held, after: left }));
+    assertRebuilt(({ moves }) => variant('patch', Object.fromEntries(fields.map((field) =>
+      [field, moves.includes(field) ? variant('replace', { before: held[field], after: moved[field] }) : variant('unchanged', null)]))));
+    // Every field of every row, most of them by what they already were
+    assertRebuilt(({ left }) => variant('patch', Object.fromEntries(fields.map((field) => [field, variant('replace', { before: held[field], after: left[field] })]))));
+  });
+});
+
+describe('a write that moves more of a summary\'s totals than a program sums at once (#2100)', () => {
+  const ShiftRow = StructType({ press: StringType, start: DateTimeType, end: DateTimeType });
+  const ShiftsType = DictType(StringType, ShiftRow);
+  const PressesType = ArrayType(StringType);
+  const rec = record('shifts', ShiftsType, {
+    initial: new Map(),
+    indexes: (index) => ({ press_months: index.summary({ key: 'press', from: 'start', to: 'end', tile: 'month' }) }),
+    mutations: (mutation) => ({
+      // A shift of eight months on each press named, in the order they are named
+      add: mutation.edit(East.function([ShiftsType, PressesType, editTypeOf(ShiftsType)], NullType, ($, _state, presses, edit) => {
+        const start = $.const(new Date('2026-01-15T00:00:00.000Z'), DateTimeType);
+        const end = $.const(new Date('2026-08-15T00:00:00.000Z'), DateTimeType);
+        $.for(presses, ($, press, n) => { $(edit.set(East.str`s${n.add(100_000n)}`, { press, start, end })); });
+      })),
+    }),
+  });
+  /** The most totals a program sums at once, the months a shift covers, and a quarter more presses than fill the table between them. */
+  const [HELD, MONTHS, PRESSES] = [16_384, 8, 2_560];
+  const add = compiledProgram(buildMutationProgram(rec, rec.mutations.add));
+
+  /** How many times a write of so many shifts on each press gives a total, each total coming to that many shifts. */
+  function given(shifts: number): number {
+    const sums = new SortedMap<unknown, bigint>(undefined, compareFor(toEastTypeValue(mutationDeltaType(deltaTargets(rec.type, Object.values(rec.indexes))).key)));
+    let times = 0;
+    const presses = Array.from({ length: PRESSES * shifts }, (_, n) => `p${Math.floor(n / shifts)}`);
+    add(new SortedMap([], compareFor(StringType)), presses, (key: unknown, op: unknown) => {
+      if (partOf(key).type !== 'press_months') return null;
+      times++;
+      sums.set(key, (sums.get(key) ?? 0n) + (partOf(partOf(op).value).value as { count: bigint }).count);
+      return null;
+    });
+    assert.equal(sums.size, PRESSES * MONTHS);
+    assert.ok([...sums.values()].every((count) => count === BigInt(shifts)), 'each total is every shift of its press');
+    return times;
+  }
+
+  it('gives what each row moves as it comes, once a full table has made fewer than four moves one, and a table\'s worth at a time where it has made four', () => {
+    // The table is full at the first shift of the press after those that hold as many totals as it does
+    const summed = 3 * HELD + MONTHS;
+    assert.equal(given(3), HELD + MONTHS + (PRESSES * MONTHS * 3 - summed));
+    // The same program, run again, knows nothing of that write: each total once, but for those of the shift that filled the table
+    assert.equal(given(4), PRESSES * MONTHS + MONTHS);
   });
 });
 

@@ -3,7 +3,8 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { decodeAsyncEastIR, decodeEastIR, walkIR, type IR } from '@elaraai/east';
+import { walkIR } from '@elaraai/east';
+import { decodeProgramIR } from '@elaraai/e3-core';
 
 /** Platform families that depend on host state or network access. */
 export const HOST_COUPLED_PREFIXES = [
@@ -27,11 +28,8 @@ const HOST_COUPLED_NAMES = new Set(['json_open', 'json_value', 'csv_open', 'path
  * const platforms = collectPlatformNames(await storage.objects.read(repo, program));
  */
 export function collectPlatformNames(bytes: Uint8Array): string[] {
-  let ir: IR;
-  try { ir = decodeAsyncEastIR(bytes).ir as unknown as IR; }
-  catch { ir = decodeEastIR(bytes).ir as unknown as IR; }
   const names = new Set<string>();
-  walkIR(ir, (node) => { if (node.type === 'Platform') names.add(node.value.name); });
+  walkIR(decodeProgramIR(bytes), (node) => { if (node.type === 'Platform') names.add(node.value.name); });
   return [...names].sort();
 }
 

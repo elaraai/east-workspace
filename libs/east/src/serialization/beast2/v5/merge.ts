@@ -35,6 +35,18 @@ import { type Beast2SyncRangeReader, isBeast2SyncRangeReader } from "./range.js"
 import { isBeast2ManifestSource, type Beast2ManifestSource } from "./manifest.js";
 import { Beast2ManifestWriter, type Beast2ManifestSink } from "./manifest-writer.js";
 
+/**
+ * How many collections a runner merges at once: with more, it merges in rounds,
+ * each round's consecutive inputs in groups of this many and a group of one
+ * passed on as it is, until no more are left than this. So however many runs an
+ * output closed, a merge of them holds a decoded segment of this many at most.
+ *
+ * A constant of the format, as the caps a run closes at are: which inputs merge
+ * together decides how a repeated key's values group, and so the bytes of a
+ * fold over floats (SPEC.md, *Sorted runs and merges*).
+ */
+export const RUN_MERGE_FAN_IN = 32;
+
 /** One input to a merge: a canonical collection blob, synchronous ranged access
  *  to one, or a manifest naming its segments. */
 export type Beast2MergeSource = Uint8Array | Beast2SyncRangeReader | Beast2ManifestSource;
@@ -58,6 +70,9 @@ export type Beast2MergeOptions = Omit<Beast2ElementWriterOptions, "headerPrefix"
   to?: unknown;
   /** Names each input in error messages, beside its position — a path, say. */
   labels?: readonly string[];
+  /** The first input's position, as error messages count them: the inputs of a
+   *  group are some of a merge's, where it is done in rounds. 0 without it. */
+  first?: number;
 };
 
 /** What a merge came to. */
@@ -107,7 +122,7 @@ export function mergeBeast2For<T extends EastType>(type: T | EastTypeValue, opti
   if (typeValue.type !== "Set" && typeValue.type !== "Dict") {
     throw new TypeError(`merge: inputs must be Set or Dict blobs, got ${typeValue.type}`);
   }
-  const { merge, union, from, to, labels, ...writerOptions } = options ?? {};
+  const { merge, union, from, to, labels, first = 0, ...writerOptions } = options ?? {};
   if (merge !== undefined && typeValue.type !== "Dict") {
     throw new TypeError(`beast2 v5: a merge function folds a Dict's values; a Set's equal elements collapse under union`);
   }
@@ -125,7 +140,7 @@ export function mergeBeast2For<T extends EastType>(type: T | EastTypeValue, opti
 
   return (sources, sink) => {
     if (sources.length === 0) throw new Error("merge: at least one input is needed");
-    const named = (i: number): string => (labels?.[i] !== undefined ? `merge: input ${i} (${labels[i]})` : `merge: input ${i}`);
+    const named = (i: number): string => (labels?.[i] !== undefined ? `merge: input ${first + i} (${labels[i]})` : `merge: input ${first + i}`);
     const failed = (i: number, err: unknown): Error => new Error(`${named(i)}: ${(err as Error).message ?? String(err)}`);
 
     // Every input is opened before anything is written, so an input that is

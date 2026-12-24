@@ -4,349 +4,281 @@
  */
 
 /**
- * A mutation's delta applied in the launch that ran its program: what a runner
- * does between the two units, whatever it runs them on (#1990).
+ * A mutation's delta applied in the launch that ran its program: which
+ * collections of the record the launch is given, and what it answers (#1990).
  *
- * The program leaves its delta in the launch's directory. Which collection of
- * the record each change goes to is the record's own rule, and is read off the
- * delta here as the process reads it (`routeDelta`, `routeCompositeDelta` in
- * `record-apply.ts`); but each collection's changes are written to a file, the
- * operations of one job of a `patch` unit, and the runner applies them. The
- * jobs' manifests are then the record's, or the first job's refusal is the
- * record's refusal, in the class and the words the process gives it.
+ * A launch is one unit (#2100). The program runs, a step for each of its
+ * functions (`execution/programs.ts`), and leaves its delta in the launch's
+ * directory; then a `patch` applies it, in the same process, a job for each
+ * collection of the record the write may change. The jobs are named before the
+ * program runs ({@link planLaunch}), since which of them it changes is known
+ * only from the delta: each reads its own changes off it, by the delta's arm
+ * and the source a key names, and one that finds none is reported unchanged and
+ * read nothing of its collection. So nothing of the delta, and nothing of the
+ * record but its state, is read by e3's own process, whatever a write changes.
  *
- * The launch answers only what it is sure the process would. A delta that
- * opens with a refusal is refused before any unit runs. Anything else that
- * stops the routing — a change to a source no mutation may write, a target the
- * record does not hold, a collection an older e3 cut, sources' changes whose
- * sum no Integer holds — leaves the delta to the process (`left`), which
- * applies it from the start and so refuses the same thing it would have
- * refused first.
+ * What the unit comes to is the record's answer ({@link LaunchPlan}): the
+ * manifests of the jobs that changed; a refusal the delta holds, or a job
+ * raised, in the class and the words the process gives it; or a failure, which
+ * is the execution's own.
  *
  * A program may instead emit one collection's operations, already told apart
- * from every other's: its output is then the job's operations as it lies, and
- * nothing here reads a change of it (`routeCollection`).
+ * from every other's: its output is then the one job's operations as it lies.
  *
- * A write then takes what its delta left from one door whichever applied it
- * ({@link appliedDelta}).
+ * Every write starts its launch at one door ({@link executeLaunch}) and takes
+ * what its delta left at another ({@link appliedDelta}). A delta its launch did
+ * not apply — its program's execution was served from the cache, say — is
+ * applied by a launch of its own, whose program relays it. So a delta is
+ * applied by a runner, whatever became of the launch that made it. A change
+ * that is stored already is applied so too ({@link launchOver}). What a delta
+ * came to is kept, so one asked for again over the same collections — a
+ * function called again over the same drafts — is applied by no launch at all.
  *
  * Every runner that applies a delta in its program's launch says so the same
- * way too: what its launch is given and tells ({@link launchMutation}), the
- * line its log has of a delta it left ({@link leftToProcess}), and how the
- * delta and what the patch wrote are stored together ({@link storedBeside}).
+ * way too: what its launch is given and tells ({@link launchMutation}), and how
+ * the delta and what the patch wrote are stored together
+ * ({@link storedBeside}).
  *
- * Portable: where the launch keeps its files is its host's
- * ({@link MutationFiles}): a directory on this machine for a local runner
- * (`execution/mutation-launch.ts`), and memory for one whose units run in this
- * process or a browser's workers (`execution/mutation-memory.ts`).
+ * Portable: where the launch keeps its files is its host's: a directory on this
+ * machine for a local runner (`execution/mutation-launch.ts`), and memory for
+ * one whose units run in this process or a browser's workers
+ * (`execution/mutation-memory.ts`).
  *
  * @packageDocumentation
  */
 
 import {
-  Beast2ManifestWriter,
-  DictType,
-  decodeBeast2ElementsFor,
-  decodeCollectionManifest,
-  dictPatchOpsType,
+  NullType,
+  StringType,
+  compareFor,
+  encodeBeast2For,
   fromEastTypeValue,
-  isTypeValueEqual,
   none,
-  patchBeast2LanderFor,
-  printFor,
-  printType,
   segmentKeyTypeOf,
-  setPatchOpsType,
   some,
   toEastTypeValue,
-  type CollectionManifest,
-  type EastType,
+  variant,
   type EastTypeValue,
+  type UnitOutcome,
 } from '@elaraai/east';
-import { RecordSummaryTotalsType } from '@elaraai/e3-types';
+import {
+  DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, decodeRecordIndexObject, indexCollectionType,
+  type CompositeRecordIndexState,
+} from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
 import type {
-  CollectionTarget, LaunchTargets, LaunchWritten, MutationApply, MutationResult, MutationSpec, MutationTargets, MutationWritten,
-  TaskExecuteOptions, TaskResult, TaskRunner,
+  LaunchTargets, LaunchWritten, MutationApply, MutationResult, MutationSpec, TaskExecuteOptions, TaskResult, TaskRunner,
 } from './execution/interfaces.js';
 import type { PatchJob } from './execution/unit-forms.js';
-import { isIntegerChange, summaryFold } from './record-fold.js';
-import {
-  DeltaConflictError,
-  DeltaCursor,
-  ExternalSourceWriteError,
-  SummaryIntegrityError,
-  addedBy,
-  applyCompositeDeltaEntries,
-  applyDeltaEntries,
-  applyOperations,
-  checkLeadingRefusals,
-  compositeWritten,
-  deltaEntries,
-  readDelta,
-  routeCompositeDelta,
-  routeDelta,
-  type CompositeDeltaRouted,
-  type DeltaEntry,
-  type DeltaTargetRun,
-  type DeltaTargetWriter,
-} from './record-apply.js';
-import { manifestCutElsewhere } from './store-collection.js';
+import { touchReachable } from './gc-graph.js';
+import { hashMemo, keptObject, storageMemoKey } from './memo.js';
+import { computeHash } from './objects.js';
+import { storedRelay } from './record-delta-programs.js';
+import { summaryFold } from './record-fold.js';
+import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, compositeWritten } from './record-apply.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
-/** How many of a job's files are written at once, and not yet settled. */
-const WRITES_AHEAD = 16;
+const utf8 = new TextEncoder();
+const compareString = compareFor(StringType);
+const encodeTask = encodeBeast2For(TaskObjectType);
 
-/**
- * Where a launch keeps the files its units name.
- */
-export interface MutationFiles {
-  /**
-   * Keeps a file.
-   *
-   * @param name - Its name, relative to the launch's directory: a file there,
-   *   or one in a directory beside it, `<file>.segments/<hash>.beast2`
-   * @param bytes - What it holds
-   */
-  write(name: string, bytes: Uint8Array): void | Promise<void>;
-}
+/** The arm of a delta that holds the changes to a record's rows. */
+const PRIMARY = 'primary';
 
-/** The delta a mutation's program left in its launch. */
-export interface LaunchDelta {
-  /** The file its manifest is, relative to the launch's directory. */
-  readonly file: string;
-  /** Its manifest's bytes. */
-  readonly manifest: Uint8Array;
-  /**
-   * Reads one of its segments.
-   *
-   * @param hash - The segment, as the manifest names it
-   * @returns Its bytes
-   */
-  segment(hash: string): Promise<Uint8Array>;
-}
-
-/** One collection of the record a launch's patch unit changes. */
-export interface MutationJob {
-  /** The target, as a refusal names it. */
+/** One collection of the record a launch's patch may change. */
+export interface LaunchJob {
+  /** The collection, as a refusal names it. */
   readonly target: string;
-  /** The collection it changes: its manifest's hash, which the launch places
-   *  at {@link PatchJob.base}, and the manifest. */
-  readonly base: { readonly stored: string; readonly manifest: CollectionManifest };
-  /** The segments of it the operations land in, in order: what the job reads
-   *  before anything else of it. `null` where nothing here read the operations:
-   *  a runner that can wait for a segment asks for them itself, and a host
-   *  whose units cannot finds them first ({@link landingSegments}). */
-  readonly lands: readonly string[] | null;
-  /** The job, whose operations and fold are written. */
+  /** The manifest it holds, which the launch places at {@link PatchJob.base},
+   *  unread. */
+  readonly base: string;
+  /** The index it is held in, or `null` for the record's rows. */
+  readonly index: string | null;
+  /** The source whose rows it is of, or `null` for one every source's changes
+   *  go to: a plain record's, or a composite summary's `merged`. */
+  readonly source: string | null;
+  /** What the patch does to it, naming its files relative to the launch's
+   *  directory. */
   readonly job: PatchJob;
 }
 
-/** A mutation's delta, routed to the collections it changes. */
-export type RoutedMutation =
-  /** Nothing is left to run: it changes nothing, it is refused, or it is left
-   *  to the process. */
-  | { readonly answer: MutationApply }
-  /** A patch unit is to run these jobs, in this order. */
-  | {
-    readonly jobs: readonly MutationJob[];
-    /**
-     * The answer where a job refused its operations (the unit's `conflict`).
-     *
-     * @param job - The job's place among the jobs
-     * @param message - Its refusal
-     * @returns The record's refusal
-     */
-    refused(job: number, message: string): MutationApply;
-    /**
-     * The answer once every job's output is stored.
-     *
-     * @param manifests - Each job's manifest, in the jobs' order
-     * @returns The record's manifests
-     */
-    stored(manifests: readonly string[]): MutationApply;
-  };
-
-/** A job as it is routed, with what orders it among the others. */
-interface Routing extends MutationJob {
-  /** Whether it is a composite summary's `merged`. */
-  readonly merged: boolean;
+/** What a launch's patch is given, and what the record's answer is for what it
+ *  comes to. */
+export interface LaunchPlan {
+  /** The jobs, in the order the first refusal is answered in. */
+  readonly jobs: readonly LaunchJob[];
+  /** The functions its summaries' changes are folded with, by the files the jobs
+   *  name them by: each an IR this process keeps, to be read and not changed. */
+  readonly folds: ReadonlyMap<string, Uint8Array>;
+  /**
+   * The answer where the write is refused.
+   *
+   * @param outcome - How the launch's unit ended
+   * @returns The record's refusal, or `null` where the unit ended otherwise
+   */
+  refused(outcome: UnitOutcome): Extract<MutationApply, { kind: 'refused' }> | null;
+  /**
+   * The answer once the output of every job that changed is stored.
+   *
+   * @param manifests - The new manifest of each, by its place among the jobs
+   * @returns The record's manifests; or its refusal, where the write may change
+   *   no source and changed one
+   */
+  stored(manifests: ReadonlyMap<number, string>): MutationApply;
+  /**
+   * What the patch was applied to, as the log of a launch that failed says it:
+   * each job by the place a runner's refusal names it by, and its collection.
+   *
+   * @returns The jobs, in one line
+   */
+  said(): string;
 }
 
 /**
- * Routes a mutation's delta to a patch unit's jobs, writing each job's
- * operations, and its fold where it has one, to the launch's files.
+ * Names everything a launch's patch may change, before its program runs.
  *
  * @remarks
- * The jobs are in the order the process writes the same targets in, a
- * composite summary's sources before their `merged`, so the unit's first
- * refusal is the one the process raises first.
+ * A job a collection: a plain record's rows and each of its indexes; a
+ * composite record's a source at a time, for the sources the write may change,
+ * and then, for a summary, its `merged`, which takes what the sources' changes
+ * come to. The rows are first and the indexes by name, so of several refusals
+ * the same one is answered every time.
  *
- * Holds a segment of the delta and one of each job's operations being written,
- * and reads of the store only the manifests of the collections the delta
- * changes.
+ * A write that may change no source of its record has one job still, of the
+ * record's first source: something has to read the delta, which holds why its
+ * program refused it. A change that job would make is refused.
+ *
+ * Reads the object of each index, which this process keeps, for whether it is a
+ * summary's and under what key. A record's manifests are not read, so a plan
+ * costs what the record declares, and not what it holds.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
- * @param targets - What the delta is applied to
- * @param delta - The delta, or `null` where its program emitted nothing
- * @param files - Where the launch keeps its files
- * @returns The jobs, or the answer where there is nothing to run
+ * @param targets - What the program's output is applied to
+ * @param emitted - The file the program's output is, relative to the launch's
+ *   directory
+ * @returns The plan
+ * @throws {Error} When the state names no source, no manifest for a source of an
+ *   index, or no object for an index.
  *
  * @example
  * ```ts
- * const routed = await routeMutation(storage, repo, targets, delta, { write: (name, bytes) => { files.set(name, bytes); } });
- * if ('answer' in routed) return routed.answer;
- * const unit = patchUnitOf(routed.jobs.map(({ job }) => job), 1, false);
+ * const plan = await planLaunch(storage, repo, targets, 'output/0.beast2');
+ * const unit = patchedUnitOf(program, plan.jobs.map(({ job }) => job));
  * ```
  */
-export async function routeMutation(
-  storage: StorageBackend,
-  repo: string,
-  targets: LaunchTargets,
-  delta: LaunchDelta | null,
-  files: MutationFiles,
-): Promise<RoutedMutation> {
-  if (delta === null) return { answer: { kind: 'applied', written: unchanged(targets) } };
-  const left = (err: unknown): RoutedMutation => ({ answer: { kind: 'left', why: err instanceof Error ? err.message : String(err) } });
-  if (targets.kind === 'collection') {
-    try {
-      return await routeCollection(storage, repo, targets, delta, files);
-    } catch (err) {
-      return left(err);
+export async function planLaunch(storage: StorageBackend, repo: string, targets: LaunchTargets, emitted: string): Promise<LaunchPlan> {
+  const jobs: LaunchJob[] = [];
+  const folds = new Map<string, Uint8Array>();
+  /** The source whose job only reads the delta, where the write may change none. */
+  let unwritable: string | null = null;
+  const add = (of: Omit<LaunchJob, 'job'>, ops: PatchJob['ops'], fold: PatchJob['fold']): void => {
+    const at = jobs.length;
+    jobs.push({ ...of, job: { base: `base-${at}.beast2`, ops, fold, output: `patched-${at}.beast2` } });
+  };
+  const arm = (name: string, source: string | null, sum = false): PatchJob['ops'] =>
+    variant('delta', { delta: emitted, arm: name, source: source === null ? none : some(source), sum });
+  /** The file of the fold over a summary's keys. */
+  const foldOver = (keyType: EastTypeValue): PatchJob['fold'] => {
+    const file = `fold-${folds.size}.beast2`;
+    folds.set(file, summaryFold(keyType));
+    return some(file);
+  };
+  /** An index's fold, where it is a summary's. */
+  const foldOf = async (name: string, object: string | undefined): Promise<PatchJob['fold']> => {
+    if (object === undefined) throw new Error(`the record's state names no object for its index '${name}'`);
+    const { form, keyType } = await keptObject(storage, repo, object, decodeRecordIndexObject);
+    if (form.type !== 'summary') return none;
+    return foldOver(segmentKeyTypeOf(toEastTypeValue(indexCollectionType(NullType, fromEastTypeValue(keyType), RecordSummaryTotalsType)))!);
+  };
+
+  switch (targets.kind) {
+    case 'plain': {
+      const primary = targets.targets.get(PRIMARY);
+      if (primary !== undefined) add({ target: PRIMARY, base: primary, index: null, source: null }, arm(PRIMARY, null), none);
+      for (const name of [...targets.targets.keys()].filter((name) => name !== PRIMARY).sort(compareString)) {
+        add({ target: name, base: targets.targets.get(name)!, index: name, source: null }, arm(name, null), await foldOf(name, targets.indexes.get(name)));
+      }
+      break;
+    }
+    case 'composite': {
+      const { state } = targets;
+      const named = [...state.sources.keys()].sort(compareString);
+      if (named.length === 0) throw new Error("the record's state names no source");
+      const sources = named.filter((source) => targets.allowed.has(source));
+      if (sources.length === 0) {
+        unwritable = named[0]!;
+        add({ target: `${PRIMARY}:${unwritable}`, base: state.sources.get(unwritable)!, index: null, source: unwritable }, arm(PRIMARY, unwritable), none);
+        break;
+      }
+      for (const source of sources) {
+        add({ target: `${PRIMARY}:${source}`, base: state.sources.get(source)!, index: null, source }, arm(PRIMARY, source), none);
+      }
+      for (const name of [...state.indexes.keys()].sort(compareString)) {
+        const { index, sources: held, merged } = state.indexes.get(name)!;
+        const fold = await foldOf(name, index);
+        for (const source of sources) {
+          const base = held.get(source);
+          if (base === undefined) throw new Error(`the record's state names no manifest for source '${source}' of its index '${name}'`);
+          add({ target: name, base, index: name, source }, arm(name, source), fold);
+        }
+        if (merged.type === 'some') add({ target: name, base: merged.value, index: name, source: null }, arm(name, null, true), fold);
+      }
+      break;
+    }
+    case 'collection': {
+      const { target, base, summary } = targets;
+      const fold = summary ? foldOver(segmentKeyTypeOf((await DatasetSegments.open(storage, repo, base)).typeValue)!) : none;
+      add({ target, base, index: null, source: null }, variant('file', emitted), fold);
+      break;
     }
   }
 
-  let cursor: DeltaCursor;
-  try {
-    const { type, entries } = decodeCollectionManifest(delta.manifest);
-    cursor = new DeltaCursor(readDelta('the delta', type, entries.length, (i) => delta.segment(entries[i]!.hash)));
-    await checkLeadingRefusals(cursor);
-  } catch (err) {
-    if (err instanceof ExternalSourceWriteError) return { answer: { kind: 'refused', refusal: 'external', message: err.message } };
-    if (err instanceof DeltaConflictError) return { answer: { kind: 'refused', refusal: 'conflict', message: err.message } };
-    return left(err);
-  }
-
-  const begun: Routing[] = [];
-  const write: DeltaTargetWriter<Routing> = (run, ops) => {
-    const { taken, routing, written } = writeJob(run, ops, begun.length, files);
-    begun.push(routing);
-    return { taken, written };
-  };
-  let plain: Map<string, Routing> | undefined;
-  let composite: CompositeDeltaRouted<Routing> | undefined;
-  try {
-    if (targets.kind === 'plain') plain = await routeDelta(storage, repo, targets.targets, cursor, write);
-    else composite = await routeCompositeDelta(storage, repo, targets.state, cursor, targets.allowed, write);
-  } catch (err) {
-    return left(err);
-  }
-
-  // As the process raises them: a target's jobs together, where the first of
-  // them began, and a summary's merged after its sources
-  const began = new Map<string, number>();
-  begun.forEach(({ target }, i) => { if (!began.has(target)) began.set(target, i); });
-  const jobs = [...begun].sort((a, b) => began.get(a.target)! - began.get(b.target)! || Number(a.merged) - Number(b.merged));
-
-  const answer = (manifests: readonly string[]): MutationApply => {
-    const of = new Map(jobs.map((job, i) => [job, manifests[i]!]));
-    const manifestsOf = (written: ReadonlyMap<string, Routing>): Map<string, string> => new Map([...written].map(([name, job]) => [name, of.get(job)!]));
-    if (plain !== undefined) return { kind: 'applied', written: { kind: 'plain', targets: manifestsOf(plain) } };
-    const { state } = targets as Extract<MutationTargets, { kind: 'composite' }>;
-    return {
-      kind: 'applied',
-      written: {
-        kind: 'composite',
-        result: compositeWritten(state, {
-          sources: manifestsOf(composite!.sources),
-          indexes: new Map([...composite!.indexes].map(([name, { sources, merged }]) =>
-            [name, { sources: manifestsOf(sources), ...(merged !== undefined && { merged: of.get(merged)! }) }])),
-        }),
-      },
-    };
-  };
-  if (jobs.length === 0) return { answer: answer([]) };
   return {
     jobs,
-    refused: (at, message) => {
-      const { target, job } = jobs[at]!;
-      return { kind: 'refused', refusal: job.fold.type === 'some' ? 'integrity' : 'conflict', message: `${target}: ${message}` };
+    folds,
+    refused: (outcome) => {
+      if (outcome.type === 'conflict') {
+        const { target, job } = jobs[Number(outcome.value.job)]!;
+        return { kind: 'refused', refusal: job.fold.type === 'some' ? 'integrity' : 'conflict', message: `${target}: ${outcome.value.message}` };
+      }
+      if (outcome.type !== 'refused') return null;
+      const { case: said, message } = outcome.value;
+      if (said === DELTA_EXTERNAL) return { kind: 'refused', refusal: 'external', message };
+      if (said === DELTA_CONFLICT) return { kind: 'refused', refusal: 'conflict', message };
+      return null;
     },
-    stored: answer,
+    stored: (manifests) => (unwritable !== null && manifests.size > 0
+      ? { kind: 'refused', refusal: 'external', message: `cannot mutate external source '${unwritable}'` }
+      : { kind: 'applied', written: writtenBy(targets, jobs, manifests) }),
+    said: () => jobs.map(({ target, source, base }, at) =>
+      `job ${at} is ${target}${source === null || target.endsWith(`:${source}`) ? '' : ` of source ${source}`}, ${base}`).join('; '),
   };
 }
 
-/** What a program that emits nothing leaves. */
-function unchanged(targets: LaunchTargets): LaunchWritten {
+/** What a launch left of what it was given, from the manifests of the jobs that
+ *  changed: in the jobs' order, whichever was stored first. */
+function writtenBy(targets: LaunchTargets, jobs: readonly LaunchJob[], manifests: ReadonlyMap<number, string>): LaunchWritten {
+  const changes = [...manifests].sort(([a], [b]) => a - b).map(([at, manifest]) => ({ ...jobs[at]!, manifest }));
   switch (targets.kind) {
-    case 'plain': return { kind: 'plain', targets: new Map() };
-    case 'composite': return { kind: 'composite', result: { sources: new Map(), indexes: new Map() } };
-    case 'collection': return { kind: 'collection', manifest: targets.base };
-  }
-}
-
-/**
- * The one job of a program that emitted a collection's operations: its output
- * is the job's operations as it lies, so none of it is read here but the type
- * its manifest names.
- *
- * @throws {Error} When the operations are not the collection's: the launch
- *   leaves them, and the process refuses them in its own words.
- */
-async function routeCollection(
-  storage: StorageBackend,
-  repo: string,
-  { target, base, summary }: CollectionTarget,
-  delta: LaunchDelta,
-  files: MutationFiles,
-): Promise<RoutedMutation> {
-  const segments = await DatasetSegments.open(storage, repo, base);
-  const { keyType, opsType } = operationsOf(target, segments, summary);
-  const { type } = decodeCollectionManifest(delta.manifest);
-  if (!isTypeValueEqual(type, toEastTypeValue(opsType))) {
-    throw new Error(`the changes to '${target}' are ${printType(fromEastTypeValue(type))}, and it takes ${printType(opsType)}`);
-  }
-  let fold: PatchJob['fold'] = none;
-  if (summary) {
-    fold = some('fold-0.beast2');
-    await files.write(fold.value, summaryFold(keyType).ir);
-  }
-  return {
-    jobs: [{
-      target,
-      base: { stored: segments.hash, manifest: segments.manifest },
-      lands: null,
-      job: { base: 'base-0.beast2', ops: delta.file, fold, output: 'patched-0.beast2' },
-    }],
-    refused: (_at, message) => ({ kind: 'refused', refusal: summary ? 'integrity' : 'conflict', message: `${target}: ${message}` }),
-    stored: ([manifest]) => ({ kind: 'applied', written: { kind: 'collection', manifest: manifest! } }),
-  };
-}
-
-/**
- * The segments of a collection a program's operations land in, in order: what
- * a host stages before a unit that cannot wait for one runs, where the
- * operations were not read as they were routed ({@link MutationJob.lands}).
- *
- * @param delta - The operations, as the program left them
- * @param base - The collection's manifest
- * @returns The segments
- */
-export async function landingSegments(delta: LaunchDelta, base: CollectionManifest): Promise<string[]> {
-  const { type, entries } = decodeCollectionManifest(delta.manifest);
-  const landing = patchBeast2LanderFor(base.type)(base.entries);
-  const lands: string[] = [];
-  let landed: number | null = null;
-  for (const { hash } of entries) {
-    for await (const element of decodeBeast2ElementsFor(type)([await delta.segment(hash)])) {
-      const segment = landing((element as readonly [unknown, unknown])[0]);
-      if (segment === null || segment === landed) continue;
-      lands.push(base.entries[segment]!.hash);
-      landed = segment;
+    case 'plain': return { kind: 'plain', targets: new Map(changes.map(({ target, manifest }) => [target, manifest])) };
+    case 'collection': return { kind: 'collection', manifest: manifests.get(0) ?? targets.base };
+    case 'composite': {
+      const sources = new Map<string, string>();
+      const indexes = new Map<string, { readonly sources: Map<string, string>; merged?: string }>();
+      for (const { index, source, manifest } of changes) {
+        if (index === null) {
+          sources.set(source!, manifest);
+          continue;
+        }
+        let changed = indexes.get(index);
+        if (changed === undefined) indexes.set(index, changed = { sources: new Map() });
+        if (source === null) changed.merged = manifest;
+        else changed.sources.set(source, manifest);
+      }
+      return { kind: 'composite', result: compositeWritten(targets.state, { sources, indexes }) };
     }
   }
-  return lands;
 }
 
 /**
@@ -365,12 +297,17 @@ export interface MutationLaunch {
   answered(executionId: string, apply: MutationApply): void;
 }
 
-/**
- * What a launch came to: an execution that ended with its patch unit, or its
- * answer, given by `store` once the patch has run. Where the delta was
- * applied, that stores what the unit wrote.
- */
-export type LaunchedPatch<E> = { readonly ended: E } | { readonly store: () => Promise<MutationApply> };
+/** What the patch of a launch came to, where it is run after its program and not
+ *  beside it. */
+export type LaunchedPatch<E> =
+  /** The execution ended with it: it was stopped. */
+  | { readonly ended: E }
+  /** It failed, and its execution with it, as a program's own failure is: why,
+   *  and whether its unit ran to say so, or could not be run. */
+  | { readonly failed: string; readonly ran: boolean }
+  /** It answered: the refusal, or, where the delta was applied, what stores what
+   *  the unit wrote. */
+  | { readonly store: () => Promise<MutationApply> };
 
 /**
  * Runs a mutation's program through a runner that applies what it emits in the
@@ -404,39 +341,222 @@ export async function launchMutation(spec: MutationSpec, execute: (launch: Mutat
   return { execution, apply: applies.get(execution.executionId) ?? { kind: 'left', why } };
 }
 
-/**
- * Runs a program and applies what it emits, in one launch where the runner has
- * one for it: a runner that applies nothing runs the program, and leaves what
- * it emits.
- *
- * @param storage - Storage backend
- * @param runner - The runner
- * @param spec - The program, its inputs, and what its output is applied to
- * @param options - The execution's options
- * @returns The program's execution, and how what it emitted was applied, which
- *   {@link appliedDelta} takes
- */
-export async function executeLaunch(
-  storage: StorageBackend,
-  runner: Pick<TaskRunner, 'execute' | 'executeMutation'>,
-  spec: MutationSpec,
-  options?: TaskExecuteOptions,
-): Promise<MutationResult> {
-  if (runner.executeMutation !== undefined) return runner.executeMutation(storage, spec, options);
-  return {
-    execution: await runner.execute(storage, spec.taskHash, spec.inputHashes, options),
-    apply: { kind: 'left', why: 'the program ran where no launch applies what it emits' },
-  };
+/** What a write's launch came to ({@link executeLaunch}). */
+export interface LaunchAnswer extends MutationResult {
+  /** The execution's task and its inputs, by hash, which its record and its log
+   *  are found by: the program's, or, where the delta it left could not be
+   *  applied by a launch of its own, that launch's. */
+  readonly taskHash: string;
+  readonly inputHashes: readonly string[];
+}
+
+/** What of a runner a launch asks. */
+export type LaunchRunner = Pick<TaskRunner, 'executeMutation'>;
+
+/** What a delta came to. */
+type DeltaAnswer = Exclude<MutationApply, { kind: 'left' }>;
+
+/** How many deltas' answers are kept. */
+const ANSWERS_KEPT = 256;
+
+/** What deltas came to, by the delta and all it was applied to ({@link answerKey}).
+ *  Each is named by its content, so an answer never goes stale; what it names
+ *  may be collected, which {@link keptAnswer} looks for. */
+const answers = hashMemo<DeltaAnswer>(ANSWERS_KEPT);
+
+/** Names in order, each with its hash. */
+const inOrder = (hashes: ReadonlyMap<string, string>): [string, string][] => [...hashes].sort(([a], [b]) => compareString(a, b));
+
+/** The key of what a delta comes to over what it is applied to. */
+function answerKey(storage: StorageBackend, repo: string, delta: string, targets: LaunchTargets): string {
+  let over: unknown[];
+  switch (targets.kind) {
+    case 'plain':
+      over = [inOrder(targets.targets), inOrder(targets.indexes)];
+      break;
+    case 'collection':
+      over = [targets.target, targets.base, targets.summary];
+      break;
+    case 'composite': {
+      const { state: { sources, indexes }, allowed } = targets;
+      over = [
+        inOrder(sources), [...allowed].sort(compareString),
+        [...indexes].sort(([a], [b]) => compareString(a, b)).map(([name, held]) => [name, held.index, inOrder(held.sources), manifestsIn(held.merged)]),
+      ];
+      break;
+    }
+  }
+  return storageMemoKey(storage, repo, delta, computeHash(utf8.encode(JSON.stringify([targets.kind, ...over]))));
+}
+
+/** The manifest a summary's `merged` is, where the index is a summary. */
+const manifestsIn = (merged: CompositeRecordIndexState['merged']): string[] => (merged.type === 'some' ? [merged.value] : []);
+
+/** The manifests a delta is applied to. */
+function manifestsOf(targets: LaunchTargets): string[] {
+  switch (targets.kind) {
+    case 'plain': return [...targets.targets.values()];
+    case 'collection': return [targets.base];
+    case 'composite': {
+      const { sources, indexes } = targets.state;
+      return [...sources.values(), ...[...indexes.values()].flatMap((index) => [...index.sources.values(), ...manifestsIn(index.merged)])];
+    }
+  }
+}
+
+/** The manifests a delta left. */
+function manifestsLeft(written: LaunchWritten): string[] {
+  switch (written.kind) {
+    case 'plain': return [...written.targets.values()];
+    case 'collection': return [written.manifest];
+    case 'composite': {
+      const { sources, indexes } = written.result;
+      return [...sources.values(), ...[...indexes.values()].flatMap((index) => [...index.sources.values(), ...(index.merged === undefined ? [] : [index.merged])])];
+    }
+  }
 }
 
 /**
- * What an execution's log says where its launch left the delta.
+ * What a delta came to when this process last applied it to the same
+ * collections, where the store holds what that wrote.
  *
- * @param why - Why it did
- * @returns The line
+ * @remarks
+ * What the launch wrote may be named by nothing since, so it is re-referenced
+ * as a launch that wrote it again would leave it: every object but those the
+ * delta was applied to reach, which a launch carries unwritten too.
+ *
+ * @returns The answer, or `undefined` where there is none to give
  */
-export function leftToProcess(why: string): string {
-  return `the launch did not apply the delta, so e3 applies it in its own process: ${why}`;
+async function keptAnswer(storage: StorageBackend, repo: string, key: string, targets: LaunchTargets): Promise<DeltaAnswer | undefined> {
+  const answer = answers.get(key);
+  if (answer === undefined || answer.kind === 'refused') return answer;
+  return await touchReachable(storage, repo, manifestsLeft(answer.written), { held: manifestsOf(targets) }) ? answer : undefined;
+}
+
+/**
+ * Runs a program and applies what it emits: in the launch that runs it, or,
+ * where that left what it emitted, in a launch of its own over what is stored.
+ *
+ * @remarks
+ * A launch leaves its delta where its program's execution was served from the
+ * cache, or was picked up part way: the delta is stored, and nothing applied
+ * it. The program is not run again for it, whatever it costs: the second launch
+ * relays the delta ({@link storedRelay}) and applies that, to the same bytes.
+ * There is no second launch either where this process has applied the same delta
+ * to the same collections, as when a call is made again over the same drafts:
+ * its answer is given again ({@link keptAnswer}).
+ *
+ * @param storage - Storage backend
+ * @param runner - The runner
+ * @param repo - Repository identifier
+ * @param spec - The program, its inputs, and what its output is applied to
+ * @param options - The execution's options, which a second launch is given too
+ * @returns The program's execution and how what it emitted was applied, which
+ *   {@link appliedDelta} takes; or the execution that did not succeed
+ * @throws {Error} When a launch of its own did not apply it either.
+ *
+ * @example
+ * ```ts
+ * const { execution, apply } = await executeLaunch(storage, runner, repo, { taskHash, inputHashes, targets });
+ * if (execution.state === 'success') appliedDelta(targets, apply).targets.get('primary');
+ * ```
+ */
+export async function executeLaunch(
+  storage: StorageBackend, runner: LaunchRunner, repo: string, spec: MutationSpec, options: TaskExecuteOptions = {},
+): Promise<LaunchAnswer> {
+  const { taskHash, inputHashes, targets } = spec;
+  const { execution, apply } = await runner.executeMutation(storage, spec, options);
+  const answer: LaunchAnswer = { taskHash, inputHashes, execution, apply };
+  if (execution.state !== 'success' || execution.outputHash === undefined) return answer;
+
+  const delta = execution.outputHash;
+  const key = answerKey(storage, repo, delta, targets);
+  if (apply.kind !== 'left') {
+    answers.set(key, apply);
+    return answer;
+  }
+  const kept = await keptAnswer(storage, repo, key, targets);
+  if (kept !== undefined) return { ...answer, apply: kept };
+
+  const { typeValue } = await DatasetSegments.open(storage, repo, delta);
+  const relayed = await launched(storage, runner, repo, storedRelay(typeValue), [delta], targets, options);
+  if (relayed.execution.state !== 'success') return relayed;
+  if (relayed.apply.kind === 'left') {
+    throw new Error(`no launch applied the delta ${delta}: its program's left it (${apply.why}), and so did its own (${relayed.apply.why})`);
+  }
+  answers.set(key, relayed.apply);
+  return { ...answer, apply: relayed.apply };
+}
+
+/**
+ * Applies a change that is stored: a launch of one of e3's own programs over
+ * what is stored, whose output is applied to the collections it is of.
+ *
+ * @remarks
+ * The programs are `record-delta-programs.ts`'s. Each runs on east-c, and is run
+ * again however often it ran before over the same inputs, since a launch the
+ * cache answers applies nothing.
+ *
+ * @param storage - Storage backend
+ * @param runner - The runner
+ * @param repo - Repository identifier
+ * @param program - The program's IR: a function of the inputs, and an emit
+ * @param inputs - What it reads: a stored value by its hash, or a value's bytes,
+ *   stored here
+ * @param targets - What its output is applied to
+ * @param options - The execution's options
+ * @returns The launch's execution, and how its output was applied
+ * @throws {Error} When the launch succeeded and did not apply its output.
+ *
+ * @example
+ * ```ts
+ * const program = summaryNet(delta.typeValue, 'by_month');
+ * const { apply } = await launchOver(storage, runner, repo, program, [delta.hash],
+ *   { kind: 'collection', target: 'by_month', base: merged, summary: true });
+ * ```
+ */
+export async function launchOver(
+  storage: StorageBackend, runner: LaunchRunner, repo: string, program: Uint8Array, inputs: readonly (string | Uint8Array)[],
+  targets: LaunchTargets, options: TaskExecuteOptions = {},
+): Promise<LaunchAnswer> {
+  const answer = await launched(storage, runner, repo, program, inputs, targets, options);
+  if (answer.execution.state === 'success' && answer.apply.kind === 'left') {
+    throw new Error(`the launch of ${answer.taskHash} did not apply what it emitted: ${answer.apply.why}`);
+  }
+  return answer;
+}
+
+/** The launch of {@link launchOver}, whatever became of it. */
+async function launched(
+  storage: StorageBackend, runner: LaunchRunner, repo: string, program: Uint8Array, inputs: readonly (string | Uint8Array)[],
+  targets: LaunchTargets, options: TaskExecuteOptions,
+): Promise<LaunchAnswer> {
+  const task = launchTask(program, inputs.length);
+  const [, taskHash, ...stored] = await storage.objects.writeMany(repo, [program, task, ...inputs.filter((input) => typeof input !== 'string')]);
+  const inputHashes = inputs.map((input) => (typeof input === 'string' ? input : stored.shift()!));
+  // The program is pure: any runtime runs it alike (#1573)
+  const { execution, apply } = await runner.executeMutation(storage, { taskHash: taskHash!, inputHashes, targets }, { ...options, force: true, anyRuntime: true });
+  return { taskHash: taskHash!, inputHashes, execution, apply };
+}
+
+/**
+ * The task one of e3's own programs over a stored change runs as
+ * ({@link launchOver}): East and nothing else, on east-c.
+ *
+ * @param program - The program's IR
+ * @param inputs - How many inputs it reads
+ * @returns The task object's bytes, whose hash is the task's
+ */
+export function launchTask(program: Uint8Array, inputs: number): Uint8Array {
+  return encodeTask({
+    kind: TASK_OBJECT_KIND,
+    body: variant('east', { program: computeHash(program) }),
+    runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+    inputs: Array.from({ length: inputs }, () => ({ path: [], index: none, source: none, partition: none })),
+    output: { path: [], kind: variant('dict', { merge: none }) },
+    role: variant('data', null),
+    environment: none,
+  });
 }
 
 /**
@@ -466,45 +586,27 @@ export async function storedBeside(
 export type WrittenOf<T extends LaunchTargets> = Extract<LaunchWritten, { kind: T['kind'] }>;
 
 /**
- * What a mutation's delta left of its record, once its program's launch has
- * answered: the launch's manifests where it applied the delta, and the
- * process's where it left it.
+ * What a delta left of what it was applied to, once its launch has answered
+ * ({@link executeLaunch}, {@link launchOver}): the manifests, or the refusal,
+ * thrown.
  *
- * @remarks
- * A refusal is thrown in the class and the words the process refuses the same
- * delta in, so a caller handles one refusal whichever of them met it.
- *
- * @param storage - Storage backend
- * @param repo - Repository identifier
  * @param targets - What the delta is applied to
- * @param deltaHash - The delta, stored: the program's output
  * @param apply - What the launch answered
  * @returns The manifests of the collections it changed
  * @throws {ExternalSourceWriteError} When it writes a source no mutation may.
  * @throws {DeltaConflictError} When the write is stale.
  * @throws {SummaryIntegrityError} When a summary cannot hold a total.
- * @throws {Error} When the delta cannot be applied at all.
+ * @throws {Error} When no launch applied it.
  *
  * @example
  * ```ts
- * const { execution, apply } = await runner.executeMutation(storage, { taskHash, inputHashes, targets });
- * const { targets: written } = await appliedDelta(storage, repo, targets, execution.outputHash!, apply);
+ * const { execution, apply } = await executeLaunch(storage, runner, repo, { taskHash, inputHashes, targets });
+ * const { targets: written } = appliedDelta(targets, apply);
  * const primary = written.get('primary') ?? state.primary;
  * ```
  */
-export async function appliedDelta<T extends LaunchTargets>(
-  storage: StorageBackend,
-  repo: string,
-  targets: T,
-  deltaHash: string,
-  apply: MutationApply,
-): Promise<WrittenOf<T>> {
-  if (apply.kind === 'left') {
-    const written: LaunchWritten = targets.kind === 'collection'
-      ? { kind: 'collection', manifest: await applyOperations(storage, repo, targets, deltaHash) }
-      : await appliedEntries<MutationTargets>(storage, repo, targets, deltaEntries(storage, repo, deltaHash));
-    return written as WrittenOf<T>;
-  }
+export function appliedDelta<T extends LaunchTargets>(targets: T, apply: MutationApply): WrittenOf<T> {
+  if (apply.kind === 'left') throw new Error(`no launch applied the delta: ${apply.why}`);
   if (apply.kind === 'refused') throw new REFUSALS[apply.refusal](apply.message);
   if (apply.written.kind !== targets.kind) {
     throw new Error(`a launch answered a ${targets.kind} record's delta with a ${apply.written.kind} record's manifests`);
@@ -512,149 +614,9 @@ export async function appliedDelta<T extends LaunchTargets>(
   return apply.written as WrittenOf<T>;
 }
 
-/** The class the process refuses a delta in, by what a launch calls it. */
+/** The class a refusal is thrown in, by what a launch calls it. */
 const REFUSALS = {
   external: ExternalSourceWriteError,
   conflict: DeltaConflictError,
   integrity: SummaryIntegrityError,
 } as const;
-
-/**
- * Applies a mutation's delta in this process, given as its entries: how a
- * caller that holds the delta applies it, whichever kind of record it is of.
- *
- * @param storage - Storage backend
- * @param repo - Repository identifier
- * @param targets - What the delta is applied to
- * @param entries - The delta's entries, in canonical order
- * @returns The manifests of the collections it changed
- * @throws As {@link appliedDelta} does
- */
-export async function appliedEntries<T extends MutationTargets>(
-  storage: StorageBackend, repo: string, targets: T, entries: Iterable<DeltaEntry> | AsyncIterable<DeltaEntry>,
-): Promise<WrittenOf<T>> {
-  const written: MutationWritten = targets.kind === 'plain'
-    ? { kind: 'plain', targets: await applyDeltaEntries(storage, repo, new Map(targets.targets), entries) }
-    : { kind: 'composite', result: await applyCompositeDeltaEntries(storage, repo, targets.state, entries, targets.allowed) };
-  return written as WrittenOf<T>;
-}
-
-/**
- * What a patch job takes as a collection's operations: a Dict of its keys to
- * East's patch operations on it, or, for a summary's, to what each adds to a
- * total.
- *
- * @param target - The collection, as a refusal names it
- * @param segments - The collection, opened
- * @param summary - Whether it is a summary's
- * @returns The collection's key type, and the operations' type
- * @throws {Error} When it is keyed by nothing, or was cut under another rule:
- *   no patch changes it.
- * @internal
- */
-export function operationsOf(
-  target: string, segments: DatasetSegments, summary: boolean,
-): { readonly keyType: EastTypeValue; readonly opsType: DictType<EastType, EastType> } {
-  const collection = fromEastTypeValue(segments.typeValue);
-  const keyType = segmentKeyTypeOf(segments.typeValue);
-  if (keyType === null || (collection.type !== 'Dict' && collection.type !== 'Set')) {
-    throw new Error(`a patch addresses Set and Dict targets by key, and '${target}' holds ${collection.type}`);
-  }
-  const cut = manifestCutElsewhere(segments.manifest);
-  if (cut !== null) throw new Error(`'${target}' was cut ${cut}`);
-  const opType: EastType = summary ? RecordSummaryTotalsType
-    : collection.type === 'Dict' ? dictPatchOpsType(collection.value as EastType)
-      : setPatchOpsType(collection.key as EastType);
-  return { keyType, opsType: DictType(fromEastTypeValue(keyType), opType) };
-}
-
-/**
- * Writes one target's operations, taken from a cursor as far as they run, as
- * the Dict a patch job takes: East's patch operations for its collection, or,
- * for a summary's arm, what each adds to a total, with the fold that adds it.
- *
- * @returns The job, which is complete once `written` settles, and `taken`,
- *   settled once the cursor is the next target's
- */
-function writeJob(
-  run: DeltaTargetRun,
-  cursor: DeltaCursor,
-  at: number,
-  files: MutationFiles,
-): { taken: Promise<void>; routing: Routing; written: Promise<Routing> } {
-  const { target, segments, merged } = run;
-  let release!: () => void;
-  const taken = new Promise<void>((resolve) => { release = resolve; });
-  const lands: string[] = [];
-  const job: { -readonly [K in keyof PatchJob]: PatchJob[K] } = {
-    base: `base-${at}.beast2`,
-    ops: `ops-${at}.beast2`,
-    fold: none,
-    output: `patched-${at}.beast2`,
-  };
-  const routing: Routing = { target, merged, base: { stored: segments.hash, manifest: segments.manifest }, lands, job };
-
-  const write = async (): Promise<Routing> => {
-    // A summary's arm adds to its totals (#1039): told by its first op, as
-    // every op of one target is the same kind.
-    const first = await cursor.peek();
-    const summary = first !== undefined && first.target === target && (first.op as { type: string }).type === 'add';
-    const { keyType, opsType } = operationsOf(target, segments, summary);
-    if (summary) {
-      const fold = `fold-${at}.beast2`;
-      await files.write(fold, summaryFold(keyType).ir);
-      job.fold = some(fold);
-    }
-    const printKey = printFor(fromEastTypeValue(keyType));
-    const landing = patchBeast2LanderFor(segments.typeValue)(segments.manifest.entries);
-
-    const writing: Array<Promise<void>> = [];
-    const keep = (name: string, bytes: Uint8Array): void => {
-      const kept = Promise.resolve(files.write(name, bytes));
-      kept.catch(() => { /* raised where the writes are waited for, below */ });
-      writing.push(kept);
-    };
-    const writer = new Beast2ManifestWriter(opsType, {
-      object: (hash, bytes) => { keep(`${job.ops}.segments/${hash}.beast2`, bytes); },
-      manifest: (bytes) => { keep(job.ops, bytes); },
-    });
-    /** Waits for the writes begun, so no more than a few are held. */
-    const settle = async (): Promise<void> => {
-      await Promise.all(writing);
-      writing.length = 0;
-    };
-    try {
-      let landed: number | null = null;
-      for (let entry = await cursor.peek(); entry !== undefined && entry.target === target; entry = await cursor.peek()) {
-        cursor.take();
-        const { key, op } = entry;
-        const segment = landing(key);
-        if (segment !== null && segment !== landed) {
-          lands.push(segments.manifest.entries[segment]!.hash);
-          landed = segment;
-        }
-        let change = op;
-        if (summary) {
-          const added = addedBy(target, key, op, printKey);
-          // The sum of several sources' changes, which a file would wrap
-          if (!isIntegerChange(added)) throw new Error(`the change to '${target}' is one no Integer holds`);
-          change = added;
-        }
-        writer.add([key, change] as never);
-        if (writing.length >= WRITES_AHEAD) await settle();
-      }
-      release();
-      writer.finish();
-      await settle();
-      return routing;
-    } finally {
-      // One that fails leaves no write behind it: the launch removes its
-      // directory once it has an answer
-      await Promise.allSettled(writing);
-    }
-  };
-  const written = write();
-  // A write that fails before its last op is taken releases the cursor too
-  written.then(release, release);
-  return { taken, routing, written };
-}

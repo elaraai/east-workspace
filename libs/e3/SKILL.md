@@ -527,7 +527,7 @@ part, and the record carries each by its name — `plans.mutations.add_plan`,
 |---|---|---|
 | `mutation.reduce(fn)` | `(state, …args) => state`, over the whole state | the rule is over the whole state, or the record is small; any record type |
 | `mutation.edit(fn)` | `(state, …args, edit) => Null`: reads lazily, writes through `edit.set(k, v)`, `edit.delete(k)`, `edit.update(k, patch)` | server-side logic touches a few entries of a large Dict or Set record |
-| `mutation.patch()` | none: the argument is a `PatchType(state)` | a view's save, or an integration sending diffs; on a record without indexes no program runs at all |
+| `mutation.patch()` | none: the argument is a `PatchType(state)` | a view's save, or an integration sending diffs: the changes by key are applied in a runner, as an `edit`'s are |
 
 Every form commits a delta addressed by key, rewriting only the segments it
 touches (a `reduce` of a record that is not a Dict or Set writes it whole), and
@@ -536,7 +536,9 @@ too — runs on east-c, naming no platform, since it calls none; a local e3 whos
 east-c cannot run (none found, or no native binary) runs it on east-node. In an `edit`, repeated edits of one key fold, a `set` of the
 value a row already holds changes nothing, and a `delete` or `update` of a key
 the record does not hold is a conflict naming the key: the caller's view of the
-record is stale. `e3.mutation.editType(recordType)` is the type of `edit`. A
+record is stale. A row is taken as it is when it is handed to `edit.set`:
+changing the value afterwards changes nothing.
+`e3.mutation.editType(recordType)` is the type of `edit`. A
 mutation is named by its key, an identifier; a part's functions are typed by the
 record's type, so name the type (`PlansType`) to write them, in the declaration
 or beside it.

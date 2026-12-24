@@ -7,7 +7,7 @@
  * Regression suite for Layer 1 `e3-core` record engine P0/P1 fixes:
  * - `writeDelta` fast-path requires `resolved.indexes.size === 0` (crashed-deploy guard)
  * - `recordSystemCommit` caches reconciled index builds across CAS retries
- * - `applyDeltaEntries` streams single-segment batches exceeding `OPS_AHEAD` (4096) in bounded memory
+ * - a delta of thousands of changes that land in one segment is applied as the store writes the value after
  */
 
 import { describe, it } from 'node:test';
@@ -17,9 +17,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   DictType, East, IntegerType, SetType, SortedMap, SortedSet, StringType, StructType,
-  encodeBeast2For, variant,
+  compareFor, encodeBeast2For, toEastTypeValue, variant, type EastType,
 } from '@elaraai/east';
-import { RecordSummaryTotalsType, encodeDatasetBlob } from '@elaraai/e3-types';
+import { RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType } from '@elaraai/e3-types';
 import e3 from '@elaraai/e3';
 import { InMemoryStorage, DatasetRefConflictError, type StorageBackend, type TaskRunner } from './index.js';
 import { LocalStorage } from './storage/local/index.js';
@@ -29,7 +29,10 @@ import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
 import { plainState, readRecordState, writeRecordState } from './record-state.js';
 import { recordLayDraft, recordMutate, recordSystemCommit } from './records.js';
-import { DeltaConflictError, applyDeltaEntries, type DeltaEntry } from './record-apply.js';
+import type { CollectionTarget, MutationTargets } from './execution/interfaces.js';
+import { DeltaConflictError } from './record-apply.js';
+import { appliedDelta } from './record-launch.js';
+import { launchedDelta } from './verify/delta-model.js';
 import { createTestRepo, removeTestRepo } from './test-helpers.js';
 
 const REPO = 'engine-p0s';
@@ -226,11 +229,29 @@ describe('e3-core record engine P0s', () => {
     });
   });
 
-  describe('applyDeltaEntries single-segment OPS_AHEAD streaming (> 4096 ops)', () => {
+  describe('a delta of thousands of changes that land in one segment', () => {
     const storeBlob = async (storage: StorageBackend, type: Parameters<typeof encodeDatasetBlob>[0], value: unknown): Promise<string> => {
       const bytes = await encodeDatasetBlob(type, value, (objs) => storage.objects.writeMany(REPO, objs));
       return storage.objects.write(REPO, bytes);
     };
+
+    /** A change of a collection: its key, and its op. */
+    type Op = readonly [key: unknown, op: variant];
+
+    /** Applies changes to a stored collection by a launch, and answers the
+     *  manifest it leaves. */
+    async function applied(storage: StorageBackend, collectionType: DictType<StringType, EastType> | SetType<StringType>, base: string, ops: readonly Op[], summary = false): Promise<string> {
+      const type = mutationDeltaType([{ name: 'primary', keyType: StringType, collectionType, summary }]);
+      const compare = compareFor(toEastTypeValue(type.key)) as (a: unknown, b: unknown) => -1 | 0 | 1;
+      const targets: CollectionTarget | Extract<MutationTargets, { kind: 'plain' }> = summary
+        ? { kind: 'collection', target: 'by_day', base, summary }
+        : { kind: 'plain', targets: new Map([['primary', base]]), indexes: new Map() };
+      const change = summary
+        ? await storeBlob(storage, collectionType, new SortedMap(ops.map(([key, op]) => [key, op.value]), compareFor(StringType) as (a: unknown, b: unknown) => -1 | 0 | 1))
+        : await storeBlob(storage, type, new SortedMap<unknown, unknown>(ops.map(([key, op]) => [variant('primary', key), variant('primary', op)]), compare));
+      const written = appliedDelta(targets, await launchedDelta(storage, REPO, targets, change));
+      return written.kind === 'collection' ? written.manifest : written.targets.get('primary')!;
+    }
 
     it('bulk-inserts 10,000 rows into an empty Dict target matching canonical encodeDatasetBlob hash', async () => {
       const storage = new InMemoryStorage();
@@ -238,19 +259,17 @@ describe('e3-core record engine P0s', () => {
       const emptyHash = await storeBlob(storage, T, new SortedMap());
 
       const expected = new SortedMap<string, bigint>();
-      const ops: DeltaEntry[] = [];
+      const ops: Op[] = [];
       for (let i = 0; i < 10_000; i++) {
         const k = `k-${String(i).padStart(5, '0')}`;
         const v = BigInt(i);
         expected.set(k, v);
-        ops.push({ target: 'primary', key: k, op: variant('insert', v) });
+        ops.push([k, variant('insert', v)]);
       }
-      const expectedHash = await storeBlob(storage, T, expected);
-      const written = await applyDeltaEntries(storage, REPO, new Map([['primary', emptyHash]]), ops);
-      assert.equal(written.get('primary'), expectedHash);
+      assert.equal(await applied(storage, T, emptyHash, ops), await storeBlob(storage, T, expected));
     });
 
-    it('streams > 4096 interleaved inserts, updates, and deletes inside a single existing Dict segment with untouched neighbors', async () => {
+    it('applies interleaved inserts, updates, and deletes inside a single existing Dict segment with untouched neighbors', async () => {
       const storage = new InMemoryStorage();
       const T = DictType(StringType, IntegerType);
       const diffInt = East.compile(East.patchesFor(IntegerType).diff, []) as (a: bigint, b: bigint) => unknown;
@@ -268,30 +287,27 @@ describe('e3-core record engine P0s', () => {
       const initialHash = await storeBlob(storage, T, initial);
 
       const expected = new SortedMap(initial);
-      const ops: DeltaEntry[] = [];
+      const ops: Op[] = [];
       for (let i = 0; i < 9_000; i++) {
         const k = `m-${String(i).padStart(5, '0')}`;
         if (i === 0) {
           expected.set(k, 100n);
-          ops.push({ target: 'primary', key: k, op: variant('update', diffInt(1n, 100n)) });
+          ops.push([k, variant('update', diffInt(1n, 100n))]);
         } else if (i === 4500) {
           expected.delete(k);
-          ops.push({ target: 'primary', key: k, op: variant('delete', 2n) });
+          ops.push([k, variant('delete', 2n)]);
         } else if (i === 8999) {
           expected.set(k, 300n);
-          ops.push({ target: 'primary', key: k, op: variant('update', diffInt(3n, 300n)) });
+          ops.push([k, variant('update', diffInt(3n, 300n))]);
         } else {
           expected.set(k, BigInt(i));
-          ops.push({ target: 'primary', key: k, op: variant('insert', BigInt(i)) });
+          ops.push([k, variant('insert', BigInt(i))]);
         }
       }
-
-      const expectedHash = await storeBlob(storage, T, expected);
-      const written = await applyDeltaEntries(storage, REPO, new Map([['primary', initialHash]]), ops);
-      assert.equal(written.get('primary'), expectedHash);
+      assert.equal(await applied(storage, T, initialHash, ops), await storeBlob(storage, T, expected));
     });
 
-    it('streams > 4096 ops into a Set target and a summary target matching canonical door', async () => {
+    it('applies them to a Set and to a summary, matching the canonical door', async () => {
       const storage = new InMemoryStorage();
 
       // Set target
@@ -299,20 +315,18 @@ describe('e3-core record engine P0s', () => {
       const initialSet = new SortedSet<string>(['s-00000', 's-05000', 's-09999']);
       const initialSetHash = await storeBlob(storage, S, initialSet);
       const expectedSet = new SortedSet<string>(initialSet);
-      const setOps: DeltaEntry[] = [];
+      const setOps: Op[] = [];
       for (let i = 0; i < 9_000; i++) {
         const k = `s-${String(i).padStart(5, '0')}`;
         if (i === 0 || i === 5000) {
           expectedSet.delete(k);
-          setOps.push({ target: 'primary', key: k, op: variant('delete', null) });
+          setOps.push([k, variant('delete', null)]);
         } else {
           expectedSet.add(k);
-          setOps.push({ target: 'primary', key: k, op: variant('insert', null) });
+          setOps.push([k, variant('insert', null)]);
         }
       }
-      const expectedSetHash = await storeBlob(storage, S, expectedSet);
-      const writtenSet = await applyDeltaEntries(storage, REPO, new Map([['primary', initialSetHash]]), setOps);
-      assert.equal(writtenSet.get('primary'), expectedSetHash);
+      assert.equal(await applied(storage, S, initialSetHash, setOps), await storeBlob(storage, S, expectedSet));
 
       // Summary target
       const SumT = DictType(StringType, RecordSummaryTotalsType);
@@ -322,26 +336,24 @@ describe('e3-core record engine P0s', () => {
       ]);
       const initialSumHash = await storeBlob(storage, SumT, initialSum);
       const expectedSum = new SortedMap(initialSum);
-      const sumOps: DeltaEntry[] = [];
+      const sumOps: Op[] = [];
       for (let i = 0; i < 9_000; i++) {
         const k = `t-${String(i).padStart(5, '0')}`;
         if (i === 0) {
           expectedSum.set(k, { count: 3n, ms: 35n });
-          sumOps.push({ target: 'by_day', key: k, op: variant('add', { count: 1n, ms: 15n }) });
+          sumOps.push([k, variant('add', { count: 1n, ms: 15n })]);
         } else if (i === 5000) {
           expectedSum.delete(k);
-          sumOps.push({ target: 'by_day', key: k, op: variant('add', { count: -1n, ms: -10n }) });
+          sumOps.push([k, variant('add', { count: -1n, ms: -10n })]);
         } else {
           expectedSum.set(k, { count: 1n, ms: 5n });
-          sumOps.push({ target: 'by_day', key: k, op: variant('add', { count: 1n, ms: 5n }) });
+          sumOps.push([k, variant('add', { count: 1n, ms: 5n })]);
         }
       }
-      const expectedSumHash = await storeBlob(storage, SumT, expectedSum);
-      const writtenSum = await applyDeltaEntries(storage, REPO, new Map([['by_day', initialSumHash]]), sumOps);
-      assert.equal(writtenSum.get('by_day'), expectedSumHash);
+      assert.equal(await applied(storage, SumT, initialSumHash, sumOps, true), await storeBlob(storage, SumT, expectedSum));
     });
 
-    it('streams > 4096 prepended ops ahead of a large existing segment tail cleanly', async () => {
+    it('applies inserts ahead of a large existing segment tail cleanly', async () => {
       const storage = new InMemoryStorage();
       const T = DictType(StringType, IntegerType);
       // 1,500 existing tail keys inside segment 0, with 9,000 keys prepended before them.
@@ -351,30 +363,28 @@ describe('e3-core record engine P0s', () => {
       }
       const initialHash = await storeBlob(storage, T, initial);
       const expected = new SortedMap(initial);
-      const ops: DeltaEntry[] = [];
+      const ops: Op[] = [];
       for (let i = 0; i < 9_000; i++) {
         const k = `a-${String(i).padStart(5, '0')}`;
         expected.set(k, BigInt(i));
-        ops.push({ target: 'primary', key: k, op: variant('insert', BigInt(i)) });
+        ops.push([k, variant('insert', BigInt(i))]);
       }
-      const expectedHash = await storeBlob(storage, T, expected);
-      const written = await applyDeltaEntries(storage, REPO, new Map([['primary', initialHash]]), ops);
-      assert.equal(written.get('primary'), expectedHash);
+      assert.equal(await applied(storage, T, initialHash, ops), await storeBlob(storage, T, expected));
     });
 
-    it('rejects cleanly with DeltaConflictError mid-chunk on a > 4096-op single-segment batch', async () => {
+    it('is refused as a conflict by one change among them that is stale', async () => {
       const storage = new InMemoryStorage();
       const T = DictType(StringType, IntegerType);
       const initialHash = await storeBlob(storage, T, new SortedMap([['k-05000', 1n]]));
-      const ops: DeltaEntry[] = [];
+      const ops: Op[] = [];
       for (let i = 0; i < 6_000; i++) {
         const k = `k-${String(i).padStart(5, '0')}`;
-        // Inserting an already-existing key on chunk 2 triggers DeltaConflictError.
-        ops.push({ target: 'primary', key: k, op: variant('insert', BigInt(i)) });
+        // One of them is held already
+        ops.push([k, variant('insert', BigInt(i))]);
       }
       await assert.rejects(
-        () => applyDeltaEntries(storage, REPO, new Map([['primary', initialHash]]), ops),
-        (err: unknown) => err instanceof DeltaConflictError,
+        () => applied(storage, T, initialHash, ops),
+        (err: unknown) => err instanceof DeltaConflictError && /^primary: Cannot insert key "k-05000" - /.test(err.message),
       );
     });
   });

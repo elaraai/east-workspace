@@ -68,10 +68,12 @@ def test_an_east_error_is_raised_with_its_whole_message(text):
     assert error.value.message == text
 
 
+@pytest.mark.parametrize("status", ["failed", "conflict", "refused"])
 @pytest.mark.parametrize(("message", "written"), [("plain", "plain"), ("a\0b", "a\0b"), ("a\ud83db", "a\ufffdb")])
-def test_a_units_failure_is_written_with_its_whole_message(message, written, tmp_path):
-    timings = {"load": 0.0, "compile": 0.0, "execute": 0.0, "output": 0.0}
-    _write_unit_result(tmp_path / "result.beast2", False, message, [], 0, timings)
+def test_a_units_failure_is_written_with_its_whole_message(message, written, status, tmp_path):
+    outcome = {"status": status, "message": message, "locations": [], "job": 3, "refusal": "$external"}
+    step = {"timings": {"load": 0.0, "compile": 0.0, "execute": 0.0, "output": 0.0}, "unchanged": []}
+    _write_unit_result(tmp_path / "result.beast2", outcome, [step], 0)
     result = beast2_auto_to_east_text((tmp_path / "result.beast2").read_bytes())
     assert print_east(written, StringType) in result
 

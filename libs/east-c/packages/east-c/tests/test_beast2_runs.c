@@ -3,7 +3,8 @@
  *
  * Each run is the canonical blob of its sorted, folded value; a key's values
  * fold pairwise in the order they were added, grouped as TypeScript groups
- * them; a run closes at the element cap or the byte cap; and the runs a
+ * them; a run closes at the element cap or the byte cap, and goes on with the
+ * run before it where its keys all come after that one's; and the runs a
  * pinned sequence of elements closes are the runs TypeScript closes for it
  * (`east/src/serialization/beast2/v5/runs.spec.ts`),
  * compared by a digest of every run's bytes. Merging the runs back is the
@@ -118,6 +119,9 @@ static size_t element_count(const ByteBuffer *run, EastType *type)
     if (p) east_beast2_pages_free(p);
     return n;
 }
+
+static void check_merged(const char *what, Runs *r, EastValue *merge_fn, bool union_mode,
+                         EastValue *expected, EastType *type);
 
 /* ----- folds ------------------------------------------------------------ */
 
@@ -375,7 +379,8 @@ static void test_count_cap(void)
 static void test_byte_cap(void)
 {
     /* Elements of 2 MiB: the run that reaches the cap is written with the
-     * element that reached it. */
+     * element that reached it. Their keys descend, so no run goes on with the
+     * one before it. */
     EastType *type = east_dict_type(&east_string_type, &east_blob_type);
     size_t payload_len = 2u * 1024u * 1024u;
     uint8_t *payload = malloc(payload_len);
@@ -391,7 +396,7 @@ static void test_byte_cap(void)
     bool ok = s != NULL;
     for (int i = 0; ok && i < 40; i++) {
         char buf[16];
-        snprintf(buf, sizeof(buf), "k%07d", i);
+        snprintf(buf, sizeof(buf), "k%07d", 39 - i);
         EastValue *k = east_string(buf);
         ok = east_beast2_run_sorter_add_pair(s, k, blob);
         east_value_release(k);
@@ -403,6 +408,118 @@ static void test_byte_cap(void)
     runs_free(&r);
     east_value_release(blob);
     east_type_release(type);
+}
+
+/* ----- going on with a run --------------------------------------------- */
+
+static bool add_integer(Beast2RunSorter *s, int64_t element)
+{
+    EastValue *e = east_integer(element);
+    bool ok = east_beast2_run_sorter_add(s, e);
+    east_value_release(e);
+    return ok;
+}
+
+/* The integers from `from`, `count` of them: ascending, or permuted — 7919 is
+ * prime to every power of two. */
+static bool add_range(Beast2RunSorter *s, int64_t from, int64_t count, bool permuted)
+{
+    bool ok = true;
+    for (int64_t i = 0; ok && i < count; i++)
+        ok = add_integer(s, from + (permuted ? (i * 7919) % count : i));
+    return ok;
+}
+
+/* Whether the one run is the canonical blob of the integers [0, n). */
+static bool is_range(const Runs *r, EastType *type, int64_t n)
+{
+    EastValue *expected = east_set_new(&east_integer_type);
+    for (int64_t i = 0; i < n; i++) {
+        EastValue *e = east_integer(i);
+        east_set_insert(expected, e);
+        east_value_release(e);
+    }
+    ByteBuffer *paged = east_beast2_encode_paged(expected, type, EAST_BEAST2_CODEC_DEFLATE);
+    bool same = r->n == 1 && bytes_equal(r->runs[0], paged);
+    byte_buffer_free(paged);
+    east_value_release(expected);
+    return same;
+}
+
+static void test_goes_on(void)
+{
+    const int64_t cap = EAST_BEAST2_RUN_MAX_COUNT;
+    EastType *type = east_set_type(&east_integer_type);
+
+    /* In order: one run however many, whether or not the last closes at a cap,
+     * its frames deflated on a pool or not. */
+    for (int i = 0; i < 4; i++) {
+        int64_t n = 2 * cap + (i & 1 ? 10 : 0);
+        Runs r;
+        Beast2RunSorter *s = sorter_new(&r, type, EAST_BEAST2_CODEC_DEFLATE, NULL, false);
+        if (s) east_beast2_run_sorter_set_parallel(s, i >= 2);
+        bool ok = s && add_range(s, 0, n, false);
+        CHECK(s && r.n == 1 && !r.closed[0], "a run was closed before the one after it began");
+        ok = s && sorter_finish(s, &r) && ok;
+        CHECK(ok && is_range(&r, type, n), "%" PRId64 " elements in order are not one run: %zu", n,
+              r.n);
+        runs_free(&r);
+    }
+
+    /* Whatever the order within each. */
+    Runs r;
+    Beast2RunSorter *s = sorter_new(&r, type, EAST_BEAST2_CODEC_DEFLATE, NULL, false);
+    bool ok = s && add_range(s, 0, cap, true) && add_range(s, cap, cap, true);
+    ok = s && sorter_finish(s, &r) && ok;
+    CHECK(ok && is_range(&r, type, 2 * cap), "a run after the one before it did not go on with it");
+    runs_free(&r);
+
+    /* The second goes on; the third holds a key before the second's last; the
+     * fourth goes on with the third. */
+    s = sorter_new(&r, type, EAST_BEAST2_CODEC_DEFLATE, NULL, false);
+    ok = s && add_range(s, 0, 2 * cap, false) && add_integer(s, -1) &&
+         add_range(s, 2 * cap, cap - 1, false) && add_range(s, 3 * cap, 5, false);
+    ok = s && sorter_finish(s, &r) && ok;
+    CHECK(ok && r.n == 2 && element_count(r.runs[0], type) == (size_t)(2 * cap) &&
+              element_count(r.runs[1], type) == (size_t)(cap + 5),
+          "a run that begins before the last one ends went on with it: %zu runs", r.n);
+    runs_free(&r);
+
+    /* A sorter let go with its run still open. */
+    s = sorter_new(&r, type, EAST_BEAST2_CODEC_DEFLATE, NULL, false);
+    CHECK(s && add_range(s, 0, cap + 1, false) && r.n == 1, "the element cap wrote no run");
+    east_beast2_run_sorter_free(s);
+    CHECK(!r.closed[0], "a sorter let go closed its run");
+    runs_free(&r);
+    east_type_release(type);
+
+    /* A run whose first key is the last one's: two, whose values the merge
+     * folds. */
+    EastType *dict = east_dict_type(&east_string_type, &east_string_type);
+    EastValue *bracket = fold_fn(bracket_invoke, &east_string_type, &east_string_type);
+    EastValue *expected = east_dict_new(&east_string_type, &east_string_type);
+    s = sorter_new(&r, dict, EAST_BEAST2_CODEC_DEFLATE, bracket, false);
+    ok = s != NULL;
+    for (int64_t i = 0; ok && i < cap + 3; i++) {
+        /* The key at the cap, again. */
+        int64_t at = i < cap ? i : i - 1;
+        char buf[16];
+        snprintf(buf, sizeof(buf), "k%07" PRId64, at);
+        ok = add_pair_ss(s, buf, i < cap ? "a" : "b");
+        EastValue *k = east_string(buf);
+        EastValue *v = east_string(i < cap ? "a" : i == cap ? "(ab)" : "b");
+        east_dict_set(expected, k, v);
+        east_value_release(k);
+        east_value_release(v);
+    }
+    ok = s && sorter_finish(s, &r) && ok;
+    CHECK(ok && r.n == 2 && element_count(r.runs[1], dict) == 3,
+          "a run went on with one that holds its first key: %zu runs", r.n);
+    if (ok) check_merged("a key two runs hold", &r, bracket, false, expected, dict);
+    runs_free(&r);
+    east_value_release(expected);
+    east_value_release(bracket);
+    east_type_release(dict);
 }
 
 /* ----- the sorter's edges ---------------------------------------------- */
@@ -977,6 +1094,7 @@ int main(void)
     test_union_and_duplicates();
     test_count_cap();
     test_byte_cap();
+    test_goes_on();
     test_rollback_and_refusals();
     test_permuted_dict_parity();
     test_set_union_parity();

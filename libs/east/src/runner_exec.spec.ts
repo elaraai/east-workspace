@@ -18,7 +18,7 @@ import {
   East, InMemoryUnitIO, UnitOutcomeType,
   Beast2ManifestWriter, decodeBeast2For, decodeCollectionManifest, encodeBeast2For, encodeEastIR, equalFor, executeUnit,
   isTypeValueEqual, none, printFor, toEastTypeValue, variant,
-  type Beast2LazyStats, type EastTypeValue, type Unit, type UnitRunReport,
+  type Beast2LazyStats, type EastTypeValue, type Unit, type UnitRunReport, type UnitStep,
 } from "./index.js";
 
 const DT = DictType(IntegerType, StringType);
@@ -221,7 +221,44 @@ describe("executeUnit", () => {
     const result = await executeUnit(runUnit([]), io, { platforms: noPackages });
     assert.ok(equalFor(UnitOutcomeType)(result.outcome, variant("ok", null)), printOutcome(result.outcome));
     assert.equal(result.peakBytes, 0n, "a host that does not measure memory reports no peak");
-    for (const phase of ["load", "compile", "execute", "output"] as const) assert.ok(result.timings[phase] >= 0, phase);
+    assert.equal(result.steps.length, 1, "a unit of one kind of work is one step");
+    for (const phase of ["load", "compile", "execute", "output"] as const) assert.ok(result.steps[0]!.timings[phase] >= 0, phase);
+  });
+
+  it("opens an input once for the steps that read it, and lets go of it after the last", async () => {
+    // Each step reads one row by its key, of one segment: the first's decode
+    // is there for the second, which reads the same row.
+    const first = East.function([DT], StringType, ($, table) => table.get(9_999n));
+    const second = East.function([DT, StringType], StringType, ($, table, was) => East.str`${was}, ${table.get(9_999n)}`);
+    const files = staged(20_000, [["first.beast2", encodeEastIR(first.toIR())], ["second.beast2", encodeEastIR(second.toIR())]]);
+    const step = (program: string, inputs: string[], output: string, decode: "lazy" | "whole"): UnitStep =>
+      variant("run", { program, inputs, output: variant("value", output), decode: decode === "whole" ? variant("whole", null) : variant("lazy", null) });
+    for (const [name, decodes, opened, asked] of [
+      ["both lazily", ["lazy", "lazy"], ["lazily 0", "whole 1"], 1],
+      ["both whole", ["whole", "whole"], ["whole 0", "whole 1"], undefined],
+      ["the second whole", ["lazy", "whole"], ["lazily 0", "whole 0", "whole 1"], undefined],
+    ] as const) {
+      const io = new AskedIO(files);
+      const heard: string[] = [];
+      const reads: Beast2LazyStats[] = [];
+      const report: UnitRunReport = {
+        running: () => {},
+        openedLazily: (i) => { heard.push(`lazily ${i}`); },
+        decodedWhole: (i) => { heard.push(`whole ${i}`); },
+        lazyReads: (_i, _path, stats) => { reads.push({ ...stats }); },
+        pagedLoops: () => {},
+      };
+      const unit: Unit = { ...runUnit([]), work: variant("steps", [step("first.beast2", ["table.beast2"], "was.beast2", decodes[0]), step("second.beast2", ["table.beast2", "was.beast2"], "out.beast2", decodes[1])]) };
+      const result = await executeUnit(unit, io, { platforms: noPackages, report });
+      assert.ok(equalFor(UnitOutcomeType)(result.outcome, variant("ok", null)), `${name}: ${printOutcome(result.outcome)}`);
+      assert.equal(result.steps.length, 2);
+      assert.equal(decodeBeast2For(StringType)(io.read("out.beast2")), "row-9999, row-9999");
+      assert.deepEqual(heard, opened, `${name}: what opened`);
+      if (asked !== undefined) {
+        assert.equal(io.asked.length, asked, `${name}: the segment is asked for once`);
+        assert.deepEqual(reads.map((stats) => stats.segmentsDecoded), [1, 1], `${name}: and decoded once, over both steps`);
+      }
+    }
   });
 
   it("asks its IO for each segment a unit reads, saying whether the unit's host places them as they are read", async () => {

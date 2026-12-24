@@ -50,7 +50,7 @@ export {
     type UnitFileFormat, type UnitInputOptions, type UnitInputsOptions,
 } from './runner_io.js';
 export { mergeUnitParts, loadUnitMergeFunction, type UnitMergeFunction, type UnitMergeOptions } from './runner_merge.js';
-export { patchUnitJobs, UnitPatchConflictError, type UnitPatchJob, type UnitPatchOptions } from './runner_patch.js';
+export { patchUnitJobs, patchUnitLandings, UnitPatchConflictError, type UnitPatchJob, type UnitPatchLanding, type UnitPatchOptions } from './runner_patch.js';
 // What e3 reads and writes its zips with, in every runtime: a deflated entry
 // inflated by Node's zlib where there is one and east's own inflate elsewhere,
 // and the CRC-32 each entry's bytes are named by, likewise
@@ -63,6 +63,9 @@ export { decodedWeightFor } from './serialization/beast2/v5/weight.js';
 // A segment's rows read from its bytes one at a time (v5/segment-rows.ts): what e3's API process keeps a segment as, and
 // reads a search's bounds and a run's rows from
 export { beast2SegmentRowsFor, type Beast2SegmentRows } from './serialization/beast2/v5/segment-rows.js';
+// Which case a blob's root variant holds, its value not decoded (v5/root-case.ts): what e3 tells a record's patch that
+// names its rows from one that replaces them all by, whatever either holds
+export { readBeast2RootCase } from './serialization/beast2/v5/root-case.js';
 // What a struct is written as in TypeScript, an object literal: a key range's bound, and e3's index readers' `on`
 export { isObjectLiteral } from './expr/key_range.js';
 // A jq program's nodes walked as East's checker, translator and split planner

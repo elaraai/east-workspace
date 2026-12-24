@@ -21,7 +21,7 @@
  * file before it is read.
  */
 
-import { type EastTypeValue } from "./type_of_type.js";
+import { type EastTypeValue, isTypeValueEqual } from "./type_of_type.js";
 import { none, some, variant } from "./containers/variant.js";
 import { IRType, type AsyncFunctionIR, type FunctionIR } from "./ir.js";
 import { AsyncEastIR, EastIR } from "./eastir.js";
@@ -37,13 +37,14 @@ import {
   readBeast2Manifest,
   spliceBeast2,
   type Beast2LazyOptions,
+  type Beast2ManifestSink,
   type Beast2ManifestSource,
   type Beast2SyncRangeReader,
   type CollectionManifest,
 } from "./serialization/beast2/index.js";
 import { decodeEastFor } from "./serialization/east.js";
 import { decodeJSONFor } from "./serialization/json.js";
-import type { Unit, UnitDecode, UnitOutput, UnitWork } from "./runner_protocol.js";
+import type { Unit, UnitDecode, UnitOutput, UnitPatchOps, UnitStep, UnitWork } from "./runner_protocol.js";
 
 /**
  * The files a unit's work reads and writes, by the paths the unit names.
@@ -138,6 +139,24 @@ export interface UnitIO {
    *   at `path`.
    */
   write(path: string, bytes: Uint8Array): void;
+  /**
+   * Moves a file, or a directory with everything in it, that a runner wrote for
+   * itself: a run that is all an output holds, to where the output goes.
+   *
+   * @param from - the file or the directory
+   * @param to - where it goes, on the same disk, with nothing there and its
+   *   directory there
+   * @throws {Error} When there is nothing at `from`, or no directory for `to`.
+   */
+  move(from: string, to: string): void;
+  /**
+   * Removes a file, or a directory with everything in it: what a runner wrote
+   * for itself on its way to an output — the runs a part was merged from. It
+   * is asked for nothing else. A path with nothing at it is left so.
+   *
+   * @param path - the file or the directory
+   */
+  remove(path: string): void;
 }
 
 /** A path with its `.` and empty segments dropped and its `..` segments
@@ -178,9 +197,13 @@ function parentOf(path: string): string {
  * and {@link files} holds them once it is done — a host collects the unit's
  * outputs from there.
  *
- * The IO holds every file the unit names, segments included, so it never asks
- * a host for a segment: {@link segment} has nothing to do, and a segment that
- * is not held is read as any absent file, and fails at once.
+ * Nothing can place a segment while a unit runs over it, since the unit's work
+ * is synchronous: one that is not held is read as any absent file, and fails.
+ * Where the unit's host places segments as they are read (`fetch`), the IO
+ * keeps what was asked for as the runner protocol does, a `<segment file>.want`
+ * for each segment it does not hold. So a host that gave a unit the segments it
+ * expected to be read finds among {@link files} those that were read besides,
+ * and runs the unit again over them too.
  *
  * @example
  * ```ts
@@ -234,11 +257,25 @@ export class InMemoryUnitIO implements UnitIO {
     return this.read(path).subarray(offset, offset + length);
   }
 
-  /** Every segment is held already, so there is none to ask for. */
-  segment(_path: string, _fetch: boolean): void {}
+  /** Asks for a segment that is not held, where the unit's host places them:
+   *  the read that follows fails, since none can be placed while it runs. */
+  segment(path: string, fetch: boolean): void {
+    if (fetch) this.ask(path);
+  }
 
-  /** Every segment is held already, so there is none to ask for ahead. */
-  wantSegment(_path: string): void {}
+  /** Asks for a segment, if it is not held, by an empty `<segment file>.want`. */
+  wantSegment(path: string): void {
+    this.ask(path);
+  }
+
+  /** What both ways of asking do: a class over this one that watches either
+   *  hears of its own calls alone. */
+  private ask(path: string): void {
+    const key = normalizePath(path);
+    if (this.held.has(key)) return;
+    this.makeDirectory(parentOf(key));
+    this.held.set(`${key}.want`, new Uint8Array(0));
+  }
 
   /** @inheritDoc */
   list(path: string): string[] {
@@ -272,14 +309,52 @@ export class InMemoryUnitIO implements UnitIO {
     if (this.directories.has(key)) throw new Error(`is a directory: ${path}`);
     const dir = parentOf(key);
     if (!this.directories.has(dir)) throw new Error(`no such directory: ${dir}`);
-    this.held.set(key, bytes.slice());
+    // A copy whatever it is given: a Node Buffer's own `slice` shares its bytes
+    this.held.set(key, new Uint8Array(bytes));
+  }
+
+  /** @inheritDoc */
+  move(from: string, to: string): void {
+    const key = normalizePath(from);
+    const target = normalizePath(to);
+    if (!this.directories.has(parentOf(target))) throw new Error(`no such directory: ${parentOf(target)}`);
+    const bytes = this.held.get(key);
+    if (bytes !== undefined) {
+      this.held.delete(key);
+      this.held.set(target, bytes);
+      return;
+    }
+    if (!this.directories.has(key)) throw new Error(`no such file: ${from}`);
+    const within = `${key}/`;
+    const moved = (path: string): string => target + path.slice(key.length);
+    for (const dir of [...this.directories]) {
+      if (dir !== key && !dir.startsWith(within)) continue;
+      this.directories.delete(dir);
+      this.directories.add(moved(dir));
+    }
+    for (const [path, held] of [...this.held]) {
+      if (!path.startsWith(within)) continue;
+      this.held.delete(path);
+      this.held.set(moved(path), held);
+    }
+  }
+
+  /** @inheritDoc */
+  remove(path: string): void {
+    const key = normalizePath(path);
+    this.held.delete(key);
+    if (key === "" || key === "/" || !this.directories.has(key)) return;
+    const within = `${key}/`;
+    for (const held of [...this.held.keys()]) if (held.startsWith(within)) this.held.delete(held);
+    for (const dir of [...this.directories]) if (dir === key || dir.startsWith(within)) this.directories.delete(dir);
   }
 }
 
 /**
- * Resolves every path a unit names — its program, inputs, parts, outputs,
- * functions, the files an intake reads and writes, each patch job's base, ops,
- * fold and output, and its result — keeping the rest of the unit as it is.
+ * Resolves every path a unit names — each step's program, inputs, parts,
+ * outputs, functions, the files an intake reads and writes, each patch job's
+ * base, ops, delta, fold and output, and the unit's result — keeping the rest
+ * of the unit as it is.
  *
  * @remarks
  * What east-c's `east_unit_read` does as it reads a unit: a host whose unit
@@ -315,7 +390,13 @@ export function resolveUnitPaths(unit: Unit, resolve: (path: string) => string):
       });
     }
   };
-  const work = (w: UnitWork): UnitWork => {
+  const ops = (from: UnitPatchOps): UnitPatchOps => {
+    switch (from.type) {
+      case "file": return variant("file", resolve(from.value));
+      case "delta": return variant("delta", { ...from.value, delta: resolve(from.value.delta) });
+    }
+  };
+  const step = (w: UnitStep): UnitStep => {
     switch (w.type) {
       case "run": return variant("run", {
         program: resolve(w.value.program),
@@ -337,13 +418,14 @@ export function resolveUnitPaths(unit: Unit, resolve: (path: string) => string):
       case "patch": return variant("patch", {
         jobs: w.value.jobs.map((job) => ({
           base: resolve(job.base),
-          ops: resolve(job.ops),
+          ops: ops(job.ops),
           fold: job.fold.type === "some" ? some(resolve(job.fold.value)) : none,
           output: resolve(job.output),
         })),
       });
     }
   };
+  const work = (w: UnitWork): UnitWork => w.type === "steps" ? variant("steps", w.value.map(step)) : step(w);
   return {
     work: work(unit.work),
     platforms: unit.platforms,
@@ -452,6 +534,47 @@ export function segmentPath(manifest: string, hash: string): string {
 }
 
 /**
+ * The sink a manifest directory is written through: the manifest at `path`,
+ * written last, and every object it names in `<path>.segments/` under its
+ * SHA-256 — the layout a store takes in by linking, and every runner's opener
+ * reads.
+ *
+ * @param io - the unit's files
+ * @param path - the manifest's file, whose directory is there
+ * @returns the sink
+ * @internal
+ */
+export function manifestDirectory(io: UnitIO, path: string): Beast2ManifestSink {
+  let made = false;
+  return {
+    object: (hash, bytes) => {
+      if (!made) {
+        io.makeDirectory(`${path}.segments`);
+        made = true;
+      }
+      io.write(segmentPath(path, hash), bytes);
+    },
+    manifest: (bytes) => io.write(path, bytes),
+  };
+}
+
+/**
+ * Makes a directory a unit writes an output in, or the runs it is merged from,
+ * which must hold nothing yet: every manifest in it is the unit's.
+ *
+ * @param io - the unit's files
+ * @param dir - the directory
+ * @returns the directory
+ * @throws {Error} When it holds anything already.
+ * @internal
+ */
+export function outputDirectory(io: UnitIO, dir: string): string {
+  io.makeDirectory(dir);
+  if (io.list(dir).length > 0) throw new Error(`exec: the output directory ${dir} is not empty`);
+  return dir;
+}
+
+/**
  * Reads exactly `length` bytes of a file from `offset`, failing a range the
  * file ends inside, as a positioned reader does.
  *
@@ -467,6 +590,36 @@ export function readUnitRange(io: UnitIO, path: string, offset: number, length: 
   const bytes = io.readRange(path, offset, length);
   if (bytes.length !== length) throw new Error(`beast2: short read at offset ${offset + bytes.length}`);
   return bytes;
+}
+
+/**
+ * The segments of the manifest directory at `path`, each read through ranged
+ * reads on its file in `<path>.segments/`, the layout a collection a unit reads
+ * is staged in, and asked for as it is first read when the unit's host places
+ * segments as they are read.
+ *
+ * @param io - the unit's files
+ * @param path - the manifest's file
+ * @param manifest - what it holds
+ * @param fetch - whether the unit's host places segments as they are read
+ * @returns the collection's segments, none of them read yet
+ * @internal
+ */
+export function manifestSource(io: UnitIO, path: string, manifest: CollectionManifest, fetch: boolean): Beast2ManifestSource {
+  return {
+    manifest,
+    segment(i) {
+      const file = segmentPath(path, manifest.entries[i]!.hash);
+      io.segment(file, fetch);
+      let size: number;
+      try {
+        size = io.size(file);
+      } catch {
+        throw new Error(`beast2 v5: manifest segment ${file} cannot be read`);
+      }
+      return { size, read: (offset, length) => readUnitRange(io, file, offset, length) };
+    },
+  };
 }
 
 /** Whether a file is there to read. */
@@ -695,11 +848,86 @@ export interface UnitInputReport {
   decodedWhole(index: number, residentBytes: number): void;
 }
 
+/** An input held open for the later steps that read it. */
+interface HeldInput {
+  readonly path: string;
+  readonly decode: UnitDecode["type"];
+  /** The type it was opened as: another parameter's is another value. */
+  readonly type: EastTypeValue;
+  readonly value: unknown;
+}
+
+/**
+ * The inputs several steps of a unit read, each opened by the first and held
+ * until the last has ended, so a segment one step's pager decoded is there for
+ * the next, and an input decoded whole is decoded once.
+ *
+ * @remarks
+ * Every input is frozen, so what one program is given another may be too. An
+ * input is one file read one way, at one type: a step that names it as another
+ * parameter's type opens its own. Only an input a later step names is held, so
+ * a unit of one step holds none, and its inputs go when their program has run.
+ *
+ * @internal
+ */
+export class UnitHeldInputs {
+  private readonly held: HeldInput[] = [];
+  /** The last step that names each input. */
+  private readonly last = new Map<string, number>();
+  private step = 0;
+
+  /**
+   * @param steps - the unit's steps, in order
+   */
+  constructor(steps: readonly UnitStep[]) {
+    steps.forEach((step, at) => {
+      if (step.type !== "run") return;
+      for (const path of step.value.inputs) this.last.set(`${step.value.decode.type}:${path}`, at);
+    });
+  }
+
+  /**
+   * An input an earlier step opened.
+   *
+   * @param path - the input's file, as the unit names it
+   * @param type - the parameter's type
+   * @param decode - how the step reads its inputs
+   * @returns the input, or `undefined` when no step has opened it so
+   */
+  find(path: string, type: EastTypeValue, decode: UnitDecode): { readonly value: unknown } | undefined {
+    return this.held.find((input) => input.path === path && input.decode === decode.type && isTypeValueEqual(input.type, type));
+  }
+
+  /**
+   * Holds an input the step in hand opened, if a later one names it.
+   *
+   * @param path - the input's file, as the unit names it
+   * @param type - the parameter's type
+   * @param decode - how the step reads its inputs
+   * @param value - the input's value
+   */
+  keep(path: string, type: EastTypeValue, decode: UnitDecode, value: unknown): void {
+    if (this.last.get(`${decode.type}:${path}`)! > this.step) this.held.push({ path, decode: decode.type, type, value });
+  }
+
+  /** The step in hand has ended: lets go of the inputs no later one names. */
+  ended(): void {
+    this.step++;
+    for (let i = this.held.length - 1; i >= 0; i--) {
+      const { path, decode } = this.held[i]!;
+      if (this.last.get(`${decode}:${path}`)! < this.step) this.held.splice(i, 1);
+    }
+  }
+}
+
 /** How a program's inputs open: the unit's `fetch`, the host's gauge, and who
  *  hears how each opened. */
 export interface UnitInputsOptions extends UnitInputOptions {
-  /** Hears how each input opened; without it, nothing is measured for it. */
+  /** Hears how each input opened; without it, nothing is measured for it. An
+   *  input an earlier step opened is not opened again, and is not heard of. */
   report?: UnitInputReport;
+  /** The inputs the unit's steps share. */
+  held?: UnitHeldInputs;
 }
 
 /**
@@ -709,20 +937,21 @@ export interface UnitInputsOptions extends UnitInputOptions {
  * With `lazy`, each collection input opens lazily whatever it weighs
  * ({@link openUnitInputLazy}); one that cannot, and every input with `whole`,
  * is decoded whole before the program runs ({@link loadUnitInput}), what that
- * added to resident memory measured for a report.
+ * added to resident memory measured for a report. One an earlier step opened
+ * is the value that step was given.
  *
  * @param io - the unit's files
  * @param paths - the input files, in parameter order
  * @param types - the parameters' types
  * @param decode - how the collection inputs are read
  * @param options - the unit's `fetch`, the host's gauge, the decoded weight a
- *   lazy input's pager keeps, and the report
+ *   lazy input's pager keeps, the report, and the inputs its steps share
  * @returns the inputs, in parameter order
  * @throws {Error} When an input decoded whole cannot be read or decoded.
  */
 export function openUnitInputs(io: UnitIO, paths: readonly string[], types: readonly EastTypeValue[], decode: UnitDecode, options: UnitInputsOptions): unknown[] {
-  const { report, resident } = options;
-  return paths.map((path, i) => {
+  const { report, resident, held } = options;
+  const open = (path: string, i: number): unknown => {
     const lazy = decode.type === "lazy" ? openUnitInputLazy(io, path, options) : undefined;
     if (lazy !== undefined) {
       report?.openedLazily(i);
@@ -732,6 +961,13 @@ export function openUnitInputs(io: UnitIO, paths: readonly string[], types: read
     const before = measured ? resident() : 0;
     const value = loadUnitInput(io, path, types[i]!, options.fetch);
     report?.decodedWhole(i, measured ? resident() - before : 0);
+    return value;
+  };
+  return paths.map((path, i) => {
+    const shared = held?.find(path, types[i]!, decode);
+    if (shared !== undefined) return shared.value;
+    const value = open(path, i);
+    held?.keep(path, types[i]!, decode, value);
     return value;
   });
 }

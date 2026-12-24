@@ -279,7 +279,7 @@ const WideDictType = DictType(StringType, WideRowType);
 type WideRow = ValueTypeOf<typeof WideRowType>;
 
 // =============================================================================
-// Schema E: Non-String Struct<Float, Integer> Primary Key + Unindexed ownDelta
+// Schema E: Non-String Struct<Float, Integer> Primary Key + No Index
 // =============================================================================
 
 const CompositeKeyType = StructType({ bucket: FloatType, id: IntegerType });
@@ -842,12 +842,12 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     assert.ok(report.maxPrimarySegments >= 2);
   });
 
-  it('Schema E: non-String Struct<Float, Integer> keys (NaN/±Inf/-0.0/MAX_INT), unindexed ownDelta, bulk collapse to 0 & regrow, replace patch, and GC reclamation', async () => {
+  it('Schema E: non-String Struct<Float, Integer> keys (NaN/±Inf/-0.0/MAX_INT), a record with no index, bulk collapse to 0 & regrow, replace patch, and GC reclamation', async () => {
     const cluster = new SimulatedCluster({ seed: 6001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
 
-    // Unindexed record exercises the `ownDelta` / `patchDelta` 0-index fast path!
+    // A record with no index: its delta has one target, the rows
     const ledger = e3.record('ledger', KeyedNumbersType, {
       initial: new Map(),
       mutations: (mutation) => ({ patch: mutation.patch() }),

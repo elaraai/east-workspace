@@ -10,6 +10,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { deflateRawSync } from 'node:zlib';
 import {
   ArrayType, Beast2LimitError, BlobType, DictType, IntegerType, NullType, PatchType, SortedMap, StringType, StructType, compareFor,
   encodeBeast2For, none, some, toEastTypeValue, variant,
@@ -39,6 +40,22 @@ const WS = 'main';
 const PLANS_PATH = [variant('field', 'records'), variant('field', 'plans')];
 const RowType = StructType({ due: IntegerType, title: StringType });
 const PlansType = DictType(StringType, RowType);
+
+/**
+ * A String of one letter repeated, packed as small as deflate packs it: about
+ * a thousandth. East's encoder packs for speed, to a hundred-and-sixtieth.
+ */
+function packedString(letters: number): Uint8Array {
+  const varint = (value: number): number[] => (value < 0x80 ? [value] : [(value % 0x80) | 0x80, ...varint(Math.floor(value / 0x80))]);
+  const short = Buffer.from(encodeBeast2For(StringType)('A'));
+  // Its one frame, unpacked: the codec, both of its lengths, then its value
+  const frame = Buffer.from([0, 2, 2, ...varint(1), 0x41]);
+  const at = short.indexOf(frame);
+  assert.ok(at > 0, 'the frame of a short String is where it is looked for');
+  const value = Buffer.concat([Buffer.from(varint(letters)), Buffer.alloc(letters, 'A')]);
+  const packed = deflateRawSync(value, { level: 9 });
+  return new Uint8Array(Buffer.concat([short.subarray(0, at), Buffer.from([1, ...varint(value.length), ...varint(packed.length)]), packed, short.subarray(at + frame.length)]));
+}
 
 /** Seeds a workspace with one writable string input, one nested struct, and an indexed record. */
 async function seedWorkspace(storage: InMemoryStorage, ws = WS): Promise<{ stateHash: string; primaryHash: string; pkgHash: string }> {
@@ -448,7 +465,7 @@ describe('recordHistory cursor ownership & validation', () => {
   });
 });
 
-describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor cap, keptObject, state memo', () => {
+describe('PR 3.1 e3-core hardening: readHeadType, argument bombs, argPreview, actor cap, keptObject, state memo', () => {
   it('readHeadType fails fast on bad magic, closes stream on type mismatch, and keeps small-chunk probing linear', async () => {
     const storage = new InMemoryStorage();
     await seedWorkspace(storage);
@@ -583,16 +600,18 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
     );
   });
 
-  it('patchDelta rejects deflate and backref bombs without invoking runner; recordDraftMutation & recordLayDraft handle bombs cleanly; oversized actors refused', async () => {
+  it('refuses a patch that inflates past what was sent before any launch, in a Save and a draft; leaves what its values share to the runner; refuses oversized actors', async () => {
     const storage = new InMemoryStorage();
     await storage.repos.create(REPO);
     const recType = DictType(StringType, ArrayType(IntegerType));
     // Stored as e3 stores a record's state: a write patches it through the
     // store's door, which takes only a manifest the Writer cut.
     const primaryHash = await datasetWrite(storage, REPO, new SortedMap<string, bigint[]>([], compareFor(StringType)), recType);
+    // No launch below runs the program, but a write reads its head, to learn whether it is two functions
+    const program = await storage.objects.write(REPO, encodeBeast2For(NullType)(null));
     const mutHash = await storage.objects.write(REPO, encodeBeast2For(MutationObjectType)({
       bodyIr: '0'.repeat(64),
-      programIr: '0'.repeat(64),
+      programIr: program,
       argTypes: [toEastTypeValue(PatchType(recType))],
       runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
       form: variant('patch', null),
@@ -621,32 +640,28 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
     })));
     await storage.datasets.write(REPO, WS, 'records/items', variant('value', { hash: primaryHash, versions: new Map() }));
 
-    let runnerCalls = 0;
+    // A runner whose every launch fails: what reaches it is decoded there, and
+    // nowhere in this process
+    let launches = 0;
     const runner = {
-      execute: async () => {
-        runnerCalls++;
-        throw new Error('runner should not be invoked for rejected patch bomb');
+      executeMutation: () => {
+        launches++;
+        return Promise.resolve({
+          execution: { state: 'failed', cached: false, executionId: '01950000-0000-7000-8000-000000000001', exitCode: 1, error: 'the runner ran out of memory' },
+          apply: { kind: 'left', why: 'its program failed' },
+        });
       },
     } as never;
 
     // 1. 66 MiB logical deflate bomb inside args[0] -> terminal invalid without spawning runner
-    const bombArg = encodeBeast2For(StringType)('A'.repeat(66 * 1024 * 1024));
+    const bombArg = packedString(66 * 1024 * 1024);
     const outcome = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [bombArg], { actor: 'test' });
-    assert.equal(outcome.kind, 'invalid', 'patchDelta bomb returns terminal invalid instead of spawning runner');
-    assert.match(outcome.message, /inflates to/);
-    assert.equal(runnerCalls, 0, 'runner must not be called when patchDelta refuses a bomb');
+    assert.equal(outcome.kind, 'invalid', 'a bomb is refused, not launched');
+    assert.match(outcome.message, /inflates to 69\d+ bytes from \d+, more than 256 times over/);
+    assert.equal(launches, 0);
 
-    // 2a. Legitimate small aliased patch (same array referenced across keys/fields, e.g. publish sharing draft + live) commits cleanly without runner
-    const sharedSmall = [1n, 2n, 3n];
-    const smallAliasedPatch = encodeBeast2For(PatchType(recType))(variant('patch', new SortedMap([
-      ['k1', variant('insert', sharedSmall)],
-      ['k2', variant('insert', sharedSmall)],
-    ], compareFor(StringType))));
-    const smallAliasOutcome = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [smallAliasedPatch], { actor: 'test' });
-    assert.equal(smallAliasOutcome.kind, 'committed', 'legitimate small aliased patch commits cleanly');
-    assert.equal(runnerCalls, 0);
-
-    // 2b. Amplifying back-reference bomb (50k-entry array aliased 100× -> 5M expanded entries > 4M cap) -> terminal invalid without spawning runner
+    // 2. An array of 50,000 shared by 100 keys is 5,000,000 entries to whoever
+    //    expands it: the runner's to read, and to run out of memory over
     const bigArr = Array.from({ length: 50_000 }, (_, i) => BigInt(i));
     const ampEntries = Array.from({ length: 100 }, (_, i): [string, ReturnType<typeof variant<'insert', bigint[]>>] => [
       `amp-${i}`,
@@ -654,9 +669,9 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
     ]);
     const ampPatch = encodeBeast2For(PatchType(recType))(variant('patch', new SortedMap(ampEntries, compareFor(StringType))));
     const aliasOutcome = await recordMutate(storage, runner, REPO, WS, 'items', 'patch', [ampPatch], { actor: 'test' });
-    assert.equal(aliasOutcome.kind, 'invalid', 'patchDelta rejects back-reference aliasing amplification bomb');
-    assert.match(aliasOutcome.message, /expands past/);
-    assert.equal(runnerCalls, 0);
+    assert.ok(aliasOutcome.kind === 'failed', aliasOutcome.kind);
+    assert.match(aliasOutcome.stderr, /the runner ran out of memory/);
+    assert.equal(launches, 1, 'one launch, which is not tried again');
 
     // 3. recordDraftMutation rejects oversized type-section & deflate bombs in draft args up front
     const resolved = await resolveRecord(storage, REPO, WS, 'items');
@@ -667,15 +682,15 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
     const draftBombRes = await recordDraftMutation(storage, REPO, resolved, 'items', 'patch', [bombArg]);
     assert.ok('invalid' in draftBombRes && /inflates to/.test(draftBombRes.invalid), 'recordDraftMutation rejects deflate bomb');
 
-    // 4. recordLayDraft handles patchDelta refusal cleanly (returns kind: 'invalid' instead of throwing invariant Error)
+    // 4. recordLayDraft refuses the bomb before any launch, as a Save does
     const laid = await recordLayDraft(
       storage, runner, REPO, plainState(primaryHash),
-      { mutation: mutHash, args: [ampPatch] },
+      { mutation: mutHash, args: [bombArg] },
       { timeoutMs: 5000, maxLogBytes: 1024 },
     );
-    assert.equal(laid.kind, 'invalid', 'recordLayDraft converts patchDelta invalid refusal into clean invalid draft');
-    assert.match(laid.message, /expands past/);
-    assert.equal(runnerCalls, 0);
+    assert.equal(laid.kind, 'invalid', 'an invalid draft, and no error thrown');
+    assert.match(laid.message, /inflates to/);
+    assert.equal(launches, 1, 'only the shared one was launched');
 
     // 5. Oversized actor (> MAX_RECORD_ACTOR_BYTES) refused specifically with actor message across all commit doors
     const validPatch = encodeBeast2For(PatchType(recType))(variant('patch', new SortedMap([], compareFor(StringType))));

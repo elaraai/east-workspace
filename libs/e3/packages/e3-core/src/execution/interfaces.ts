@@ -85,8 +85,9 @@ export interface TaskExecuteOptions {
   /** Whether any stock runtime may run the execution in place of the one its
    *  task names: a record's mutation or index, or a loop's condition, whose
    *  program `checkPure` refused a platform call and an async body in, so
-   *  every runtime runs it alike (#1573). A local runner that cannot run its east-c — finds none,
-   *  or the one it finds records no result — runs it on east-node; no other
+   *  every runtime runs it alike (#1573). A local runner that cannot run its
+   *  east-c — finds none, or the one it finds records no result — runs it on
+   *  east-node, or, where it finds no east-node either, on east-py; no other
    *  execution falls back. Runtime-only: never hashed, so the execution's
    *  identity does not depend on it. */
   anyRuntime?: boolean;
@@ -334,8 +335,9 @@ export interface IntakeResult {
  * another machine is given it as it stands.
  */
 export type MutationTargets =
-  /** A plain record's: `primary`, and each index by its name. */
-  | { readonly kind: 'plain'; readonly targets: ReadonlyMap<string, string> }
+  /** A plain record's: `primary`, and each index by its name; and the object
+   *  each index was built under, which says whether it is a summary's. */
+  | { readonly kind: 'plain'; readonly targets: ReadonlyMap<string, string>; readonly indexes: ReadonlyMap<string, string> }
   /** A composite record's: its state, and the sources the write may change. */
   | { readonly kind: 'composite'; readonly state: CompositeDeltaState; readonly allowed: ReadonlySet<string> };
 
@@ -383,12 +385,12 @@ export type MutationApply =
   /** The delta is refused, and nothing of it is applied. `external`: it writes
    *  a source no mutation may, and is never retried. `conflict`: the write is
    *  stale, and may be made again over the record as it now stands.
-   *  `integrity`: a summary cannot hold a total it comes to. `message` is what
-   *  the same refusal says in the process. */
+   *  `integrity`: a summary cannot hold a total it comes to. `message` names the
+   *  collection, and says why. */
   | { readonly kind: 'refused'; readonly refusal: 'external' | 'conflict' | 'integrity'; readonly message: string }
   /** The launch did not apply it, and `why`: the execution was served from the
-   *  cache, say, or no runner there patches. Whoever asked applies the delta,
-   *  which is the execution's output, in its own process. */
+   *  cache, say. Whoever asked has the delta, which is the execution's output,
+   *  applied by a launch of its own (`executeLaunch`). */
   | { readonly kind: 'left'; readonly why: string };
 
 /**
@@ -667,21 +669,21 @@ export interface TaskRunner {
    * @remarks
    * The program is run as {@link execute} runs it, the same execution recorded,
    * logged, and served from the cache. Its delta is then applied where it
-   * lies, by a `patch` unit beside it, and stored with the manifests it leaves.
-   * The execution is recorded a success once there is an answer, applied or
-   * refused, since the delta is the program's output either way. A time limit
-   * the caller keeps with `signal` covers the launch, its apply with it.
+   * lies, by a `patch` after it, and stored with the manifests it leaves. The
+   * execution is recorded a success once there is an answer, applied or
+   * refused, since the delta is the program's output either way; a patch that
+   * fails fails it. A time limit the caller keeps with `signal` covers the
+   * launch, its apply with it.
    *
-   * A launch that cannot apply leaves the delta (`left`), and the caller
-   * applies it in its own process, to the same bytes: an execution the cache
-   * served starts no launch, and a runner of another release may not patch. So
-   * a runner may go without this member too, and its caller then calls
-   * `execute`, and applies the delta itself.
+   * An execution the cache served starts no launch, so its delta is `left`. A
+   * runner is asked to apply every other, and forced ones always: nothing else
+   * applies a record's delta, so no caller of this has another way to
+   * (`record-launch.ts` is the one door to it).
    *
    * @param storage - Storage backend
    * @param spec - The program, its inputs, and what its delta is applied to
    * @param options - Execution options, as `execute` takes them
    * @returns The program's execution, and how its delta was applied
    */
-  executeMutation?(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult>;
+  executeMutation(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult>;
 }

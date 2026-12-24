@@ -35,6 +35,7 @@ import { packageImport } from '../package-files.js';
 import type { GcObjectEntry, StorageBackend } from '../storage/interfaces.js';
 import { uuidv7, uuidv7Timestamp } from '../uuid.js';
 import type { BackendSetup } from './setup.js';
+import { storeTwoPassPackage } from './two-pass-package.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
@@ -640,6 +641,20 @@ export function gcTests(setup: BackendSetup): void {
         const step = decodeMigrationObject(await storage.objects.read(repo, record.migrations[0]!.migration));
         assert.ok((await storage.objects.read(repo, step.bodyIr)).length > 0, 'the function survives');
         assert.ok((await storage.objects.read(repo, step.programIr)).length > 0, 'the program a split step runs survives');
+      });
+
+      it('keeps both functions of a program that is two, whatever names it — a task, a mutation or a load — and deletes them with their package', async (t) => {
+        const { storage, repo } = await setup(t);
+        const { programs } = await storeTwoPassPackage(storage, repo, 'two-pass');
+        assert.equal(programs.length, 16, 'four programs, each itself, its functions and a merge');
+
+        assert.equal((await repoGc(storage, repo, { minAge: 0 })).deletedObjects, 0);
+        for (const hash of programs) assert.ok(await storage.objects.exists(repo, hash), `${hash} is still there`);
+
+        await packageRemove(storage, repo, 'two-pass', '1.0.0');
+        const swept = await repoGc(storage, repo, { minAge: 0 });
+        assert.equal(swept.retainedObjects, 0);
+        for (const hash of programs) assert.equal(await storage.objects.exists(repo, hash), false, `${hash} went with its package`);
       });
 
       it('retains what a package names through its refs (PackageObject → value)', async (t) => {

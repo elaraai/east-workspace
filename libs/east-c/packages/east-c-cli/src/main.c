@@ -876,15 +876,96 @@ static char *format_signature(EastType *fn_type)
     return whole;
 }
 
+/* An input a step of a unit opened that a later one names too. */
+typedef struct {
+    const char *path; /* the step's own, which the unit holds */
+    bool whole;
+    EastType *type;   /* retained */
+    EastValue *value; /* retained */
+} HeldInput;
+
+/* The inputs a unit's steps share: one several run steps name, at one type and
+ * read one way, is opened once, and let go after the last of them. */
+typedef struct {
+    const EastUnit *unit;
+    size_t step; /* the step in hand */
+    HeldInput *inputs;
+    size_t count, cap;
+} HeldInputs;
+
+/* Whether a step after the one in hand names an input. */
+static bool held_wanted(const HeldInputs *held, const char *path, bool whole)
+{
+    for (size_t s = held->step + 1; s < held->unit->num_steps; s++) {
+        const EastUnitStep *step = &held->unit->steps[s];
+        if (step->kind != EAST_UNIT_RUN || step->whole != whole) continue;
+        for (size_t i = 0; i < step->num_inputs; i++)
+            if (strcmp(step->inputs[i], path) == 0) return true;
+    }
+    return false;
+}
+
+/* The input an earlier step opened so, the caller's reference, or NULL. */
+static EastValue *held_find(const HeldInputs *held, const char *path, EastType *type, bool whole)
+{
+    for (size_t i = 0; i < held->count; i++) {
+        const HeldInput *input = &held->inputs[i];
+        if (input->whole != whole || strcmp(input->path, path) != 0 ||
+            !east_type_equal(input->type, type))
+            continue;
+        east_value_retain(input->value);
+        return input->value;
+    }
+    return NULL;
+}
+
+/* Holds an input the step in hand opened, if a later one names it. With no
+ * memory to, the later step opens its own. */
+static void held_keep(HeldInputs *held, const char *path, EastType *type, bool whole,
+                      EastValue *value)
+{
+    if (!held_wanted(held, path, whole)) return;
+    if (held->count == held->cap) {
+        size_t cap = held->cap ? held->cap * 2 : 8;
+        HeldInput *grown = realloc(held->inputs, cap * sizeof(*grown));
+        if (!grown) return;
+        held->inputs = grown;
+        held->cap = cap;
+    }
+    east_type_retain(type);
+    east_value_retain(value);
+    held->inputs[held->count++] = (HeldInput){path, whole, type, value};
+}
+
+/* The step in hand has begun its output, or ended, and reads its inputs no
+ * more: lets go of those no later step names. */
+static void held_let_go(HeldInputs *held)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < held->count; i++) {
+        HeldInput *input = &held->inputs[i];
+        if (held_wanted(held, input->path, input->whole)) {
+            held->inputs[kept++] = *input;
+            continue;
+        }
+        east_value_release(input->value);
+        east_type_release(input->type);
+    }
+    held->count = kept;
+}
+
 /* Loads a program's inputs, frozen: each collection lazily unless `whole`
- * says to decode every input whole. With `verbose`, says how each opened —
- * lazily, or decoded whole, and then the resident memory it added. Returns `n`
- * when every input loaded; otherwise the index of the one that could not be
- * read (message on stderr), with those before it released. */
+ * says to decode every input whole — or, given `held`, the value an earlier
+ * step of the unit opened. With `verbose`, says how each opened — lazily, or
+ * decoded whole, and then the resident memory it added. Returns `n` when every
+ * input loaded; otherwise the index of the one that could not be read (message
+ * on stderr), with those before it released. */
 static size_t load_inputs(const char *const *paths, EastType **types, size_t n, bool whole,
-                          bool verbose, EastValue **args)
+                          bool verbose, HeldInputs *held, EastValue **args)
 {
     for (size_t i = 0; i < n; i++) {
+        args[i] = held ? held_find(held, paths[i], types[i], whole) : NULL;
+        if (args[i]) continue;
         bool mapped = false;
         long before = verbose ? east_resident_kb() : 0;
         args[i] = load_input_value(paths[i], types[i], !whole, &mapped);
@@ -900,6 +981,7 @@ static size_t load_inputs(const char *const *paths, EastType **types, size_t n, 
         char label[32];
         snprintf(label, sizeof(label), "input %zu", i);
         east_paged_set_label(args[i], label);
+        if (held) held_keep(held, paths[i], types[i], whole, args[i]);
         if (verbose && mapped)
             report_input_lazy(i);
         else if (verbose)
@@ -1009,7 +1091,7 @@ static int cmd_run(const char *ir_path, const char **packages, int num_packages,
             builtin_registry_free(builtins);
             return 1;
         }
-        size_t i = load_inputs(input_files, param_types, num_args, whole, verbose, args);
+        size_t i = load_inputs(input_files, param_types, num_args, whole, verbose, NULL, args);
         if (i < num_args) {
             char *ts = format_type(param_types[i]);
             fprintf(stderr, "Error: Failed to parse input %zu (%s) as %s\n", i, input_files[i],
@@ -1150,19 +1232,26 @@ static int cmd_run(const char *ir_path, const char **packages, int num_packages,
 /*  Exec: the runner protocol (east/unit.h)                            */
 /* ------------------------------------------------------------------ */
 
-/* Where an exec's time goes. */
+/* What a unit's steps share as they are done. */
 typedef struct {
-    struct timespec mark;
-    double load, compile, execute, output;
-} ExecClock;
+    const EastUnit *unit;
+    BuiltinRegistry *builtins; /* NULL for a unit that only patches */
+    PlatformRegistry *platform;
+    bool verbose;
+    HeldInputs held;
+    struct timespec mark;          /* when the last lap ended */
+    EastUnitStepResult *steps;     /* what each step begun came to, in order */
+    EastUnitPatchOutcome *patches; /* what each that is a patch did */
+    size_t begun;
+} Exec;
 
-/* Adds the time since the last lap to `phase`. */
-static void exec_lap(ExecClock *clock, double *phase)
+/* Adds the time since the last lap to `phase`, one of the step's in hand. */
+static void exec_lap(Exec *exec, double *phase)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    *phase += elapsed_ms(&clock->mark, &now);
-    clock->mark = now;
+    *phase += elapsed_ms(&exec->mark, &now);
+    exec->mark = now;
 }
 
 /* A failed exec step: the message the library posted, else `fallback`. */
@@ -1172,6 +1261,16 @@ static EvalResult exec_error(const char *fallback)
     EvalResult r = eval_error(posted ? posted : fallback);
     free(posted);
     return r;
+}
+
+/* Writes a step's output, given what its program returned, whose value it takes:
+ * ok, or why it cannot be written. */
+static EvalResult exec_finish(EastUnitSink *sink, EvalResult returned)
+{
+    bool ok = east_unit_sink_finish(sink, returned.value);
+    if (returned.value) east_value_release(returned.value);
+    eval_result_free(&returned);
+    return ok ? eval_ok(east_null()) : exec_error("exec: the output cannot be written");
 }
 
 /* The registries a unit's functions compile against: the builtins, and the
@@ -1244,30 +1343,25 @@ static bool exec_function(const char *path, PlatformRegistry *platform, BuiltinR
     return true;
 }
 
-/* A run unit: the program evaluated on its inputs, its output written by
- * kind. `verbose` gives the account of each input `run -v` gives — its file,
- * how it opened, and what reading it came to — which is what reaches a
+/* A run step: the program evaluated on its inputs, its output written by
+ * kind. A verbose exec gives the account of each input `run -v` gives — its
+ * file, how it opened, and what reading it came to — which is what reaches a
  * task's log. */
-static EvalResult exec_run(const EastUnit *unit, ExecClock *clock, bool verbose)
+static EvalResult exec_run(Exec *exec, const EastUnitStep *step, EastUnitStepResult *took)
 {
-    BuiltinRegistry *builtins = NULL;
-    PlatformRegistry *platform = NULL;
-    if (!exec_registries(unit, &builtins, &platform))
-        return exec_error("exec: the platforms cannot be loaded");
+    bool verbose = exec->verbose;
     char msg[1024];
     EastSourceMap *map = NULL;
-    IRNode *ir = load_program(unit->program, false, &map);
+    IRNode *ir = load_program(step->program, false, &map);
     if (!ir) {
-        platform_registry_free(platform);
-        builtin_registry_free(builtins);
-        snprintf(msg, sizeof(msg), "exec: %s does not hold a program", unit->program);
+        snprintf(msg, sizeof(msg), "exec: %s does not hold a program", step->program);
         return eval_error(msg);
     }
     EastType *fn_type = ir->type;
     size_t num_params = fn_type->data.function.num_inputs;
     EastType **param_types = fn_type->data.function.inputs;
     /* Every kind but a value is emitted, through the trailing parameter. */
-    bool emitted = unit->output.kind != EAST_UNIT_VALUE;
+    bool emitted = step->output.kind != EAST_UNIT_VALUE;
     static const char *kinds[5] = {"value", "array", "set", "dict", "fold"};
     EvalResult r = eval_ok(east_null());
     UnitFunction fold = {NULL, NULL};
@@ -1282,13 +1376,13 @@ static EvalResult exec_run(const EastUnit *unit, ExecClock *clock, bool verbose)
         snprintf(msg, sizeof(msg),
                  "exec: a %s output is emitted: the program's trailing parameter must be emit, "
                  "a function",
-                 kinds[unit->output.kind]);
+                 kinds[step->output.kind]);
         r = eval_error(msg);
-    } else if (unit->num_inputs != file_params) {
+    } else if (step->num_inputs != file_params) {
         /* The whole signature, however long its types print. */
         char *signature = format_signature(fn_type);
         char *text = east_strfmt("Function expects %zu inputs, got %zu\nSignature: %s", file_params,
-                                 unit->num_inputs, signature ? signature : "?");
+                                 step->num_inputs, signature ? signature : "?");
         east_free(signature);
         r = eval_error(text ? text : "exec: out of memory");
         east_free(text);
@@ -1297,48 +1391,49 @@ static EvalResult exec_run(const EastUnit *unit, ExecClock *clock, bool verbose)
     /* What the output folds with: a dict's merge, a fold's combine and zero.
      * A program with no parameters has no emit to read: it was refused above. */
     EastType *emit_type = emitted && num_params > 0 ? param_types[num_params - 1] : NULL;
-    const char *fold_path = unit->output.kind == EAST_UNIT_DICT   ? unit->output.merge
-                            : unit->output.kind == EAST_UNIT_FOLD ? unit->output.combine
+    const char *fold_path = step->output.kind == EAST_UNIT_DICT   ? step->output.merge
+                            : step->output.kind == EAST_UNIT_FOLD ? step->output.combine
                                                                   : NULL;
-    if (r.status != EVAL_ERROR && fold_path && !exec_function(fold_path, platform, builtins, &fold))
+    if (r.status != EVAL_ERROR && fold_path &&
+        !exec_function(fold_path, exec->platform, exec->builtins, &fold))
         r = exec_error("exec: the output's function cannot be loaded");
-    if (r.status != EVAL_ERROR && unit->output.kind == EAST_UNIT_FOLD && emit_type &&
+    if (r.status != EVAL_ERROR && step->output.kind == EAST_UNIT_FOLD && emit_type &&
         emit_type->kind == EAST_TYPE_FUNCTION && emit_type->data.function.num_inputs == 1) {
-        zero = load_input_value(unit->output.zero, emit_type->data.function.inputs[0], false, NULL);
+        zero = load_input_value(step->output.zero, emit_type->data.function.inputs[0], false, NULL);
         if (!zero) {
-            snprintf(msg, sizeof(msg), "exec: fold: the zero %s cannot be read", unit->output.zero);
+            snprintf(msg, sizeof(msg), "exec: fold: the zero %s cannot be read", step->output.zero);
             r = eval_error(msg);
         }
     }
 
     /* The inputs, frozen: each collection opened lazily, or every input
-     * decoded whole, as the unit's `decode` says. */
+     * decoded whole, as the step's `decode` says. */
     if (verbose && r.status != EVAL_ERROR) {
         char size[32];
-        format_file_size(unit->program, size, sizeof(size));
-        fprintf(stderr, "Running: %s  (%s)\n", unit->program, size);
+        format_file_size(step->program, size, sizeof(size));
+        fprintf(stderr, "Running: %s  (%s)\n", step->program, size);
         for (size_t i = 0; i < file_params; i++)
-            report_input(i, unit->inputs[i], param_types[i]);
+            report_input(i, step->inputs[i], param_types[i]);
     }
     if (r.status != EVAL_ERROR) {
-        size_t i = load_inputs((const char *const *)unit->inputs, param_types, file_params,
-                               unit->whole, verbose, args);
+        size_t i = load_inputs((const char *const *)step->inputs, param_types, file_params,
+                               step->whole, verbose, &exec->held, args);
         if (i < file_params) {
             char *ts = format_type(param_types[i]);
             snprintf(msg, sizeof(msg), "exec: input %zu (%s) cannot be read as %s", i,
-                     unit->inputs[i], ts ? ts : "?");
+                     step->inputs[i], ts ? ts : "?");
             free(ts);
             r = eval_error(msg);
         }
     }
-    exec_lap(clock, &clock->load);
+    exec_lap(exec, &took->load_ms);
 
     if (r.status != EVAL_ERROR) {
         /* The program's map is current while it compiles, so a compile error
          * names its node's location, and stays current while it runs. */
         if (map) east_set_source_map(map);
         char *err = NULL;
-        fn = east_compile_fn(ir, platform, builtins, &err);
+        fn = east_compile_fn(ir, exec->platform, exec->builtins, &err);
         if (fn) {
             if (map) fn->source_map = map;
             map = NULL;
@@ -1349,38 +1444,44 @@ static EvalResult exec_run(const EastUnit *unit, ExecClock *clock, bool verbose)
     }
     if (r.status != EVAL_ERROR) {
         sink = east_unit_sink_new(
-            &unit->output, emitted ? emit_type : fn_type->data.function.output,
-            unit->output.kind == EAST_UNIT_DICT ? fold.fn : NULL,
-            unit->output.kind == EAST_UNIT_FOLD ? fold.fn : NULL, zero, fn->source_map);
+            &step->output, emitted ? emit_type : fn_type->data.function.output,
+            step->output.kind == EAST_UNIT_DICT ? fold.fn : NULL,
+            step->output.kind == EAST_UNIT_FOLD ? fold.fn : NULL, zero, fn->source_map);
         if (!sink) r = exec_error("exec: the output cannot be opened");
     }
     if (r.status != EVAL_ERROR && emitted) {
         args[num_params - 1] = east_unit_sink_function(sink, emit_type);
         if (!args[num_params - 1]) r = eval_error("exec: failed to construct the emit capability");
     }
-    exec_lap(clock, &clock->compile);
+    exec_lap(exec, &took->compile_ms);
 
     if (r.status != EVAL_ERROR) {
         eval_result_free(&r);
         size_t loops_projected = 0, loops_whole = 0;
         east_beast2_paged_loop_stats(&loops_projected, &loops_whole);
         r = east_call(fn, args, num_params);
-        exec_lap(clock, &clock->execute);
-        if (r.status != EVAL_ERROR) {
-            bool ok = east_unit_sink_finish(sink, r.value);
-            if (r.value) east_value_release(r.value);
-            eval_result_free(&r);
-            r = ok ? eval_ok(east_null()) : exec_error("exec: the output cannot be written");
-            exec_lap(clock, &clock->output);
-        }
-        /* What reading each lazy input came to, the output's writing
-         * included — or up to the failure — and what the loops that paged
-         * them decoded. */
+        exec_lap(exec, &took->execute_ms);
+        /* A value and a fold may hand back a lazy input, which writing them
+         * reads. What a set or a dict emitted is encoded already, and merging
+         * its runs takes memory of its own: the inputs go first, but those a
+         * later step reads. */
+        bool reads_on = step->output.kind == EAST_UNIT_VALUE || step->output.kind == EAST_UNIT_FOLD;
+        bool ran = r.status != EVAL_ERROR;
+        if (ran && reads_on) r = exec_finish(sink, r);
+        /* What reading each lazy input came to, up to a failure, and what the
+         * loops that paged them decoded. */
         if (verbose) {
             for (size_t i = 0; i < file_params; i++)
                 report_input_reads(i, args[i]);
             if (any_paged(args, file_params)) report_paged_loops(loops_projected, loops_whole);
         }
+        for (size_t i = 0; i < file_params; i++) {
+            if (args[i]) east_value_release(args[i]);
+            args[i] = NULL;
+        }
+        held_let_go(&exec->held);
+        if (ran && !reads_on) r = exec_finish(sink, r);
+        if (ran) exec_lap(exec, &took->output_ms);
     }
 
     /* The emit capability refers to the sink, so it goes first. */
@@ -1394,34 +1495,28 @@ static EvalResult exec_run(const EastUnit *unit, ExecClock *clock, bool verbose)
     east_set_source_map(NULL);
     east_source_map_release(map);
     ir_node_release(ir);
-    platform_registry_free(platform);
-    builtin_registry_free(builtins);
     return r;
 }
 
-/* A merge unit: set or dict parts merged into one run, or fold partials
- * folded in order from zero. */
-static EvalResult exec_merge(const EastUnit *unit, ExecClock *clock)
+/* A merge step: set or dict parts merged into one, or fold partials folded in
+ * order from zero. */
+static EvalResult exec_merge(Exec *exec, const EastUnitStep *step, EastUnitStepResult *took)
 {
-    if (unit->output.kind == EAST_UNIT_ARRAY)
+    if (step->output.kind == EAST_UNIT_ARRAY)
         return eval_error("exec: an array's parts are concatenated, never merged: a merge unit "
                           "takes set, dict or fold parts");
-    if (unit->output.kind == EAST_UNIT_VALUE)
+    if (step->output.kind == EAST_UNIT_VALUE)
         return eval_error("exec: a value has no parts: a merge unit takes set, dict or fold parts");
-    BuiltinRegistry *builtins = NULL;
-    PlatformRegistry *platform = NULL;
-    if (!exec_registries(unit, &builtins, &platform))
-        return exec_error("exec: the platforms cannot be loaded");
     char msg[1024];
     EvalResult r = eval_ok(east_null());
     UnitFunction fold = {NULL, NULL};
-    const char *fold_path = unit->output.kind == EAST_UNIT_DICT   ? unit->output.merge
-                            : unit->output.kind == EAST_UNIT_FOLD ? unit->output.combine
+    const char *fold_path = step->output.kind == EAST_UNIT_DICT   ? step->output.merge
+                            : step->output.kind == EAST_UNIT_FOLD ? step->output.combine
                                                                   : NULL;
-    if (fold_path && !exec_function(fold_path, platform, builtins, &fold))
+    if (fold_path && !exec_function(fold_path, exec->platform, exec->builtins, &fold))
         r = exec_error("exec: the output's function cannot be loaded");
 
-    if (r.status != EVAL_ERROR && unit->output.kind == EAST_UNIT_FOLD) {
+    if (r.status != EVAL_ERROR && step->output.kind == EAST_UNIT_FOLD) {
         /* A merge of fold partials has no program to say what was emitted:
          * the combine's own type does — read as a function type only once
          * it is one. */
@@ -1448,18 +1543,18 @@ static EvalResult exec_merge(const EastUnit *unit, ExecClock *clock)
             r = eval_error(msg);
         }
         EastValue *acc = r.status != EVAL_ERROR
-                             ? load_input_value(unit->output.zero, value_type, false, NULL)
+                             ? load_input_value(step->output.zero, value_type, false, NULL)
                              : NULL;
         if (r.status != EVAL_ERROR && !acc) {
-            snprintf(msg, sizeof(msg), "exec: fold: the zero %s cannot be read", unit->output.zero);
+            snprintf(msg, sizeof(msg), "exec: fold: the zero %s cannot be read", step->output.zero);
             r = eval_error(msg);
         }
-        exec_lap(clock, &clock->compile);
-        for (size_t i = 0; r.status != EVAL_ERROR && i < unit->num_inputs; i++) {
-            EastValue *part = load_input_value(unit->inputs[i], value_type, false, NULL);
+        exec_lap(exec, &took->compile_ms);
+        for (size_t i = 0; r.status != EVAL_ERROR && i < step->num_inputs; i++) {
+            EastValue *part = load_input_value(step->inputs[i], value_type, false, NULL);
             if (!part) {
                 snprintf(msg, sizeof(msg), "exec: part %zu (%s) cannot be read", i,
-                         unit->inputs[i]);
+                         step->inputs[i]);
                 eval_result_free(&r);
                 r = eval_error(msg);
                 break;
@@ -1476,67 +1571,161 @@ static EvalResult exec_merge(const EastUnit *unit, ExecClock *clock)
             acc = c.value; /* the result's reference */
             eval_result_free(&c);
         }
-        exec_lap(clock, &clock->execute);
+        exec_lap(exec, &took->execute_ms);
         /* An accumulator holding functions is written under the partials'
          * map, as the units that wrote them wrote them. */
-        EastSourceMap *sm = r.status != EVAL_ERROR && east_type_holds_function(value_type)
-                                ? east_merge_part_source_map(unit->inputs[0])
-                                : NULL;
+        EastSourceMap *sm =
+            r.status != EVAL_ERROR && step->num_inputs > 0 && east_type_holds_function(value_type)
+                ? east_merge_part_source_map(step->inputs[0])
+                : NULL;
         if (r.status != EVAL_ERROR &&
-            !east_unit_write_value(unit->output.path, acc, value_type, sm)) {
+            !east_unit_write_value(step->output.path, acc, value_type, sm)) {
             eval_result_free(&r);
             r = exec_error("exec: the output cannot be written");
         }
         east_source_map_release(sm);
         if (acc) east_value_release(acc);
-        exec_lap(clock, &clock->output);
+        exec_lap(exec, &took->output_ms);
     } else if (r.status != EVAL_ERROR) {
-        exec_lap(clock, &clock->load);
-        if (!east_unit_merge_runs(unit, fold.fn)) {
+        exec_lap(exec, &took->load_ms);
+        if (!east_unit_merge_parts(step, fold.fn)) {
             eval_result_free(&r);
             r = exec_error("exec: the parts cannot be merged");
         }
-        exec_lap(clock, &clock->execute);
+        exec_lap(exec, &took->execute_ms);
     }
     unit_function_free(&fold);
-    platform_registry_free(platform);
-    builtin_registry_free(builtins);
     return r;
 }
 
-/* An intake unit: a delivered collection taken in as the Writer writes it, a
- * segment at a time, into the manifest directory the unit names. */
-static EvalResult exec_intake(const EastUnit *unit, ExecClock *clock)
+/* An intake step: a delivered collection taken in as the Writer writes it, a
+ * segment at a time, into the manifest directory the step names. */
+static EvalResult exec_intake(Exec *exec, const EastUnitStep *step, EastUnitStepResult *took)
 {
-    exec_lap(clock, &clock->load);
+    exec_lap(exec, &took->load_ms);
     EastBeast2IntakeStats stats;
-    bool ok = east_unit_intake(unit, &stats);
-    exec_lap(clock, &clock->execute);
+    bool ok = east_unit_intake(step, &stats);
+    exec_lap(exec, &took->execute_ms);
     return ok ? eval_ok(east_null()) : exec_error("exec: the delivery cannot be taken in");
 }
 
-/* A patch unit: its jobs done by the library, which loads each job's fold
- * itself, since a patch calls no platform function. `patched` takes how the
- * unit ended — a conflict is its own outcome, never a failure — and the time
- * each phase took is added to the clock's. */
-static EvalResult exec_patch(const EastUnit *unit, ExecClock *clock, EastUnitPatchOutcome *patched)
+/* A patch step: its jobs done by the library, which loads each job's fold
+ * itself, since a patch calls no platform function. `patched` takes how it
+ * ended: a conflict and a refusal are outcomes of their own, never a failure. */
+static EvalResult exec_patch(Exec *exec, const EastUnitStep *step, EastUnitStepResult *took,
+                             EastUnitPatchOutcome *patched)
 {
-    east_unit_patch(unit, patched);
-    clock->load += patched->load_ms;
-    clock->compile += patched->compile_ms;
-    clock->execute += patched->execute_ms;
-    clock->output += patched->output_ms;
-    clock_gettime(CLOCK_MONOTONIC, &clock->mark);
-    if (patched->status == EAST_UNIT_PATCH_OK) return eval_ok(east_null());
+    east_unit_patch(step, patched);
+    took->load_ms += patched->load_ms;
+    took->compile_ms += patched->compile_ms;
+    took->execute_ms += patched->execute_ms;
+    took->output_ms += patched->output_ms;
+    took->unchanged = patched->unchanged;
+    took->num_unchanged = patched->num_unchanged;
+    clock_gettime(CLOCK_MONOTONIC, &exec->mark);
+    if (patched->outcome == EAST_UNIT_OK) return eval_ok(east_null());
     return eval_error(patched->message ? patched->message : "exec: the patch cannot be applied");
 }
 
+/* Does a unit's steps in order, each begun once the one before it has ended ok,
+ * and answers how the last one begun ended. */
+static EvalResult exec_steps(Exec *exec)
+{
+    const EastUnit *unit = exec->unit;
+    const char *refusal = east_unit_refusal(unit);
+    if (refusal) return eval_error(refusal);
+    exec->steps = calloc(unit->num_steps, sizeof(*exec->steps));
+    exec->patches = calloc(unit->num_steps, sizeof(*exec->patches));
+    if (!exec->steps || !exec->patches) return eval_error("exec: out of memory");
+    /* A patch loads its folds itself: a unit of nothing else needs no
+     * registries. */
+    bool patches = true;
+    for (size_t i = 0; i < unit->num_steps; i++)
+        patches = patches && unit->steps[i].kind == EAST_UNIT_PATCH;
+    if (!patches && !exec_registries(unit, &exec->builtins, &exec->platform))
+        return exec_error("exec: the platforms cannot be loaded");
+    EvalResult r = eval_ok(east_null());
+    for (size_t i = 0; r.status != EVAL_ERROR && i < unit->num_steps; i++) {
+        const EastUnitStep *step = &unit->steps[i];
+        EastUnitStepResult *took = &exec->steps[i];
+        exec->begun++;
+        exec->held.step = i;
+        eval_result_free(&r);
+        switch (step->kind) {
+        case EAST_UNIT_INTAKE:
+            r = exec_intake(exec, step, took);
+            break;
+        case EAST_UNIT_MERGE:
+            r = exec_merge(exec, step, took);
+            break;
+        case EAST_UNIT_PATCH:
+            r = exec_patch(exec, step, took, &exec->patches[i]);
+            break;
+        default:
+            r = exec_run(exec, step, took);
+            break;
+        }
+        held_let_go(&exec->held);
+    }
+    return r;
+}
+
+/* Lets go of what a unit's steps shared. */
+static void exec_dispose(Exec *exec)
+{
+    exec->held.step = exec->unit->num_steps;
+    held_let_go(&exec->held);
+    free(exec->held.inputs);
+    for (size_t i = 0; exec->patches && i < exec->unit->num_steps; i++)
+        east_unit_patch_outcome_free(&exec->patches[i]);
+    free(exec->patches);
+    free(exec->steps);
+    platform_registry_free(exec->platform);
+    builtin_registry_free(exec->builtins);
+}
+
+/* Prints where each step's time went, and the process's peak memory, in the
+ * words east-node and east-py print them. */
+static void report_result(const EastUnitResult *result)
+{
+    for (size_t i = 0; i < result->num_steps; i++) {
+        const EastUnitStepResult *took = &result->steps[i];
+        if (result->num_steps == 1)
+            fprintf(stderr, "\nTiming:\n");
+        else
+            fprintf(stderr, "\nTiming, step %zu:\n", i + 1);
+        fprintf(stderr, "  Load:     %8.1f ms\n", took->load_ms);
+        fprintf(stderr, "  Compile:  %8.1f ms\n", took->compile_ms);
+        fprintf(stderr, "  Execute:  %8.1f ms\n", took->execute_ms);
+        fprintf(stderr, "  Output:   %8.1f ms\n", took->output_ms);
+        fprintf(stderr, "  Total:    %8.1f ms\n",
+                took->load_ms + took->compile_ms + took->execute_ms + took->output_ms);
+    }
+    fprintf(stderr, "\nMemory:\n");
+    fprintf(stderr, "  Peak RSS: %8.1f MB\n", (double)result->peak_bytes / (1024.0 * 1024.0));
+}
+
+/* Prints how a unit that did not end ok ended, as every runner does. */
+static void report_outcome(const EastUnitResult *result)
+{
+    if (result->outcome == EAST_UNIT_CONFLICT)
+        fprintf(stderr, "Conflict: job %lld: ", (long long)result->job);
+    else if (result->outcome == EAST_UNIT_REFUSED)
+        fprintf(stderr, "Refused: %s: ", result->refusal);
+    else
+        fputs("Error: ", stderr);
+    report_message("", result->message);
+    for (size_t i = 0; i < result->num_locations; i++)
+        fprintf(stderr, "  at %s:%lld:%lld\n", result->locations[i].filename,
+                (long long)result->locations[i].line, (long long)result->locations[i].column);
+}
+
 /* `exec <unit>`: the unit's work done, its output written and its result
- * recorded where it says. Exits 0 for an ok outcome and 1 for a failure or a
- * patch's conflict, whose message and locations also go to stderr; a unit that
- * cannot be read, or a result that cannot be written, leaves no result and
- * exits 2. With `profile`, or EAST_PROFILE set, the work is profiled and its
- * report printed on stderr after the outcome. */
+ * recorded where it says. Exits 0 for an ok outcome and 1 for any other, whose
+ * message and locations also go to stderr; a unit that cannot be read, or a
+ * result that cannot be written, leaves no result and exits 2. With `profile`,
+ * or EAST_PROFILE set, the work is profiled and its report printed on stderr
+ * after the outcome. */
 static int cmd_exec(const char *unit_path, bool verbose, bool profile)
 {
     east_type_of_type_init();
@@ -1556,29 +1745,29 @@ static int cmd_exec(const char *unit_path, bool verbose, bool profile)
         setenv(EAST_BEAST2_FETCH_SEGMENTS_ENV, "1", 1);
     else
         unsetenv(EAST_BEAST2_FETCH_SEGMENTS_ENV);
-    ExecClock clock;
-    memset(&clock, 0, sizeof(clock));
-    clock_gettime(CLOCK_MONOTONIC, &clock.mark);
+    Exec exec;
+    memset(&exec, 0, sizeof(exec));
+    exec.unit = unit;
+    exec.verbose = verbose;
+    exec.held.unit = unit;
+    clock_gettime(CLOCK_MONOTONIC, &exec.mark);
     bool profiling = east_profile_start(profile);
-    EastUnitPatchOutcome patched;
-    memset(&patched, 0, sizeof(patched));
-    EvalResult outcome = unit->intake  ? exec_intake(unit, &clock)
-                         : unit->merge ? exec_merge(unit, &clock)
-                         : unit->patch ? exec_patch(unit, &clock, &patched)
-                                       : exec_run(unit, &clock, verbose);
+    EvalResult outcome = exec_steps(&exec);
     east_profile_enable(false);
 
     bool ok = outcome.status != EVAL_ERROR;
-    bool conflict = !ok && patched.status == EAST_UNIT_PATCH_CONFLICT;
-    /* A patch brings its own locations: where a job's fold raised its
-     * conflict. */
-    size_t num_locations = ok ? 0 : unit->patch ? patched.num_locations : outcome.num_locations;
+    /* A patch that did not end ok says how itself, with its own locations:
+     * where a job's fold raised its conflict. */
+    const EastUnitPatchOutcome *patched = NULL;
+    if (!ok && exec.begun > 0 && unit->steps[exec.begun - 1].kind == EAST_UNIT_PATCH)
+        patched = &exec.patches[exec.begun - 1];
+    size_t num_locations = ok ? 0 : patched ? patched->num_locations : outcome.num_locations;
     EastUnitLocation *locations =
         num_locations > 0 ? calloc(num_locations, sizeof(EastUnitLocation)) : NULL;
     if (!locations) num_locations = 0;
     for (size_t i = 0; i < num_locations; i++) {
-        if (unit->patch) {
-            locations[i] = patched.locations[i];
+        if (patched) {
+            locations[i] = patched->locations[i];
         } else {
             locations[i].filename = outcome.locations[i].filename;
             locations[i].line = outcome.locations[i].line;
@@ -1590,17 +1779,17 @@ static int cmd_exec(const char *unit_path, bool verbose, bool profile)
                           : outcome.error_message ? outcome.error_message
                                                   : "unknown error";
     EastUnitResult result = {
-        .ok = ok,
-        .conflict = conflict,
-        .job = patched.job,
+        .outcome = ok        ? EAST_UNIT_OK
+                   : patched ? patched->outcome
+                             : EAST_UNIT_FAILED,
+        .job = patched ? patched->job : 0,
+        .refusal = patched && patched->refusal ? patched->refusal : "",
         .message = message,
         .locations = locations,
         .num_locations = num_locations,
         .peak_bytes = (uint64_t)east_peak_rss_kb() * 1024u,
-        .load_ms = clock.load,
-        .compile_ms = clock.compile,
-        .execute_ms = clock.execute,
-        .output_ms = clock.output,
+        .steps = exec.steps,
+        .num_steps = exec.begun,
     };
     int code = ok ? 0 : 1;
     if (!east_unit_write_result(unit->result, &result)) {
@@ -1610,27 +1799,12 @@ static int cmd_exec(const char *unit_path, bool verbose, bool profile)
         free(err);
         code = 2;
     } else if (!ok) {
-        char what[48] = "Error: ";
-        if (conflict) snprintf(what, sizeof(what), "Conflict: job %ld: ", (long)patched.job);
-        report_message(what, message);
-        for (size_t i = 0; i < num_locations; i++)
-            fprintf(stderr, "  at %s:%ld:%ld\n", locations[i].filename, (long)locations[i].line,
-                    (long)locations[i].column);
+        report_outcome(&result);
     }
     if (profiling) east_profile_finish(stderr);
-    if (verbose) {
-        fprintf(stderr, "\nTiming:\n");
-        fprintf(stderr, "  Load:     %8.1f ms\n", clock.load);
-        fprintf(stderr, "  Compile:  %8.1f ms\n", clock.compile);
-        fprintf(stderr, "  Execute:  %8.1f ms\n", clock.execute);
-        fprintf(stderr, "  Output:   %8.1f ms\n", clock.output);
-        fprintf(stderr, "  Total:    %8.1f ms\n",
-                clock.load + clock.compile + clock.execute + clock.output);
-        fprintf(stderr, "\nMemory:\n");
-        fprintf(stderr, "  Peak RSS: %8.1f MB\n", (double)result.peak_bytes / (1024.0 * 1024.0));
-    }
+    if (verbose) report_result(&result);
     free(locations);
-    east_unit_patch_outcome_free(&patched);
+    exec_dispose(&exec);
     if (outcome.value) east_value_release(outcome.value);
     eval_result_free(&outcome);
     east_unit_free(unit);
@@ -1979,10 +2153,10 @@ static void print_usage(const char *prog)
             "  run      Run an East IR program\n"
             "  exec     Execute a unit, the runner protocol: run a program, merge the parts\n"
             "           of an output, take a delivered collection in, or patch stored\n"
-            "           collections, as the unit file says, write the output and record\n"
-            "           the result; exit 0 when it is ok and 1 when it failed, or a patch\n"
-            "           met a conflict. Relative paths in the unit are relative to its\n"
-            "           directory.\n"
+            "           collections, or several of these in order, as the unit file says,\n"
+            "           write the output and record the result; exit 0 when it is ok and 1\n"
+            "           when it failed, or a patch met a conflict or a refusal. Relative\n"
+            "           paths in the unit are relative to its directory.\n"
             "  convert  Decode a value file and re-encode in another format.\n"
             "           Output format is determined by -o's extension; omit -o to\n"
             "           print east-text to stdout. Auto-extracts the type from\n"

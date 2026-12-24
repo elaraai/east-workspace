@@ -55,25 +55,28 @@ export {
   UNIT_FILE,
   UNIT_RESULT_FILE,
   UNIT_OUTPUT_DIR,
-  OUTPUT_MERGE_FILE,
-  OUTPUT_MERGE_RESULT,
-  OUTPUT_MERGE_DIR,
   INTAKE_TYPE_FILE,
   INTAKE_OUTPUT_FILE,
   runUnitOf,
   mergeUnitOf,
   callUnitOf,
   intakeUnitOf,
-  emitsRuns,
-  outputRunsOf,
-  outputMergeUnitOf,
   unitOutputOf,
-  emittedCollectionType,
+  unitWritesOf,
   type StockRunner,
   type UnitForm,
   type UnitStage,
-  type UnitOutputPlace,
 } from './unit-forms.js';
+
+// A program by the hash that names it: a function's IR, or two functions one
+// unit runs in turn
+export {
+  decodeProgramIR,
+  emittedCollectionType,
+  programObjects,
+  twoPassOf,
+  type ProgramRead,
+} from './programs.js';
 
 // A mutation's delta applied in its program's launch, for a runner whose units'
 // files are in memory

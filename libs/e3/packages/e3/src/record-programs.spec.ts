@@ -28,6 +28,7 @@ import { record } from './record.js';
 import { functionAt } from './record-guards.js';
 import { NestedPatchedType } from './record-nested-programs.js';
 import { buildMutationProgram, builtIndex, indexBuildProgram, indexEntryKeyType, indexMaintenance, summed } from './record-programs.js';
+import { compiledProgram } from './test-helpers.js';
 import type { RecordDef, RecordIndexDef } from './types.js';
 
 // ── The records: every index kind among them ─────────────────────────────────
@@ -151,9 +152,9 @@ function diffOf(rec: RecordDef, before: unknown, after: unknown): Variant {
 
 /** The ops the commit of the write wrote for each of the record's indexes, by the index's name. */
 function committed(rec: RecordDef, before: unknown, after: unknown): Map<string, SortedMap<unknown, unknown>> {
-  const run = buildMutationProgram(rec, rec.mutations.patch!).compile([]) as (state: unknown, patch: unknown, emit: (key: Variant, op: Variant) => null) => unknown;
+  const run = compiledProgram(buildMutationProgram(rec, rec.mutations.patch!));
   const pairs = new Map<string, [unknown, unknown][]>();
-  run(before, diffOf(rec, before, after), (key, op) => {
+  run(before, diffOf(rec, before, after), (key: Variant, op: Variant) => {
     pairs.set(key.type, [...(pairs.get(key.type) ?? []), [key.value, op.value]]);
     return null;
   });

@@ -14,7 +14,7 @@
  */
 
 import { decodeBeast2, isTypeValueStructurallyEqual, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue, type ValueTypeOf } from '@elaraai/east';
-import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, type DataRef, type EnvironmentSpec, type FunctionObject, type MigrationObject, type MutationObject, type PackageObject, type RecordCommit, type RecordIndexObject, type RecordObject } from '@elaraai/e3-types';
+import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType, TwoPassProgramType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, twoPassProgramObjects, type DataRef, type EnvironmentSpec, type FunctionObject, type MigrationObject, type MutationObject, type PackageObject, type RecordCommit, type RecordIndexObject, type RecordObject } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
 import { GcReadError, ObjectNotFoundError } from './errors.js';
 import type { StorageBackend } from './storage/interfaces.js';
@@ -84,7 +84,9 @@ export type GcChildKind =
    * A dataset value: marked reachable **unconditionally**, so a ref whose
    * object is missing or unreadable is never swept out from under itself, and
    * then visited, because a collection manifest names segment objects that
-   * nothing else keeps alive.
+   * nothing else keeps alive. A program that may be a two-pass one is treated
+   * so too: it is kept whatever it reads as, and one that is two functions
+   * names them.
    *
    * @remarks
    * Marking blind is what keeps a partially transferred repository sound.
@@ -101,8 +103,8 @@ export type GcChildKind =
  *
  * Decodes each object using BEAST2 self-describing format and extracts child
  * hashes by what the object is: a kind-tagged object by its tag (a manifest, a
- * record state, a task object, a unit plan, a loop's step or the list of its
- * steps), any other by its shape (a
+ * record state, a task object, a two-pass program, a unit plan, a loop's step
+ * or the list of its steps), any other by its shape (a
  * package, a tree, a commit…). Objects known to be leaves (IR blobs, segment
  * objects) are marked reachable without reading; see {@link GcChildKind} for
  * how a dataset value is treated.
@@ -453,13 +455,14 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
     })],
   [TASK_OBJECT_KIND, taggedKind(TaskObjectType, (task) => {
       // The program or the command IR, and what the output folds with: every
-      // one an IR blob or a value, which name nothing. A loop names its step's
-      // tasks, and its condition's, each a task object of its own; what
+      // one an IR blob or a value, which name nothing — but a program that
+      // emits a Dict, which may be two functions' names. A loop names its
+      // step's tasks, and its condition's, each a task object of its own; what
       // collects a loop's steps names the loop's.
       const children: { hash: string; kind: GcChildKind }[] = [];
       const body = task.body;
       switch (body.type) {
-        case 'east': children.push({ hash: body.value.program, kind: 'leaf' }); break;
+        case 'east': children.push({ hash: body.value.program, kind: task.output.kind.type === 'dict' ? 'value' : 'leaf' }); break;
         case 'command': children.push({ hash: body.value.commandIr, kind: 'leaf' }); break;
         case 'loop':
           for (const step of body.value.tasks) children.push({ hash: step.task, kind: 'node' });
@@ -479,6 +482,8 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
       }
       return children;
     })],
+  // Its functions, and the first's merge: IR blobs
+  [TWO_PASS_PROGRAM_KIND, taggedKind(TwoPassProgramType, (program) => twoPassProgramObjects(program).map((hash) => ({ hash, kind: 'leaf' })))],
   [UNIT_PLAN_KIND, taggedKind(UnitPlanType, (plan) => {
       // The task, whose program the units run. A piece's inputs and a merge's
       // parts are dataset values, which may be manifests naming segment
@@ -643,12 +648,13 @@ function extractChildren(
     }
     for (const source of rec.sources.values()) {
       if (source.kind.type === 'load') {
+        // Each program may be two functions' names
         children.push(
           { hash: source.kind.value.bodyIr, kind: 'leaf' },
-          { hash: source.kind.value.primaryIr, kind: 'leaf' },
+          { hash: source.kind.value.primaryIr, kind: 'value' },
         );
         if (source.kind.value.deltaIr !== '') {
-          children.push({ hash: source.kind.value.deltaIr, kind: 'leaf' });
+          children.push({ hash: source.kind.value.deltaIr, kind: 'value' });
         }
       }
     }
@@ -672,8 +678,8 @@ function extractChildren(
     const mut = value as MutationObject;
     children.push({ hash: mut.bodyIr, kind: 'leaf' }); // IR is a leaf
     // A record with no delta addressed by key runs its reducer whole, and its
-    // mutations name no program.
-    if (mut.programIr !== '') children.push({ hash: mut.programIr, kind: 'leaf' });
+    // mutations name no program. One that is named may be two functions' names.
+    if (mut.programIr !== '') children.push({ hash: mut.programIr, kind: 'value' });
     return children;
   }
 

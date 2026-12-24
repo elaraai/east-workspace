@@ -842,8 +842,9 @@ cdef extern from "east/east.h":
 
 # ─── merge.h ─────────────────────────────────────────────────────────────
 # The blob merge behind a merge unit (#770), shared with the east-c CLI: k
-# sorted Set/Dict blobs of one type in, one canonical blob out, in a single
-# pass. Struct fields declared `bint` are C `bool` in the header; they are
+# sorted Set/Dict blobs of one type in, one canonical blob out, in one pass or,
+# past EAST_BEAST2_RUN_MERGE_FAN_IN of them, in rounds kept in `runs_dir`.
+# Struct fields declared `bint` are C `bool` in the header; they are
 # assigned and read by value, which the C compiler converts. `input_paths` is
 # `const char *const *` in the header; the C compiler accepts the
 # `const char **` this declaration assigns.
@@ -857,6 +858,8 @@ cdef extern from "east/merge.h":
         EastCompiledFn *merge_fn
         bint union_mode
         const char *range_path
+        const char *runs_dir
+        bint own_inputs
 
     ctypedef struct EastMergeStats:
         size_t inputs
@@ -891,25 +894,35 @@ cdef extern from "east/unit.h":
         char *zero
         char *combine
 
-    # One job of a patch unit: the base's manifest, the ops, the fold's IR
-    # file (NULL for none) and where the patched collection's manifest goes.
+    # One job of a patch: the base's manifest; the ops, a file's or — `ops`
+    # NULL — the changes of the delta's arm, of one `source` (NULL for every
+    # one) or summed over them; the fold's IR file (NULL for none); and where
+    # the patched collection's manifest goes.
     ctypedef struct EastUnitPatchJob:
         char *base
         char *ops
+        char *delta
+        char *arm
+        char *source
+        bint sum
         char *fold
         char *output
 
-    ctypedef struct EastUnit:
-        bint merge
-        bint intake
-        bint patch
+    ctypedef enum EastUnitStepKind:
+        EAST_UNIT_RUN
+        EAST_UNIT_MERGE
+        EAST_UNIT_INTAKE
+        EAST_UNIT_PATCH
+
+    ctypedef struct EastUnitStep:
+        EastUnitStepKind kind
         EastUnitPatchJob *jobs
         size_t num_jobs
         char *program
         char **inputs
         size_t num_inputs
-        # A run unit's `decode`: every input decoded whole before the program
-        # runs, rather than each collection opened lazily.
+        # A run's `decode`: every input decoded whole before the program runs,
+        # rather than each collection opened lazily.
         bint whole
         char *range
         char *type
@@ -917,6 +930,10 @@ cdef extern from "east/unit.h":
         int64_t segments_from
         int64_t segments_to
         EastUnitOutput output
+
+    ctypedef struct EastUnit:
+        EastUnitStep *steps
+        size_t num_steps
         char **platforms
         size_t num_platforms
         int64_t threads
@@ -925,26 +942,40 @@ cdef extern from "east/unit.h":
 
     EastUnit *east_unit_read(const char *path)
     void east_unit_free(EastUnit *unit)
+    # Why no step of a unit can be begun, or NULL.
+    const char *east_unit_refusal(const EastUnit *unit)
 
     ctypedef struct EastUnitLocation:
         const char *filename
         int64_t line
         int64_t column
 
-    ctypedef struct EastUnitResult:
-        bint ok
-        # Not ok: a patch job's ops do not apply to its base (the outcome
-        # `conflict`), and which job, rather than the unit failing.
-        bint conflict
-        int64_t job
-        const char *message
-        const EastUnitLocation *locations
-        size_t num_locations
-        uint64_t peak_bytes
+    ctypedef enum EastUnitOutcome:
+        EAST_UNIT_OK
+        EAST_UNIT_FAILED
+        EAST_UNIT_CONFLICT
+        EAST_UNIT_REFUSED
+
+    ctypedef struct EastUnitStepResult:
         double load_ms
         double compile_ms
         double execute_ms
         double output_ms
+        const size_t *unchanged
+        size_t num_unchanged
+
+    ctypedef struct EastUnitResult:
+        EastUnitOutcome outcome
+        # A conflict's: its job, by its place in its step's jobs.
+        int64_t job
+        # A refusal's: the delta's case that says why.
+        const char *refusal
+        const char *message
+        const EastUnitLocation *locations
+        size_t num_locations
+        uint64_t peak_bytes
+        const EastUnitStepResult *steps
+        size_t num_steps
 
     bint east_unit_write_result(const char *path, const EastUnitResult *result)
     # A collection holding functions is written under `source_map` (the
@@ -962,7 +993,7 @@ cdef extern from "east/unit.h":
     bint east_unit_sink_finish(EastUnitSink *sink, EastValue *result)
     void east_unit_sink_free(EastUnitSink *sink)
 
-    bint east_unit_merge_runs(const EastUnit *unit, EastCompiledFn *merge_fn)
+    bint east_unit_merge_parts(const EastUnitStep *step, EastCompiledFn *merge_fn)
 
     # What an intake came to (serialization.h, which unit.h includes).
     ctypedef struct EastBeast2IntakeStats:
@@ -970,29 +1001,27 @@ cdef extern from "east/unit.h":
         size_t segments
         size_t rewritten
 
-    bint east_unit_intake(const EastUnit *unit, EastBeast2IntakeStats *stats)
+    bint east_unit_intake(const EastUnitStep *step, EastBeast2IntakeStats *stats)
 
-    # A patch unit's jobs done, one after another, by the library itself —
-    # their folds loaded and compiled there, since a patch calls no platform
-    # function. `outcome` is always filled, and owns its message and locations
-    # until east_unit_patch_outcome_free.
-    ctypedef enum EastUnitPatchStatus:
-        EAST_UNIT_PATCH_OK
-        EAST_UNIT_PATCH_CONFLICT
-        EAST_UNIT_PATCH_FAILED
-
+    # A patch's jobs done, one after another, by the library itself — their
+    # deltas read, and their folds loaded and compiled there, since a patch
+    # calls no platform function. `outcome` is always filled, and owns what it
+    # points at until east_unit_patch_outcome_free.
     ctypedef struct EastUnitPatchOutcome:
-        EastUnitPatchStatus status
+        EastUnitOutcome outcome
         int64_t job
+        char *refusal
         char *message
         EastUnitLocation *locations
         size_t num_locations
+        size_t *unchanged
+        size_t num_unchanged
         double load_ms
         double compile_ms
         double execute_ms
         double output_ms
 
-    void east_unit_patch(const EastUnit *unit, EastUnitPatchOutcome *outcome)
+    void east_unit_patch(const EastUnitStep *step, EastUnitPatchOutcome *outcome)
     void east_unit_patch_outcome_free(EastUnitPatchOutcome *outcome)
 
 

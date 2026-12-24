@@ -847,8 +847,9 @@ describe('composite records core', () => {
   });
 
   // The other writer's row, which moves the summary's merged manifest too, so the
-  // rebase applies its own delta to the one it finds; or is on no day and moves
-  // it not at all, so the rebase keeps the one the patch left
+  // rebase launches what the patch moved of the totals over the one it finds; or
+  // is on no day and moves it not at all, so the rebase keeps the one the patch
+  // left
   for (const [other, ws, planRow] of [['moved the same totals', 'ws-rebase', job('open', 5n, 1)], ['moved no total', 'ws-rebase-still', job('open', 5n, null)]] as const) it(`commits a patch that lost its first swing to a writer that ${other} by rebasing it, its program not run again and every object its commit reaches stored`, async () => {
     const rebaseJobs = e3.recordComposite('rebase_jobs', JobRow, {
       sources: (source) => ({
@@ -877,13 +878,17 @@ describe('composite records core', () => {
     const keyCmp = compareFor(KeyType);
     const insert = (key: ValueTypeOf<typeof KeyType>, row: JobRowVal): Uint8Array =>
       encodeBeast2For(PatchType(TableType))(variant('patch', new SortedMap([[key, variant('insert', row)]], keyCmp)));
-    // On a day the initial rows are not, so it moves the summary's merged manifest
+    // On a day the initial rows are not, so it moves the summary's merged
+    // manifest; under a key of this workspace's own, since the cache answers for
+    // a program that ran over the other's
+    const ownKey = variant('own', ws);
     const ownRow = job('open', 3n, 1);
 
     // The mutation's first swing is lost to another writer's patch of another
     // part of the record, committed just before it
     let swings = 0;
-    let launches = 0;
+    /** What each launch was of: the record, or one collection by its name. */
+    const launches: string[] = [];
     let launchesAtFirstSwing: number | undefined;
     const racedDatasets = new Proxy(storage.datasets, {
       get(target, prop, receiver) {
@@ -892,7 +897,7 @@ describe('composite records core', () => {
           return async (...args: unknown[]) => {
             swings++;
             if (swings === 1) {
-              launchesAtFirstSwing = launches;
+              launchesAtFirstSwing = launches.length;
               const theirs = await recordMutate(storage, runner, repo, ws, 'rebase_jobs', 'patch', [insert(variant('plan', 'p-2'), planRow)], { actor: 'test:other' });
               assert.equal(theirs.kind, 'committed', JSON.stringify(theirs));
             }
@@ -909,25 +914,24 @@ describe('composite records core', () => {
         return typeof val === 'function' ? (val as (...a: unknown[]) => unknown).bind(target) : val;
       },
     });
-    // What the mutation launches, so a rerun of its program shows: a program
-    // run as a unit, or one run with its apply in one launch
-    const countingRunner = new Proxy(runner, {
-      get(target, prop, receiver) {
-        const val = Reflect.get(target, prop, receiver) as unknown;
-        if (typeof val !== 'function') return val;
-        if (prop !== 'execute' && prop !== 'executeMutation') return (val as (...a: unknown[]) => unknown).bind(target);
-        return (...args: unknown[]) => {
-          launches++;
-          return (val as (...a: unknown[]) => unknown).apply(target, args);
-        };
+    // What the mutation launches, so a rerun of its program shows
+    const heard = Object.create(runner, {
+      execute: { value: (...args: Parameters<LocalTaskRunner['execute']>) => { launches.push('a unit'); return runner.execute(...args); } },
+      executeMutation: {
+        value: (...args: Parameters<LocalTaskRunner['executeMutation']>) => {
+          const { targets } = args[1];
+          launches.push(targets.kind === 'collection' ? targets.target : `a ${targets.kind} record`);
+          return runner.executeMutation(...args);
+        },
       },
-    });
+    }) as LocalTaskRunner;
 
-    const out = await recordMutate(racedStorage, countingRunner, repo, ws, 'rebase_jobs', 'patch', [insert(variant('own', 'j-2'), ownRow)], { actor: 'test:rebased' });
+    const out = await recordMutate(racedStorage, heard, repo, ws, 'rebase_jobs', 'patch', [insert(ownKey, ownRow)], { actor: 'test:rebased' });
     assert.ok(out.kind === 'committed', JSON.stringify(out));
     assert.equal(swings, 2, 'the first swing is lost and the rebase\'s wins');
-    assert.ok(launchesAtFirstSwing !== undefined && launchesAtFirstSwing > 0, 'the program was launched before the first swing');
-    assert.equal(launches, launchesAtFirstSwing, 'the rebase launches nothing: the program is not run again');
+    assert.deepEqual(launches.slice(0, launchesAtFirstSwing), ['a composite record'], 'the program was launched before the first swing');
+    assert.deepEqual(launches.slice(launchesAtFirstSwing), planRow.start.type === 'some' ? ['totals_by_status'] : [],
+      'the program is not run again: the rebase launches what moved of the totals both writers moved, and nothing else');
 
     // A fresh handle on the repository sees every object the committed ref
     // names, and the value both writers made
@@ -946,7 +950,7 @@ describe('composite records core', () => {
     const value = decodeBeast2For(TableType)(await readDatasetWhole(fresh, repo, state.primary));
     const expected = new SortedMap([
       [variant('own', 'j-1'), job('open', 4n, 0)],
-      [variant('own', 'j-2'), ownRow],
+      [ownKey, ownRow],
       [variant('plan', 'p-1'), job('open', 2n, 0)],
       [variant('plan', 'p-2'), planRow],
     ], keyCmp);

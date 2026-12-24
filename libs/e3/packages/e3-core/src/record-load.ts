@@ -104,8 +104,8 @@ import {
   checkName,
 } from './errors.js';
 import type { SplitScope, TaskExecuteOptions, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
+import { emittedCollectionType } from './execution/programs.js';
 import { runTogether, type SharedOptions } from './execution/together.js';
-import { emittedCollectionType } from './execution/unit-forms.js';
 import { inputsHash, resolveLoadExecutionById } from './executions.js';
 import { touchReachable } from './gc-graph.js';
 import { computeHash, isObjectHash } from './objects.js';
@@ -157,7 +157,7 @@ const decodeCommit = decodeBeast2For(RecordCommitType);
 const printTime = printFor(DateTimeType);
 
 /** The largest delivery, and the largest source, a `source.loadDiff` is made by
- *  its changes over: its program holds the one and reads all of the other. A
+ *  its changes over: its program reads every row of both, and is never cut. A
  *  `source.load` of so few rows is made by its changes whatever its source
  *  holds. */
 export const SMALL_DELIVERY_MAX_ROWS = 4_096n;

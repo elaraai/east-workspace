@@ -116,7 +116,9 @@ export type CollectBody = ValueTypeOf<typeof CollectBodyType>;
  * What a task runs.
  *
  * - `east`: an East program, which a stock runner executes as a unit
- *   (`exec`): `program` is the hash of its IR bundle.
+ *   (`exec`): `program` is the hash of its IR bundle; or, where the task's
+ *   output is a `dict`, it may be the hash of a two-pass program
+ *   ({@link TwoPassProgramType}), whose functions the unit runs in turn.
  * - `command`: a command, which the custom runtime spawns. `commandIr` is the
  *   hash of the IR bundle of the East function that builds its argv,
  *   `(inputs: Array<String>, output: String) -> Array<String>`.

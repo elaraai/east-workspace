@@ -5,9 +5,9 @@
 
 /**
  * Composite record manifest operations: zero-copy primary splicing,
- * per-source summary merging on a `TaskRunner`, segment-diff summary
- * reconciliation at commit time, and boundary-only splitting of flat
- * manifests by variant source tag.
+ * per-source summary merging and reconciliation at commit time, each on a
+ * `TaskRunner`, and boundary-only splitting of flat manifests by variant
+ * source tag.
  *
  * Strictly portable (no Node built-ins) so every backend and browser runner
  * shares the exact same commit-door invariants.
@@ -20,13 +20,11 @@ import {
   East,
   FunctionType,
   NullType,
-  SortedMap,
   SourceMap,
   StringType,
   compareFor,
   decodeBeast2ElementsFor,
   decodeBeast2FenceFor,
-  decodeBeast2For,
   encodeBeast2For,
   encodeEastIR,
   fromEastTypeValue,
@@ -53,24 +51,20 @@ import {
   type CollectionManifest,
   type CollectionManifestEntry,
   type RecordIndexObject,
-  type RecordSummaryTotals,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { DatasetSegments, readManifest } from './dataset-open.js';
 import { inputsHash } from './executions.js';
 import { computeHash, isObjectHash } from './objects.js';
-import { SummaryIntegrityError, applyDeltaEntries, type DeltaEntry } from './record-apply.js';
+import { totalsMoved } from './record-delta-programs.js';
+import { appliedDelta, launchOver } from './record-launch.js';
 import { storeCollection, type CollectionSource } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
-import type { SplitScope, TaskRunner, UnitRequeue } from './execution/interfaces.js';
+import type { CollectionTarget, SplitScope, TaskExecuteOptions, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
 import type { PartitionProgress } from '@elaraai/e3-types';
 
 const compareString = compareFor(StringType);
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
-
-/** Maximum changed segments across sibling sources before summary reconciliation
- *  falls back from segment-diffing to a full Stage 3 `mergeSummaryManifests` run. */
-export const MAX_SUMMARY_DIFF_SEGMENTS = 8;
 
 /**
  * A composite record's spliced primary manifest, named by its content's hash
@@ -404,89 +398,119 @@ export async function mergeSummaryManifests(
   await storage.objects.write(repo, programBytes);
   const taskHash = await storage.objects.write(repo, taskBytes);
 
-  const mergeInHash = inputsHash(nonEmpty);
   const result = await runner.execute(storage, taskHash, nonEmpty, {
-    ...(opts.signal !== undefined && { signal: opts.signal }),
-    ...(opts.verbose !== undefined && { verbose: opts.verbose }),
-    ...(opts.taskName !== undefined && { taskName: opts.taskName }),
+    ...launchOptions(opts),
     ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
-    ...(opts.onWaiting !== undefined && { onWaiting: opts.onWaiting }),
-    ...(opts.onRequeued !== undefined && { onRequeued: opts.onRequeued }),
     ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
     ...(opts.whole !== undefined && { whole: opts.whole }),
     anyRuntime: true,
   });
-  if (result.handedBack !== undefined) return { handedBack: result.handedBack };
-  if (result.cancelled) {
-    return {
-      cancelled: true,
-      taskHash,
-      inputsHash: mergeInHash,
-      executionId: result.executionId,
-    };
-  }
-  if (result.state === 'failed') {
-    let stderr = '';
-    if (result.executionId !== '') {
-      try {
-        const maxBytes = 64 * 1024;
-        const { totalSize } = await storage.logs.read(repo, taskHash, mergeInHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
-        const offset = Math.max(0, totalSize - maxBytes);
-        stderr = (await storage.logs.read(repo, taskHash, mergeInHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
-      } catch {
-        // Ignore missing log; fall back to result.error
-      }
-    }
-    const detail = stderr !== '' ? stderr : (result.error ?? `exit code ${result.exitCode}`);
-    return {
-      failure: {
-        kind: 'failed',
-        exitCode: result.exitCode ?? -1,
-        stderr: `merging summary index: ${detail}`,
-        taskHash,
-        inputsHash: mergeInHash,
-        executionId: result.executionId,
-      },
-    };
-  }
-  if (result.state !== 'success' || result.outputHash === undefined) {
-    return { failure: { kind: 'invalid', message: `merging summary index: ${result.error ?? 'the merge wrote no output'}` } };
-  }
+  const ended = await endOf(storage, repo, taskHash, nonEmpty, result);
+  if (ended !== null) return ended;
   return {
-    merged: result.outputHash,
+    merged: result.outputHash!,
     cached: result.cached,
     ...(result.peakBytes !== undefined && { peakBytes: result.peakBytes }),
   };
 }
 
+/** What of a summary's options a launch of its own takes. */
+function launchOptions(opts: SummaryMergeOptions): TaskExecuteOptions {
+  return {
+    ...(opts.signal !== undefined && { signal: opts.signal }),
+    ...(opts.verbose !== undefined && { verbose: opts.verbose }),
+    ...(opts.taskName !== undefined && { taskName: opts.taskName }),
+    ...(opts.onWaiting !== undefined && { onWaiting: opts.onWaiting }),
+    ...(opts.onRequeued !== undefined && { onRequeued: opts.onRequeued }),
+  };
+}
+
+/** How many bytes of a failed launch's log its outcome says: the last. */
+const FAILURE_LOG_BYTES = 64 * 1024;
+
+/** How a launch over a summary's totals ended where it did not succeed: handed
+ *  back, cancelled, or failed, with what its log says; `null` where it did. */
+async function endOf(
+  storage: StorageBackend, repo: string, taskHash: string, inputs: readonly string[], result: TaskResult,
+): Promise<Exclude<SummaryMergeOutcome, { merged: string }> | null> {
+  if (result.handedBack !== undefined) return { handedBack: result.handedBack };
+  const at = { taskHash, inputsHash: inputsHash([...inputs]), executionId: result.executionId };
+  if (result.cancelled) return { cancelled: true, ...at };
+  if (result.state === 'failed') {
+    let stderr = '';
+    if (result.executionId !== '') {
+      try {
+        const { totalSize } = await storage.logs.read(repo, taskHash, at.inputsHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
+        const offset = Math.max(0, totalSize - FAILURE_LOG_BYTES);
+        stderr = (await storage.logs.read(repo, taskHash, at.inputsHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
+      } catch {
+        // Ignore missing log; fall back to result.error
+      }
+    }
+    const detail = stderr !== '' ? stderr : (result.error ?? `exit code ${result.exitCode}`);
+    return { failure: { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `merging summary index: ${detail}`, ...at } };
+  }
+  if (result.state !== 'success' || result.outputHash === undefined) {
+    return { failure: { kind: 'invalid', message: `merging summary index: ${result.error ?? 'the merge wrote no output'}` } };
+  }
+  return null;
+}
+
 /**
- * Reconciles a pre-computed summary `merged` manifest (`candidateMerged`, built
- * over `baseSources`) against `latestSources` at commit time (Design §3.4):
+ * The segments of a collection another version of it does not hold, as a
+ * collection of its own: what a launch reads to know what changed, and all it
+ * need read. None of them is read here.
  *
- * 1. If every sibling source `s !== changedSource` is unchanged -> returns
- *    `candidateMerged` immediately (`< 1 ms`, 0 segment reads).
- * 2. If `<= MAX_SUMMARY_DIFF_SEGMENTS` (8) segments changed across sibling
- *    sources -> diffs only those changed segments into one exact net delta
- *    and applies once via `applyDeltaEntries` (100% immune to `$compact`,
- *    zero commit-chain walks).
- * 3. If `> 8` segments changed OR `SummaryIntegrityError` occurs (eliminating
- *    non-associative intermediate overflow false positives) -> falls back to
- *    {@link mergeSummaryManifests} on `TaskRunner`.
+ * @param stored - The collection's hash
+ * @param manifest - Its manifest
+ * @param other - The other version's
+ * @returns The collection's hash
+ */
+async function differing(
+  storage: StorageBackend, repo: string, stored: string, manifest: CollectionManifest, other: CollectionManifest,
+): Promise<string> {
+  const held = new Set(other.entries.map(({ hash }) => hash));
+  const runs: { from: number; to: number }[] = [];
+  for (const [i, { hash }] of manifest.entries.entries()) {
+    if (held.has(hash)) continue;
+    const last = runs.at(-1);
+    if (last?.to === i) last.to = i + 1;
+    else runs.push({ from: i, to: i + 1 });
+  }
+  return storeCollection(storage, repo, manifest.type, runs.map((run) => ({ stored, manifest, ...run })));
+}
+
+/**
+ * Brings a summary's totals of every source (`candidateMerged`, made over
+ * `baseSources`) up to `latestSources`, as a write that changed one source
+ * commits beside others that changed theirs (Design §3.4).
+ *
+ * @remarks
+ * Where no other source moved, they stand as they are, and nothing is read.
+ * Where one did, a launch works out what its totals moved by, from the segments
+ * its two versions do not share, and adds that to the merged ones
+ * ({@link totalsMoved}): so it costs what moved, whatever the record holds, and
+ * walks no commit chain, which a `$compact` may have cut.
+ *
+ * Totals are added in the order the sources are named, and one may pass the
+ * largest Integer, or below nothing, before another brings it back. So a sum a
+ * summary refuses is made again whole, by {@link mergeSummaryManifests}.
  *
  * @param storage - Storage backend
- * @param runner - Task runner (used only for Path 3 fallback)
+ * @param runner - Task runner
  * @param repo - Repository identifier
- * @param indexName - Summary index name (for diagnostics)
+ * @param indexName - The summary's name, as a refusal names it
  * @param indexObj - Summary `RecordIndexObject`
  * @param baseSources - Per-source summary manifests that produced `candidateMerged`
  * @param candidateMerged - Pre-computed merged manifest hash
  * @param latestSources - Target per-source summary manifests to materialize
  * @param changedSource - Source already incorporated into `candidateMerged`
  * @param opts - Optional cancellation and verbosity
+ * @returns The merged totals, or how a launch ended otherwise
  */
 export async function reconcileSummaryMerged(
   storage: StorageBackend,
-  runner: Pick<TaskRunner, 'execute'>,
+  runner: Pick<TaskRunner, 'execute' | 'executeMutation'>,
   repo: string,
   indexName: string,
   indexObj: RecordIndexObject,
@@ -512,98 +536,36 @@ export async function reconcileSummaryMerged(
       return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
     }
   }
-  const movedSiblings: Array<{ readonly source: string; readonly baseHash: string; readonly latestHash: string }> = [];
+  const movedSiblings: Array<{ readonly baseHash: string; readonly latestHash: string }> = [];
   for (const [source, latestHash] of latestSources) {
     if (source === changedSource) continue;
     const baseHash = baseSources.get(source);
     if (baseHash === undefined) {
       return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
     }
-    if (baseHash !== latestHash) {
-      movedSiblings.push({ source, baseHash, latestHash });
-    }
+    if (baseHash !== latestHash) movedSiblings.push({ baseHash, latestHash });
   }
-  // Path 1: identical sibling sources -> zero-cost pointer swap.
-  if (movedSiblings.length === 0) return { merged: candidateMerged };
 
-  // Inspect manifest segment hash diffs across moved sibling sources.
-  const removedSegHashes: string[] = [];
-  const addedSegHashes: string[] = [];
-  let sumTypeValue: EastTypeValue | undefined;
+  let merged = candidateMerged;
+  let peakBytes: number | undefined;
   for (const { baseHash, latestHash } of movedSiblings) {
-    const [baseManifest, latestManifest] = await Promise.all([
-      readManifest(storage, repo, baseHash),
-      readManifest(storage, repo, latestHash),
+    const [before, after] = await Promise.all([readManifest(storage, repo, baseHash), readManifest(storage, repo, latestHash)]);
+    if (before === null || after === null || before.level !== 0n || after.level !== 0n) {
+      return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
+    }
+    const moved = await Promise.all([
+      differing(storage, repo, baseHash, before, after),
+      differing(storage, repo, latestHash, after, before),
     ]);
-    if (
-      baseManifest === null
-      || latestManifest === null
-      || baseManifest.level !== 0n
-      || latestManifest.level !== 0n
-    ) {
-      return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
-    }
-    sumTypeValue ??= latestManifest.type;
-    const baseSet = new Set(baseManifest.entries.map((e) => e.hash));
-    const latestSet = new Set(latestManifest.entries.map((e) => e.hash));
-    for (const entry of baseManifest.entries) {
-      if (!latestSet.has(entry.hash)) removedSegHashes.push(entry.hash);
-    }
-    for (const entry of latestManifest.entries) {
-      if (!baseSet.has(entry.hash)) addedSegHashes.push(entry.hash);
-    }
+    const targets: CollectionTarget = { kind: 'collection', target: indexName, base: merged, summary: true };
+    const { taskHash, inputHashes, execution, apply } = await launchOver(storage, runner, repo, totalsMoved(after.type), moved, targets, launchOptions(opts));
+    const ended = await endOf(storage, repo, taskHash, inputHashes, execution);
+    if (ended !== null) return ended;
+    if (apply.kind === 'refused') return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
+    merged = appliedDelta(targets, apply).manifest;
+    if (execution.peakBytes !== undefined) peakBytes = Math.max(peakBytes ?? 0, execution.peakBytes);
   }
-
-  // Path 3: > 8 changed segments -> re-run Stage 3 merge on TaskRunner.
-  if (removedSegHashes.length + addedSegHashes.length > MAX_SUMMARY_DIFF_SEGMENTS || sumTypeValue === undefined) {
-    return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
-  }
-
-  // Path 2: diff only the <= 8 changed segments into one exact net delta.
-  const keyType = segmentKeyTypeOf(sumTypeValue);
-  if (keyType === null) {
-    return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
-  }
-  const keyCompare = compareFor(keyType as never) as (a: unknown, b: unknown) => number;
-  const decodeSeg = decodeBeast2For(sumTypeValue) as (bytes: Uint8Array) => SortedMap<unknown, RecordSummaryTotals>;
-
-  const allHashes = [...new Set([...removedSegHashes, ...addedSegHashes])];
-  const segBytes = new Map<string, Uint8Array>();
-  await eachAtMost(allHashes, OBJECT_CONCURRENCY, async (hash) => {
-    segBytes.set(hash, await storage.objects.read(repo, hash));
-  });
-
-  const net = new SortedMap<unknown, { count: bigint; ms: bigint }>(undefined, keyCompare);
-  const accum = (hash: string, sign: 1n | -1n): void => {
-    const entries = decodeSeg(segBytes.get(hash)!);
-    for (const [key, totals] of entries) {
-      const cur = net.get(key);
-      const count = (cur?.count ?? 0n) + sign * totals.count;
-      const ms = (cur?.ms ?? 0n) + sign * totals.ms;
-      if (count === 0n && ms === 0n) net.delete(key);
-      else net.set(key, { count, ms });
-    }
-  };
-  for (const hash of removedSegHashes) accum(hash, -1n);
-  for (const hash of addedSegHashes) accum(hash, 1n);
-
-  if (net.size === 0) return { merged: candidateMerged };
-
-  const entries: DeltaEntry[] = [];
-  for (const [key, delta] of net) {
-    entries.push({ target: indexName, key, op: variant('add', delta) });
-  }
-  try {
-    const written = await applyDeltaEntries(storage, repo, new Map([[indexName, candidateMerged]]), entries);
-    return { merged: written.get(indexName) ?? candidateMerged };
-  } catch (err) {
-    // Eliminate non-associative intermediate overflow/underflow false positives
-    // by falling back to an exact full Stage 3 merge over latestSources.
-    if (err instanceof SummaryIntegrityError) {
-      return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
-    }
-    throw err;
-  }
+  return { merged, ...(peakBytes !== undefined && { peakBytes }) };
 }
 
 /**

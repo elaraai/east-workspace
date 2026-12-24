@@ -6,7 +6,7 @@
  * with no read or write out of bounds, no allocation sized by a count the bytes
  * only claim, and nothing left held.
  *
- * One input drives one of three targets over one of a few collection types:
+ * One input drives one of four targets over one of a few collection types:
  *
  *   the segment reader   a blob read as one segment of the collection, under a
  *                        reference whose count and fence the input gives,
@@ -20,11 +20,16 @@
  *                        collection's manifest naming the input's segment by
  *                        its true hash, so the unit reads it, or the input's
  *                        own bytes as the manifest; and the input's operations
- *                        as the ops file — and the unit run (unit_patch.c).
+ *                        as the ops file — and the unit run (unit_patch.c);
+ *   the delta            the same files read as a delta: whether it refuses its
+ *                        write, an arm, an arm's one source, the sum of an
+ *                        arm's, and what no job takes (unit_delta.c), and then a
+ *                        patch unit one of whose jobs reads it.
  *
  * The types are a Dict of scalars, a Set, a Dict of structs holding arrays, a
- * Dict of a recursive type — whose values nest as deep as the bytes say — and
- * an Array, which a re-cut takes and a patch refuses.
+ * Dict of a recursive type — whose values nest as deep as the bytes say — an
+ * Array, which a re-cut takes and a patch refuses, and a delta: a Dict of
+ * variants, the only one of these the last target does not refuse.
  *
  * Built two ways from this one file:
  *
@@ -52,6 +57,7 @@
 
 /* Private to the library, as tests/test_beast2_recut.c includes it. */
 #include "../src/serialization/beast2/v5/recut.h"
+#include "../src/unit_delta.h"
 
 #ifndef _WIN32
 #include <dirent.h>
@@ -73,7 +79,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 #define FLAG_BYTES 0x08    /* the manifest entry says another size than the segment's */
 #define FLAG_PARALLEL 0x10 /* segments are framed on a pool */
 
-enum { TARGET_READER = 0, TARGET_PATCHER = 1, TARGET_UNIT = 2, NUM_TARGETS = 3 };
+enum { TARGET_READER, TARGET_PATCHER, TARGET_UNIT, TARGET_DELTA, NUM_TARGETS };
 
 /* What is left of an input. Reads past its end give zeros and empty chunks. */
 typedef struct {
@@ -111,7 +117,7 @@ typedef struct {
     size_t fence_len;
 } Seg;
 
-enum { KIND_INTS, KIND_NAMES, KIND_ROWS, KIND_TREES, KIND_LIST, NUM_KINDS };
+enum { KIND_INTS, KIND_NAMES, KIND_ROWS, KIND_TREES, KIND_LIST, KIND_DELTA, NUM_KINDS };
 
 /* The rows each collection holds: enough for several segments. Row j has an
  * even number, so the key of an odd one is a key the collection lacks. */
@@ -215,10 +221,110 @@ static EastValue *tree_value(EastType *tree, EastType *node, const char *name, E
     return value;
 }
 
+/* The delta's types: the changes to three collections, and why its write may be
+ * refused, as the cases of a variant for its keys and of one for its values.
+ *
+ *   $external  String: why the write is refused;
+ *   ints       a patch of the Dict of scalars, by its Integer keys;
+ *   rows       by a key whose case is its source, `left` or `right`;
+ *   sums       by a struct whose last field `k` is the String its source is,
+ *              each an `add` of a struct of Integers, which a job may sum. */
+static void delta_types(EastType **keys, EastType **changes)
+{
+    static const char *arms[4] = {"$external", "ints", "rows", "sums"};
+    const char *sides[2] = {"left", "right"};
+    EastType *side_types[2] = {&east_integer_type, &east_integer_type};
+    const char *place[2] = {"ik", "k"};
+    EastType *place_types[2] = {&east_string_type, &east_string_type};
+    EastType *key_types[4] = {&east_string_type, &east_integer_type,
+                              east_variant_type(sides, side_types, 2),
+                              east_struct_type(place, place_types, 2)};
+    *keys = east_variant_type(arms, key_types, 4);
+
+    const char *set[1] = {"set"};
+    EastType *set_types[1] = {&east_string_type};
+    const char *totals[2] = {"n", "qty"};
+    EastType *total_types[2] = {&east_integer_type, &east_integer_type};
+    const char *add[1] = {"add"};
+    EastType *add_types[1] = {east_struct_type(totals, total_types, 2)};
+    EastType *change_types[4] = {&east_string_type, east_dict_patch_ops_type(&east_string_type),
+                                 east_variant_type(set, set_types, 1),
+                                 east_variant_type(add, add_types, 1)};
+    *changes = east_variant_type(arms, change_types, 4);
+}
+
+/* `value` as the case `name` of `type`, taking its reference. */
+static EastValue *case_of(const char *name, EastValue *value, EastType *type)
+{
+    EastValue *made = must(east_variant_new(name, value, type));
+    east_value_release(value);
+    return made;
+}
+
+/* A struct of two fields named in the type's order, taking the reference of
+ * each. */
+static EastValue *pair_of(EastType *type, EastValue *first, EastValue *second)
+{
+    const char *names[2] = {type->data.struct_.fields[0].name, type->data.struct_.fields[1].name};
+    EastValue *fields[2] = {first, second};
+    EastValue *made = must(east_struct_new(names, fields, 2, type));
+    east_value_release(first);
+    east_value_release(second);
+    return made;
+}
+
+static EastType *case_type(EastType *variant, const char *name)
+{
+    return variant->data.variant.cases[east_variant_type_case_idx(variant, name)].type;
+}
+
+/* The arm of the delta's row j: a third of its rows each. */
+static const char *delta_arm(size_t j)
+{
+    return j < 2 * ROWS / 3 ? "ints" : j < 4 * ROWS / 3 ? "rows" : "sums";
+}
+
+/* The key of the delta's row j. An even row of `ints` is a key the Dict of
+ * scalars lacks. */
+static EastValue *delta_key(size_t j)
+{
+    EastType *type = g_kinds[KIND_DELTA].key_type;
+    const char *arm = delta_arm(j);
+    if (strcmp(arm, "ints") == 0) return case_of(arm, must(east_integer((int64_t)j + 1)), type);
+    if (strcmp(arm, "rows") == 0)
+        return case_of(arm,
+                       case_of(j < ROWS ? "left" : "right", must(east_integer((int64_t)j)),
+                               case_type(type, arm)),
+                       type);
+    char ik[32], k[32];
+    snprintf(ik, sizeof(ik), "group %05zu", j / 8);
+    snprintf(k, sizeof(k), "s%zu", j % 8);
+    return case_of(arm, pair_of(case_type(type, arm), must(east_string(ik)), must(east_string(k))),
+                   type);
+}
+
+/* What the delta's row j holds. */
+static EastValue *delta_value(size_t j)
+{
+    EastType *type = g_kinds[KIND_DELTA].value_type;
+    const char *arm = delta_arm(j);
+    EastType *change = case_type(type, arm);
+    char text[48];
+    snprintf(text, sizeof(text), "change %zu", j);
+    if (strcmp(arm, "ints") == 0)
+        return case_of(arm, case_of("insert", must(east_string(text)), change), type);
+    if (strcmp(arm, "rows") == 0)
+        return case_of(arm, case_of("set", must(east_string(text)), change), type);
+    EastValue *totals = pair_of(case_type(change, "add"), must(east_integer(1)),
+                                must(east_integer((int64_t)j - 5 * ROWS / 3)));
+    return case_of(arm, case_of("add", totals, change), type);
+}
+
 /* Row j's key: a Set's element, a Dict's key, or the Array's element. */
 static EastValue *kind_key(int kind, size_t j)
 {
     char text[48];
+    if (kind == KIND_DELTA) return delta_key(j);
     if (kind == KIND_INTS) return must(east_integer((int64_t)j));
     snprintf(text, sizeof(text), kind == KIND_LIST ? "row %zu of the list" : "k%07zu", j);
     return must(east_string(text));
@@ -228,6 +334,7 @@ static EastValue *kind_key(int kind, size_t j)
 static EastValue *kind_value(int kind, size_t j)
 {
     char text[48];
+    if (kind == KIND_DELTA) return delta_value(j);
     if (kind == KIND_INTS) {
         snprintf(text, sizeof(text), "value %zu", j);
         return must(east_string(text));
@@ -352,6 +459,9 @@ static Kind *kind_get(int kind)
     case KIND_TREES:
         k->key_type = &east_string_type;
         k->value_type = tree_type(&node);
+        break;
+    case KIND_DELTA:
+        delta_types(&k->key_type, &k->value_type);
         break;
     default:
         break;
@@ -736,52 +846,191 @@ static ByteBuffer *manifest_of(const Kind *k, const Case *c, const char *hash)
     return encoded;
 }
 
-static void run_unit(const Kind *k, const Case *c)
-{
-    char base[1024], ops[1024], out[1024], out_segments[1100], segment[1200];
-    kind_path(k, "base.beast2", base, sizeof(base));
-    kind_path(k, "ops.beast2", ops, sizeof(ops));
-    kind_path(k, "out.beast2", out, sizeof(out));
-    snprintf(out_segments, sizeof(out_segments), "%s.segments", out);
+/* A collection staged in its kind's directory. */
+typedef struct {
+    char path[1024];    /* its manifest */
+    char segment[1200]; /* the input's segment, removed after; empty when it is the Writer's */
+} Staged;
 
-    /* The input's segment, under the name its bytes hash to. */
+/* Stages a kind's collection with the input's segment in it, under the name its
+ * bytes hash to: named by the manifest, or by the input's own manifest. */
+static void stage(const Kind *k, const Case *c, Staged *staged)
+{
+    kind_path(k, "base.beast2", staged->path, sizeof(staged->path));
     char hash[EAST_SHA256_HEX_SIZE];
     east_sha256_hex(c->seg.blob, c->seg.len, hash);
-    snprintf(segment, sizeof(segment), "%s.segments/%s.beast2", base, hash);
-    bool own = strcmp(hash, k->mid_hash) == 0;
-    if (!own) write_file(segment, c->seg.blob, c->seg.len);
-
+    staged->segment[0] = '\0';
+    if (strcmp(hash, k->mid_hash) != 0) {
+        snprintf(staged->segment, sizeof(staged->segment), "%s.segments/%s.beast2", staged->path,
+                 hash);
+        write_file(staged->segment, c->seg.blob, c->seg.len);
+    }
     if (c->flags & FLAG_MANIFEST) {
-        write_file(base, c->manifest, c->manifest_len);
+        write_file(staged->path, c->manifest, c->manifest_len);
     } else {
         ByteBuffer *manifest = manifest_of(k, c, hash);
-        write_file(base, manifest->data, manifest->len);
+        write_file(staged->path, manifest->data, manifest->len);
         byte_buffer_free(manifest);
     }
-    write_file(ops, c->ops, c->ops_len);
+}
 
-    EastUnitPatchJob job = {base, ops, NULL, out};
-    EastUnit unit;
-    memset(&unit, 0, sizeof(unit));
-    unit.patch = true;
-    unit.jobs = &job;
-    unit.num_jobs = 1;
-    unit.threads = (c->flags & FLAG_PARALLEL) ? 2 : 1;
+/* Runs a patch of one job, whose output goes in the kind's directory, and
+ * removes what it wrote. Returns whether it did its work; a unit that did not,
+ * and says nothing of why, is a defect. */
+static bool patch_once(const Kind *k, EastUnitPatchJob *job)
+{
+    char out[1024], out_segments[1100];
+    kind_path(k, "out.beast2", out, sizeof(out));
+    snprintf(out_segments, sizeof(out_segments), "%s.segments", out);
+    job->output = out;
+    EastUnitStep step;
+    memset(&step, 0, sizeof(step));
+    step.kind = EAST_UNIT_PATCH;
+    step.jobs = job;
+    step.num_jobs = 1;
     EastUnitPatchOutcome outcome;
-    memset(&outcome, 0, sizeof(outcome));
-    east_unit_patch(&unit, &outcome);
-    if (outcome.status != EAST_UNIT_PATCH_OK && !outcome.message) {
-        fprintf(stderr, "fuzz_patch: a unit ended %d with no message\n", (int)outcome.status);
+    east_unit_patch(&step, &outcome);
+    bool ok = outcome.outcome == EAST_UNIT_OK;
+    if (!ok && (!outcome.message || (outcome.outcome == EAST_UNIT_REFUSED && !outcome.refusal))) {
+        fprintf(stderr, "fuzz_patch: a unit ended %d with no message\n", (int)outcome.outcome);
         abort();
     }
-    (outcome.status == EAST_UNIT_PATCH_OK ? g_done : g_refused)[TARGET_UNIT]++;
     east_unit_patch_outcome_free(&outcome);
     forget_error();
-
-    /* What the unit wrote, and the input's segment, are gone before the next. */
     remove_dir(out_segments);
     unlink(out);
-    if (!own) unlink(segment);
+    return ok;
+}
+
+static void run_unit(const Kind *k, const Case *c)
+{
+    Staged base;
+    stage(k, c, &base);
+    char ops[1024];
+    kind_path(k, "ops.beast2", ops, sizeof(ops));
+    write_file(ops, c->ops, c->ops_len);
+    EastUnitPatchJob job;
+    memset(&job, 0, sizeof(job));
+    job.base = base.path;
+    job.ops = ops;
+    (patch_once(k, &job) ? g_done : g_refused)[TARGET_UNIT]++;
+    /* The input's segment is gone before the next. */
+    if (base.segment[0] != '\0') unlink(base.segment);
+}
+
+/* ----- the delta ---------------------------------------------------------------- */
+
+/* The jobs a delta is read for. The last sums, so what the others leave is what
+ * no job takes: the sources of `sums` but one. */
+#define NUM_READS 5
+
+static void delta_jobs(EastUnitPatchJob jobs[NUM_READS])
+{
+    static char ints[] = "ints", rows[] = "rows", sums[] = "sums";
+    static char left[] = "left", right[] = "right", source[] = "s2";
+    /* An arm asks only whether its job has a fold: none is loaded. */
+    static char fold[] = "a fold";
+    memset(jobs, 0, NUM_READS * sizeof(*jobs));
+    jobs[0].arm = ints;
+    jobs[1].arm = rows;
+    jobs[1].source = left;
+    jobs[2].arm = rows;
+    jobs[2].source = right;
+    jobs[3].arm = sums;
+    jobs[3].source = source;
+    jobs[3].fold = fold;
+    jobs[4].arm = sums;
+    jobs[4].sum = true;
+    jobs[4].fold = fold;
+}
+
+/* Reads an arm to its end twice, as a patch does: its keys, then its changes.
+ * Returns whether it could be read; one that comes to more than an Integer
+ * holds must say so. */
+static bool read_arm(EastUnitDeltaArm *arm)
+{
+    EastUnitDeltaRead read = EAST_UNIT_DELTA_END;
+    size_t counts[2] = {0, 0};
+    for (int reading = 0; read == EAST_UNIT_DELTA_END && reading < 2; reading++) {
+        east_unit_delta_arm_rewind(arm);
+        EastValue *key = NULL, *change = NULL;
+        while ((read = east_unit_delta_arm_next(arm, &key, &change)) == EAST_UNIT_DELTA_CHANGE)
+            counts[reading]++;
+    }
+    char *err = east_builtin_get_error();
+    if ((read == EAST_UNIT_DELTA_OVERFLOW && !err) ||
+        (read == EAST_UNIT_DELTA_END && counts[0] != counts[1])) {
+        fprintf(stderr, "fuzz_patch: an arm read %zu changes and then %zu, and ended %d with %s\n",
+                counts[0], counts[1], (int)read, err ? err : "no message");
+        abort();
+    }
+    free(err);
+    return read == EAST_UNIT_DELTA_END;
+}
+
+/* Reads everything a patch reads of a delta. Returns whether all of it could
+ * be. */
+static bool read_delta(EastUnitDelta *delta)
+{
+    const char *refusing = NULL;
+    char *message = NULL;
+    bool ok = east_unit_delta_check(delta, &refusing, &message);
+    if (ok && (refusing != NULL) != (message != NULL)) {
+        fprintf(stderr, "fuzz_patch: a delta refuses its write and does not say why\n");
+        abort();
+    }
+    free(message);
+    EastUnitPatchJob jobs[NUM_READS];
+    delta_jobs(jobs);
+    EastUnitDeltaArm *arms[NUM_READS] = {NULL};
+    for (size_t i = 0; ok && i < NUM_READS; i++) {
+        char *refusal = NULL;
+        arms[i] = east_unit_delta_arm(delta, &jobs[i], &refusal);
+        if (!arms[i] && !refusal) {
+            fprintf(stderr, "fuzz_patch: a delta has no arm for a job, and does not say why\n");
+            abort();
+        }
+        free(refusal);
+        ok = arms[i] && read_arm(arms[i]);
+    }
+    char *untaken = NULL;
+    ok = ok && east_unit_delta_untaken(delta, arms, NUM_READS - 1, &untaken);
+    free(untaken);
+    for (size_t i = 0; i < NUM_READS; i++)
+        east_unit_delta_arm_free(arms[i]);
+    forget_error();
+    return ok;
+}
+
+static void run_delta(const Kind *k, const Case *c)
+{
+    Staged staged;
+    stage(k, c, &staged);
+    char *refusal = NULL;
+    EastUnitDelta *delta = east_unit_delta_open(staged.path, &refusal);
+    if (!delta && !refusal) {
+        fprintf(stderr, "fuzz_patch: a delta did not open, and does not say why\n");
+        abort();
+    }
+    free(refusal);
+    bool ok = delta && read_delta(delta);
+    east_unit_delta_free(delta);
+
+    /* A patch of the Dict of scalars, whose one job applies the arm `ints`: what
+     * the other arms hold is left, which ends it once that is applied. */
+    const Kind *ints = kind_get(KIND_INTS);
+    Case whole;
+    memset(&whole, 0, sizeof(whole));
+    whole.seg = ints->segs[ints->mid];
+    Staged base;
+    stage(ints, &whole, &base);
+    EastUnitPatchJob jobs[NUM_READS];
+    delta_jobs(jobs);
+    jobs[0].base = base.path;
+    jobs[0].delta = staged.path;
+    (void)patch_once(k, &jobs[0]);
+    (ok ? g_done : g_refused)[TARGET_DELTA]++;
+    if (staged.segment[0] != '\0') unlink(staged.segment);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -793,8 +1042,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         run_reader(k, &c);
     else if (c.target == TARGET_PATCHER)
         run_patcher(k, &c);
-    else
+    else if (c.target == TARGET_UNIT)
         run_unit(k, &c);
+    else
+        run_delta(k, &c);
     forget_error();
     return 0;
 }
@@ -976,6 +1227,15 @@ static void mutate(Bytes *b)
     }
 }
 
+/* How many of the counts by target there are of all. */
+static size_t total_of(const size_t counts[NUM_TARGETS])
+{
+    size_t total = 0;
+    for (int target = 0; target < NUM_TARGETS; target++)
+        total += counts[target];
+    return total;
+}
+
 static int self_test(size_t rounds)
 {
     Bytes seeds[MAX_SEEDS];
@@ -983,11 +1243,13 @@ static int self_test(size_t rounds)
     for (size_t i = 0; i < n; i++)
         LLVMFuzzerTestOneInput(seeds[i].data, seeds[i].len);
     /* Every seed is an input whose work is done, but a patch unit over the
-     * Array, which a patch refuses: one seed with the Writer's manifest, and
-     * one with the input's. */
-    size_t done = g_done[TARGET_READER] + g_done[TARGET_PATCHER] + g_done[TARGET_UNIT];
-    size_t refused = g_refused[TARGET_READER] + g_refused[TARGET_PATCHER] + g_refused[TARGET_UNIT];
-    if (done != n - 2 || refused != 2 || g_refused[TARGET_UNIT] != 2) {
+     * Array, which a patch refuses — one seed with the Writer's manifest, and
+     * one with the input's — and each collection but the delta read as one. */
+    size_t done = total_of(g_done);
+    size_t refused = total_of(g_refused);
+    size_t expected = 2 + (NUM_KINDS - 1);
+    if (done != n - expected || refused != expected || g_refused[TARGET_UNIT] != 2 ||
+        g_refused[TARGET_DELTA] != NUM_KINDS - 1) {
         fprintf(stderr, "fuzz_patch: of %zu seeds, %zu did their work and %zu were refused\n", n,
                 done, refused);
         return 1;
@@ -998,8 +1260,7 @@ static int self_test(size_t rounds)
         LLVMFuzzerTestOneInput(pinned[i].data, pinned[i].len);
         free(pinned[i].data);
     }
-    if (g_refused[TARGET_READER] + g_refused[TARGET_PATCHER] + g_refused[TARGET_UNIT] !=
-        2 + num_pinned) {
+    if (total_of(g_refused) != expected + num_pinned) {
         fprintf(stderr, "fuzz_patch: an input that once found a defect is no longer refused\n");
         return 1;
     }
@@ -1014,7 +1275,8 @@ static int self_test(size_t rounds)
     }
     for (size_t i = 0; i < n; i++)
         free(seeds[i].data);
-    static const char *targets[NUM_TARGETS] = {"the segment reader", "the patcher", "the unit"};
+    static const char *targets[NUM_TARGETS] = {"the segment reader", "the patcher", "the unit",
+                                               "the delta"};
     printf("fuzz_patch: %zu seeds, and %zu inputs made from them, each ended in an answer\n", n,
            rounds);
     for (int t = 0; t < NUM_TARGETS; t++)

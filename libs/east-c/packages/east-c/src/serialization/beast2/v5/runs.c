@@ -15,6 +15,12 @@
  * A run is written as a blob, through the element writer to the sink, or as a
  * manifest directory, through the manifest writer — the segments are the same.
  *
+ * What is written when the open run closes continues the run before it where its
+ * keys all come after that run's (SPEC.md, "Going on with a run"): elements
+ * added in key order are one run however many they are, which no merge reads
+ * again. So a run stays open to be written to until the next one's first key is
+ * known.
+ *
  * A fold whose values do not grow — a Dict's merge over a bounded value type,
  * a Set's union — folds a key's values as they are added, in a fold table in
  * front of the open run (SPEC.md, "Folding as added"): an output with few keys
@@ -63,14 +69,21 @@ typedef struct {
  * most half full. */
 #define B2V5_FOLD_SLOTS (2u * EAST_BEAST2_FOLD_TABLE_MAX_KEYS)
 
+/* Where a run is written: a blob, through the element writer, or a manifest
+ * directory; neither when no run is. */
+typedef struct {
+    Beast2ElementWriter *blob;
+    Beast2ManifestWriter *dir;
+} B2V5RunOut;
+
 struct Beast2RunSorter {
     EastType *type;    /* retained: the Set or Dict type the runs hold */
     EastSourceMap *sm; /* one reference: the runs' header map, or NULL */
     int32_t codec;
     bool parallel;
-    Beast2RunSink sink;
-    char *dir;                /* a directory sorter's directory, which run n is written into as the
-                                 manifest directory <dir>/<n>.beast2; NULL for a blob sorter */
+    Beast2RunSink sink;       /* where a blob sorter's runs go */
+    Beast2RunPlaces places;   /* where a sorter of manifest directories writes each run; its path()
+                                 NULL for a blob sorter */
     EastCompiledFn *merge_fn; /* borrowed: folds a Dict key added again, or NULL */
     bool union_mode;          /* a Set element added again is kept once */
     B2V5EncodeCtx ctx;        /* aliasing scoped per element */
@@ -79,7 +92,10 @@ struct Beast2RunSorter {
     B2V5RunEntry *entries;
     size_t count;
     size_t cap;
-    size_t runs; /* runs written */
+    bool unsorted;       /* an element of the open run came before the one added ahead of it */
+    B2V5RunOut out;      /* the run last written to, which the open run may continue */
+    EastValue *last_key; /* its greatest key: owned, NULL when no run is being written */
+    size_t runs;         /* runs begun */
     bool finished;
     bool failed;
     /* The fold table: on for a fold it takes, until it steps aside. Its
@@ -121,9 +137,10 @@ static bool run_sorter_bounded(const EastType *t)
     }
 }
 
-/* A sorter writing to `sink`, or into `dir` when that is given. */
+/* A sorter writing to `sink`, or where `places` says when that is given. */
 static Beast2RunSorter *run_sorter_new(EastType *type, int32_t codec_id, const Beast2RunSink *sink,
-                                       const char *dir, EastCompiledFn *merge_fn, bool union_mode)
+                                       const Beast2RunPlaces *places, EastCompiledFn *merge_fn,
+                                       bool union_mode)
 {
     if (!type) {
         east_builtin_error("beast2 v5: a run sorter needs a type");
@@ -180,12 +197,10 @@ static Beast2RunSorter *run_sorter_new(EastType *type, int32_t codec_id, const B
     Beast2RunSorter *s = calloc(1, sizeof(*s));
     ByteBuffer *arena = byte_buffer_new(1 << 16);
     ByteBuffer *folded = byte_buffer_new(256);
-    char *dir_copy = dir ? strdup(dir) : NULL;
-    if (!s || !arena || !folded || (dir && !dir_copy)) {
+    if (!s || !arena || !folded) {
         free(s);
         byte_buffer_free(arena);
         byte_buffer_free(folded);
-        free(dir_copy);
         east_builtin_error("beast2 v5: out of memory building a run sorter");
         return NULL;
     }
@@ -193,7 +208,7 @@ static Beast2RunSorter *run_sorter_new(EastType *type, int32_t codec_id, const B
     east_type_retain(type);
     s->codec = codec_id;
     if (sink) s->sink = *sink;
-    s->dir = dir_copy;
+    if (places) s->places = *places;
     s->merge_fn = merge_fn;
     s->union_mode = union_mode;
     s->table_on = type->kind == EAST_TYPE_DICT
@@ -219,14 +234,15 @@ Beast2RunSorter *east_beast2_run_sorter_new(EastType *type, int32_t codec_id,
     return run_sorter_new(type, codec_id, sink, NULL, merge_fn, union_mode);
 }
 
-Beast2RunSorter *east_beast2_run_sorter_new_dir(EastType *type, int32_t codec_id, const char *dir,
-                                                EastCompiledFn *merge_fn, bool union_mode)
+Beast2RunSorter *east_beast2_run_sorter_new_dirs(EastType *type, int32_t codec_id,
+                                                 const Beast2RunPlaces *places,
+                                                 EastCompiledFn *merge_fn, bool union_mode)
 {
-    if (!dir) {
-        east_builtin_error("beast2 v5: a run sorter needs a directory to write its runs into");
+    if (!places || !places->path) {
+        east_builtin_error("beast2 v5: a run sorter needs to be told where to write its runs");
         return NULL;
     }
-    return run_sorter_new(type, codec_id, NULL, dir, merge_fn, union_mode);
+    return run_sorter_new(type, codec_id, NULL, places, merge_fn, union_mode);
 }
 
 void east_beast2_run_sorter_set_parallel(Beast2RunSorter *s, bool parallel)
@@ -253,12 +269,26 @@ size_t east_beast2_run_sorter_runs(const Beast2RunSorter *s)
     return s ? s->runs : 0;
 }
 
-/* Lets go of the open run's elements. */
+/* Lets go of the open run's elements, in the order they were added, whatever
+ * order they have been sorted into since. The keys were made in that order, so
+ * the memory they leave is taken up again side by side. Let go of in the sorted
+ * order it is taken up all over the heap, and what is made in it next, the next
+ * run's keys and the merge's, is slower to read by half. */
 static void run_sorter_clear(Beast2RunSorter *s)
 {
+    for (size_t i = 0; i < s->count; i++) {
+        /* Each swap puts one element back in its place. */
+        while (s->entries[i].seq != i) {
+            B2V5RunEntry *place = &s->entries[s->entries[i].seq];
+            B2V5RunEntry moved = *place;
+            *place = s->entries[i];
+            s->entries[i] = moved;
+        }
+    }
     for (size_t i = 0; i < s->count; i++)
         east_value_release(s->entries[i].key);
     s->count = 0;
+    s->unsorted = false;
     s->arena->len = 0;
 }
 
@@ -271,33 +301,50 @@ static int run_entry_order(const void *a, const void *b)
 }
 
 /* Moves the bytes the run's writer has produced to the sink. */
-static bool run_sorter_drain(Beast2RunSorter *s, Beast2ElementWriter *w)
+static bool run_sorter_drain(Beast2RunSorter *s)
 {
-    ByteBuffer *buf = east_beast2_element_writer_take(w);
+    ByteBuffer *buf = east_beast2_element_writer_take(s->out.blob);
     if (!buf) return true;
     bool ok = s->sink.write(s->sink.ctx, buf->data, buf->len);
     byte_buffer_free(buf);
     return ok;
 }
 
-/* Where the run being written goes: a blob, through the element writer, or a
- * manifest directory. */
-typedef struct {
-    Beast2ElementWriter *blob;
-    Beast2ManifestWriter *dir;
-} B2V5RunOut;
-
 /* Adds one element, already in its canonical bytes, to the run being
  * written. */
-static bool run_out_add(Beast2RunSorter *s, B2V5RunOut *out, const uint8_t *element, size_t len,
-                        size_t key_len)
+static bool run_out_add(Beast2RunSorter *s, const uint8_t *element, size_t len, size_t key_len)
 {
-    if (out->dir) return east_beast2_manifest_writer_add_encoded(out->dir, element, len, key_len);
-    size_t segments = east_beast2_element_writer_segments(out->blob);
-    if (!east_beast2_element_writer_add_encoded(out->blob, element, len, key_len)) return false;
+    if (s->out.dir)
+        return east_beast2_manifest_writer_add_encoded(s->out.dir, element, len, key_len);
+    size_t segments = east_beast2_element_writer_segments(s->out.blob);
+    if (!east_beast2_element_writer_add_encoded(s->out.blob, element, len, key_len)) return false;
     /* The sink takes the bytes as each segment closes. */
-    return east_beast2_element_writer_segments(out->blob) == segments ||
-           run_sorter_drain(s, out->blob);
+    return east_beast2_element_writer_segments(s->out.blob) == segments || run_sorter_drain(s);
+}
+
+/* Lets go of the run being written, ended or not. */
+static void run_sorter_drop_out(Beast2RunSorter *s)
+{
+    if (s->out.blob) east_beast2_element_writer_free(s->out.blob);
+    east_beast2_manifest_writer_free(s->out.dir);
+    s->out = (B2V5RunOut){NULL, NULL};
+    if (s->last_key) east_value_release(s->last_key);
+    s->last_key = NULL;
+}
+
+/* Ends the run being written, if there is one: what it holds is then all it
+ * will. False with the message posted. */
+static bool run_sorter_end_run(Beast2RunSorter *s)
+{
+    bool ok = true;
+    if (s->out.dir) {
+        ok = east_beast2_manifest_writer_finish(s->out.dir);
+    } else if (s->out.blob) {
+        ok = east_beast2_element_writer_finish(s->out.blob) && run_sorter_drain(s) &&
+             s->sink.close(s->sink.ctx);
+    }
+    run_sorter_drop_out(s);
+    return ok;
 }
 
 /* A Dict value, decoded from its bytes alone: a key holds no container, so
@@ -350,7 +397,7 @@ static EastValue *run_sorter_fold(Beast2RunSorter *s, EastValue *key, EastValue 
  * more group as a balanced tree, so a merge that copies its operands —
  * a.union(b), a.concat(b) — copies each value O(log n) times rather than O(n)
  * (#1003). */
-static bool run_sorter_add_folded(Beast2RunSorter *s, B2V5RunOut *out, size_t i, size_t j)
+static bool run_sorter_add_folded(Beast2RunSorter *s, size_t i, size_t j)
 {
     const uint8_t *arena = s->arena->data;
     const B2V5RunEntry *first = &s->entries[i];
@@ -397,7 +444,7 @@ static bool run_sorter_add_folded(Beast2RunSorter *s, B2V5RunOut *out, size_t i,
         east_builtin_error("beast2 v5: out of memory folding a key's values");
         return false;
     }
-    return run_out_add(s, out, s->folded->data, s->folded->len, first->key_len);
+    return run_out_add(s, s->folded->data, s->folded->len, first->key_len);
 }
 
 /* Posts the refusal of a key added twice without a fold. */
@@ -420,29 +467,35 @@ static void run_sorter_duplicate_error(Beast2RunSorter *s, EastValue *key)
     free(printed);
 }
 
-/* Opens run `s->runs`: the manifest directory <dir>/<n>.beast2 of a directory
- * sorter, else a blob through the element writer to the sink. */
-static bool run_sorter_open_run(Beast2RunSorter *s, B2V5RunOut *out)
+/* Begins run `s->runs`, `last` the one finish() writes whole: a manifest
+ * directory where the sorter's places say, else a blob through the element writer
+ * to the sink. */
+static bool run_sorter_open_run(Beast2RunSorter *s, bool last)
 {
-    if (s->dir) {
-        size_t need = strlen(s->dir) + 32;
-        char *path = malloc(need);
-        if (!path) {
-            east_builtin_error("beast2 v5: out of memory opening a run");
-            return false;
-        }
-        snprintf(path, need, "%s/%zu.beast2", s->dir, s->runs);
-        out->dir =
+    size_t run = s->runs++;
+    if (s->places.path) {
+        char *path = s->places.path(s->places.ctx, run, last);
+        if (!path) return false;
+        s->out.dir =
             east_beast2_manifest_writer_new_dir_with_source_map(s->type, s->codec, path, s->sm);
         free(path);
-        if (!out->dir) return false;
-        east_beast2_manifest_writer_set_parallel(out->dir, s->parallel);
+        if (!s->out.dir) return false;
+        east_beast2_manifest_writer_set_parallel(s->out.dir, s->parallel);
         return true;
     }
-    out->blob = b2v5_element_writer_new(s->type, s->codec, s->sm);
-    if (!out->blob) return false;
-    east_beast2_element_writer_set_parallel(out->blob, s->parallel);
-    return s->sink.open(s->sink.ctx, s->runs);
+    s->out.blob = b2v5_element_writer_new(s->type, s->codec, s->sm);
+    if (!s->out.blob) return false;
+    east_beast2_element_writer_set_parallel(s->out.blob, s->parallel);
+    return s->sink.open(s->sink.ctx, run);
+}
+
+/* Makes the run the open run's elements, sorted, are written to: the run last
+ * written to where they all come after what it holds, else one after it. The two
+ * share no key, so nothing folds otherwise than it would across them. */
+static bool run_sorter_ready_run(Beast2RunSorter *s, bool last)
+{
+    if (s->last_key && east_value_compare(s->last_key, s->entries[0].key) < 0) return true;
+    return run_sorter_end_run(s) && run_sorter_open_run(s, last);
 }
 
 /* Whether a buffer the open run's elements were written through could not
@@ -456,19 +509,20 @@ static bool run_sorter_short_of_memory(const Beast2RunSorter *s)
                           byte_buffer_failed(s->spilling));
 }
 
-/* Sorts the open run, folds its repeated keys, and writes it. A failure ends
- * the sorter and leaves the run incomplete: a blob's sink without its close,
- * a manifest directory without its manifest. */
-static bool run_sorter_write_run(Beast2RunSorter *s)
+/* Sorts the open run, folds its repeated keys, and writes it, `last` when
+ * finish() closes it: to the run before it, or to one of its own. The run written
+ * to is left for the next to continue. A failure ends the sorter and leaves that
+ * run incomplete: a blob's sink without its close, a manifest directory without
+ * its manifest. */
+static bool run_sorter_write_run(Beast2RunSorter *s, bool last)
 {
     if (run_sorter_short_of_memory(s)) {
         east_builtin_error("beast2 v5: out of memory adding an element");
         s->failed = true;
         return false;
     }
-    qsort(s->entries, s->count, sizeof(B2V5RunEntry), run_entry_order);
-    B2V5RunOut out = {NULL, NULL};
-    bool ok = run_sorter_open_run(s, &out);
+    if (s->unsorted) qsort(s->entries, s->count, sizeof(B2V5RunEntry), run_entry_order);
+    bool ok = run_sorter_ready_run(s, last);
     for (size_t i = 0; ok && i < s->count;) {
         const B2V5RunEntry *first = &s->entries[i];
         size_t j = i + 1;
@@ -480,23 +534,18 @@ static bool run_sorter_write_run(Beast2RunSorter *s)
             break;
         }
         ok = (j - i == 1 || !s->merge_fn)
-                 ? run_out_add(s, &out, s->arena->data + first->offset, first->len, first->key_len)
-                 : run_sorter_add_folded(s, &out, i, j);
+                 ? run_out_add(s, s->arena->data + first->offset, first->len, first->key_len)
+                 : run_sorter_add_folded(s, i, j);
         i = j;
     }
-    if (ok && out.dir) {
-        ok = east_beast2_manifest_writer_finish(out.dir);
-    } else if (ok) {
-        ok = east_beast2_element_writer_finish(out.blob) && run_sorter_drain(s, out.blob) &&
-             s->sink.close(s->sink.ctx);
-    }
-    if (out.blob) east_beast2_element_writer_free(out.blob);
-    east_beast2_manifest_writer_free(out.dir);
     if (!ok) {
+        run_sorter_drop_out(s);
         s->failed = true;
         return false;
     }
-    s->runs++;
+    if (s->last_key) east_value_release(s->last_key);
+    s->last_key = s->entries[s->count - 1].key;
+    east_value_retain(s->last_key);
     run_sorter_clear(s);
     return true;
 }
@@ -516,20 +565,29 @@ static bool run_sorter_reserve(Beast2RunSorter *s)
     return true;
 }
 
-/* Adds an element, already in its canonical bytes, to the open run — `key`
- * retained — and writes the run once it reaches either cap. */
+/* Takes the element whose bytes end the arena, from `start` on, into the open run
+ * — `key` retained — and writes the run once it reaches either cap. Room for it
+ * was made (run_sorter_reserve). */
+static bool run_sorter_take(Beast2RunSorter *s, size_t start, size_t key_len, EastValue *key)
+{
+    if (!s->unsorted && s->count > 0)
+        s->unsorted = east_value_compare(s->entries[s->count - 1].key, key) > 0;
+    east_value_retain(key);
+    s->entries[s->count] = (B2V5RunEntry){key, start, s->arena->len - start, key_len, s->count};
+    s->count++;
+    if (s->count >= EAST_BEAST2_RUN_MAX_COUNT || s->arena->len >= EAST_BEAST2_RUN_MAX_BYTES)
+        return run_sorter_write_run(s, false);
+    return true;
+}
+
+/* Adds an element, already in its canonical bytes, to the open run. */
 static bool run_sorter_add_encoded(Beast2RunSorter *s, const uint8_t *bytes, size_t len,
                                    size_t key_len, EastValue *key)
 {
     if (!run_sorter_reserve(s)) return false;
     size_t start = s->arena->len;
     byte_buffer_write_bytes(s->arena, bytes, len);
-    east_value_retain(key);
-    s->entries[s->count] = (B2V5RunEntry){key, start, len, key_len, s->count};
-    s->count++;
-    if (s->count >= EAST_BEAST2_RUN_MAX_COUNT || s->arena->len >= EAST_BEAST2_RUN_MAX_BYTES)
-        return run_sorter_write_run(s);
-    return true;
+    return run_sorter_take(s, start, key_len, key);
 }
 
 /* Lets go of a fold table entry: its key, and the partials it still holds. */
@@ -756,12 +814,7 @@ static bool run_sorter_encode(Beast2RunSorter *s, EastValue *head, EastValue *va
         s->ctx.failed = false;
         return false;
     }
-    east_value_retain(head);
-    s->entries[s->count] = (B2V5RunEntry){head, start, s->arena->len - start, key_len, s->count};
-    s->count++;
-    if (s->count >= EAST_BEAST2_RUN_MAX_COUNT || s->arena->len >= EAST_BEAST2_RUN_MAX_BYTES)
-        return run_sorter_write_run(s);
-    return true;
+    return run_sorter_take(s, start, key_len, head);
 }
 
 bool east_beast2_run_sorter_add(Beast2RunSorter *s, EastValue *element)
@@ -791,7 +844,9 @@ bool east_beast2_run_sorter_finish(Beast2RunSorter *s)
     s->finished = true;
     if (s->failed) return false;
     if (s->table_on && s->table_count > 0 && !run_sorter_spill(s)) return false;
-    return s->count == 0 || run_sorter_write_run(s);
+    if (s->count > 0 && !run_sorter_write_run(s, true)) return false;
+    if (!run_sorter_end_run(s)) s->failed = true;
+    return !s->failed;
 }
 
 bool east_beast2_run_sorter_fold_table(const Beast2RunSorter *s, size_t *keys, size_t *key_bytes)
@@ -805,6 +860,7 @@ bool east_beast2_run_sorter_fold_table(const Beast2RunSorter *s, size_t *keys, s
 void east_beast2_run_sorter_free(Beast2RunSorter *s)
 {
     if (!s) return;
+    run_sorter_drop_out(s);
     run_sorter_clear(s);
     fold_table_clear(s);
     free(s->table);
@@ -818,6 +874,5 @@ void east_beast2_run_sorter_free(Beast2RunSorter *s)
     b2v5_enc_ctx_free(&s->ctx);
     east_source_map_release(s->sm);
     east_type_release(s->type);
-    free(s->dir);
     free(s);
 }

@@ -39,7 +39,7 @@ import { package_ } from './package.js';
 import { NestedPatchedType, NestedTouchedType } from './record-nested-programs.js';
 import { patchTypeOf } from './record-patches.js';
 import { TILE_FNS } from './record-tiles.js';
-import { assertEast, parsed } from './test-helpers.js';
+import { assertEast, compiledProgram, parsed } from './test-helpers.js';
 import type { MutationDef, RecordDef, RecordIndexDef } from './types.js';
 
 /**
@@ -948,7 +948,7 @@ function emitted(def: RecordIndexDef, recordType: EastType, rows: unknown): [unk
 /** The delta a patch's program emits for a write of a patch to a state: each entry's target, its key there and its op. */
 function written(rec: RecordDef, mut: MutationDef, before: unknown, patch: unknown): Array<{ target: string; key: unknown; op: variant<string, unknown> }> {
   const changes: Array<{ target: string; key: unknown; op: variant<string, unknown> }> = [];
-  const run = buildMutationProgram(rec, mut).compile([]);
+  const run = compiledProgram(buildMutationProgram(rec, mut));
   run(before, patch, (key: variant<string, unknown>, op: variant<string, variant<string, unknown>>) => {
     changes.push({ target: key.type, key: key.value, op: op.value });
     return null;

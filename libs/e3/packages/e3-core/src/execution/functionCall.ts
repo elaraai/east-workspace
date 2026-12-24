@@ -789,8 +789,9 @@ export async function functionCallRun(
           const pkg = await packageObjectRead(storage, repo, pkgRef.hash);
           recordMeta = await draftedRecordMeta(storage, repo, pkg, job.drafted, true);
         } catch {
-          // Workspace may have been removed or redeployed since filing; fall back
-          // to running the pinned compiled mutation IR without the 0-index fast path.
+          // Workspace may have been removed or redeployed since filing; the
+          // drafts are then laid by their pinned mutations alone, with nothing
+          // of the record's declaration to check the state against.
         }
       }
       const lay = async (): Promise<CallStaged> => layAndStage(storage, runner, repo, {

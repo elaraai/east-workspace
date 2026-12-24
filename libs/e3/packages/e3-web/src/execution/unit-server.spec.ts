@@ -72,7 +72,7 @@ function staged(table: Table, ops: Ops): UnitFile[] {
 /** A patch unit of one job over the staged files. */
 function patchUnit(platforms: string[] = []): Unit {
   return {
-    work: variant('patch', { jobs: [{ base: 'base.beast2', ops: 'ops.beast2', fold: none, output: 'out.beast2' }] }),
+    work: variant('patch', { jobs: [{ base: 'base.beast2', ops: variant('file', 'ops.beast2'), fold: none, output: 'out.beast2' }] }),
     platforms,
     threads: 1n,
     fetch: false,

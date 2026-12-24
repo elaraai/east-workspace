@@ -5,18 +5,25 @@
 
 /*
  * Writes what a released e3 made of a fixed list of writes to its records,
- * which every later e3 makes again and is held to, hash for hash
- * (`src/record-writes-over-release.spec.ts`, #1990):
+ * which every later e3 makes again and is held to, hash for hash. There are two
+ * lists:
  *
- * - `record-writes.zip`, the package of the records, as the release's SDK
+ * - `writes`, whose rows and patches are `record-writes.mjs`'s
+ *   (`src/record-writes-over-release.spec.ts`, #1990). Its records are declared
+ *   here, each index and mutation as the release's SDK takes them.
+ * - `edits`, whose package, edits and loads are `record-edits.mjs`'s
+ *   (`src/record-edits-over-release.spec.ts`, #2100).
+ *
+ * Of each it writes, by its name:
+ *
+ * - `record-<list>.zip`, the package of the records, as the release's SDK
  *   exported it: their indexes' and mutations' programs, which a state names;
- * - `record-writes.json`, the release, the package, and for each record the
- *   state it was filled to and how the release answered each write — the state
- *   it committed, or the refusal in its words.
+ * - `record-<list>.json`, the release, the package, and for each record how the
+ *   release answered each write: the state it committed, or the refusal in its
+ *   words.
  *
- * The records' rows and the writes are `record-writes.mjs`'s, which this runs
- * with the release's packages and the spec with this build's. This declares the
- * records themselves, each index and mutation as the release's SDK takes them.
+ * A list's module is run here with the release's packages, and by its spec with
+ * this build's.
  *
  * The fixture must not depend on the machine that wrote it, so the package is
  * built with East's source-location capture off, as the release fixtures'
@@ -27,11 +34,14 @@
  *
  *   mkdir -p /tmp/e3-release && cd /tmp/e3-release && echo '{"type":"module"}' > package.json
  *   npm install --ignore-scripts @elaraai/e3@1.0.139 @elaraai/e3-core@1.0.139 @elaraai/east@1.0.139 @elaraai/east-node-cli@1.0.139
- *   node libs/e3/packages/e3-core/test/generate-record-writes-fixture.mjs /tmp/e3-release
+ *   node libs/e3/packages/e3-core/test/generate-record-writes-fixture.mjs /tmp/e3-release writes
  *
  * It writes `test/fixtures/release-<release>/`, the release as the installed e3
- * names it. 1.0.139 is the release #1990's patch was built over: its apply
- * decodes each segment an operation lands in whole.
+ * names it. `writes` is 1.0.139's, the release #1990's patch was built over: its
+ * apply decodes each segment an operation lands in whole. `edits` is 1.0.147's,
+ * run with `edits` in place of `writes` and `@elaraai/east-c-cli` beside the
+ * packages above: the last release whose program of an edit or a load was one
+ * function, which held every row it wrote.
  */
 
 import { createRequire } from 'node:module';
@@ -39,10 +49,13 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { recordsOf, writeRecord } from './record-writes.mjs';
+import { answersOf, editedRecords, editsPackage } from './record-edits.mjs';
+import { indexesOf, recordsOf, writeRecord } from './record-writes.mjs';
 
-const [given] = process.argv.slice(2);
-if (given === undefined) throw new Error('usage: generate-record-writes-fixture.mjs <the directory the release is installed in>');
+const [given, list] = process.argv.slice(2);
+if (given === undefined || (list !== 'writes' && list !== 'edits')) {
+  throw new Error('usage: generate-record-writes-fixture.mjs <the directory the release is installed in> <writes|edits>');
+}
 const installed = resolve(given);
 const require = createRequire(join(installed, 'package.json'));
 const load = (name) => import(pathToFileURL(require.resolve(name)).href);
@@ -53,7 +66,7 @@ for (const name of ['@elaraai/e3', '@elaraai/e3-core', '@elaraai/e3-types']) {
 }
 const east = await load('@elaraai/east');
 east.setLocationCapture(false);
-const { DictType, East, IntegerType, NullType, SetType, StringType, StructType, variant } = east;
+const { DictType, East, NullType, StringType, variant } = east;
 const { default: e3 } = await load('@elaraai/e3');
 const core = await load('@elaraai/e3-core');
 const types = await load('@elaraai/e3-types');
@@ -61,30 +74,9 @@ const types = await load('@elaraai/e3-types');
 const out = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', `release-${types.E3_RELEASE}`);
 mkdirSync(out, { recursive: true });
 
-/** Each kind's indexes, over a key and a row. */
-const INDEXES = {
-  jobs: (Key, Row) => (index) => ({
-    by_hall: index.on(['hall']),
-    by_hall_priority: index.key(East.function([Key, Row], StructType({ hall: StringType, priority: IntegerType }),
-      (_$, _key, row) => ({ hall: row.hall, priority: row.priority }))),
-    by_tag: index.keys(East.function([Key, Row], SetType(StringType), (_$, _key, row) => row.tags)),
-    by_window: index.interval({ on: ['hall'], from: 'start', to: 'end' }),
-    by_area: index.area({ on: ['hall'], x: 'x', y: 'y', width: 'w', height: 'h', cell: 0.25 }),
-    by_series: index.flatSeries({ key: 'press', from: 'start', to: 'end', tile: 'week' }),
-    by_summary: index.summary({ key: 'press', from: 'start', to: 'end', tile: 'month' }),
-    by_totals: index.totals({ on: ['hall'], from: 'start', to: 'end', tile: 'month' }),
-  }),
-  metrics: () => (index) => ({ by_metric: index.entries('metrics'), by_label: index.on(['label']) }),
-  machines: () => (index) => ({
-    in_time: index.nestedSeries({
-      collections: { jobs: index.nestedSeries.items({ from: 'start', to: 'end' }), load: index.nestedSeries.values() },
-      tile: 'week', summary: ['week', 'month'], totals: ['month', 'quarter'],
-    }),
-    by_site: index.on(['site']),
-  }),
-};
+const INDEXES = indexesOf(east);
 
-/** A record as the SDK declares it: its patch door, and for the jobs a program that copies one row under another key. */
+/** A record of `writes` as the SDK declares it: its patch door, and for the jobs a program that copies one row under another key. */
 function declare({ name, kind, row, key, filled }) {
   const indexes = INDEXES[kind](key, row);
   if (typeof filled !== 'number') {
@@ -114,9 +106,28 @@ function declare({ name, kind, row, key, filled }) {
   });
 }
 
-const records = recordsOf(east);
-const pkg = e3.package('record_writes', '1.0.0', ...records.map(declare));
-const zip = join(out, 'record-writes.zip');
+/** Each list's package, and how each of its records' writes were answered by the e3 they are made with. */
+const LISTS = {
+  writes: {
+    pkg: () => e3.package('record_writes', '1.0.0', ...recordsOf(east).map(declare)),
+    answered: async (side) => {
+      const records = [];
+      for (const record of recordsOf(east)) records.push(await writeRecord(record, side));
+      return { records };
+    },
+  },
+  edits: {
+    pkg: () => editsPackage({ east, e3 }),
+    answered: async (side) => {
+      const answers = {};
+      for (const name of editedRecords(east)) answers[name] = await answersOf(name, side);
+      return { answers };
+    },
+  },
+};
+const { pkg: declared, answered } = LISTS[list];
+const pkg = declared();
+const zip = join(out, `record-${list}.zip`);
 await e3.export(pkg, zip);
 
 const dir = mkdtempSync(join(tmpdir(), 'e3-release-'));
@@ -134,13 +145,10 @@ try {
   await core.packageImport(storage, repo, zip);
   await core.workspaceCreate(storage, repo, ws);
   await core.workspaceDeploy(storage, repo, ws, pkg.name, pkg.version, { runner });
-  const answered = [];
-  for (const record of records) answered.push(await writeRecord(record, { east, core, types, storage, runner, repo, ws }));
-  writeFileSync(join(out, 'record-writes.json'), `${JSON.stringify({
-    release: types.E3_RELEASE, package: { name: pkg.name, version: pkg.version }, records: answered,
-  }, null, 2)}\n`);
-  console.log(`e3 ${types.E3_RELEASE}: ${answered.length} records and ${answered.reduce((n, { writes }) => n + writes.length, 0)} writes, `
-    + `a package of ${statSync(zip).size} bytes, into ${out}`);
+  const answers = await answered({ east, core, types, storage, runner, repo, ws });
+  const json = join(out, `record-${list}.json`);
+  writeFileSync(json, `${JSON.stringify({ release: types.E3_RELEASE, package: { name: pkg.name, version: pkg.version }, ...answers }, null, 2)}\n`);
+  console.log(`e3 ${types.E3_RELEASE}: a package of ${statSync(zip).size} bytes, and ${statSync(json).size} bytes of answers, into ${out}`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

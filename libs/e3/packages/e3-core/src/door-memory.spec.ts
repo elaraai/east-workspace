@@ -88,9 +88,16 @@ switch (door) {
       for (let i = 0; i < input.rows; i++) yield ['k' + String(i).padStart(9, '0'), { id: BigInt(i), name: 'row-' + i }];
     })() }]);
     break;
-  case 'record commit':
-    await core.applyDelta(storage, repo, new Map([['primary', input.manifest]]), input.delta);
+  case 'record commit': {
+    // Applied on a runner: what this process holds is its own share.
+    const { launchOver } = await import(new URL('./record-launch.js', coreUrl));
+    const { storedRelay } = await import(new URL('./record-delta-programs.js', coreUrl));
+    const { typeValue } = await core.DatasetSegments.open(storage, repo, input.delta);
+    const { execution, apply } = await launchOver(storage, new core.LocalTaskRunner(repo), repo, storedRelay(typeValue), [input.delta],
+      { kind: 'plain', targets: new Map([['primary', input.manifest]]), indexes: new Map() });
+    if (apply.kind !== 'applied') throw new Error('the launch ended ' + execution.state + ', ' + apply.kind + ': ' + execution.error);
     break;
+  }
   default:
     throw new Error('no door ' + door);
 }

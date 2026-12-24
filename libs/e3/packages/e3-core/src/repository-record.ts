@@ -32,6 +32,7 @@ import { recordLoadPlaces } from './upgrades/record-load-places.js';
 import { runningExecutionsIndexed } from './upgrades/running-executions-indexed.js';
 import { statusRevisionTokens } from './upgrades/status-revision-tokens.js';
 import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
+import { twoPassProgramsGate } from './upgrades/two-pass-programs-gate.js';
 
 /**
  * The store upgrades every backend applies, in the order they apply: a change
@@ -67,6 +68,9 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
  *   again ({@link compositeLoadDeliveries}).
  * - `record-load-places`: a kept manual load holds its place among its
  *   workspace's ({@link recordLoadPlaces}).
+ * - `two-pass-programs-gate`: gates older e3 releases from opening or running
+ *   GC over repositories that hold a program of two functions
+ *   ({@link twoPassProgramsGate}).
  *
  * A release that changes a stored form appends its step, and never edits,
  * reorders or removes a step a release has shipped. A test registers a step of
@@ -77,7 +81,7 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
 export const REPOSITORY_UPGRADES: RepositoryUpgrade[] = [
   executionStopReasons, dataflowForceTasks, dataflowEventsApart, runningExecutionsIndexed, taskRunsIndexed, statusRevisionTokens,
   functionCallDrafts, functionCallIndexInputs, dataflowAlignBarrier, compositeRecordsGate, dataflowGraphLoads,
-  compositeLoadDeliveries, recordLoadPlaces,
+  compositeLoadDeliveries, recordLoadPlaces, twoPassProgramsGate,
 ];
 
 /** How long an open that owes upgrades waits for work running in the

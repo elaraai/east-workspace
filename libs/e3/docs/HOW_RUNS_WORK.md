@@ -212,9 +212,9 @@ staged as their manifest and read lazily, and `e3.partition` can split the work
 over them.
 
 A record changes through the mutations its declaration names, which the API or
-`e3 mutate` runs, not the dataflow. A mutation is one unit, never split, and takes a core like
-anything else. The exception is a `patch` on a record with no index, whose
-changes are applied without running anything.
+`e3 mutate` runs, not the dataflow. A mutation is one unit, never split, and
+takes a core like anything else. The one runner process runs the mutation's
+program and applies what it changed, to the rows and to each index.
 
 - **`mutation.edit`** reads the state lazily and writes changes by key. Its
   commit rewrites only the segments the changed rows are in, one at a time, so
