@@ -12,9 +12,10 @@
  * but a nested series, which no record has beside an index of entries. Each is
  * then saved to: one row, 300 together, 300 spread, then ever more spread over
  * the whole record, new rows between its rows, every row, and every row
- * deleted. Each Save is made by a launch on east-c, by one on east-node, and by
- * one that applies the delta the first left, its program not run again, over
- * the same state, which a rollback goes back to between them.
+ * deleted. Each Save is made by a launch on east-c, by one on east-node, by one
+ * that applies the delta the first left, its program not run again, and by none,
+ * where this process has what that delta came to: over the same state, which a
+ * rollback goes back to between them.
  *
  * - **One state:** each way leaves the same state, by its hash. Its rows are
  *   the Writer's for the rows it should hold, and its indexes are a rebuild's.
@@ -402,8 +403,8 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
 
       /** The peak of the runners of the launch last made. */
       let peak: number | undefined;
-      /** What each launch of the Save being made came to: its delta applied, or
-       *  left to a launch of its own. */
+      /** What each launch asked for by the Save being made came to: its delta
+       *  applied, or left, where the cache answered for its program. */
       let launches: string[] = [];
       const launching = (runner: LocalTaskRunner): TaskRunner => Object.create(runner, {
         executeMutation: {
@@ -471,8 +472,11 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
         await makeBy('east-c', ['applied'], () => withEastC(true, async () => committed(await mutate(save, byEastC, storage, first)).stateHash));
         bounded(peak, save.name);
         await makeBy('east-node', ['applied'], () => withEastC(false, async () => committed(await mutate(save, byEastNode)).stateHash));
-        // The first Save made again: the cache answers for its program
-        await makeBy('its delta alone', ['left', 'applied'], async () => committed(await mutate(save, byEastC, storage, first)).stateHash);
+        // The first Save made again: the cache answers for its program. A store
+        // of its own stands for another process, which applies its delta in a
+        // launch, and this one has what that delta came to
+        await makeBy('its delta alone', ['left', 'applied'], async () => committed(await mutate(save, byEastC, new LocalStorage(), first)).stateHash);
+        await makeBy('no launch', ['left'], async () => committed(await mutate(save, byEastC, storage, first)).stateHash);
         if (save.count >= 10_000) {
           await makeBy(`e3 mutate under ${E3_HEAP_MB} MiB`, [], async () => {
             const ran = await runE3Command(['mutate', repo, `jobs.${save.mutation}`, ...argsOf(save).map((arg) => printInteger(arg)), '-w', 'ws'], home,

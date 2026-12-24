@@ -132,25 +132,32 @@ describe('a record many write at once, each write applied in its launch', { skip
 
   /**
    * Makes a workspace's commits again in another, one at a time, and asserts
-   * each comes to the state the workspace's came to. A program the cache
-   * answers for left its delta, which a launch of its own then applies: some
-   * must be made so.
+   * each comes to the state the workspace's came to. They are made over a store
+   * of their own, as by another process, which has nothing of what the writers'
+   * deltas came to. A program the cache answers for left its delta, which a
+   * launch of its own then applies: some must be made so.
    *
    * @param workspace - The workspace, which nothing writes any more, its chain
    *   whole
    * @param rolledBack - The commit each rollback in it went back to, by its own
    */
   async function assertReplays(workspace: string, rolledBack: ReadonlyMap<string, string>): Promise<void> {
+    const own = new LocalStorage();
     const local = new LocalTaskRunner(repo);
-    let left = 0;
+    /** The deltas left whose own launch is still to come, and those it applied. */
+    const relays = { due: 0, applied: 0 };
     const executeMutation: LocalTaskRunner['executeMutation'] = async (...args) => {
       const result = await local.executeMutation(...args);
-      if (result.apply.kind === 'left') left++;
+      if (result.apply.kind === 'left') relays.due++;
+      else if (relays.due > 0) {
+        relays.due--;
+        relays.applied++;
+      }
       return result;
     };
     const replaying = Object.create(local, { executeMutation: { value: executeMutation } }) as TaskRunner;
-    await workspaceCreate(storage, repo, 'control');
-    await workspaceDeploy(storage, repo, 'control', 'jobs', '1.0.0', { runner: replaying });
+    await workspaceCreate(own, repo, 'control');
+    await workspaceDeploy(own, repo, 'control', 'jobs', '1.0.0', { runner: replaying });
     const again = new Map<string, string>();
     let state = await stateOf(storage, repo, 'control');
     const history = (await recordHistory(storage, repo, workspace, 'jobs')).reverse();
@@ -161,14 +168,14 @@ describe('a record many write at once, each write applied in its launch', { skip
       } else if (commit.mutation === '$rollback') {
         const target = rolledBack.get(hash)!;
         assert.equal(commit.state, states.get(target), `$rollback ${hash}: the record is as it was at ${target}`);
-        const outcome = committed(await recordSystemCommit(storage, replaying, repo, 'control', 'jobs',
+        const outcome = committed(await recordSystemCommit(own, replaying, repo, 'control', 'jobs',
           { name: '$rollback', target: { commit: again.get(target)! }, actor: 'stress' }));
         again.set(hash, outcome.commitHash);
         state = outcome.stateHash;
       } else if (!commit.mutation.startsWith('$')) {
         assert.ok(commit.args.type === 'some');
         const args = decodeMutationArgs(await storage.objects.read(repo, commit.args.value));
-        const outcome = committed(await mutate('control', commit.mutation as 'patch' | 'add', args, {}, storage, replaying));
+        const outcome = committed(await mutate('control', commit.mutation as 'patch' | 'add', args, {}, own, replaying));
         again.set(hash, outcome.commitHash);
         state = outcome.stateHash;
       }
@@ -177,7 +184,7 @@ describe('a record many write at once, each write applied in its launch', { skip
       if (!again.has(hash)) again.set(hash, (await recordHistory(storage, repo, 'control', 'jobs', { limit: 1 }))[0]!.hash);
       if (!['$init', '$deploy'].includes(commit.mutation)) assert.equal(commit.state, state, `${commit.mutation} ${hash}`);
     }
-    assert.ok(left > 0, 'some of the deltas made again are applied in launches of their own');
+    assert.ok(relays.applied > 0, 'some of the deltas made again are applied in launches of their own');
   }
 
   /** Does something again and again while `running`, about `pause` ms between
@@ -589,6 +596,9 @@ describe('a record many write at once, each write applied in its launch', { skip
     let rows = firstJobs(3_000);
     await workspaceOf('ws', rows);
     await workspaceOf('control', rows);
+    // The control's writes are another process's: none is given what an aborted
+    // one's delta came to
+    const own = new LocalStorage();
     let aborted = 0;
     let at = 1;
     for (; ; at++) {
@@ -602,7 +612,7 @@ describe('a record many write at once, each write applied in its launch', { skip
         atCall(storage, reached, at, () => aborting.abort()));
       const now = await stateOf(storage, repo, 'ws');
       // After, since a launch made before is one the cache answers here
-      const wanted = committed(await mutate('control', 'patch', [patch])).stateHash;
+      const wanted = committed(await mutate('control', 'patch', [patch], {}, own)).stateHash;
       if (outcome.kind === 'committed') {
         assert.equal(now, wanted, `call ${at}: committed, and the record is as the write leaves it`);
       } else {
