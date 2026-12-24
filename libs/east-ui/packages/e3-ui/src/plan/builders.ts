@@ -2061,8 +2061,8 @@ export interface PlanBarCellsOptions<R extends EastType = never> extends PlanCel
     legendTitle?: SubtypeExprOrValue<StringType>;
 }
 
-/** Resolve declared bar stages into `ArrayType(PlanBarStageType)`. */
-function resolveBarStages(stages: PlanBarCellsOptions["stages"]): ExprType<ArrayType<typeof PlanBarStageType>> {
+/** Resolve declared bar stages into `ArrayType(PlanBarStageType)`: the Plan's, and an Allocation panel's summary's (#2113). @internal */
+export function resolveBarStages(stages: PlanBarCellsOptions["stages"]): ExprType<ArrayType<typeof PlanBarStageType>> {
     if (stages === undefined) return East.value([], ArrayType(PlanBarStageType));
     if (Array.isArray(stages)) {
         const items = stages.map((entry: unknown) => {
