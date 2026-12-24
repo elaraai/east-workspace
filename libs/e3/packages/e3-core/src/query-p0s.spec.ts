@@ -607,9 +607,11 @@ describe('PR 3.1 e3-core hardening: readHeadType, argument bombs, argPreview, ac
     // Stored as e3 stores a record's state: a write patches it through the
     // store's door, which takes only a manifest the Writer cut.
     const primaryHash = await datasetWrite(storage, REPO, new SortedMap<string, bigint[]>([], compareFor(StringType)), recType);
+    // No launch below runs the program, but a write reads its head, to learn whether it is two functions
+    const program = await storage.objects.write(REPO, encodeBeast2For(NullType)(null));
     const mutHash = await storage.objects.write(REPO, encodeBeast2For(MutationObjectType)({
       bodyIr: '0'.repeat(64),
-      programIr: '0'.repeat(64),
+      programIr: program,
       argTypes: [toEastTypeValue(PatchType(recType))],
       runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
       form: variant('patch', null),
