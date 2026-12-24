@@ -1299,8 +1299,10 @@ describe("a window of the rows as the Plan's paging says (#1714)", () => {
             expect(pages().every((asked) => asked.endsWith("+2") && offsetOf(asked) < 40)).toBe(true);
             const search = () => slot(container, "toolbar")!.querySelector<HTMLElement>('[data-part="dataset-key-search"]')!;
             const input = search().querySelector<HTMLInputElement>("input")!;
-            // Typed as a planner types it, a key at a time: the 371st press.
-            for (const key of "m371") await userEvent.type(input, key);
+            // The 371st press's key, pasted, so the search is asked for it alone. Typed a key at a time, a machine that stalls
+            // between two of them has it ask for the first letters too, and read twenty of their matches to name them.
+            await userEvent.click(input);
+            await userEvent.paste("m371");
             await waitFor(() => expect(search().textContent).toMatch(/\b1 match\b/), { timeout: 5_000 });
             fireEvent.keyDown(input, { key: "Enter" });
             await waitFor(() => expect(container.querySelector(rowAt(entry("jobs", "m371")))).not.toBeNull(), { timeout: 10_000 });
