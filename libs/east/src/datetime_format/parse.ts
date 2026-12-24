@@ -924,6 +924,8 @@ export function parseDateTimeFormatted(input: string, tokens: DateTimeFormatToke
 
   // Construct Date using UTC
   const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second, millisecond));
+  // `Date.UTC` reads a year from 0 to 99 as one from 1900 to 1999
+  if (year <= 99) date.setUTCFullYear(year, month - 1, day);
 
   // Validate the date is actually valid (e.g., not Feb 31)
   if (

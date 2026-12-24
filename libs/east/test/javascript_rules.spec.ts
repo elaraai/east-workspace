@@ -2,8 +2,9 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, encodeBeast2For, ArrayType, BlobType, DictType, FloatType, IntegerType, NullType, SetType, StringType, StructType } from "../src/index.js";
+import { East, encodeBeast2For, ArrayType, BlobType, DateTimeType, DictType, FloatType, IntegerType, NullType, SetType, StringType, StructType } from "../src/index.js";
 import type { BlockBuilder } from "../src/expr/block.js";
+import type { IntegerExpr } from "../src/expr/integer.js";
 import type { StringExpr } from "../src/expr/string.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 
@@ -119,6 +120,87 @@ await describe("JavaScript's rules", (test) => {
         $(assert.equal(East.value(mark).encodeUtf8().decodeUtf8(), ""));
         $(assert.equal(East.value("").encodeUtf8().decodeUtf8(), ""));
         $(assert.throws(East.value(new Uint8Array([0xef, 0xbb])).decodeUtf8()));
+    });
+
+    test("a byte-order mark is kept everywhere else", $ => {
+        const mark = "\ufeff";
+        const counts = DictType(StringType, IntegerType);
+        for (const text of [`${mark}a`, mark, `${mark}${mark}a`, `a${mark}`]) {
+            $(assert.equal(East.value(text).encodeUtf16().decodeUtf16(), text));
+            const blob = $.let(East.Blob.encodeBeast(East.value(text), "v2"));
+            $(assert.equal(blob.decodeBeast(StringType, "v2"), text));
+            for (const version of [4, 5] as const) {
+                const written = East.value(encodeBeast2For(StringType, { version })(text), BlobType);
+                $(assert.equal(written.decodeBeast(StringType, "v2"), text));
+            }
+        }
+        // Without it the two would be one key
+        const both = new Map([["a", 1n], [`${mark}a`, 2n]]);
+        $(assert.equal(East.value(encodeBeast2For(counts)(both), BlobType).decodeBeast(counts, "v2"), both));
+    });
+
+    test("a Dict or a Set read from the old format is as any other", $ => {
+        const point = StructType({ x: IntegerType, y: IntegerType });
+        const byPoint = DictType(point, StringType);
+        const points = $.let(new Map([[{ x: 1n, y: 2n }, "a"], [{ x: 3n, y: 4n }, "b"]]), byPoint);
+        const dict = $.let(East.Blob.encodeBeast(points, "v1").decodeBeast(byPoint, "v1"));
+        $(assert.equal(dict.has({ x: 1n, y: 2n }), true));
+        $(assert.equal(dict.get({ x: 3n, y: 4n }), "b"));
+        $(assert.throws(dict.insert({ x: 3n, y: 4n }, "again"), /Dict already contains key \(x=3, y=4\)/));
+        $(dict.update({ x: 1n, y: 2n }, "c"));
+        $(assert.equal(dict, new Map([[{ x: 1n, y: 2n }, "c"], [{ x: 3n, y: 4n }, "b"]])));
+        const days = SetType(DateTimeType);
+        const both = $.let(new Set([new Date(1000), new Date(2000)]), days);
+        const set = $.let(East.Blob.encodeBeast(both, "v1").decodeBeast(days, "v1"));
+        $(assert.equal(set.has(new Date(2000)), true));
+        $(assert.equal(set.union(both).size(), 2n));
+        // What is put in after stands in its order
+        const names = DictType(IntegerType, StringType);
+        const some = $.let(new Map([[5n, "five"], [9n, "nine"]]), names);
+        const more = $.let(East.Blob.encodeBeast(some, "v1").decodeBeast(names, "v1"));
+        $(more.insert(1n, "one"));
+        $(assert.equal(East.print(more), "{1:\"one\",5:\"five\",9:\"nine\"}"));
+    });
+
+    test("a replacement of a text is put in as it is", $ => {
+        for (const replacement of ["$$", "$&", "$`", "$'", "$1", "$<a>", "$", ""]) {
+            $(assert.equal(East.value("a-b-a").replace("a", replacement), `${replacement}-b-${replacement}`));
+        }
+        // Nothing is between any two characters, and an emoji is one
+        $(assert.equal(East.value("a\u{1F600}b").replace("", "-"), "-a-\u{1F600}-b-"));
+        $(assert.equal(East.value("").replace("", "-"), "-"));
+        $(assert.equal(East.value("ab").replace("", "$&"), "$&a$&b$&"));
+    });
+
+    test("what no value can be is an error the program catches", $ => {
+        const caught = (run: ($: BlockBuilder<StringType>, by: IntegerExpr) => void) => East.function([IntegerType], StringType, ($, by) => {
+            $.try($ => { run($, by); }).catch(($, m) => { $.return(m); });
+            $.return("not raised");
+        });
+        for (const make of [
+            caught(($, by) => { $.let(East.Vector.zeros(by)); }),
+            caught(($, by) => { $.let(East.Vector.ones(by)); }),
+            caught(($, by) => { $.let(East.Vector.fill(by, 1.5)); }),
+            caught(($, by) => { $.let(East.Matrix.zeros(by, 1n)); }),
+            caught(($, by) => { $.let(East.Matrix.ones(1n, by)); }),
+            caught(($, by) => { $.let(East.Matrix.fill(by, 1n, 1.5)); }),
+        ]) {
+            $(assert.equal(make(-1n), "Invalid typed array length: -1"));
+            $(assert.equal(make(1n), "not raised"));
+        }
+        const shape = caught(($, by) => { $.let(East.Matrix.zeros(0n, by)); });
+        $(assert.notEqual(shape(-1n), "not raised"));
+        const reshape = caught(($, by) => { $.let(East.Vector.zeros(0n).toMatrix(0n, by)); });
+        $(assert.notEqual(reshape(-1n), "not raised"));
+        const repeat = caught(($, by) => { $.let(East.value("ab").repeat(by)); });
+        $(assert.notEqual(repeat(9223372036854775807n), "not raised"));
+        $(assert.equal(repeat(-1n), "not raised"));
+        const rows = caught(($, by) => {
+            $.let(East.Matrix.zeros(3n, 2n).mapRows(($, _row, i) => East.Vector.zeros(i.multiply(by).add(3n))));
+        });
+        $(assert.equal(rows(1n), "Jagged rows: row 0 has 3 columns but row 1 has 4"));
+        $(assert.equal(rows(-1n), "Jagged rows: row 0 has 3 columns but row 1 has 2"));
+        $(assert.equal(rows(0n), "not raised"));
     });
 
     test("a String of bytes that are not UTF-8 reads as TextDecoder reads them", $ => {

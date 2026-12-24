@@ -786,7 +786,8 @@ function createJSONDecoder(
             if (typeof value !== "string") {
                 throw new JSONDecodeError(`expected string, got ${JSON.stringify(value)}`);
             }
-            return value;
+            // JSON can spell half of a character (`"\ud83d"`), which no String holds
+            return value.replace(/[\ud800-\udfff]/gu, "\ufffd");
         }
     } else if (type.type === "DateTime") {
         return (value: unknown, _ctx?: JSONDecodeValueContext) => {

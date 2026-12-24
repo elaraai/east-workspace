@@ -11,14 +11,12 @@
 import type RNG from "../rng.js";
 
 export default (random: RNG, min: bigint, max: bigint) => {
-    if (!Number.isInteger(Number(min))) {
-        throw new Error(`Expected min to be an integer, got ${min}`);
-    }
-    if (!Number.isInteger(Number(max))) {
-        throw new Error(`Expected max to be an integer, got ${max}`);
-    }
+    // Counted in whole numbers: a Number is short of digits past 2^53
+    const span = max - min + 1n;
 
     return () => {
-        return Math.floor(random.next() * (Number(max) - Number(min) + 1) + Number(min));
+        const offset = BigInt(Math.floor(random.next() * Number(span)));
+        // Number(span) can round up past the span: held within it
+        return min + (offset < span ? offset : span - 1n);
     };
 };

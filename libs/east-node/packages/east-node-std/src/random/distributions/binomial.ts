@@ -11,11 +11,11 @@
 import type RNG from "../rng.js";
 
 export default (random: RNG, n: bigint, p: number) => {
-    if (!Number.isInteger(Number(n)) || n <= 0n) {
-        throw new Error(`Expected n to be a positive integer, got ${n}`);
+    if (n < 0n) {
+        throw new Error(`Expected n to be a non-negative integer, got ${n}`);
     }
-    if (p < 0 || p >= 1) {
-        throw new Error(`Expected p to be in [0, 1), got ${p}`);
+    if (!(p >= 0 && p <= 1)) {
+        throw new Error(`Expected p to be in [0, 1], got ${p}`);
     }
 
     return () => {

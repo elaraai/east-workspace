@@ -9,6 +9,7 @@
  */
 
 import type RNG from "../rng.js";
+import { fdlibmLog } from "../fdlibm-log.js";
 
 export default (random: RNG, lambda: number) => {
     if (lambda <= 0) {
@@ -16,6 +17,6 @@ export default (random: RNG, lambda: number) => {
     }
 
     return () => {
-        return -Math.log(1 - random.next()) / lambda;
+        return -fdlibmLog(1 - random.next()) / lambda;
     };
 };

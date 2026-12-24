@@ -9,34 +9,41 @@ import { EastError, thrownMessage } from "@elaraai/east/internal";
 /**
  * Computes the UTC offset in minutes for an IANA timezone at a given instant.
  *
- * Uses Intl.DateTimeFormat to format the datetime in both UTC and the target
- * timezone, then computes the difference. This is reliable across all Node.js
+ * Uses Intl.DateTimeFormat to read the clock of the target timezone, then
+ * computes its difference from UTC's. This is reliable across all Node.js
  * versions — it only depends on the date component formatting, not abbreviations.
  */
 function computeUtcOffsetMinutes(datetime: Date, zone: string): number {
-    const formatParts = (tz: string) => {
-        const fmt = new Intl.DateTimeFormat("en-US", {
-            timeZone: tz,
-            year: "numeric",
-            month: "2-digit",
-            day: "2-digit",
+    const parts = zoneClock(zone).formatToParts(datetime);
+    const get = (type: string) => parseInt(parts.find(p => p.type === type)!.value);
+    const seconds = (get("hour") - datetime.getUTCHours()) * 3600
+        + (get("minute") - datetime.getUTCMinutes()) * 60
+        + (get("second") - datetime.getUTCSeconds());
+    // On another day there than in UTC, it is the day before or the day after,
+    // whichever is less than a day away
+    const otherDay = get("day") !== datetime.getUTCDate();
+    const offset = !otherDay ? seconds : seconds < 0 ? seconds + 86400 : seconds - 86400;
+    // Before zones were kept to the minute an offset has seconds, which are cut
+    return Math.trunc(offset / 60);
+}
+
+/** The clock of each zone asked for: making one takes many times what reading it does. */
+const zoneClocks = new Map<string, Intl.DateTimeFormat>();
+
+function zoneClock(zone: string): Intl.DateTimeFormat {
+    let clock = zoneClocks.get(zone);
+    if (clock === undefined) {
+        clock = new Intl.DateTimeFormat("en-US", {
+            timeZone: zone,
+            day: "numeric",
             hour: "2-digit",
             minute: "2-digit",
             second: "2-digit",
-            hour12: false,
+            hourCycle: "h23",
         });
-        const parts = fmt.formatToParts(datetime);
-        const get = (type: string) => parseInt(parts.find(p => p.type === type)!.value);
-        return { year: get("year"), month: get("month"), day: get("day"), hour: get("hour"), minute: get("minute"), second: get("second") };
-    };
-
-    const utc = formatParts("UTC");
-    const local = formatParts(zone);
-
-    const utcMs = Date.UTC(utc.year, utc.month - 1, utc.day, utc.hour, utc.minute, utc.second);
-    const localMs = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second);
-
-    return (localMs - utcMs) / 60000;
+        zoneClocks.set(zone, clock);
+    }
+    return clock;
 }
 
 /**

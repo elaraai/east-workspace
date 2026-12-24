@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, type NullType } from "../src/index.js";
+import { East, StringType, type NullType } from "../src/index.js";
 import type { BlockBuilder } from "../src/expr/block.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 
@@ -110,6 +110,14 @@ await describe("Regular expressions", (test) => {
 
     test("a pattern gives the same answer however often it is asked", $ => {
         for (const regex of [/a/g, /a/y, /a/gy]) contains($, regex, ["a", "a", "ab", "ab", "b", "a"]);
+    });
+
+    test("a text that is awaited is matched as any other", $ => {
+        const later = $.const(East.asyncFunction([StringType], StringType, ($, text) => { $.return(text); }));
+        $(assert.equal(later("left right").contains(/right/), true));
+        $(assert.equal(later("left right").contains(/up/), false));
+        $(assert.equal(later("left right").indexOf(/right/), 5n));
+        $(assert.equal(later("left right").replace(/(l)eft/, "$1"), "l right"));
     });
 
     test("where a match is, at a text's end too", $ => {

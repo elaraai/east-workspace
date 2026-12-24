@@ -401,6 +401,8 @@ class JsonStreamCore {
   private strPendingRun = false;
   private strEscape: 0 | 1 | 2 = 0;
   private strHex = "";
+  /** Whether an escape named half of a character, which no String holds alone. */
+  private strHalves = false;
   private strDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
   /** Resumable number scanner state. */
@@ -637,6 +639,7 @@ class JsonStreamCore {
       this.strPendingRun = false;
       this.strEscape = 0;
       this.strHex = "";
+      this.strHalves = false;
     }
     for (;;) {
       if (this.strEscape === 1) {
@@ -671,7 +674,9 @@ class JsonStreamCore {
           this.fail(`invalid \\u escape "\\u${this.strHex}"`);
         }
         if (!this.strSkip) {
-          this.strParts.push(String.fromCharCode(parseInt(this.strHex, 16)));
+          const codeUnit = parseInt(this.strHex, 16);
+          this.strParts.push(String.fromCharCode(codeUnit));
+          if (codeUnit >= 0xd800 && codeUnit <= 0xdfff) this.strHalves = true;
         }
         this.strEscape = 0;
         this.strHex = "";
@@ -716,7 +721,8 @@ class JsonStreamCore {
       }
       this.advance(1);
       if (b === QUOTE) {
-        const out = this.strSkip ? "" : (this.strParts.length === 1 ? this.strParts[0]! : this.strParts.join(""));
+        let out = this.strSkip ? "" : (this.strParts.length === 1 ? this.strParts[0]! : this.strParts.join(""));
+        if (this.strHalves) out = out.replace(/[\ud800-\udfff]/gu, "\ufffd"); // each left without its other
         this.strActive = false;
         this.strParts = [];
         return out;

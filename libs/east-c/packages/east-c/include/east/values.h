@@ -363,6 +363,10 @@ EastValue *east_string_len(const char *str, size_t len);
  * whatever the bytes were. Valid UTF-8 is copied as it is after one scan. NULL
  * when memory cannot be had. */
 EastValue *east_string_decode_utf8(const char *bytes, size_t len);
+/* The last instant a DateTime holds, and with a minus the first, in ms from
+ * 1970: what a JavaScript Date holds, so that one runtime's DateTime is every
+ * runtime's. */
+#define EAST_DATETIME_MAX_MS INT64_C(8640000000000000)
 EastValue *east_datetime(int64_t millis);
 EastValue *east_blob(const uint8_t *data, size_t len);
 

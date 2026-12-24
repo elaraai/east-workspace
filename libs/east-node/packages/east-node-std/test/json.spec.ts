@@ -540,6 +540,18 @@ describeEast("Json platform functions", (test) => {
         $(Json.close(text));
     });
 
+    test("reads half of a character as U+FFFD on every runtime", $ => {
+        for (const [text, value] of [
+            ["\\ud83d", "\ufffd"], ["a\\ude00b", "a\ufffdb"], ["\\ud83dx\\ude00", "\ufffdx\ufffd"],
+            ["\\ude00\\ud83d", "\ufffd\ufffd"], ["\\ud83d\\ud83d\\ude00", "\ufffd\u{1F600}"],
+        ] as [string, string][]) {
+            const handle = $.let(Json.openText(`[{"v":"${text}"},{"v":"after"}]`, ""));
+            $(Assert.equal(Json.next(StringStruct, handle).v, value));
+            $(Assert.equal(Json.next(StringStruct, handle).v, "after"));
+            $(Json.close(handle));
+        }
+    });
+
     test("refuses a split UTF-8 sequence interrupted by ASCII (0xC2 'a' 0x80) on every runtime", $ => {
         const path = $.let(SPLIT_UTF8_PATH);
         $(FileSystem.writeFileBytes(path, new Uint8Array([

@@ -510,6 +510,9 @@ function implementRandom(state: RandomState): PlatformFunction[] {
 
         random_weibull.implement((shape: number) => {
             try {
+                if (shape <= 0) {
+                    throw new Error(`Expected shape to be positive, got ${shape}`);
+                }
                 // Weibull = exponential() ^ (1/shape)
                 const exp = exponentialDist(state.rng, 1);
                 return Math.pow(exp(), 1 / shape);

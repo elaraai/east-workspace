@@ -258,7 +258,8 @@ export function printFor(
     // character, a newline or a tab among them, is written as itself.
     return (x: string, _ctx?: EastPrintValueContext) => printEastString(x);
   } else if (type.type === "DateTime") {
-    return (x: Date, _ctx?: EastPrintValueContext) => x.toISOString().substring(0, 23);
+    // All of it but the `Z`. A year past 9999, or before 0, is a sign and six digits
+    return (x: Date, _ctx?: EastPrintValueContext) => x.toISOString().slice(0, -1);
   } else if (type.type === "Blob") {
     return (x: Uint8Array, _ctx?: EastPrintValueContext) => `0x${[...x].map(b => b.toString(16).padStart(2, "0")).join("")}`;
   } else if (type.type === "Ref") {
@@ -706,8 +707,8 @@ const parseFloat: Parser<number> = (input: string, pos: number, _ctx?: EastParse
  */
 const isTokenTerminator = (input: string, pos: number): boolean => {
   if (pos >= input.length) return true; // EOF
-  const ch = input[pos];
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' ||
+  const ch = input[pos]!;
+  return /\s/.test(ch) || // any that may stand between two tokens (consumeWhitespace)
          ch === ',' || ch === ':' || ch === ')' || ch === ']' || ch === '}';
 };
 
@@ -857,12 +858,14 @@ const parseString: Parser<string> = (input: string, pos: number, _ctx?: EastPars
   throw new ParseError("unterminated string (missing closing quote)", pos);
 };
 
+/** A DateTime as the printer writes it: a year of four digits, or of a sign and six. */
+const DATETIME = /^(?:[+-]\d{6}|-?\d{4})-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?/;
+
 const parseDateTime = (frozen: boolean): Parser<Date> => (input: string, pos: number, _ctx?: EastParseValueContext) => {
-  // Datetime format is YYYY-MM-DDTHH:MM:SS.sss (optional miliseconds, no quotes, no timezone or Z)
+  // Datetime format is YYYY-MM-DDTHH:MM:SS.sss (optional milliseconds, no quotes, no timezone or Z)
   pos = consumeWhitespace(input, pos);
 
-  const datetimeRegex = /^-?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?/;
-  const match = datetimeRegex.exec(input.slice(pos));
+  const match = DATETIME.exec(input.slice(pos));
   if (!match) {
     throw new ParseError("expected DateTime in format YYYY-MM-DDTHH:MM:SS.sss", pos);
   }
@@ -1774,13 +1777,11 @@ function parseInferredValue(input: string, startPos: number, frozen: boolean): I
     return { type: FloatType, value: Infinity, position: pos + 8 };
   } else if (ch === '-' && input.startsWith('-Infinity', pos)) {
     return { type: FloatType, value: -Infinity, position: pos + 9 };
+  } else if (/[-+\d]/.test(ch) && DATETIME.test(input.slice(pos))) {
+    // Before a number, which it starts as
+    const { value, position } = parseDateTime(frozen)(input, pos);
+    return { type: DateTimeType, value, position };
   } else if (ch === '-' || (ch >= '0' && ch <= '9')) {
-    // Check for datetime before trying number
-    const datetimeMatch = /^-?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?/.exec(input.slice(pos));
-    if (datetimeMatch) {
-      const { value, position } = parseDateTime(frozen)(input, pos);
-      return { type: DateTimeType, value, position };
-    }
     return parseInferredNumber(input, pos);
   } else {
     throw new ParseError(`unexpected character '${ch}'`, pos);

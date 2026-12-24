@@ -10,8 +10,10 @@ import {
   ArrayType, SetType, DictType, StructType, VariantType,
   type EastType,
 } from "../types.js";
-import { encodeBeastValueFor, decodeBeastValueFor } from "./beast.js";
+import { encodeBeastFor, encodeBeastValueFor, decodeBeast, decodeBeastValueFor } from "./beast.js";
 import { equalFor, lessFor } from "../comparison.js";
+import { SortedMap } from "../containers/sortedmap.js";
+import { SortedSet } from "../containers/sortedset.js";
 import { some, none } from "../containers/variant.js";
 
 // =============================================================================
@@ -413,7 +415,52 @@ describe("Beast v1: Byte ordering properties", () => {
 // Error handling
 // =============================================================================
 
+describe("Beast v1: what a value decodes to", () => {
+  test("a String of bytes that are not UTF-8 reads as TextDecoder reads them", () => {
+    const decode = decodeBeastValueFor(StringType);
+    for (const bytes of [[0x61, 0xff, 0x62], [0xc3], [0xe6, 0x9d, 0x61], [0xed, 0xa0, 0x80], [0xf0, 0x9f, 0x98], [0xef, 0xbb, 0xbf, 0x61]]) {
+      const want = new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(bytes));
+      assert.deepEqual(decode(Uint8Array.from([...bytes, 0]), 0), [want, bytes.length + 1]);
+    }
+  });
+
+  test("a long String reads whole", () => {
+    const text = "é😀a".repeat(100_000);
+    const encoded = encodeBeastValueFor(StringType)(text);
+    assert.equal(decodeBeastValueFor(StringType)(encoded, 0)[0], text);
+  });
+
+  test("a Dict and a Set hold their keys by East's equality, in East's order", () => {
+    const set = decodeBeastValueFor(SetType(DateTimeType))(
+      encodeBeastValueFor(ArrayType(DateTimeType))([new Date(3), new Date(1), new Date(3)]), 0)[0];
+    assert.ok(set instanceof SortedSet);
+    assert.ok(set.has(new Date(3)));
+    assert.deepEqual([...set].map(d => d.getTime()), [1, 3]);
+    const pair = StructType({ k: FloatType, v: IntegerType });
+    const dict = decodeBeastValueFor(DictType(FloatType, IntegerType))(
+      encodeBeastValueFor(ArrayType(pair))([{ k: NaN, v: 1n }, { k: 2, v: 2n }, { k: NaN, v: 3n }]), 0)[0];
+    assert.ok(dict instanceof SortedMap);
+    assert.deepEqual([...dict], [[2, 2n], [NaN, 3n]]);
+  });
+});
+
 describe("Beast v1: Error handling", () => {
+  test("should throw on a type cut short", () => {
+    const blob = encodeBeastFor(DictType(StringType, IntegerType))(new Map());
+    for (let length = 8; length < 11; length++) {
+      assert.throws(() => decodeBeast(blob.subarray(0, length)), new RegExp(`Buffer underflow reading type byte at offset ${length}`));
+    }
+  });
+
+  test("should throw on a DateTime past the last there is", () => {
+    const decode = decodeBeastValueFor(DateTimeType);
+    const stored = (ms: bigint) => encodeBeastValueFor(IntegerType)(ms);
+    for (const ms of [8_640_000_000_000_000n, -8_640_000_000_000_000n]) assert.equal(decode(stored(ms), 0)[0].getTime(), Number(ms));
+    for (const ms of [8_640_000_000_000_001n, -8_640_000_000_000_001n, 2n ** 63n - 1n, -(2n ** 63n)]) {
+      assert.throws(() => decode(stored(ms), 0), new RegExp(`DateTime out of range: ${ms} ms since 1970`));
+    }
+  });
+
   test("should throw on truncated integer data", () => {
     const type = IntegerType;
     const decode = decodeBeastValueFor(type);

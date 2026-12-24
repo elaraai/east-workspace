@@ -79,7 +79,7 @@ export const matrix_builtins = {
     }
     const flat: any[] = [];
     for (const row of arr) {
-      flat.push(...row);
+      for (const v of row) flat.push(v); // not spread, which a long one is past the stack for
     }
     return matrix(createTypedArray(T, flat), rows, cols);
   },
@@ -147,6 +147,11 @@ export const matrix_builtins = {
       return matrix(allocateTypedArray(U, 0), 0, 0);
     }
     const newCols = resultRows[0].length;
+    for (let r = 1; r < m.rows; r++) {
+      if (resultRows[r].length !== newCols) {
+        throw new EastError(`Jagged rows: row 0 has ${newCols} columns but row ${r} has ${resultRows[r].length}`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+      }
+    }
     const data = allocateTypedArray(U, m.rows * newCols);
     for (let r = 0; r < m.rows; r++) {
       data.set(resultRows[r] as any, r * newCols);

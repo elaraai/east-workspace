@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, DateTimeType } from "../src/index.js";
+import { East, DateTimeType, IntegerType, StringType } from "../src/index.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 import * as ex from "./datetime.examples.js";
 
@@ -910,6 +910,67 @@ await describe("DateTime", (test) => {
         $(assert.equal(parsedLowerAM.getHour(), 9n));
         const parsedLowerPM = $.let(East.DateTime.parseFormatted("2025-01-15 2:30 pm", "YYYY-MM-DD h:mm a"));
         $(assert.equal(parsedLowerPM.getHour(), 14n));
+    });
+
+    test("a DateTime is within 8.64e15 ms of 1970", $ => {
+        const last = 8640000000000000n;
+        const after = East.function([IntegerType, IntegerType], StringType, ($, ms, by) => {
+            $.try($ => { $.return(East.print(East.DateTime.fromEpochMilliseconds(ms).addMilliseconds(by))); }).catch(($, m) => { $.return(m); });
+        });
+        const at = East.function([IntegerType], StringType, ($, ms) => {
+            $.try($ => { $.return(East.print(East.DateTime.fromEpochMilliseconds(ms))); }).catch(($, m) => { $.return(m); });
+        });
+        const inYear = East.function([IntegerType], StringType, ($, year) => {
+            $.try($ => { $.return(East.print(East.DateTime.fromComponents(year, 1n, 1n))); }).catch(($, m) => { $.return(m); });
+        });
+        for (const ms of [last + 1n, -last - 1n, 9007199254740993n, 9223372036854775807n, -9223372036854775808n]) {
+            $(assert.equal(at(ms), "DateTime out of range"));
+            $(assert.equal(after(0n, ms), "DateTime out of range"));
+        }
+        for (const year of [275761n, -271821n, 9223372036854775807n, -9223372036854775808n]) $(assert.equal(inYear(year), "DateTime out of range"));
+        // From one end to the other, to the millisecond
+        $(assert.equal(after(-last, 2n * last), "+275760-09-13T00:00:00.000"));
+        $(assert.equal(after(-last, 9007199254740993n), "+013606-01-30T08:59:00.993"));
+        $(assert.equal(after(last, 1n), "DateTime out of range"));
+    });
+
+    test("the first hundred years are themselves", $ => {
+        const text = (year: bigint, month: bigint, day: bigint) => East.print(East.DateTime.fromComponents(year, month, day));
+        $(assert.equal(text(0n, 2n, 29n), "0000-02-29T00:00:00.000"));
+        $(assert.equal(text(4n, 2n, 29n), "0004-02-29T00:00:00.000"));
+        $(assert.equal(text(99n, 13n, 1n), "0100-01-01T00:00:00.000"));
+        $(assert.equal(text(0n, 0n, 31n), "-000001-12-31T00:00:00.000"));
+        for (const day of ["0000-01-01", "0000-02-29", "0050-06-30", "0099-12-31", "0100-01-01"]) {
+            $(assert.equal(East.print(East.DateTime.parseFormatted(`${day} 13:05`, "YYYY-MM-DD HH:mm")), `${day}T13:05:00.000`));
+        }
+        $(assert.throws(East.DateTime.parseFormatted("0099-02-29", "YYYY-MM-DD"), /Invalid date: 99-02-29/));
+    });
+
+    test("a component a format gives twice is the same twice", $ => {
+        for (const [text, format, printed] of [
+            ["2024 24", "YYYY YY", "2024-01-01T00:00:00.000"], ["2024-03-01 March", "YYYY-MM-DD MMMM", "2024-03-01T00:00:00.000"],
+            ["13 01 PM", "HH hh A", "1970-01-01T13:00:00.000"], ["00 12 AM", "HH hh A", "1970-01-01T00:00:00.000"],
+            ["12 12 pm", "HH h a", "1970-01-01T12:00:00.000"], ["Fri 2024-03-01 Friday", "ddd YYYY-MM-DD dddd", "2024-03-01T00:00:00.000"],
+        ] as [string, string, string][]) {
+            $(assert.equal(East.print(East.DateTime.parseFormatted(text, format)), printed));
+        }
+        for (const [text, format, why] of [
+            ["1970 70", "YYYY YY", /position 5: Year specified multiple times with different values: 1970 and 2070/],
+            ["2024-03-01 May", "YYYY-MM-DD MMM", /Month specified multiple times with different values: 3 and 5/],
+            ["2024-03-01 2", "YYYY-MM-DD D", /position 11: Day specified multiple times with different values: 1 and 2/],
+            ["9 10", "H HH", /position 2: Hour \(24-hour\) specified multiple times with different values: 9 and 10/],
+            ["9 10 AM", "h hh A", /position 2: Hour \(12-hour\) specified multiple times with different values: 9 and 10/],
+            ["09:30 31", "HH:mm m", /position 6: Minute specified multiple times with different values: 30 and 31/],
+            ["09:30:01 2", "HH:mm:ss s", /position 9: Second specified multiple times with different values: 1 and 2/],
+            ["Fri 2024-03-01 Mo", "ddd YYYY-MM-DD dd", /Weekday specified multiple times with different values/],
+            ["13 02 PM", "HH hh A", /Hour mismatch: 24-hour format specifies 13, but 12-hour format with PM implies 14/],
+            ["13 01 AM", "HH hh A", /Hour mismatch: 24-hour format specifies 13, but 12-hour format with AM implies 1/],
+            ["13 01", "HH hh", /12-hour format specified without AM\/PM indicator/],
+            ["1", "h", /12-hour format specified without AM\/PM indicator/],
+            ["2024\u5e7403x", "YYYY\u5e74MM\u6708", /position 7: Expected literal "\u6708", got "x"/],
+        ] as [string, string, RegExp][]) {
+            $(assert.throws(East.DateTime.parseFormatted(text, format), why));
+        }
     });
 
     test("Formatted parsing errors", $ => {
