@@ -35,6 +35,7 @@
 
 #include "internal_v5.h"
 
+#include "east/arena.h"
 #include "libdeflate.h"
 #include "miniz.h"
 
@@ -110,7 +111,7 @@ static bool bw_reserve(BitWriter *bw, size_t extra)
         }
         new_cap *= 2;
     }
-    uint8_t *grown = realloc(bw->buf, new_cap);
+    uint8_t *grown = east_realloc(bw->buf, bw->cap, new_cap);
     if (!grown) {
         bw->failed = true;
         return false;
@@ -221,8 +222,8 @@ bool b2v5_deflate_raw(const uint8_t *src, size_t src_len, uint8_t **out, size_t 
     *out = NULL;
     *out_len = 0;
 
-    int32_t *head = malloc((size_t)DEF_HASH_SIZE * sizeof(int32_t));
-    int32_t *prev = malloc((src_len ? src_len : 1) * sizeof(int32_t));
+    int32_t *head = east_alloc_array(DEF_HASH_SIZE, sizeof(int32_t));
+    int32_t *prev = east_alloc_array(src_len, sizeof(int32_t));
     if (!head || !prev) {
         free(head);
         free(prev);
@@ -230,7 +231,7 @@ bool b2v5_deflate_raw(const uint8_t *src, size_t src_len, uint8_t **out, size_t 
     }
     for (size_t i = 0; i < (size_t)DEF_HASH_SIZE; i++)
         head[i] = -1;
-    for (size_t i = 0; i < (src_len ? src_len : 1); i++)
+    for (size_t i = 0; i < src_len; i++)
         prev[i] = -1;
 
     BitWriter bw;
@@ -330,7 +331,10 @@ bool b2v5_inflate_raw(const uint8_t *src, size_t src_len, uint8_t *dst, size_t d
      * out-parameter libdeflate itself fails a stream that produces fewer
      * bytes, and it never writes more. */
     struct libdeflate_decompressor *d = libdeflate_alloc_decompressor();
-    if (!d) return false;
+    if (!d) {
+        east_memory_refuse();
+        return false;
+    }
     enum libdeflate_result r = libdeflate_deflate_decompress(d, src, src_len, dst, dst_len, NULL);
     libdeflate_free_decompressor(d);
     return r == LIBDEFLATE_SUCCESS;

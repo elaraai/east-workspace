@@ -8,7 +8,7 @@
  * --type.
  *
  *   FUZZ_MODE 0  East text   east_parse_value_len
- *   FUZZ_MODE 1  JSON        east_json_decode_with_error
+ *   FUZZ_MODE 1  JSON        east_json_decode_len
  *   FUZZ_MODE 2  CSV         east_csv_decode_len_with_error (default config)
  *   FUZZ_MODE 3  beast2      east_beast2_decode (headerless), then
  *                            east_beast2_decode_full (with its header)
@@ -52,13 +52,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 #if FUZZ_MODE == 0
     v = east_parse_value_len((const char *)payload, len, type, &err);
 #elif FUZZ_MODE == 1
-    char *text = malloc(len + 1);
-    if (text) {
-        memcpy(text, payload, len);
-        text[len] = '\0';
-        v = east_json_decode_with_error(text, type, &err);
-        free(text);
-    }
+    v = east_json_decode_len((const char *)payload, len, type, &err);
 #elif FUZZ_MODE == 2
     v = east_csv_decode_len_with_error((const char *)payload, len, type, NULL, &err);
 #elif FUZZ_MODE == 3

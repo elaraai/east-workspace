@@ -79,6 +79,10 @@ setlocale(LC_NUMERIC, "C");                 /* the host's, not the runtime's to 
 key order whichever store it is in. Only `src/values.c` touches the stores
 (`items`, `keys`, `values`, `tree`, `dirty`, `cap`).
 
+Reading by position collects a changed collection's arrays whole, at the first
+read. A loop that may stop early reads it with an `EastOrderWalk` instead,
+which costs what it reads.
+
 ### Do
 ```c
 for (size_t i = 0; i < east_dict_len(dict); i++) {
@@ -86,6 +90,12 @@ for (size_t i = 0; i < east_dict_len(dict); i++) {
     EastValue *value = east_dict_val_at(dict, i);
     …
 }
+
+EastOrderWalk walk = {.of = dict};          /* or a Set, whose `value` is NULL */
+EastValue *key, *value;
+while (!found && east_order_walk_next(&walk, &key, &value))
+    found = …;
+east_order_walk_end(&walk);
 ```
 
 ### Don't
@@ -109,6 +119,7 @@ On a scalar they are past the end of the value. Outside the core, ask.
 ```c
 if (east_value_is_tracked(v)) …
 if (east_value_iter_locked(v)) …            /* a loop is reading it: do not mutate */
+east_value_iter_lock(v);                    /* to read it in a loop that runs East code */
 ```
 
 ### Don't
@@ -193,8 +204,8 @@ literals blanked, and match what is left by name:
 |---|---|---|---|
 | `value-compared-by-hand` | 1 | `strcmp`, `strncmp`, `memcmp` or `strcoll` over the bytes of two East strings; two `data.float64` either side of `==` or `!=` | `values.c` and `builtins/comparison.c`, where East's equality and order are written |
 | `float-text` | 2 | `strtod`, `strtof`, `strtold`, `atof` | `values.c`, which `east_strtod_c` is in |
-| `process-locale` | 2 | `setlocale` | `builtins/string.c`, and the three gates that read a float under a comma locale |
-| `collection-store` | 3 | `data.set.items`, `.tree`, `.dirty`, `.cap`; `data.dict.keys`, `.values`, `.tree`, `.dirty`, `.cap` | `values.h` and `values.c`, and the two gates that prove the stores |
+| `process-locale` | 2 | `setlocale` | the three gates that read a float under a comma locale |
+| `collection-store` | 3 | `data.set.items`, `.tree`, `.dirty`, `.cap`; `data.dict.keys`, `.values`, `.tree`, `.dirty`, `.cap` | `values.h` and `values.c`, and the three gates that prove the stores |
 | `collector-header` | 4 | `gc_next`, `gc_prev`, `gc_refs`, `gc_tracked`, `gc_gen`, `iter_lock` as a member | the core: `east-c/include/east/` and `east-c/src/` |
 | `unbounded-write` | 5 | `sprintf`, `vsprintf`, `strcpy`, `strcat`, `gets` | none |
 | `assert` | 6 | `assert` | none |

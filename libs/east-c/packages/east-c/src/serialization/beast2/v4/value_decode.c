@@ -103,12 +103,13 @@ static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, siz
                 east_builtin_error(msg);
                 return NULL;
             }
-            return east_string_len(ctx->string_table->strings[idx], ctx->string_table->lens[idx]);
+            return east_string_decode_utf8(ctx->string_table->strings[idx],
+                                           ctx->string_table->lens[idx]);
         } else {
             size_t slen;
             char *str = b2_read_string_varint(data, len, offset, &slen);
             if (!str) return NULL;
-            EastValue *val = east_string_len(str, slen);
+            EastValue *val = east_string_decode_utf8(str, slen);
             free(str);
             return val;
         }

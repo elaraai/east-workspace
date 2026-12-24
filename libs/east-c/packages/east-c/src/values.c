@@ -6,9 +6,12 @@
 #include "east/types.h"
 #include "east/serialization.h" /* Beast2Pages API for EAST_VAL_PAGED */
 #include "east/compat.h"        /* __atomic_* on MSVC */
+#include "cold_path.h"
+#include "pair_walk.h"
 
 #include "btree.h" /* tidwall/btree.c — Set's ordered store */
 
+#include <float.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <locale.h>
@@ -143,10 +146,13 @@ static int fmt_double_text(char *out, double val)
         val = -val;
     }
 
-    /* Find shortest %e representation that round-trips */
+    /* Find shortest %e representation that round-trips. When DBL_DIG digits
+     * are enough for a normal double they are its shortest ones, and zeros,
+     * which are stripped below: so the search starts there. A subnormal has
+     * fewer digits than that to tell it by, and is searched from one. */
     char ebuf[32];
-    int prec;
-    for (prec = 0; prec <= 20; prec++) {
+    int prec = val < DBL_MIN ? 0 : DBL_DIG - 1;
+    for (; prec <= 20; prec++) {
         snprintf(ebuf, sizeof(ebuf), "%.*e", prec, val);
         fmt_normalize_point(ebuf);
         if (east_strtod_c(ebuf, NULL) == val) break;
@@ -363,6 +369,7 @@ EastValue *east_array_new(EastType *elem_type)
     v->data.array.elem_type = elem_type;
     if (elem_type) east_type_retain(elem_type);
     v->data.array.frozen = false;
+    v->data.array.head = 0;
     return v;
 }
 
@@ -389,15 +396,117 @@ EastValue *east_array_new_with_capacity(EastType *elem_type, size_t capacity)
     v->data.array.elem_type = elem_type;
     if (elem_type) east_type_retain(elem_type);
     v->data.array.frozen = false;
+    v->data.array.head = 0;
     return v;
+}
+
+/* Where an array's buffer starts: `head` slots before its first element. */
+static inline EastValue **array_buffer(const EastValue *arr)
+{
+    size_t head = arr->data.array.head;
+    return head > 0 ? arr->data.array.items - head : arr->data.array.items;
+}
+
+/* Moves an array's elements to the start of its buffer, so the slots before
+ * them are room after them. */
+static void array_slide_back(EastValue *arr)
+{
+    EastValue **buffer = array_buffer(arr);
+    memmove(buffer, arr->data.array.items, arr->data.array.len * sizeof(EastValue *));
+    arr->data.array.items = buffer;
+    arr->data.array.cap += arr->data.array.head;
+    arr->data.array.head = 0;
+}
+
+bool east_array_reserve(EastValue *arr, size_t need)
+{
+    size_t head = arr->data.array.head;
+    if (need <= arr->data.array.cap) return true;
+    /* A queue, pushed at one end and popped at the other: as many slots were
+     * emptied as the elements that move into them, so the move is paid for. */
+    if (head >= arr->data.array.len && need - arr->data.array.cap <= head) {
+        array_slide_back(arr);
+        return true;
+    }
+    size_t slots = head + arr->data.array.cap; /* held already, so it fits */
+    size_t want;
+    if (!east_size_add(head, need, &want)) {
+        east_memory_refuse();
+        return false;
+    }
+    void *buffer = array_buffer(arr);
+    if (!east_grow(&buffer, &slots, want, sizeof(EastValue *))) return false;
+    arr->data.array.items = (EastValue **)buffer + head;
+    arr->data.array.cap = slots - head;
+    return true;
+}
+
+EastValue *east_array_pop_first(EastValue *arr)
+{
+    if (!arr || arr->kind != EAST_VAL_ARRAY || arr->data.array.len == 0) return NULL;
+    /* `head` counts to UINT32_MAX and no further. */
+    if (arr->data.array.head == UINT32_MAX) array_slide_back(arr);
+    EastValue *first = arr->data.array.items[0];
+    arr->data.array.items++;
+    arr->data.array.head++;
+    arr->data.array.cap--;
+    arr->data.array.len--;
+    if (arr->data.array.len == 0) array_slide_back(arr); /* nothing to move */
+    return first;
+}
+
+bool east_array_open_front(EastValue *arr, size_t count)
+{
+    size_t len = arr->data.array.len;
+    if (count > arr->data.array.head) {
+        /* A new buffer, with room before the elements for half as many again
+         * as there are: so what is added one at a time moves them only as
+         * often as growing at the end does. The room after them stays. */
+        size_t room = len / 2 + 4 < UINT32_MAX ? len / 2 + 4 : UINT32_MAX;
+        size_t slots;
+        size_t bytes;
+        if (!east_size_add(room, count, &slots) ||
+            !east_size_add(slots, arr->data.array.cap, &slots) ||
+            !east_size_mul(slots, sizeof(EastValue *), &bytes)) {
+            east_memory_refuse();
+            return false;
+        }
+        EastValue **buffer = east_alloc(bytes);
+        if (!buffer) return false;
+        if (len > 0)
+            memcpy(buffer + room + count, arr->data.array.items, len * sizeof(EastValue *));
+        east_free(array_buffer(arr));
+        arr->data.array.items = buffer + room;
+        arr->data.array.head = (uint32_t)room;
+    } else {
+        arr->data.array.items -= count;
+        arr->data.array.head -= (uint32_t)count;
+    }
+    arr->data.array.cap += count;
+    arr->data.array.len = len + count;
+    for (size_t i = 0; i < count; i++)
+        arr->data.array.items[i] = NULL;
+    return true;
+}
+
+void east_array_free_items(EastValue *arr)
+{
+    east_free(array_buffer(arr));
+    arr->data.array.items = NULL;
+    arr->data.array.len = 0;
+    arr->data.array.cap = 0;
+    arr->data.array.head = 0;
 }
 
 void east_array_push(EastValue *arr, EastValue *val)
 {
     if (!arr || arr->kind != EAST_VAL_ARRAY) return;
-    if (arr->data.array.len >= arr->data.array.cap) {
+    if (arr->data.array.len >= arr->data.array.cap && arr->data.array.head > 0) {
+        if (!east_array_reserve(arr, arr->data.array.len + 1)) return;
+    } else if (arr->data.array.len >= arr->data.array.cap) {
         /* Four at first, doubling after; out of memory, or a size that cannot
-         * be represented, the push is lost and the array stands as it was.
+         * be represented, the push is lost, the array stands as it was and
+         * the refusal is noted (arena.h).
          * Grown here rather than through east_grow: every array a decode or a
          * builtin fills grows by this path, a few times each, and the call
          * through pointers to the capacity costs more than the growth's own
@@ -405,7 +514,10 @@ void east_array_push(EastValue *arr, EastValue *val)
         size_t old_cap = arr->data.array.cap;
         size_t new_cap = old_cap > 0 ? old_cap * 2 : 4;
         size_t bytes;
-        if (new_cap <= old_cap || !east_size_mul(new_cap, sizeof(EastValue *), &bytes)) return;
+        if (new_cap <= old_cap || !east_size_mul(new_cap, sizeof(EastValue *), &bytes)) {
+            east_memory_refuse();
+            return;
+        }
         EastValue **items =
             east_realloc(arr->data.array.items, old_cap * sizeof(EastValue *), bytes);
         if (!items) return;
@@ -977,9 +1089,10 @@ static bool dict_reserve(EastValue *dict, size_t need)
     return true;
 }
 
-/* Where `key` is in a small dict's `keys`: its index, with *found, or the index
- * it would be inserted at. A key past the last takes one comparison. */
-static size_t dict_small_search(EastValue *dict, EastValue *key, bool *found)
+/* Where `key` is in a dict's `keys` — a small dict's store, or a large one's
+ * cache in step with its tree: its index, with *found, or the index it would
+ * be inserted at. A key past the last takes one comparison. */
+static size_t dict_keys_search(EastValue *dict, EastValue *key, bool *found)
 {
     EastValue **keys = dict->data.dict.keys;
     size_t lo = 0;
@@ -1141,7 +1254,7 @@ static void dict_insert(EastValue *dict, EastValue *key, EastValue *val, bool lo
     if (!dict || dict->kind != EAST_VAL_DICT) return;
     if (!dict->data.dict.tree) {
         bool found;
-        size_t at = dict_small_search(dict, key, &found);
+        size_t at = dict_keys_search(dict, key, &found);
         EastValue **keys = dict->data.dict.keys;
         EastValue **values = dict->data.dict.values;
         if (found) {
@@ -1173,19 +1286,33 @@ static void dict_insert(EastValue *dict, EastValue *key, EastValue *val, bool lo
         }
         /* A tree now: the insert below lands in it. */
     }
+    /* An entry replaced while the dict is walked (a loop that updates what it
+     * loops over) is replaced in the caches too, for one search more: stale,
+     * they would be collected whole again at the walk's next step, and at
+     * every step after an update. Replaced there first, so they never hold
+     * what the tree has let go of. */
+    bool in_step = false;
+    if (dict->iter_lock > 0 && !dict->data.dict.dirty) {
+        size_t at = dict_keys_search(dict, key, &in_step);
+        if (in_step) {
+            dict->data.dict.keys[at] = key;
+            dict->data.dict.values[at] = val;
+        }
+    }
     DictPair pair = {key, val};
     if (key) east_value_retain(key);
     if (val) east_value_retain(val);
     const void *replaced =
         load ? btree_load(dict->data.dict.tree, &pair) : btree_set(dict->data.dict.tree, &pair);
     if (btree_oom(dict->data.dict.tree)) {
+        if (in_step) dict->data.dict.dirty = true; /* they hold what never went in */
         if (key) east_value_release(key);
         if (val) east_value_release(val);
         return;
     }
     /* A replace item_free'd the old key+val; only a fresh key grows len. */
     if (!replaced) dict->data.dict.len++;
-    dict->data.dict.dirty = true;
+    if (!in_step) dict->data.dict.dirty = true;
 }
 
 void east_dict_set(EastValue *dict, EastValue *key, EastValue *val)
@@ -1224,7 +1351,7 @@ bool east_dict_find(EastValue *dict, EastValue *key, EastValue **val_out)
     if (dict->kind != EAST_VAL_DICT) return false;
     if (!dict->data.dict.tree) {
         bool found;
-        size_t at = dict_small_search(dict, key, &found);
+        size_t at = dict_keys_search(dict, key, &found);
         if (found && val_out) *val_out = dict->data.dict.values[at];
         return found;
     }
@@ -1270,7 +1397,7 @@ bool east_dict_delete(EastValue *dict, EastValue *key)
     if (!dict || dict->kind != EAST_VAL_DICT) return false;
     if (!dict->data.dict.tree) {
         bool found;
-        size_t at = dict_small_search(dict, key, &found);
+        size_t at = dict_keys_search(dict, key, &found);
         if (!found) return false;
         EastValue *old_key;
         EastValue *old_val;
@@ -1292,7 +1419,7 @@ EastValue *east_dict_pop(EastValue *dict, EastValue *key)
     if (!dict || dict->kind != EAST_VAL_DICT) return NULL;
     if (!dict->data.dict.tree) {
         bool found;
-        size_t at = dict_small_search(dict, key, &found);
+        size_t at = dict_keys_search(dict, key, &found);
         if (!found) return NULL;
         EastValue *old_key;
         EastValue *val;
@@ -1473,6 +1600,72 @@ void east_dict_release_contents(EastValue *v)
         east_type_release(v->data.dict.val_type);
         v->data.dict.val_type = NULL;
     }
+}
+
+/* ------------------------------------------------------------------ */
+/*  A walk of a Set or a Dict in order, off its tree (EastOrderWalk)    */
+/* ------------------------------------------------------------------ */
+
+/* A walk that has read one entry in this many collects the caches and goes on
+ * in them. A search costs a comparison for each level of a binary search over
+ * the whole collection, and a collected entry a pointer or two, so the entries
+ * read by searching cost no more than the collection would have, and no walk
+ * collects one it has read less than this share of. */
+#define ORDER_WALK_SHARE 32
+
+typedef struct {
+    bool dict;
+    bool past; /* the entry the search started from has gone by */
+    EastValue *key;
+    EastValue *val;
+} OrderSeek;
+
+static bool order_seek_step(const void *item, void *udata)
+{
+    OrderSeek *seek = (OrderSeek *)udata;
+    if (!seek->past) {
+        seek->past = true;
+        return true;
+    }
+    if (seek->dict) {
+        seek->key = ((const DictPair *)item)->key;
+        seek->val = ((const DictPair *)item)->val;
+    } else {
+        seek->key = *(EastValue *const *)item;
+    }
+    return false;
+}
+
+bool east_order_walk_seek(EastOrderWalk *walk, EastValue **key, EastValue **val)
+{
+    EastValue *of = walk->of;
+    bool dict = of->kind == EAST_VAL_DICT;
+    size_t len = dict ? of->data.dict.len : of->data.set.len;
+    if (walk->next >= len) return false;
+    /* Without the key before, the position is all there is to go on by. */
+    bool lost = walk->next > 0 && !walk->last;
+    if (lost || walk->next >= len / ORDER_WALK_SHARE) {
+        if (dict ? east_dict_sync(of) : east_set_sync(of))
+            return east_order_walk_next(walk, key, val);
+        /* Memory was refused, and is noted (arena.h): whatever this walk
+         * makes fails for it. */
+        if (lost) return false;
+    }
+    OrderSeek seek = {.dict = dict, .past = walk->last == NULL};
+    if (dict) {
+        DictPair from = {walk->last, NULL};
+        btree_ascend(of->data.dict.tree, walk->last ? &from : NULL, order_seek_step, &seek);
+    } else {
+        btree_ascend(of->data.set.tree, walk->last ? &walk->last : NULL, order_seek_step, &seek);
+    }
+    if (!seek.key) return false;
+    east_value_retain(seek.key);
+    east_value_release(walk->last);
+    walk->last = seek.key;
+    walk->next++;
+    *key = seek.key;
+    if (val) *val = seek.val;
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1966,38 +2159,27 @@ void east_value_retain(EastValue *v)
     __atomic_add_fetch(&v->ref_count, 1, __ATOMIC_RELAXED);
 }
 
-void east_value_release(EastValue *v)
+/* Letting go of a value lets go of what it holds, and of what that holds: a
+ * recursion as deep as the value nests, which a list of 90,000 nodes ran off
+ * an 8 MiB stack (#2106). So past RELEASE_NEST_MAX containers inside one
+ * another, one whose count reaches zero is put on this thread's list — by its
+ * collector link, free once it is untracked, so nothing is allocated — and the
+ * outermost release empties the list before it returns. A value that nests no
+ * deeper goes in the order it always did. */
+#define RELEASE_NEST_MAX 64
+
+static _Thread_local unsigned release_nesting = 0; /* containers being let go of, in one another */
+static _Thread_local EastValue *release_waiting = NULL; /* those to let go of after them */
+
+/* Lets go of what a container that nothing holds any more holds, and frees it. */
+static void release_container(EastValue *v)
 {
-    if (!v) return;
-    if (v->ref_count < 0) return; /* singleton (null) */
-    if (__atomic_sub_fetch(&v->ref_count, 1, __ATOMIC_ACQ_REL) > 0) return;
-
-    /* Remove from GC tracking list before freeing. */
-    if (east_value_is_tracked(v)) east_gc_untrack(v);
-
-    /* ref_count == 0: free resources. */
     switch (v->kind) {
-    case EAST_VAL_NULL:
-    case EAST_VAL_BOOLEAN:
-    case EAST_VAL_INTEGER:
-    case EAST_VAL_FLOAT:
-    case EAST_VAL_DATETIME:
-        /* No heap allocations inside data. */
-        break;
-
-    case EAST_VAL_STRING:
-        if (!string_is_inline(v)) east_free(v->data.string.data);
-        break;
-
-    case EAST_VAL_BLOB:
-        east_free(v->data.blob.data);
-        break;
-
     case EAST_VAL_ARRAY:
         for (size_t i = 0; i < v->data.array.len; i++) {
             east_value_release(v->data.array.items[i]);
         }
-        east_free(v->data.array.items);
+        east_array_free_items(v);
         if (v->data.array.elem_type) east_type_release(v->data.array.elem_type);
         break;
 
@@ -2028,6 +2210,47 @@ void east_value_release(EastValue *v)
         east_value_release(v->data.ref.value);
         break;
 
+    case EAST_VAL_FUNCTION:
+        if (v->data.function.compiled) {
+            east_compiled_fn_free(v->data.function.compiled);
+        }
+        break;
+
+    case EAST_VAL_PAGED:
+        east_paged_release_contents(v);
+        break;
+
+    default: /* a leaf: east_value_release frees it itself */
+        break;
+    }
+
+    east_value_slab_free(v, east_value_alloc_size(v->kind));
+}
+
+void east_value_release(EastValue *v)
+{
+    if (!v) return;
+    if (v->ref_count < 0) return; /* singleton (null) */
+    if (__atomic_sub_fetch(&v->ref_count, 1, __ATOMIC_ACQ_REL) > 0) return;
+
+    /* ref_count == 0: free resources. */
+    switch (v->kind) {
+    case EAST_VAL_NULL:
+    case EAST_VAL_BOOLEAN:
+    case EAST_VAL_INTEGER:
+    case EAST_VAL_FLOAT:
+    case EAST_VAL_DATETIME:
+        /* No heap allocations inside data. */
+        break;
+
+    case EAST_VAL_STRING:
+        if (!string_is_inline(v)) east_free(v->data.string.data);
+        break;
+
+    case EAST_VAL_BLOB:
+        east_free(v->data.blob.data);
+        break;
+
     case EAST_VAL_VECTOR:
         east_free(v->data.vector.data);
         if (v->data.vector.elem_type) east_type_release(v->data.vector.elem_type);
@@ -2038,15 +2261,24 @@ void east_value_release(EastValue *v)
         if (v->data.matrix.elem_type) east_type_release(v->data.matrix.elem_type);
         break;
 
-    case EAST_VAL_FUNCTION:
-        if (v->data.function.compiled) {
-            east_compiled_fn_free(v->data.function.compiled);
+    default:
+        /* The other kinds hold values, and have a collector header. Off the
+         * collector's list before anything in it goes. */
+        if (v->gc_tracked) east_gc_untrack(v);
+        if (release_nesting >= RELEASE_NEST_MAX) {
+            v->gc_next = release_waiting;
+            release_waiting = v;
+            return;
         }
-        break;
-
-    case EAST_VAL_PAGED:
-        east_paged_release_contents(v);
-        break;
+        release_nesting++;
+        release_container(v);
+        while (release_nesting == 1 && release_waiting) {
+            EastValue *next = release_waiting;
+            release_waiting = next->gc_next;
+            release_container(next);
+        }
+        release_nesting--;
+        return;
     }
 
     east_value_slab_free(v, east_value_alloc_size(v->kind));
@@ -2087,199 +2319,219 @@ static inline int cmp_elem_kinds(const EastType *a, const EastType *b)
     return ka == kb ? 0 : ka < kb ? -1 : 1;
 }
 
-/* The high bit of each nonzero byte of `w`, every other bit clear. */
-static inline uint64_t nonzero_bytes(uint64_t w)
+/* A paged value as the collection it pages, or itself when that cannot be
+ * read (a decode error): two such are then told apart by identity. */
+static inline EastValue *unpaged(EastValue *v)
 {
-    const uint64_t low7 = 0x7f7f7f7f7f7f7f7fULL;
-    return (((w & low7) + low7) | w) & ~low7;
+    if (v->kind != EAST_VAL_PAGED) return v;
+    EastValue *h = east_paged_hydrated(v);
+    return h ? h : v;
 }
 
-/* Orders the eight Boolean bytes at x and y as zero or nonzero: 0 when every
- * byte holds the same truth. */
-static inline int cmp_bool_word(const unsigned char *x, const unsigned char *y)
+/* Whether a comparison has met this pair of containers before. Asked only once
+ * it has nested past EAST_PAIR_NEST_MAX, as one of values that hold themselves
+ * always comes to: from there on it ends, in time linear in the containers,
+ * and every other value is compared without a pair kept. A struct holds itself
+ * only through a container that can change. */
+static inline bool met_once_deep(EastPairWalk *w, EastValue *a, EastValue *b)
 {
-    uint64_t a;
-    uint64_t b;
-    memcpy(&a, x, sizeof a);
-    memcpy(&b, y, sizeof b);
-    if (a == b) return 0;
-    uint64_t differ = nonzero_bytes(a) ^ nonzero_bytes(b);
-    if (differ == 0) return 0; /* only which true a byte holds differs */
-#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) &&                        \
-    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    /* The first byte in memory is the word's lowest. */
-    size_t k = (size_t)__builtin_ctzll(differ) / 8;
-#else
-    size_t k = 0;
-    while ((x[k] != 0) == (y[k] != 0))
-        k++;
-#endif
-    return x[k] != 0 ? 1 : -1; /* the truths differ at k */
+    return w && a->kind != EAST_VAL_STRUCT && east_pair_walk_deep(w) && east_pair_met(w, a, b);
 }
 
-/* Orders two buffers of `n` Boolean bytes as zero or nonzero, so a byte that
- * is neither 0 nor 1 orders as true, and canonical bytes order as memcmp
- * orders them. Blocks of 32 bytes equal byte for byte are skipped whole; a
- * word whose bytes differ only in which true they hold is skipped by its
- * truth mask. */
-static int cmp_bool_bytes(const unsigned char *x, const unsigned char *y, size_t n)
+static int cmp_size(size_t a, size_t b)
 {
-    size_t i = 0;
-    for (; i + 32 <= n; i += 32) {
-        uint64_t a[4];
-        uint64_t b[4];
-        memcpy(a, x + i, sizeof a);
-        memcpy(b, y + i, sizeof b);
-        if (((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3])) == 0) continue;
-        for (size_t w = 0; w < 32; w += 8) {
-            int c = cmp_bool_word(x + i + w, y + i + w);
-            if (c != 0) return c;
-        }
-    }
-    for (; i + 8 <= n; i += 8) {
-        int c = cmp_bool_word(x + i, y + i);
-        if (c != 0) return c;
-    }
-    for (; i < n; i++) {
-        int bx = x[i] != 0;
-        int by = y[i] != 0;
-        if (bx != by) return bx < by ? -1 : 1;
-    }
+    if (a < b) return -1;
+    if (a > b) return 1;
     return 0;
 }
 
-/* Orders two buffers of `n` elements of one kind: byte by byte, as before,
- * except that Boolean bytes compare as zero or nonzero. */
-static inline int cmp_elems(const void *a, const void *b, size_t n, EastTypeKind kind)
+/* The pairs two containers of one kind hold, in order; then which is longer.
+ * Arrays, sets and dicts are of any two lengths; `enter` has seen to it that
+ * two structs have as many fields. */
+EAST_PAIR_INLINE int value_step(EastPairFrame *f, EastType **type, EastValue **a, EastValue **b)
 {
-    if (n == 0) return 0;
-    if (kind == EAST_TYPE_BOOLEAN) return cmp_bool_bytes(a, b, n);
-    /* The buffer was allocated for n elements of this kind, so n * size fits. */
-    int m = memcmp(a, b, n * (kind == EAST_TYPE_INTEGER ? sizeof(int64_t) : sizeof(double)));
-    return m < 0 ? -1 : m > 0 ? 1 : 0;
+    (void)type; /* compared by their kinds */
+    EastValue *x = f->a;
+    EastValue *y = f->b;
+    size_t i = f->next++;
+    switch (x->kind) {
+    case EAST_VAL_ARRAY:
+        if (i >= x->data.array.len || i >= y->data.array.len)
+            return cmp_size(x->data.array.len, y->data.array.len);
+        *a = x->data.array.items[i];
+        *b = y->data.array.items[i];
+        return EAST_PAIR_HOLDS;
+
+    case EAST_VAL_SET:
+        if (i >= x->data.set.len || i >= y->data.set.len)
+            return cmp_size(x->data.set.len, y->data.set.len);
+        *a = x->data.set.items[i];
+        *b = y->data.set.items[i];
+        return EAST_PAIR_HOLDS;
+
+    case EAST_VAL_DICT: {
+        size_t entry = i / 2; /* its key, then its value */
+        if (entry >= x->data.dict.len || entry >= y->data.dict.len)
+            return cmp_size(x->data.dict.len, y->data.dict.len);
+        *a = i % 2 ? x->data.dict.values[entry] : x->data.dict.keys[entry];
+        *b = i % 2 ? y->data.dict.values[entry] : y->data.dict.keys[entry];
+        return EAST_PAIR_HOLDS;
+    }
+
+    case EAST_VAL_STRUCT: {
+        if (i >= x->data.struct_.num_fields) return 0;
+        /* Two values borrowing their names from one interned type have equal
+         * names by construction; only mixed or copied names are compared,
+         * and those by pointer before content. */
+        if (x->data.struct_.field_names || y->data.struct_.field_names || !x->data.struct_.type ||
+            x->data.struct_.type != y->data.struct_.type) {
+            const char *xn = east_struct_field_name(x, i);
+            const char *yn = east_struct_field_name(y, i);
+            int c = xn == yn ? 0 : strcmp(xn, yn);
+            if (c != 0) return c < 0 ? -1 : 1;
+        }
+        *a = x->data.struct_.field_values[i];
+        *b = y->data.struct_.field_values[i];
+        return EAST_PAIR_HOLDS;
+    }
+
+    case EAST_VAL_REF:
+        if (i > 0) return 0;
+        *a = x->data.ref.value;
+        *b = y->data.ref.value;
+        return EAST_PAIR_HOLDS;
+
+    default:
+        return 0; /* no other kind is left to its pairs */
+    }
+}
+
+/* Whether two values are equal, as an EastPairEnter: 0 for equal. */
+EAST_PAIR_INLINE int equal_enter(EastPairWalk *w, EastType **type, EastValue **pa, EastValue **pb)
+{
+    (void)type;
+    EastValue *a = *pa;
+    EastValue *b = *pb;
+    for (;;) {
+        if (a == b) return 0;
+        if (!a || !b) return 1;
+        /* Paged values compare as the collection they page — unpage before
+         * the kind checks so eager/paged mixes see one representation. */
+        a = unpaged(a);
+        b = unpaged(b);
+        if (a == b) return 0;
+        if (a->kind != b->kind) return 1;
+
+        switch (a->kind) {
+        case EAST_VAL_NULL:
+            return 0;
+
+        case EAST_VAL_BOOLEAN:
+            return bool_byte(&a->data.boolean) != bool_byte(&b->data.boolean);
+
+        case EAST_VAL_INTEGER:
+            return a->data.integer != b->data.integer;
+
+        case EAST_VAL_FLOAT:
+            /* equalFor semantics: NaN equals NaN, +0 != -0 (Object.is) */
+            if (isnan(a->data.float64)) return !isnan(b->data.float64);
+            if (a->data.float64 == 0.0 && b->data.float64 == 0.0)
+                return (signbit(a->data.float64) != 0) != (signbit(b->data.float64) != 0);
+            return a->data.float64 != b->data.float64;
+
+        case EAST_VAL_STRING:
+            return a->data.string.len != b->data.string.len ||
+                   memcmp(a->data.string.data, b->data.string.data, a->data.string.len) != 0;
+
+        case EAST_VAL_DATETIME:
+            return a->data.datetime != b->data.datetime;
+
+        case EAST_VAL_BLOB:
+            return a->data.blob.len != b->data.blob.len ||
+                   (a->data.blob.len != 0 &&
+                    memcmp(a->data.blob.data, b->data.blob.data, a->data.blob.len) != 0);
+
+        case EAST_VAL_ARRAY:
+            if (a->data.array.len != b->data.array.len) return 1;
+            break;
+
+        case EAST_VAL_SET:
+            /* Out of memory for a cache there is no answer to give: unequal,
+             * which nothing reads past. */
+            if (a->data.set.len != b->data.set.len || !east_set_sync(a) || !east_set_sync(b))
+                return 1;
+            break;
+
+        case EAST_VAL_DICT:
+            if (a->data.dict.len != b->data.dict.len || !east_dict_sync(a) || !east_dict_sync(b))
+                return 1; /* as for a Set */
+            break;
+
+        case EAST_VAL_STRUCT:
+            if (a->data.struct_.num_fields != b->data.struct_.num_fields) return 1;
+            break;
+
+        case EAST_VAL_VARIANT:
+            if (strcmp(east_variant_case_name(a), east_variant_case_name(b)) != 0) return 1;
+            a = a->data.variant.value;
+            b = b->data.variant.value;
+            continue;
+
+        case EAST_VAL_REF:
+            break;
+
+        case EAST_VAL_VECTOR:
+            /* Sized from both: buffers of two element kinds are never equal,
+             * and neither is read past its own length. */
+            return a->data.vector.len != b->data.vector.len ||
+                   cmp_elem_kinds(a->data.vector.elem_type, b->data.vector.elem_type) != 0 ||
+                   east_elements_order(a->data.vector.data, b->data.vector.data, a->data.vector.len,
+                                       elem_kind_for_type(a->data.vector.elem_type)) != 0;
+
+        case EAST_VAL_MATRIX:
+            /* rows * cols fits: east_matrix_new checked */
+            return a->data.matrix.rows != b->data.matrix.rows ||
+                   a->data.matrix.cols != b->data.matrix.cols ||
+                   cmp_elem_kinds(a->data.matrix.elem_type, b->data.matrix.elem_type) != 0 ||
+                   east_elements_order(a->data.matrix.data, b->data.matrix.data,
+                                       a->data.matrix.rows * a->data.matrix.cols,
+                                       elem_kind_for_type(a->data.matrix.elem_type)) != 0;
+
+        case EAST_VAL_FUNCTION:
+            /* Every function is equal to every function, as on TypeScript
+             * (comparison.ts: "Functions are always considered equal") — so
+             * Diff of two closures is `unchanged` on every runtime, not
+             * `replace` here and `unchanged` there (#774). */
+            return 0;
+
+        case EAST_VAL_PAGED:
+            return 1; /* both failed to hydrate and are not identical */
+        }
+
+        if (met_once_deep(w, a, b)) return 0;
+        *pa = a;
+        *pb = b;
+        return EAST_PAIR_HOLDS;
+    }
+}
+
+static int equal_nested(EastPairWalk *w, EastType *type, EastValue *a, EastValue *b,
+                        unsigned nesting)
+{
+    return east_pair_order(w, type, a, b, nesting, equal_enter, value_step, equal_nested);
 }
 
 bool east_value_equal(EastValue *a, EastValue *b)
 {
-    if (a == b) return true;
-    if (!a || !b) return false;
-    /* Paged values compare as the collection they page — unpage before the
-     * kind checks so eager/paged mixes see one representation. A failed
-     * hydration (decode error) leaves the wrapper, and the PAGED case below
-     * then answers by identity (already handled by `a == b` above). */
-    if (a->kind == EAST_VAL_PAGED) {
-        EastValue *h = east_paged_hydrated(a);
-        if (h) a = h;
-    }
-    if (b->kind == EAST_VAL_PAGED) {
-        EastValue *h = east_paged_hydrated(b);
-        if (h) b = h;
-    }
-    if (a->kind != b->kind) return false;
-
-    switch (a->kind) {
-    case EAST_VAL_NULL:
-        return true;
-
-    case EAST_VAL_BOOLEAN:
-        return bool_byte(&a->data.boolean) == bool_byte(&b->data.boolean);
-
-    case EAST_VAL_INTEGER:
-        return a->data.integer == b->data.integer;
-
-    case EAST_VAL_FLOAT:
-        /* equalFor semantics: NaN equals NaN, +0 != -0 (Object.is) */
-        if (isnan(a->data.float64)) return isnan(b->data.float64) ? true : false;
-        if (isnan(b->data.float64)) return false;
-        if (a->data.float64 == 0.0 && b->data.float64 == 0.0)
-            return signbit(a->data.float64) == signbit(b->data.float64);
-        return a->data.float64 == b->data.float64;
-
-    case EAST_VAL_STRING:
-        if (a->data.string.len != b->data.string.len) return false;
-        return memcmp(a->data.string.data, b->data.string.data, a->data.string.len) == 0;
-
-    case EAST_VAL_DATETIME:
-        return a->data.datetime == b->data.datetime;
-
-    case EAST_VAL_BLOB:
-        if (a->data.blob.len != b->data.blob.len) return false;
-        if (a->data.blob.len == 0) return true;
-        return memcmp(a->data.blob.data, b->data.blob.data, a->data.blob.len) == 0;
-
-    case EAST_VAL_ARRAY:
-        if (a->data.array.len != b->data.array.len) return false;
-        for (size_t i = 0; i < a->data.array.len; i++) {
-            if (!east_value_equal(a->data.array.items[i], b->data.array.items[i])) return false;
-        }
-        return true;
-
-    case EAST_VAL_SET:
-        if (a->data.set.len != b->data.set.len) return false;
-        /* Out of memory for a cache there is no answer to give: unequal,
-         * which nothing reads past. */
-        if (!east_set_sync(a) || !east_set_sync(b)) return false;
-        for (size_t i = 0; i < a->data.set.len; i++) {
-            if (!east_value_equal(a->data.set.items[i], b->data.set.items[i])) return false;
-        }
-        return true;
-
-    case EAST_VAL_DICT:
-        if (a->data.dict.len != b->data.dict.len) return false;
-        if (!east_dict_sync(a) || !east_dict_sync(b)) return false; /* as for a Set */
-        for (size_t i = 0; i < a->data.dict.len; i++) {
-            if (!east_value_equal(a->data.dict.keys[i], b->data.dict.keys[i])) return false;
-            if (!east_value_equal(a->data.dict.values[i], b->data.dict.values[i])) return false;
-        }
-        return true;
-
-    case EAST_VAL_STRUCT:
-        if (a->data.struct_.num_fields != b->data.struct_.num_fields) return false;
-        for (size_t i = 0; i < a->data.struct_.num_fields; i++) {
-            if (strcmp(east_struct_field_name(a, i), east_struct_field_name(b, i)) != 0)
-                return false;
-            if (!east_value_equal(a->data.struct_.field_values[i], b->data.struct_.field_values[i]))
-                return false;
-        }
-        return true;
-
-    case EAST_VAL_VARIANT:
-        if (strcmp(east_variant_case_name(a), east_variant_case_name(b)) != 0) return false;
-        return east_value_equal(a->data.variant.value, b->data.variant.value);
-
-    case EAST_VAL_REF:
-        return east_value_equal(a->data.ref.value, b->data.ref.value);
-
-    case EAST_VAL_VECTOR: {
-        /* Sized from both: buffers of two element kinds are never equal, and
-         * neither is read past its own length. */
-        if (a->data.vector.len != b->data.vector.len) return false;
-        if (cmp_elem_kinds(a->data.vector.elem_type, b->data.vector.elem_type) != 0) return false;
-        return cmp_elems(a->data.vector.data, b->data.vector.data, a->data.vector.len,
-                         elem_kind_for_type(a->data.vector.elem_type)) == 0;
-    }
-
-    case EAST_VAL_MATRIX: {
-        if (a->data.matrix.rows != b->data.matrix.rows) return false;
-        if (a->data.matrix.cols != b->data.matrix.cols) return false;
-        if (cmp_elem_kinds(a->data.matrix.elem_type, b->data.matrix.elem_type) != 0) return false;
-        size_t n = a->data.matrix.rows * a->data.matrix.cols; /* fits: east_matrix_new checked */
-        return cmp_elems(a->data.matrix.data, b->data.matrix.data, n,
-                         elem_kind_for_type(a->data.matrix.elem_type)) == 0;
-    }
-
-    case EAST_VAL_FUNCTION:
-        /* Every function is equal to every function, as on TypeScript
-         * (comparison.ts: "Functions are always considered equal") — so
-         * Diff of two closures is `unchanged` on every runtime, not
-         * `replace` here and `unchanged` there (#774). */
-        return true;
-
-    case EAST_VAL_PAGED:
-        return false; /* both failed to hydrate and are not identical */
-    }
-
-    return false;
+    /* Two leaves need no walk. */
+    EastType *type = NULL;
+    int differ = equal_enter(NULL, &type, &a, &b);
+    if (differ != EAST_PAIR_HOLDS) return !differ;
+    EastPairWalk w;
+    east_pair_walk_init(&w);
+    differ = east_pair_within(&w, type, a, b, 0, value_step, equal_nested);
+    east_pair_walk_free(&w);
+    return !differ;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2340,192 +2592,152 @@ static int cmp_int64(int64_t a, int64_t b)
     return 0;
 }
 
-static int cmp_double(double a, double b)
+/* The order of two values, as an EastPairEnter. */
+EAST_PAIR_INLINE int compare_enter(EastPairWalk *w, EastType **type, EastValue **pa, EastValue **pb)
 {
-    /* NaN is greatest */
-    if (isnan(a)) return isnan(b) ? 0 : 1;
-    if (isnan(b)) return -1;
-    /* -0 < +0 */
-    if (a == 0.0 && b == 0.0) {
-        int a_neg = signbit(a) != 0;
-        int b_neg = signbit(b) != 0;
-        if (a_neg && !b_neg) return -1;
-        if (!a_neg && b_neg) return 1;
-        return 0;
+    (void)type;
+    EastValue *a = *pa;
+    EastValue *b = *pb;
+    for (;;) {
+        if (a == b) return 0;
+        /* Handle NULLs (C pointer null, not EAST_VAL_NULL). */
+        if (!a) return -1;
+        if (!b) return 1;
+
+        /* Paged values order as the collection they page — unpage before the
+         * kind ranking so eager/paged mixes compare by content. */
+        a = unpaged(a);
+        b = unpaged(b);
+        if (a == b) return 0;
+
+        /* Ranks differ exactly when kinds differ, so the common same-kind
+         * compare skips the two rank lookups. */
+        if (a->kind != b->kind) return kind_rank(a->kind) < kind_rank(b->kind) ? -1 : 1;
+
+        switch (a->kind) {
+        case EAST_VAL_NULL:
+            return 0;
+
+        case EAST_VAL_BOOLEAN: {
+            /* false < true, every nonzero byte true */
+            int x = bool_byte(&a->data.boolean);
+            int y = bool_byte(&b->data.boolean);
+            return (x > y) - (x < y);
+        }
+
+        case EAST_VAL_INTEGER:
+            return cmp_int64(a->data.integer, b->data.integer);
+
+        case EAST_VAL_FLOAT:
+            return east_float_order(a->data.float64, b->data.float64);
+
+        case EAST_VAL_STRING: {
+            size_t min_len =
+                a->data.string.len < b->data.string.len ? a->data.string.len : b->data.string.len;
+            int c = memcmp(a->data.string.data, b->data.string.data, min_len);
+            if (c != 0) return (c < 0) ? -1 : 1;
+            return cmp_size(a->data.string.len, b->data.string.len);
+        }
+
+        case EAST_VAL_DATETIME:
+            return cmp_int64(a->data.datetime, b->data.datetime);
+
+        case EAST_VAL_BLOB: {
+            size_t min_len =
+                a->data.blob.len < b->data.blob.len ? a->data.blob.len : b->data.blob.len;
+            if (min_len > 0) {
+                int c = memcmp(a->data.blob.data, b->data.blob.data, min_len);
+                if (c != 0) return (c < 0) ? -1 : 1;
+            }
+            return cmp_size(a->data.blob.len, b->data.blob.len);
+        }
+
+        case EAST_VAL_ARRAY:
+        case EAST_VAL_REF:
+            break;
+
+        case EAST_VAL_SET:
+            /* Out of memory for a cache, the two are ordered by identity: an
+             * order east_value_equal agrees with, and nothing is read past. */
+            if (!east_set_sync(a) || !east_set_sync(b)) return a < b ? -1 : 1;
+            break;
+
+        case EAST_VAL_DICT:
+            if (!east_dict_sync(a) || !east_dict_sync(b)) return a < b ? -1 : 1; /* as for a Set */
+            break;
+
+        case EAST_VAL_STRUCT: {
+            int c = cmp_size(a->data.struct_.num_fields, b->data.struct_.num_fields);
+            if (c != 0) return c;
+            break;
+        }
+
+        case EAST_VAL_VARIANT: {
+            int c = strcmp(east_variant_case_name(a), east_variant_case_name(b));
+            if (c != 0) return (c < 0) ? -1 : 1;
+            a = a->data.variant.value;
+            b = b->data.variant.value;
+            continue;
+        }
+
+        case EAST_VAL_VECTOR: {
+            /* By element kind (Boolean < Integer < Float, the order of their
+             * type kinds), then by the first element that differs, then by
+             * length: neither is read past its own. */
+            size_t la = a->data.vector.len;
+            size_t lb = b->data.vector.len;
+            int c = cmp_elem_kinds(a->data.vector.elem_type, b->data.vector.elem_type);
+            if (c == 0)
+                c = east_elements_order(a->data.vector.data, b->data.vector.data, la < lb ? la : lb,
+                                        elem_kind_for_type(a->data.vector.elem_type));
+            return c != 0 ? c : cmp_size(la, lb);
+        }
+
+        case EAST_VAL_MATRIX: {
+            int c = cmp_size(a->data.matrix.rows, b->data.matrix.rows);
+            if (c != 0) return c;
+            c = cmp_size(a->data.matrix.cols, b->data.matrix.cols);
+            if (c != 0) return c;
+            c = cmp_elem_kinds(a->data.matrix.elem_type, b->data.matrix.elem_type);
+            if (c != 0) return c;
+            /* rows * cols fits: east_matrix_new checked */
+            return east_elements_order(a->data.matrix.data, b->data.matrix.data,
+                                       a->data.matrix.rows * a->data.matrix.cols,
+                                       elem_kind_for_type(a->data.matrix.elem_type));
+        }
+
+        case EAST_VAL_FUNCTION:
+            return 0; /* all functions are equal (see equal_enter) */
+
+        case EAST_VAL_PAGED:
+            /* Both failed to hydrate: fall back to identity order. */
+            return a < b ? -1 : 1;
+        }
+
+        if (met_once_deep(w, a, b)) return 0;
+        *pa = a;
+        *pb = b;
+        return EAST_PAIR_HOLDS;
     }
-    if (a < b) return -1;
-    if (a > b) return 1;
-    return 0;
 }
 
-static int cmp_size(size_t a, size_t b)
+static int compare_nested(EastPairWalk *w, EastType *type, EastValue *a, EastValue *b,
+                          unsigned nesting)
 {
-    if (a < b) return -1;
-    if (a > b) return 1;
-    return 0;
+    return east_pair_order(w, type, a, b, nesting, compare_enter, value_step, compare_nested);
 }
 
 int east_value_compare(EastValue *a, EastValue *b)
 {
-    if (a == b) return 0;
-
-    /* Handle NULLs (C pointer null, not EAST_VAL_NULL). */
-    if (!a) return -1;
-    if (!b) return 1;
-
-    /* Paged values order as the collection they page — unpage before the
-     * kind ranking so eager/paged mixes compare by content. */
-    if (a->kind == EAST_VAL_PAGED) {
-        EastValue *h = east_paged_hydrated(a);
-        if (h) a = h;
-    }
-    if (b->kind == EAST_VAL_PAGED) {
-        EastValue *h = east_paged_hydrated(b);
-        if (h) b = h;
-    }
-
-    /* Ranks differ exactly when kinds differ, so the common same-kind
-     * compare skips the two rank lookups. */
-    if (a->kind != b->kind) return kind_rank(a->kind) < kind_rank(b->kind) ? -1 : 1;
-
-    switch (a->kind) {
-    case EAST_VAL_NULL:
-        return 0;
-
-    case EAST_VAL_BOOLEAN: {
-        /* false < true, every nonzero byte true */
-        int x = bool_byte(&a->data.boolean);
-        int y = bool_byte(&b->data.boolean);
-        return (x > y) - (x < y);
-    }
-
-    case EAST_VAL_INTEGER:
-        return cmp_int64(a->data.integer, b->data.integer);
-
-    case EAST_VAL_FLOAT:
-        return cmp_double(a->data.float64, b->data.float64);
-
-    case EAST_VAL_STRING: {
-        size_t min_len =
-            a->data.string.len < b->data.string.len ? a->data.string.len : b->data.string.len;
-        int c = memcmp(a->data.string.data, b->data.string.data, min_len);
-        if (c != 0) return (c < 0) ? -1 : 1;
-        return cmp_size(a->data.string.len, b->data.string.len);
-    }
-
-    case EAST_VAL_DATETIME:
-        return cmp_int64(a->data.datetime, b->data.datetime);
-
-    case EAST_VAL_BLOB: {
-        size_t min_len = a->data.blob.len < b->data.blob.len ? a->data.blob.len : b->data.blob.len;
-        if (min_len > 0) {
-            int c = memcmp(a->data.blob.data, b->data.blob.data, min_len);
-            if (c != 0) return (c < 0) ? -1 : 1;
-        }
-        return cmp_size(a->data.blob.len, b->data.blob.len);
-    }
-
-    case EAST_VAL_ARRAY: {
-        size_t min_len =
-            a->data.array.len < b->data.array.len ? a->data.array.len : b->data.array.len;
-        for (size_t i = 0; i < min_len; i++) {
-            int c = east_value_compare(a->data.array.items[i], b->data.array.items[i]);
-            if (c != 0) return c;
-        }
-        return cmp_size(a->data.array.len, b->data.array.len);
-    }
-
-    case EAST_VAL_SET: {
-        /* Out of memory for a cache, the two are ordered by identity: an
-         * order east_value_equal agrees with, and nothing is read past. */
-        if (!east_set_sync(a) || !east_set_sync(b)) return a < b ? -1 : 1;
-        size_t min_len = a->data.set.len < b->data.set.len ? a->data.set.len : b->data.set.len;
-        for (size_t i = 0; i < min_len; i++) {
-            int c = east_value_compare(a->data.set.items[i], b->data.set.items[i]);
-            if (c != 0) return c;
-        }
-        return cmp_size(a->data.set.len, b->data.set.len);
-    }
-
-    case EAST_VAL_DICT: {
-        if (!east_dict_sync(a) || !east_dict_sync(b)) return a < b ? -1 : 1; /* as for a Set */
-        size_t min_len = a->data.dict.len < b->data.dict.len ? a->data.dict.len : b->data.dict.len;
-        for (size_t i = 0; i < min_len; i++) {
-            int c = east_value_compare(a->data.dict.keys[i], b->data.dict.keys[i]);
-            if (c != 0) return c;
-            c = east_value_compare(a->data.dict.values[i], b->data.dict.values[i]);
-            if (c != 0) return c;
-        }
-        return cmp_size(a->data.dict.len, b->data.dict.len);
-    }
-
-    case EAST_VAL_STRUCT: {
-        int c = cmp_size(a->data.struct_.num_fields, b->data.struct_.num_fields);
-        if (c != 0) return c;
-        /* Two values borrowing their names from one interned type have equal
-         * names by construction; only mixed or copied names are compared,
-         * and those by pointer before content. */
-        bool same_names = a->data.struct_.field_names == NULL &&
-                          b->data.struct_.field_names == NULL && a->data.struct_.type != NULL &&
-                          a->data.struct_.type == b->data.struct_.type;
-        for (size_t i = 0; i < a->data.struct_.num_fields; i++) {
-            if (!same_names) {
-                const char *an = east_struct_field_name(a, i);
-                const char *bn = east_struct_field_name(b, i);
-                if (an != bn) {
-                    c = strcmp(an, bn);
-                    if (c != 0) return (c < 0) ? -1 : 1;
-                }
-            }
-            c = east_value_compare(a->data.struct_.field_values[i],
-                                   b->data.struct_.field_values[i]);
-            if (c != 0) return c;
-        }
-        return 0;
-    }
-
-    case EAST_VAL_VARIANT: {
-        int c = strcmp(east_variant_case_name(a), east_variant_case_name(b));
-        if (c != 0) return (c < 0) ? -1 : 1;
-        return east_value_compare(a->data.variant.value, b->data.variant.value);
-    }
-
-    case EAST_VAL_REF:
-        return east_value_compare(a->data.ref.value, b->data.ref.value);
-
-    case EAST_VAL_VECTOR: {
-        /* By length, then element kind (Boolean < Integer < Float, the order
-         * of their type kinds), then elements: sized from both, never read
-         * past the shorter buffer. */
-        int c = cmp_size(a->data.vector.len, b->data.vector.len);
-        if (c != 0) return c;
-        c = cmp_elem_kinds(a->data.vector.elem_type, b->data.vector.elem_type);
-        if (c != 0) return c;
-        return cmp_elems(a->data.vector.data, b->data.vector.data, a->data.vector.len,
-                         elem_kind_for_type(a->data.vector.elem_type));
-    }
-
-    case EAST_VAL_MATRIX: {
-        int c = cmp_size(a->data.matrix.rows, b->data.matrix.rows);
-        if (c != 0) return c;
-        c = cmp_size(a->data.matrix.cols, b->data.matrix.cols);
-        if (c != 0) return c;
-        c = cmp_elem_kinds(a->data.matrix.elem_type, b->data.matrix.elem_type);
-        if (c != 0) return c;
-        size_t n = a->data.matrix.rows * a->data.matrix.cols; /* fits: east_matrix_new checked */
-        return cmp_elems(a->data.matrix.data, b->data.matrix.data, n,
-                         elem_kind_for_type(a->data.matrix.elem_type));
-    }
-
-    case EAST_VAL_FUNCTION:
-        return 0; /* all functions are equal (see east_value_equal) */
-
-    case EAST_VAL_PAGED:
-        /* Both failed to hydrate: fall back to identity order. */
-        return a < b ? -1 : 1;
-    }
-
-    return 0;
+    /* Two leaves need no walk. */
+    EastType *type = NULL;
+    int order = compare_enter(NULL, &type, &a, &b);
+    if (order != EAST_PAIR_HOLDS) return order;
+    EastPairWalk w;
+    east_pair_walk_init(&w);
+    order = east_pair_within(&w, type, a, b, 0, value_step, compare_nested);
+    east_pair_walk_free(&w);
+    return order;
 }
 
 /* ------------------------------------------------------------------ */

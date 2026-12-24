@@ -26,7 +26,7 @@ cdef extern from "numpy/arrayobject.h":
 cnp.import_array()
 
 from east cimport _eastc
-from east._eastc_bridge cimport _c_type_tag_to_py_type
+from east._eastc_bridge cimport _c_type_tag_to_py_type, check_memory
 
 import numpy as np
 import os
@@ -209,7 +209,7 @@ cdef object _c_matrix_to_py(_eastc.EastValue *val, _eastc.EastType *c_type):
 cdef _eastc.EastValue* _py_vector_to_c(object val, _eastc.EastType *c_type) except NULL:
     cdef _eastc.EastType *elem_c = c_type.data.element
     cdef size_t n = len(val)
-    cdef _eastc.EastValue* vec = _eastc.east_vector_new(elem_c, n)
+    cdef _eastc.EastValue* vec
     cdef size_t byte_count
 
     # The C buffer stores the canonical width for the logical element (f64 for
@@ -217,6 +217,10 @@ cdef _eastc.EastValue* _py_vector_to_c(object val, _eastc.EastType *c_type) exce
     # compatible runtime dtype (e.g. f32), so cast to canonical before copy.
     expected_dtype = EAST_ELEMENT_TO_DTYPE[val.element_type.type]
     cdef object data = np.ascontiguousarray(val._data, dtype=expected_dtype)
+    vec = _eastc.east_vector_new(elem_c, n)
+    if vec == NULL:
+        check_memory()
+        raise MemoryError(f"no memory for a Vector of {n} elements")
     byte_count = n * expected_dtype.itemsize
     if byte_count > 0:
         memcpy(vec.data.vector.data, PyArray_DATA(<cnp.ndarray>data), byte_count)
@@ -228,13 +232,17 @@ cdef _eastc.EastValue* _py_matrix_to_c(object val, _eastc.EastType *c_type) exce
     cdef _eastc.EastType *elem_c = c_type.data.element
     cdef size_t rows = val._rows
     cdef size_t cols = val._cols
-    cdef _eastc.EastValue* mat = _eastc.east_matrix_new(elem_c, rows, cols)
+    cdef _eastc.EastValue* mat
     cdef size_t byte_count
 
     # Cast the (possibly f32) runtime buffer to the canonical C storage width.
     expected_dtype = EAST_ELEMENT_TO_DTYPE[val.element_type.type]
     cdef object data = np.ascontiguousarray(val._data, dtype=expected_dtype)
     cdef size_t count = rows * cols
+    mat = _eastc.east_matrix_new(elem_c, rows, cols)
+    if mat == NULL:
+        check_memory()
+        raise MemoryError(f"no memory for a Matrix of {rows} by {cols}")
     byte_count = count * expected_dtype.itemsize
     if byte_count > 0:
         memcpy(mat.data.matrix.data, PyArray_DATA(<cnp.ndarray>data), byte_count)

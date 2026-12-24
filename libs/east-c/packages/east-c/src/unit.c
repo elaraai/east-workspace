@@ -468,7 +468,7 @@ bool east_unit_write_result(const char *path, const EastUnitResult *result)
         }
         /* A part that could not be made leaves the whole outcome NULL, and
          * nothing of it held (owned_struct). */
-        EastValue *message = east_string(result->message ? result->message : "");
+        EastValue *message = east_error_string(result->message ? result->message : "");
         EastValue *body;
         if (result->conflict) {
             EastValue *fields[3] = {east_integer(result->job), message, locations};

@@ -31,10 +31,12 @@ import {
   FunctionType,
   IntegerType,
   NullType,
+  RecursiveType,
   SortedMap,
   StringType,
   StructType,
   UnitType,
+  VariantType,
   compareFor,
   encodeBeast2For,
   encodeBeast2SegmentsFor,
@@ -262,6 +264,25 @@ const fixtures = {
     fetch: false,
     result: 'profile_result.beast2',
   }),
+
+  // ---- A result nested too deeply to write (#2106) ----------------------
+
+  // A linked list of as many nodes as its input says, three levels each: past
+  // some length no format holds one, and the runner must say so.
+  'deep_list.beast2': (() => {
+    const List = RecursiveType((self) =>
+      VariantType({ cons: StructType({ head: IntegerType, tail: self }), nil: NullType }),
+    );
+    return encodeEastIR(
+      East.function([IntegerType], List, ($, n) => {
+        const list = $.let(variant('nil', null), List);
+        $.for(East.Array.range(0n, n), ($, i) => {
+          $.assign(list, variant('cons', { head: i, tail: list }));
+        });
+        return list;
+      }).toIR(),
+    );
+  })(),
 };
 
 for (const dir of targets) {

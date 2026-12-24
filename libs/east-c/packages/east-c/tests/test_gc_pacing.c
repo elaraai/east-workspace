@@ -1,7 +1,8 @@
 /*
  * GC pacing + pure-data untracking gate (issue #437).
  *
- * Two properties, each of which shipped as a real quadratic build:
+ * Two properties, each of which shipped as a real quadratic build, and a third
+ * that shipped as memory a running program never got back:
  *
  *   1. Full collections are paced on OLD-GENERATION GROWTH, not on a fixed
  *      allocation interval. A fixed interval walks the whole live graph every
@@ -24,15 +25,26 @@
  *      stays tracked, and that real cycles — including one through a
  *      placeholder-typed array — are still collected.
  *
+ *   3. Garbage a running program makes is collected while it runs (#2106). A
+ *      pass that ends in `continue` skipped its loop's safe point, and a
+ *      builtin's callback reached none, so a program whose every pass left a
+ *      value holding itself kept all of them until its outermost call
+ *      returned. The gate runs each kind of loop, and builtins that call
+ *      back, over passes that each leave one, and reads the tracked count
+ *      from inside the last of them.
+ *
  * Run under ASan/LSan (wired into `make leak-check`, which runs these gates
  * in the build-asan tree): a wrongly-untracked value that was part of a
  * cycle surfaces there as a leak.
  */
+#include <east/compiler.h>
 #include <east/east.h>
 #include <east/gc.h>
+#include <east/ir.h>
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int failures = 0;
 
@@ -309,6 +321,231 @@ static void test_full_collections_paced_on_growth(void)
     east_gc_collect_full();
 }
 
+/* ----- garbage made while a program runs ----- */
+
+/* Nest = Recursive(self => Array<self>), a value of which can hold itself. */
+static EastType *nest_type(void)
+{
+    EastType *self = east_recursive_type_new();
+    east_recursive_type_set(self, east_array_type(self));
+    return east_recursive_type_intern(self);
+}
+
+/* The most values tracked at any call of the platform function `note`. */
+static size_t most_tracked = 0;
+
+static EvalResult note_tracked(EastValue **args, size_t num_args, EastType **input_types,
+                               size_t num_input_types, EastType *output_type)
+{
+    (void)args, (void)num_args, (void)input_types, (void)num_input_types, (void)output_type;
+    size_t now = east_gc_tracked_count();
+    if (now > most_tracked) most_tracked = now;
+    return eval_ok(east_null());
+}
+
+/* A block over `n` statements, of the last one's type, which takes over their
+ * references. */
+static IRNode *block_of(IRNode **stmts, size_t n)
+{
+    IRNode *node = ir_block(stmts[n - 1]->type, stmts, n);
+    for (size_t i = 0; i < n; i++)
+        ir_node_release(stmts[i]);
+    return node;
+}
+
+/* { let a = []; a.pushLast(a); note(); <last> } — a pass that leaves an array
+ * holding itself, which nothing else holds once the pass is done. */
+static IRNode *littering_pass(IRNode *last)
+{
+    EastType *nest = nest_type();
+    IRNode *empty = ir_new_array(nest->data.recursive.node, NULL, 0);
+    IRNode *a[2] = {ir_variable(nest, "a", false, false), ir_variable(nest, "a", false, false)};
+    IRNode *stmts[4] = {
+        ir_let(&east_null_type, "a", false, false, empty),
+        ir_builtin(&east_null_type, "ArrayPushLast", &nest, 1, a, 2),
+        ir_platform(&east_null_type, "note", NULL, 0, NULL, 0, false, false),
+        last,
+    };
+    ir_node_release(empty);
+    ir_node_release(a[0]);
+    ir_node_release(a[1]);
+    return block_of(stmts, 4);
+}
+
+typedef enum {
+    LOOP_WHILE,
+    LOOP_ARRAY,
+    LOOP_PAGED_ARRAY,
+    LOOP_SET,
+    LOOP_DICT,
+    CALLBACK_MAP,
+    CALLBACK_GENERATE,
+    CALLBACK_FOLD
+} Littering;
+
+static const struct {
+    Littering kind;
+    const char *what;
+} LITTERING[] = {
+    {LOOP_WHILE, "a while loop"},
+    {LOOP_ARRAY, "a loop over an Array"},
+    {LOOP_PAGED_ARRAY, "a loop over an Array read lazily"},
+    {LOOP_SET, "a loop over a Set"},
+    {LOOP_DICT, "a loop over a Dict"},
+    {CALLBACK_MAP, "ArrayMap's callback"},
+    {CALLBACK_GENERATE, "ArrayGenerate's callback"},
+    {CALLBACK_FOLD, "ArrayFold's callback"},
+};
+
+static IRNode *integer_node(int64_t n)
+{
+    EastValue *v = east_integer(n);
+    IRNode *node = ir_value(&east_integer_type, v);
+    east_value_release(v);
+    return node;
+}
+
+/* let i = 0; while (i < n) { i = i + 1; <a littering pass ending in continue> } */
+static IRNode *littering_while(int64_t n)
+{
+    EastType *int_t = &east_integer_type;
+    IRNode *zero = integer_node(0);
+    IRNode *less[2] = {ir_variable(int_t, "i", true, false), integer_node(n)};
+    IRNode *cond = ir_builtin(&east_boolean_type, "Less", &int_t, 1, less, 2);
+    IRNode *add[2] = {ir_variable(int_t, "i", true, false), integer_node(1)};
+    IRNode *next = ir_builtin(int_t, "IntegerAdd", NULL, 0, add, 2);
+    IRNode *pass[2] = {ir_assign(&east_null_type, "i", next), littering_pass(ir_continue(NULL))};
+    IRNode *body = block_of(pass, 2);
+    IRNode *stmts[2] = {
+        ir_let(&east_null_type, "i", true, false, zero),
+        ir_while(&east_null_type, cond, body, NULL),
+    };
+    IRNode *used[] = {zero, less[0], less[1], cond, add[0], add[1], next, body};
+    for (size_t k = 0; k < sizeof(used) / sizeof(used[0]); k++)
+        ir_node_release(used[k]);
+    return block_of(stmts, 2);
+}
+
+/* A builtin over `xs` that calls back a littering function giving 0. */
+static IRNode *littering_callback(Littering kind, IRNode *xs, int64_t n)
+{
+    EastType *int_t = &east_integer_type;
+    EastType *two[2] = {int_t, int_t}, *three[3] = {int_t, int_t, int_t};
+    IRVariable params[3] = {{0}};
+    params[0].name = "x";
+    params[1].name = "i";
+    params[2].name = "j";
+    size_t np = kind == CALLBACK_FOLD ? 3 : kind == CALLBACK_MAP ? 2 : 1;
+    EastType *fn_t = east_function_type(np == 3 ? three : two, np, int_t);
+    IRNode *body = littering_pass(integer_node(0));
+    IRNode *fn = ir_function(fn_t, NULL, 0, params, np, body);
+    IRNode *count = integer_node(kind == CALLBACK_GENERATE ? n : 0);
+    IRNode *map[2] = {xs, fn}, *generate[2] = {count, fn}, *fold[3] = {xs, count, fn};
+    EastType *ints = east_array_type(int_t);
+    IRNode *node = kind == CALLBACK_MAP ? ir_builtin(ints, "ArrayMap", two, 2, map, 2)
+                   : kind == CALLBACK_GENERATE
+                       ? ir_builtin(ints, "ArrayGenerate", two, 1, generate, 2)
+                       : ir_builtin(int_t, "ArrayFold", two, 2, fold, 3);
+    ir_node_release(body);
+    ir_node_release(fn);
+    ir_node_release(count);
+    return node;
+}
+
+/* `n` elements, as the collection a kind of loop walks. */
+static EastValue *littered_input(Littering kind, int n, EastType **type)
+{
+    EastType *int_t = &east_integer_type;
+    *type = kind == LOOP_SET    ? east_set_type(int_t)
+            : kind == LOOP_DICT ? east_dict_type(int_t, int_t)
+                                : east_array_type(int_t);
+    EastValue *xs = kind == LOOP_SET    ? east_set_new(int_t)
+                    : kind == LOOP_DICT ? east_dict_new(int_t, int_t)
+                                        : east_array_new(int_t);
+    for (int i = 0; i < n; i++) {
+        EastValue *x = east_integer(i);
+        if (kind == LOOP_SET)
+            east_set_insert(xs, x);
+        else if (kind == LOOP_DICT)
+            east_dict_set(xs, x, x);
+        else
+            east_array_push(xs, x);
+        east_value_release(x);
+    }
+    return xs;
+}
+
+static void test_garbage_is_collected_while_running(void)
+{
+    enum { PASSES = 20000 };
+    for (size_t k = 0; k < sizeof(LITTERING) / sizeof(LITTERING[0]); k++) {
+        Littering kind = LITTERING[k].kind;
+        EastType *xs_t;
+        EastValue *xs = littered_input(kind, PASSES, &xs_t);
+        ByteBuffer *paged = NULL;
+        if (kind == LOOP_PAGED_ARRAY) {
+            paged = east_beast2_encode_paged(xs, xs_t, EAST_BEAST2_CODEC_NONE);
+            east_value_release(xs);
+            xs = paged ? east_beast2_open_paged_view(paged->data, paged->len, xs_t, true) : NULL;
+            CHECK(xs != NULL, "the lazily read Array opens");
+            if (!xs) return;
+        }
+
+        IRNode *var = ir_variable(xs_t, "xs", false, false);
+        IRNode *body;
+        if (kind == LOOP_WHILE) {
+            body = littering_while(PASSES);
+        } else if (kind >= CALLBACK_MAP) {
+            body = littering_callback(kind, var, PASSES);
+        } else {
+            IRNode *pass = littering_pass(ir_continue(NULL));
+            body = kind == LOOP_SET    ? ir_for_set(&east_null_type, "x", var, pass, NULL)
+                   : kind == LOOP_DICT ? ir_for_dict(&east_null_type, "x", "v", var, pass, NULL)
+                                       : ir_for_array(&east_null_type, "x", NULL, var, pass, NULL);
+            ir_node_release(pass);
+        }
+        ir_node_release(var);
+        IRVariable param = {0};
+        param.name = "xs";
+        IRNode *program =
+            ir_function(east_function_type(&xs_t, 1, body->type), NULL, 0, &param, 1, body);
+        ir_node_release(body);
+        ir_resolve_scopes(program);
+
+        BuiltinRegistry *builtins = builtin_registry_new();
+        east_register_all_builtins(builtins);
+        PlatformRegistry *platform = platform_registry_new();
+        platform_registry_add(platform, "note", note_tracked, false);
+        char *error = NULL;
+        EastCompiledFn *fn = east_compile_fn(program, platform, builtins, &error);
+        CHECK(fn != NULL, error ? error : "the littering program compiles");
+        free(error);
+        if (fn) {
+            east_gc_collect_full();
+            size_t before = east_gc_tracked_count();
+            most_tracked = before;
+            EvalResult r = east_call(fn, &xs, 1);
+            CHECK(r.status == EVAL_OK, r.error_message ? r.error_message : "the program runs");
+            if (r.value) east_value_release(r.value);
+            eval_result_free(&r);
+            /* A pass leaves one value; a young collection runs by the time
+             * GC_YOUNG_THRESHOLD of them have piled up. */
+            size_t piled = most_tracked - before;
+            CHECK(piled <= 4 * GC_YOUNG_THRESHOLD, LITTERING[k].what);
+            if (piled > 4 * GC_YOUNG_THRESHOLD)
+                fprintf(stderr, "  %zu values tracked at once over %d passes\n", piled, PASSES);
+            east_gc_collect_full();
+            CHECK(east_gc_tracked_count() == before, "nothing of the run is left");
+            east_compiled_fn_free(fn);
+        }
+        platform_registry_release(platform);
+        builtin_registry_free(builtins);
+        ir_node_release(program);
+        east_value_release(xs);
+        if (paged) byte_buffer_free(paged);
+    }
+}
+
 int main(void)
 {
     test_can_cycle_classification();
@@ -316,6 +553,7 @@ int main(void)
     test_cycle_still_collected();
     test_lying_typed_array_cycle_collected();
     test_full_collections_paced_on_growth();
+    test_garbage_is_collected_while_running();
 
     east_gc_collect_full();
     east_type_registry_clear();

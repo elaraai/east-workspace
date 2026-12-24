@@ -32,23 +32,23 @@ static EastValue *float_divide(EastValue **args, size_t n)
     return east_float(args[0]->data.float64 / args[1]->data.float64);
 }
 
+/* JavaScript's `%`, which is C's fmod: exact, where a - trunc(a / b) * b is
+ * rounded twice, with the dividend's sign, and `a` itself by an infinity. */
 static EastValue *float_remainder(EastValue **args, size_t n)
 {
     (void)n;
-    double a = args[0]->data.float64;
-    double b = args[1]->data.float64;
-    if (b == 0.0) return east_float(NAN);
-    /* JavaScript-style remainder: result = a - trunc(a/b) * b */
-    double result = a - trunc(a / b) * b;
-    /* Preserve signed zero */
-    if (result == 0.0) result = copysign(0.0, a);
-    return east_float(result);
+    return east_float(fmod(args[0]->data.float64, args[1]->data.float64));
 }
 
+/* JavaScript's `**`. C's pow answers 1 for 1 to the power of anything, NaN
+ * too, and for -1 to an infinite one; JavaScript has no number for either. */
 static EastValue *float_power(EastValue **args, size_t n)
 {
     (void)n;
-    return east_float(pow(args[0]->data.float64, args[1]->data.float64));
+    double base = args[0]->data.float64;
+    double exponent = args[1]->data.float64;
+    if (isnan(exponent) || (isinf(exponent) && fabs(base) == 1.0)) return east_float(NAN);
+    return east_float(pow(base, exponent));
 }
 
 static EastValue *float_negate(EastValue **args, size_t n)

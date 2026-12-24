@@ -2,7 +2,11 @@
  * Builtin registry implementation.
  * Maps builtin names to factory functions.
  */
+#include "errors.h"
+#include "east/arena.h"
 #include "east/builtins.h"
+#include "east/checked.h"
+#include "east/serialization.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,11 +23,48 @@ void east_builtin_error(const char *msg)
     if (msg && !g_builtin_error) g_builtin_error = strdup("out of memory");
 }
 
+EastValue *east_builtin_invoke(BuiltinImpl impl, EastValue **args, size_t num_args)
+{
+    EastValue *result = impl(args, num_args);
+    if (!east_memory_take_refusal()) return result;
+    /* Whatever it said: a key it "could not find" may be the one it could not
+     * hold. */
+    east_builtin_error("out of memory");
+    east_value_release(result);
+    return NULL;
+}
+
 char *east_builtin_get_error(void)
 {
     char *err = g_builtin_error;
     g_builtin_error = NULL;
+    /* Memory refused on the way to a failure is why it failed, and is told
+     * with it: it is not the next program's (arena.h). */
+    if (err && east_memory_take_refusal()) {
+        char *why = strdup("out of memory");
+        if (!why) return err;
+        free(err);
+        return why;
+    }
     return err; /* caller owns */
+}
+
+void east_builtin_error_value(const char *what, EastValue *value, EastType *type)
+{
+    char *printed = east_print_value(value, type);
+    char *msg = printed ? east_strfmt("%s %s", what, printed) : NULL;
+    east_builtin_error(msg ? msg : what);
+    east_free(msg);
+    free(printed);
+}
+
+void east_builtin_error_why(const char *what)
+{
+    char *why = east_builtin_get_error();
+    char *msg = why ? east_strfmt("%s: %s", what, why) : NULL;
+    east_builtin_error(msg ? msg : what);
+    east_free(msg);
+    free(why);
 }
 
 BuiltinRegistry *builtin_registry_new(void)

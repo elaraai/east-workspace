@@ -144,8 +144,11 @@ def test_array_file_mirrors_the_eager_read_surface(array_path):
         with pytest.raises(IndexError):
             f[30_000]
 
-        # Slices clamp exactly like EastArray.slice, spanning segments.
-        for start, end in [(8_190, 8_195), (-5, 2), (2, 1), (29_990, 99_999)]:
+        # Slices read their bounds exactly as EastArray.slice does, a negative
+        # one from the end, spanning segments.
+        assert [r["id"] for r in f.slice(-3, -1)] == [29_997, 29_998]
+        for start, end in [(8_190, 8_195), (-5, 2), (2, 1), (29_990, 99_999), (-5, 30_000),
+                           (-99_999, 3), (29_995, -2), (0, -29_998), (-1, -5)]:
             assert [r["id"] for r in f.slice(start, end)] == [
                 r["id"] for r in table.slice(start, end)
             ]

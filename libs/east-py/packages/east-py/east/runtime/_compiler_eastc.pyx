@@ -21,6 +21,7 @@ from libc.string cimport memcpy, strdup
 
 from east cimport _eastc
 from east._eastc_bridge cimport py_type_to_c, c_value_to_py, py_value_to_c, _c_type_tag_to_py_type
+from east._eastc_bridge cimport message_text, take_message
 from east._platform_bridge cimport register_platform_functions
 
 from east.runtime.errors import EastError, NonRetraceableCallError
@@ -485,7 +486,7 @@ def open_paged_value_view(object east_type, object buffer, bint frozen=False):
         Py_XDECREF(<PyObject*>buffer)  # never retained: the hook will not fire
         if own_type:
             _eastc.east_type_release(c_type)
-        free(_eastc.east_builtin_get_error())
+        take_message(_eastc.east_builtin_get_error(), "")  # not pageable: no failure
         return None
     cdef uintptr_t v_ptr = <uintptr_t>v
     cdef uintptr_t type_ptr = <uintptr_t>c_type
@@ -605,9 +606,8 @@ cdef object _manifest_from_buffer(object buffer):
     cdef _eastc.EastValue* manifest = NULL
     cdef int found = _eastc.east_beast2_read_manifest(ptr, <size_t>view.shape[0], &manifest)
     if found == -1:
-        err = _eastc.east_builtin_get_error()
-        msg = err.decode("utf-8") if err != NULL else "beast2 v5: the manifest does not decode"
-        free(err)
+        msg = take_message(_eastc.east_builtin_get_error(),
+                           "beast2 v5: the manifest does not decode")
         raise ValueError(msg)
     if found == 0:
         return None
@@ -701,7 +701,7 @@ def open_manifest_file(object east_type, object path, bint frozen=True):
     if v == NULL:
         if own_type:
             _eastc.east_type_release(c_type)
-        free(_eastc.east_builtin_get_error())
+        take_message(_eastc.east_builtin_get_error(), "")  # not pageable: no failure
         return None
     cdef uintptr_t v_ptr = <uintptr_t>v
     cdef uintptr_t type_ptr = <uintptr_t>c_type
@@ -754,9 +754,8 @@ def load_frozen_manifest(object east_type, object path):
         if own_type:
             _eastc.east_type_release(c_type)
     if v == NULL:
-        err = _eastc.east_builtin_get_error()
-        msg = err.decode("utf-8") if err != NULL else "beast2 v5: the manifest directory does not decode"
-        free(err)
+        msg = take_message(_eastc.east_builtin_get_error(),
+                           "beast2 v5: the manifest directory does not decode")
         raise ValueError(msg)
     return _frozen_hold_from(v)
 
@@ -823,7 +822,7 @@ def open_paged_value(uintptr_t type_ptr, bytes data, bint frozen=False):
         v = _eastc.east_beast2_open_paged(buf, n, <_eastc.EastType*>type_ptr)
     if v == NULL:
         free(buf)  # ownership stayed with us on failure
-        free(_eastc.east_builtin_get_error())
+        take_message(_eastc.east_builtin_get_error(), "")  # not pageable: no failure
         return None
     cdef uintptr_t v_ptr = <uintptr_t>v
 
@@ -900,9 +899,7 @@ def load_frozen_value(object east_type, bytes data):
         if own_type:
             _eastc.east_type_release(c_type)
     if v == NULL:
-        err = _eastc.east_builtin_get_error()
-        msg = err.decode("utf-8") if err != NULL else "frozen beast2 decode failed"
-        free(err)
+        msg = take_message(_eastc.east_builtin_get_error(), "frozen beast2 decode failed")
         raise ValueError(msg)
     return _frozen_hold_from(v)
 
@@ -923,15 +920,11 @@ def freeze_value(object east_type, object value):
         c_val = py_value_to_c(value, c_type)
         blob = _eastc.east_beast2_encode_full(c_val, c_type)
         if blob == NULL:
-            err = _eastc.east_builtin_get_error()
-            msg = err.decode("utf-8") if err != NULL else "freeze: encode failed"
-            free(err)
+            msg = take_message(_eastc.east_builtin_get_error(), "freeze: encode failed")
             raise ValueError(msg)
         frozen = _eastc.east_beast2_decode_full_frozen(blob.data, blob.len, c_type)
         if frozen == NULL:
-            err = _eastc.east_builtin_get_error()
-            msg = err.decode("utf-8") if err != NULL else "freeze: frozen decode failed"
-            free(err)
+            msg = take_message(_eastc.east_builtin_get_error(), "freeze: frozen decode failed")
             raise ValueError(msg)
         return _frozen_hold_from(frozen)
     finally:
@@ -1042,10 +1035,8 @@ def call_builtin(str name, list type_params, list args, object output_type):
     cdef _eastc.BuiltinImpl bfn
     cdef _eastc.EastValue* result
     cdef _eastc.EastValue* h_arg
-    cdef char* err
     cdef size_t i, j
     cdef uintptr_t fn_ptr
-    cdef object py_result
     cdef list declared
     cdef bint checked_serves
     cdef bint builtin_paged_ok
@@ -1194,6 +1185,8 @@ def call_builtin(str name, list type_params, list args, object output_type):
                             continue
                     try:
                         c_args[i] = py_value_to_c(args[i], arg_types[i])
+                    except MemoryError:
+                        raise
                     except Exception as conv_err:
                         # Name the builtin, the slot and the declared type —
                         # the raw conversion error alone ("an integer is
@@ -1233,12 +1226,8 @@ def call_builtin(str name, list type_params, list args, object output_type):
                         continue
                     h_arg = _eastc.east_paged_hydrated(c_args[i])
                     if h_arg == NULL:
-                        err = _eastc.east_builtin_get_error()
-                        if err != NULL:
-                            msg = err.decode("utf-8")
-                            free(err)
-                        else:
-                            msg = "failed to hydrate a paged argument"
+                        msg = take_message(_eastc.east_builtin_get_error(),
+                                           "failed to hydrate a paged argument")
                         from east.runtime.errors import EastError
                         raise EastError(msg, [])
                     _eastc.east_value_retain(h_arg)
@@ -1260,24 +1249,19 @@ def call_builtin(str name, list type_params, list args, object output_type):
         _eastc.east_get_thread_context(&saved_platform, &saved_builtins)
         _eastc.east_set_thread_context(saved_platform, _builtins)
         try:
-            result = bfn(c_args, nargs)
+            result = _eastc.east_builtin_invoke(bfn, c_args, nargs)
         finally:
             _eastc.east_set_thread_context(saved_platform, saved_builtins)
 
         if result == NULL:
-            err = _eastc.east_builtin_get_error()
+            msg = take_message(_eastc.east_builtin_get_error(), f"east-c builtin {name} failed")
             from east.runtime.errors import EastError
-            from east.types.values import EastArray, EastVariant
-            if err != NULL:
-                msg = err.decode("utf-8")
-                free(err)
-            else:
-                msg = f"east-c builtin {name} failed"
             raise EastError(msg, [])
 
-        py_result = c_value_to_py(result, c_out)
-        _eastc.east_value_release(result)
-        return py_result
+        try:
+            return c_value_to_py(result, c_out)
+        finally:
+            _eastc.east_value_release(result)
     finally:
         if c_args != NULL:
             for j in range(nargs):
@@ -1439,7 +1423,7 @@ cdef object _compile_from_c_ir_val(_eastc.EastValue* c_ir_val, list platform_lis
     cdef _eastc.IRNode* ir_node = _eastc.east_ir_from_value(c_ir_val)
     if ir_node == NULL:
         _eastc.east_value_release(c_ir_val)
-        raise RuntimeError("east_ir_from_value returned NULL — invalid IR")
+        raise RuntimeError(take_message(NULL, "east_ir_from_value returned NULL — invalid IR"))
     return _compile_from_ir_node(ir_node, c_ir_val, platform_list, is_async, py_ir)
 
 
@@ -1471,7 +1455,7 @@ def normalize_ir(object ir_value):
     finally:
         _eastc.east_value_release(c_ir)
     if norm == NULL:
-        raise ValueError("IR normalization failed (unknown node kind)")
+        raise ValueError(take_message(NULL, "IR normalization failed (unknown node kind)"))
     try:
         return c_value_to_py(norm, ir_type)
     finally:
@@ -1498,7 +1482,8 @@ def diff_ir(object a, object b, bint normalize=True):
             na = _eastc.east_ir_normalize(ca)
             nb = _eastc.east_ir_normalize(cb)
             if na == NULL or nb == NULL:
-                raise ValueError("IR normalization failed (unknown node kind)")
+                raise ValueError(
+                    take_message(NULL, "IR normalization failed (unknown node kind)"))
             path = _eastc.east_value_diff_path(na, nb)
         else:
             path = _eastc.east_value_diff_path(ca, cb)
@@ -1594,10 +1579,8 @@ cdef object _compile_from_ir_node(_eastc.IRNode* ir_node, _eastc.EastValue* c_ir
         _eastc.east_value_release(c_ir_val)
         if compile_err != NULL:
             # Platform-signature mismatch: identical message to the TS analyzer.
-            msg = compile_err.decode("utf-8")
-            free(compile_err)
-            raise EastError(msg, [])
-        raise RuntimeError("east_compile returned NULL")
+            raise EastError(take_message(compile_err, ""), [])
+        raise RuntimeError(take_message(NULL, "east_compile returned NULL"))
 
     # Unwrapping evaluates the Function node into its closure: a compile, not
     # a call of the program, so a profile armed around a run never lists it.
@@ -1610,7 +1593,7 @@ cdef object _compile_from_ir_node(_eastc.IRNode* ir_node, _eastc.EastValue* c_ir
     if unwrap_result.status != _eastc.EVAL_OK and unwrap_result.status != _eastc.EVAL_RETURN:
         msg = "Failed to unwrap compiled function"
         if unwrap_result.error_message != NULL:
-            msg = unwrap_result.error_message.decode("utf-8")
+            msg = message_text(unwrap_result.error_message)
         _eastc.eval_result_free(&unwrap_result)
         _eastc.east_compiled_fn_free(wrapper)
         _eastc.platform_registry_release(platform)
@@ -1656,7 +1639,7 @@ cpdef object compile_eastc_from_json(bytes json_data, list platform_list, bint i
     if ir_node == NULL:
         if c_ir_val != NULL:
             _eastc.east_value_release(c_ir_val)
-        raise RuntimeError("east_json_decode_ir failed for IR")
+        raise RuntimeError(take_message(NULL, "east_json_decode_ir failed for IR"))
 
     return _compile_with_decoded_map(ir_node, c_ir_val, source_map, platform_list, is_async)
 
@@ -1709,7 +1692,7 @@ cpdef object compile_eastc_from_beast2(bytes beast2_data, list platform_list, bi
         if c_ir_val != NULL:
             _eastc.east_value_release(c_ir_val)
         _eastc.east_source_map_release(source_map)
-        raise RuntimeError("east_beast2_decode_ir failed for IR")
+        raise RuntimeError(take_message(NULL, "east_beast2_decode_ir failed for IR"))
 
     return _compile_with_decoded_map(ir_node, c_ir_val, source_map, platform_list, is_async)
 
@@ -1731,8 +1714,7 @@ cpdef object compile_eastc_from_east(str east_text, list platform_list, bint is_
     cdef _eastc.EastValue* c_ir_val = _eastc.east_parse_value_len(
         <const char*>text_bytes, len(text_bytes), ir_type, &error)
     if c_ir_val == NULL:
-        message = error.decode("utf-8", "replace") if error != NULL else "the text does not parse"
-        free(error)
+        message = take_message(error, "the text does not parse")
         raise RuntimeError(f"east_parse_value failed for IR: {message}")
 
     return _compile_from_c_ir_val(c_ir_val, platform_list, is_async)
@@ -2273,7 +2255,7 @@ def _invoke_c_function_py(uintptr_t val_ptr, list input_type_ptrs, uintptr_t out
     if result.status != _eastc.EVAL_OK and result.status != _eastc.EVAL_RETURN:
         msg = "east_call failed"
         if result.error_message != NULL:
-            msg = result.error_message.decode("utf-8")
+            msg = message_text(result.error_message)
         # A decoded function value resolves its loc_ids against the map it
         # carries (its blob's source-map section), so the error it raises
         # names the authoring site exactly as a compiled function's does.
@@ -2289,9 +2271,10 @@ def _invoke_c_function_py(uintptr_t val_ptr, list input_type_ptrs, uintptr_t out
     out_type = <_eastc.EastType*>output_type_ptr
     if out_type == NULL:
         out_type = &_eastc.east_null_type
-    py_result = c_value_to_py(result.value, out_type)
-    _eastc.east_value_release(result.value)
-    return py_result
+    try:
+        return c_value_to_py(result.value, out_type)
+    finally:
+        _eastc.east_value_release(result.value)
 
 
 def _proxy_value_release(uintptr_t ptr):
@@ -2408,9 +2391,8 @@ cpdef object _eastc_call(uintptr_t compiled_ptr, list input_type_ptrs,
             hydrated_val = _eastc.east_paged_hydrated(result.value)
             if hydrated_val == NULL:
                 _eastc.east_value_release(result.value)
-                err_c = _eastc.east_builtin_get_error()
-                msg = err_c.decode("utf-8") if err_c != NULL else "failed to hydrate the paged output"
-                free(err_c)
+                msg = take_message(_eastc.east_builtin_get_error(),
+                                   "failed to hydrate the paged output")
                 from east.runtime.errors import EastError
                 raise EastError(msg, [])
             _eastc.east_value_retain(hydrated_val)
@@ -2420,14 +2402,15 @@ cpdef object _eastc_call(uintptr_t compiled_ptr, list input_type_ptrs,
         if out_type == NULL:
             # No declared output type — use null type as fallback
             out_type = &_eastc.east_null_type
-        py_result = c_value_to_py(result.value, out_type)
-        _eastc.east_value_release(result.value)
-        return py_result
+        try:
+            return c_value_to_py(result.value, out_type)
+        finally:
+            _eastc.east_value_release(result.value)
 
     # Error — raise EastError with location info
     msg = "east_call failed"
     if result.error_message != NULL:
-        msg = result.error_message.decode("utf-8")
+        msg = message_text(result.error_message)
 
     # The location stack for EastError — a plain list of {filename, line,
     # column} structs (error-reporting data; no need for a C-backed array).

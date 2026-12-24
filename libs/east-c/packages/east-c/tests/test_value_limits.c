@@ -20,6 +20,8 @@
  *     constructors given one answer instead of looping.
  *   - The double formatter, the value printer and the type printer never
  *     write past their buffers and never report more than they wrote.
+ *   - A double's text is the shortest that reads back as it, whatever its
+ *     size: checked against its definition, over every kind of double.
  *   - A paged range held by 257 others is still held when one lets go: its
  *     owner chain is not cut as if it were the last holder.
  */
@@ -28,6 +30,7 @@
 #include <east/types.h>
 #include <east/values.h>
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -147,7 +150,7 @@ static void test_vector_kinds(void)
     if (shorter) {
         c1 = east_value_compare(shorter, ints);
         c2 = east_value_compare(ints, shorter);
-        CHECK(c1 < 0 && c2 > 0, "a shorter vector first, by length (%d, %d)", c1, c2);
+        CHECK(c1 < 0 && c2 > 0, "[0, 0, 0] before [0x01010101, 0, 0, 0] (%d, %d)", c1, c2);
         CHECK(!east_value_equal(shorter, ints), "lengths differ: unequal");
     }
     release_if(shorter);
@@ -455,6 +458,61 @@ static void test_printers(void)
     CHECK(east_type_print(deep, NULL, 0) == 0, "no buffer, nothing written");
 }
 
+/* The significant digits of a number's text, with no zeros either side. */
+static size_t digits_of(const char *text, char *digits)
+{
+    size_t n = 0;
+    for (; *text && *text != 'e'; text++)
+        if (*text >= '0' && *text <= '9' && (n > 0 || *text != '0')) digits[n++] = *text;
+    while (n > 0 && digits[n - 1] == '0')
+        n--;
+    digits[n] = '\0';
+    return n;
+}
+
+/* `val`'s text reads back as `val`, no text of fewer digits does, and its
+ * digits are the nearest of that many. */
+static void check_shortest(double val)
+{
+    char text[64];
+    char digits[64];
+    char rounded[64];
+    char nearest[64];
+    east_fmt_double(text, sizeof text, val);
+    size_t k = digits_of(text, digits);
+    CHECK(east_strtod_c(text, NULL) == val, "%a: %s does not read back", val, text);
+    if (k == 0) return;
+    snprintf(rounded, sizeof rounded, "%.*e", (int)k - 1, val);
+    digits_of(rounded, nearest);
+    CHECK(strcmp(digits, nearest) == 0, "%a: %s is not the nearest, %s", val, text, rounded);
+    if (k < 2) return;
+    snprintf(rounded, sizeof rounded, "%.*e", (int)k - 2, val);
+    CHECK(east_strtod_c(rounded, NULL) != val, "%a: %s, where %s is shorter", val, text, rounded);
+}
+
+static void test_shortest_doubles(void)
+{
+    uint64_t bits = 88172645463325252u; /* xorshift64 */
+    for (int i = 0; i < 40000; i++) {
+        bits ^= bits << 13;
+        bits ^= bits >> 7;
+        bits ^= bits << 17;
+        double any;
+        memcpy(&any, &bits, sizeof any);
+        if (isfinite(any)) check_shortest(any);
+        /* A subnormal of every width; a decimal of a few digits, as data
+         * has; a whole number. */
+        uint64_t small = (bits & 0xfffffffffffffu) >> (i % 52);
+        double subnormal;
+        memcpy(&subnormal, &small, sizeof subnormal);
+        check_shortest(subnormal);
+        check_shortest((double)(bits % 10000000) / 1000.0);
+        check_shortest((double)(bits >> (i % 64)));
+    }
+    for (int e = -1074; e < 1024; e++)
+        check_shortest(ldexp(1.0, e));
+}
+
 /* A paged Set of `n` Integers, opened lazily over bytes it owns. */
 static EastValue *paged_set(EastType *type, int n)
 {
@@ -531,6 +589,7 @@ int main(void)
     test_variant_cases();
     test_recursive_cycles();
     test_printers();
+    test_shortest_doubles();
     test_shared_paged_owner();
     east_type_registry_clear();
     if (failures > 0) {

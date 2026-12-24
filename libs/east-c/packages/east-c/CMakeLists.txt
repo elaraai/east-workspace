@@ -24,11 +24,16 @@ set(EAST_C_SOURCES
     src/file_create.c
     src/exit_with_parent.c
     src/stack_guard.c
+    src/decode_utf8.c
+    src/pair_walk.c
     src/builtins/registry.c
     src/builtins/integer.c
     src/builtins/float_ops.c
     src/builtins/boolean.c
     src/builtins/string.c
+    src/builtins/case_map.c
+    src/builtins/regex.c
+    src/builtins/regex_js.c
     src/builtins/comparison.c
     src/builtins/datetime_ops.c
     src/builtins/blob.c
@@ -455,6 +460,16 @@ add_executable(test_small_collections tests/test_small_collections.c)
 target_link_libraries(test_small_collections east-c)
 add_test(NAME small_collections COMMAND test_small_collections)
 
+# Gate: a walk of a Set or a Dict in order costs what it reads.
+add_executable(test_order_walk tests/test_order_walk.c)
+target_link_libraries(test_order_walk east-c)
+add_test(NAME order_walk COMMAND test_order_walk)
+
+# Gate: an Array is as cheap at its front as at its end.
+add_executable(test_array_ends tests/test_array_ends.c)
+target_link_libraries(test_array_ends east-c)
+add_test(NAME array_ends COMMAND test_array_ends)
+
 # east_dict_load gate: a dict loaded in key order (the tree's bulk load past
 # the small collection) is the dict set pair by pair, in any order.
 add_executable(test_dict_load tests/test_dict_load.c)
@@ -470,6 +485,17 @@ add_test(NAME dict_load COMMAND test_dict_load)
 add_executable(test_gc_pacing tests/test_gc_pacing.c)
 target_link_libraries(test_gc_pacing east-c)
 add_test(NAME gc_pacing COMMAND test_gc_pacing)
+
+# Deep values gate (#2106): a value nested 300,000 levels, through each kind of
+# container, is let go, compared, ordered, diffed and patched with the right
+# answer, and refused by the beast2 encoders, none of it recursing past the
+# stack — an 8 MiB one, and a small thread's; and the deepest value an encoder
+# takes reads back. Run under ASan/LSan: a release that puts part of a value
+# off must still let all of it go.
+add_executable(test_deep_values tests/test_deep_values.c)
+target_link_libraries(test_deep_values east-c)
+add_test(NAME deep_values COMMAND test_deep_values)
+set_tests_properties(deep_values PROPERTIES TIMEOUT 300)
 
 # Frame-pool gate (issue #763): the v5 writer deflates frames on worker
 # threads and appends them in order. A pooled paged encode must be
@@ -574,11 +600,13 @@ set_tests_properties(beast2_manifest PROPERTIES WORKING_DIRECTORY ${CMAKE_CURREN
 # name, Dict-key/Set-element/variant-case/function-skip refusals with errors
 # naming the field), projected vs whole segment equality, skipped-definition
 # REF alias detection, open-time pager projection + keyed reads, and the
-# sequential reader's projection. Run under ASan/LSan for the skip walker
-# and narrow-construction allocation paths.
+# sequential reader's projection; skipped fields of a type that branches, and
+# nested deeply on a small stack. Run under ASan/LSan for the skip walker and
+# narrow-construction allocation paths.
 add_executable(test_beast2_projection tests/test_beast2_projection.c)
 target_link_libraries(test_beast2_projection east-c)
 add_test(NAME beast2_projection COMMAND test_beast2_projection)
+set_tests_properties(beast2_projection PROPERTIES TIMEOUT 120)
 
 # What a beast2 reader takes a container reference to — in v4 a row only as
 # the type it is, in v5 a back-reference only to a container of its own type,
@@ -869,6 +897,23 @@ target_link_libraries(test_builtin_data east-c)
 add_test(NAME builtin_data COMMAND test_builtin_data)
 set_tests_properties(builtin_data PROPERTIES TIMEOUT 60)
 
+# Regex gate: a pattern means what it means in JavaScript (regex_js.c), or is
+# refused in JavaScript's words, or with the reason east-c cannot match it. What
+# the exported suite does not reach: refusals, emoji, the patterns a thread
+# keeps, and that replacing goes through its text once. Run under ASan/LSan for
+# the memory the kept patterns are made in and what a thread leaves behind.
+add_executable(test_regex_js tests/test_regex_js.c)
+target_link_libraries(test_regex_js east-c)
+add_test(NAME regex_js COMMAND test_regex_js)
+set_tests_properties(regex_js PROPERTIES TIMEOUT 120)
+
+# Error text gate: an error's message is whole, a NUL in it and all, wherever it
+# is carried as C text (eval_result.h), and in a unit's result file.
+add_executable(test_error_text tests/test_error_text.c)
+target_link_libraries(test_error_text east-c)
+add_test(NAME error_text COMMAND test_error_text)
+set_tests_properties(error_text PROPERTIES TIMEOUT 60)
+
 # JSON decode-error gate: east_json_decode_with_error quotes the object it
 # refuses, and names the field, each as long as the document or the type made
 # it. Each refusal is held to its whole message at several hundred bytes: two
@@ -1046,6 +1091,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "LINKER:--wrap=malloc" "LINKER:--wrap=calloc" "LINKER:--wrap=realloc")
     add_test(NAME decode_out_of_memory COMMAND test_decode_out_of_memory)
     set_tests_properties(decode_out_of_memory PROPERTIES TIMEOUT 300)
+
+    # So does a program: one that runs out of memory fails and says so, and
+    # never answers as if an element it could not hold had not been there.
+    add_executable(test_out_of_memory tests/test_out_of_memory.c)
+    target_link_libraries(test_out_of_memory east-c)
+    target_link_options(test_out_of_memory PRIVATE
+        "LINKER:--wrap=malloc" "LINKER:--wrap=calloc" "LINKER:--wrap=realloc"
+        "LINKER:--wrap=posix_memalign")
+    add_test(NAME out_of_memory COMMAND test_out_of_memory)
+    set_tests_properties(out_of_memory PROPERTIES TIMEOUT 300)
 endif()
 
 # A beast2 section is read to its length exactly: a type table whose entries

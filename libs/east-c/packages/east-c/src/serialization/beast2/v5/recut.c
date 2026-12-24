@@ -691,9 +691,11 @@ B2V5RecutStatus b2v5_recutter_element(B2V5Recutter *r, EastValue *head, EastValu
     size_t key_len = scratch->len;
     if (r->dict && !r->enc.failed)
         b2v5_encode_value(scratch, value, r->type->data.dict.value, &r->enc);
-    if (r->enc.failed) {
+    if (r->enc.failed || byte_buffer_failed(scratch)) {
         r->enc.failed = false;
-        b2v5_recut_keep_error("beast2 v5: recut: an element does not encode");
+        b2v5_recut_keep_error(byte_buffer_failed(scratch)
+                                  ? "beast2 v5: recut: out of memory encoding an element"
+                                  : "beast2 v5: recut: an element does not encode");
         return B2V5_RECUT_FAILED;
     }
     return b2v5_recutter_encoded(r, scratch->data, scratch->len, key_len);

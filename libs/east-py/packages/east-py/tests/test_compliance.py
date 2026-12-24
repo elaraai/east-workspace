@@ -168,6 +168,11 @@ def run_one(ir_file: Path, out: io.StringIO | None = None, extra_platform: list 
     passed = 0
     failed = 0
     skipped = 0
+    # What the first testFail of the test under way said. A test in which
+    # testFail was called has failed, whatever caught the error it raised:
+    # assert.throws raises it where its own `catch` waits for an error, so on
+    # this harness it never failed.
+    failure = None
     depth = 0
     x86_64 = _is_x86_64()
 
@@ -190,7 +195,7 @@ def run_one(ir_file: Path, out: io.StringIO | None = None, extra_platform: list 
                 out.write(f"{mark} {name} ({dur:.6f}ms)\n")
 
     def test_impl(name, test_fn):
-        nonlocal passed, failed, skipped
+        nonlocal passed, failed, skipped, failure
         if name.endswith(X86_64_SUFFIX) and not x86_64:
             skipped += 1
             if out:
@@ -201,12 +206,16 @@ def run_one(ir_file: Path, out: io.StringIO | None = None, extra_platform: list 
         t0 = time.perf_counter()
         ok = True
         err = None
+        failure = None
         try:
             if callable(test_fn):
                 test_fn()
         except Exception as e:
             ok = False
             err = e
+        if ok and failure is not None:
+            ok = False
+            err = failure
         dur = (time.perf_counter() - t0) * 1000
         if out:
             indent = "  " * depth
@@ -226,6 +235,9 @@ def run_one(ir_file: Path, out: io.StringIO | None = None, extra_platform: list 
         pass
 
     def test_fail(msg):
+        nonlocal failure
+        if failure is None:
+            failure = msg
         raise AssertionError(msg)
 
     # Declared types mirror the TS declarations (libs/east/test/platforms.spec.ts):

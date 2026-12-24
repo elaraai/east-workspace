@@ -17,6 +17,7 @@
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "../js_space.h"
 #include "east_text.h"
 #include "hex_digit.h"
 #include "nesting.h"
@@ -177,6 +178,16 @@ static inline char *tb_take(TBuf *b, bool failed)
     return b->data;
 }
 
+/* The columns a byte of the text moves on: a column is a UTF-16 unit, as
+ * JavaScript counts a string's, so a character's first byte is one, or two for
+ * a character past U+FFFF, and the bytes after it are none. */
+static inline size_t byte_columns(char c)
+{
+    unsigned char b = (unsigned char)c;
+    if (b < 0x80) return 1;
+    return b < 0xC0 ? 0 : b < 0xF0 ? 1 : 2;
+}
+
 /* Scans the quoted identifier whose opening backtick is at text[*pos], keeping
  * *line and *col: `\\` and `\`` are its escapes, and every other character
  * stands for itself, as the TypeScript parser reads one. Read whole, it is a
@@ -193,7 +204,7 @@ static Token2 scan_quoted_identifier(const char *text, size_t len, size_t *pos, 
             (*line)++;                                                                             \
             *col = 1;                                                                              \
         } else {                                                                                   \
-            (*col)++;                                                                              \
+            *col += byte_columns(text[*pos]);                                                      \
         }                                                                                          \
         (*pos)++;                                                                                  \
     } while (0)
@@ -349,7 +360,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                 line++;                                                                            \
                 col = 1;                                                                           \
             } else {                                                                               \
-                col++;                                                                             \
+                col += byte_columns(text[pos]);                                                    \
             }                                                                                      \
             pos++;                                                                                 \
         }                                                                                          \
@@ -359,19 +370,11 @@ static TokenArr2 tokenize2(const char *text, size_t len)
 #define PEEK2(off) ((pos + (off)) < len ? text[pos + (off)] : '\0')
 
     for (;;) {
-        /* Skip whitespace and comments */
-        while (pos < len) {
-            char c = text[pos];
-            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+        for (;;) {
+            size_t space = js_space_len(text + pos, len - pos);
+            if (space == 0) break;
+            while (space-- > 0)
                 ADV2();
-                continue;
-            }
-            if (c == '#') {
-                while (pos < len && text[pos] != '\n')
-                    ADV2();
-                continue;
-            }
-            break;
         }
 
         if (pos >= len) {
@@ -1049,8 +1052,8 @@ static void pe_step_name(ParseErr *err, const char *name)
     }
 }
 
-/* Format "got" for a token into `out`: either 'c' for its first char, or
- * "end of input". `input` is the `len` bytes the tokens were read from,
+/* Format "got" for a token into `out`: either 'c' for its first character,
+ * all its bytes, or "end of input". `input` is the `len` bytes the tokens were read from,
  * looked at as far as the first NUL. */
 static void pe_got_token(const Token2 *tok, const char *input, size_t len, char out[16])
 {
@@ -1109,15 +1112,19 @@ static void pe_got_token(const Token2 *tok, const char *input, size_t len, char 
     if (input) {
         size_t line = 1, col = 1;
         for (const char *p = input; p < input + len && *p; p++) {
-            if (line == tok->line && col == tok->column) {
-                snprintf(out, 16, "'%c'", *p);
+            size_t columns = byte_columns(*p);
+            if (columns > 0 && line == tok->line && col == tok->column) {
+                int bytes = 1;
+                while (bytes < 4 && p + bytes < input + len && byte_columns(p[bytes]) == 0)
+                    bytes++;
+                snprintf(out, 16, "'%.*s'", bytes, p);
                 return;
             }
             if (*p == '\n') {
                 line++;
                 col = 1;
             } else {
-                col++;
+                col += columns;
             }
         }
     }
@@ -1150,7 +1157,7 @@ static void text_position(const char *input, size_t len, size_t at, size_t *line
             (*line)++;
             *col = 1;
         } else {
-            (*col)++;
+            *col += byte_columns(input[i]);
         }
     }
 }
@@ -1221,6 +1228,20 @@ static size_t tensor_elem_size(const EastType *elem)
     default:
         return 0;
     }
+}
+
+/* Whether a Vector or Matrix opens here: `word` and its `[` as one, nothing
+ * between them, as TypeScript reads `vec[` and `mat[`. Passed over when so. */
+static bool tensor_open(TokStream2 *ts, const char *word)
+{
+    const Token2 *tok = ts2_cur(ts);
+    const Token2 *next = ts2_peek(ts);
+    if (tok->type != TOK_IDENTIFIER || !token_is(tok, word) || next->type != TOK_LBRACKET ||
+        next->line != tok->line || next->column != tok->column + strlen(word))
+        return false;
+    ts2_adv(ts);
+    ts2_adv(ts);
+    return true;
 }
 
 /* Stores scalar `elem` of `kind` as element `i` of a buffer */
@@ -1478,7 +1499,11 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
         if (tok->type == TOK_FLOAT)
             v = east_float(tok->float_val);
         else if (tok->type == TOK_INTEGER)
-            v = east_float((double)tok->int_val);
+            /* The number its digits spell: past 2^53, or a zero that may be
+             * signed, the Integer they were read as is another */
+            v = east_float(tok->text_len <= 15 && tok->int_val != 0
+                               ? (double)tok->int_val
+                               : east_strtod_c(tok->text, NULL));
         else {
             pe_expected(err, "float", tok, input, input_len);
             return NULL;
@@ -1991,13 +2016,10 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
                     "a Vector or Matrix element must be Float, Integer or Boolean");
             return NULL;
         }
-        if (tok->type != TOK_IDENTIFIER || !token_is(tok, "vec") ||
-            ts2_peek(ts)->type != TOK_LBRACKET) {
+        if (!tensor_open(ts, "vec")) {
             pe_setf(err, tok->line, tok->column, "expected 'vec[' to start vector");
             return NULL;
         }
-        ts2_adv(ts);
-        ts2_adv(ts);
         void *buf = NULL;
         size_t vlen = 0, cap = 0;
         if (ts2_cur(ts)->type != TOK_RBRACKET) {
@@ -2045,13 +2067,10 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
                     "a Vector or Matrix element must be Float, Integer or Boolean");
             return NULL;
         }
-        if (tok->type != TOK_IDENTIFIER || !token_is(tok, "mat") ||
-            ts2_peek(ts)->type != TOK_LBRACKET) {
+        if (!tensor_open(ts, "mat")) {
             pe_setf(err, tok->line, tok->column, "expected 'mat[' to start matrix");
             return NULL;
         }
-        ts2_adv(ts);
-        ts2_adv(ts);
         /* Every row is read before its width is held to the first's, as
          * TypeScript reads them: an element a later row cannot read is that
          * row's failure, and the first row of another width is the

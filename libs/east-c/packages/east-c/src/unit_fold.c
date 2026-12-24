@@ -124,15 +124,7 @@ static IRNode *read_function(EastUnitFileFormat format, const uint8_t *data, siz
         if (format == EAST_UNIT_FILE_EAST) {
             value = east_parse_value_len((const char *)data, len, east_ir_type, NULL);
         } else {
-            /* JSON text ends at its first NUL, so text that holds one is not
-             * the IR's. */
-            char *text = memchr(data, 0, len) ? NULL : malloc(len + 1);
-            if (text) {
-                memcpy(text, data, len);
-                text[len] = 0;
-                value = east_json_decode(text, east_ir_type);
-                free(text);
-            }
+            value = east_json_decode_bytes(data, len, east_ir_type, NULL);
         }
         if (value) {
             ir = east_ir_from_value(value);

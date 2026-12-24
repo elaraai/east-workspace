@@ -8,7 +8,9 @@
  * east_print_type(type) -> char*          (allocated string)
  */
 
+#include "east/arena.h"
 #include "east/checked.h"
+#include "east/eval_result.h"
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
@@ -42,14 +44,18 @@ static PBuf pbuf_new(size_t initial_cap)
     sb.len = 0;
     sb.cap = sb.data ? want : 0;
     sb.failed = !sb.data;
-    if (sb.data) sb.data[0] = '\0';
+    if (sb.data)
+        sb.data[0] = '\0';
+    else
+        east_memory_refuse();
     return sb;
 }
 
 /* Grows the buffer to take `needed` more bytes and the terminator. One that
  * cannot grow has failed for good: its capacity drops to 0, which sends every
  * later append here to be refused, so the text never goes on past a hole in
- * it. The printer reads the failure once, at the end. */
+ * it. The printer reads the failure once, at the end; that it was memory is
+ * noted (east/arena.h), for whoever tells of it. */
 static bool pbuf_grow(PBuf *sb, size_t needed)
 {
     size_t required, new_cap;
@@ -64,6 +70,7 @@ static bool pbuf_grow(PBuf *sb, size_t needed)
     sb->cap = new_cap;
     return true;
 failed:
+    if (!sb->failed) east_memory_refuse();
     sb->failed = true;
     sb->cap = 0;
     return false;
@@ -177,7 +184,10 @@ static EastPathNode *path_new(EastPathNode *parent, size_t len)
     size_t bytes;
     if (!east_size_add(sizeof(EastPathNode) + 1, len, &bytes)) return NULL;
     EastPathNode *node = malloc(bytes);
-    if (!node) return NULL;
+    if (!node) {
+        east_memory_refuse();
+        return NULL;
+    }
     node->parent = parent;
     east_path_retain(parent);
     node->refs = 1;
@@ -492,7 +502,7 @@ static void print_element(PBuf *sb, const void *data, size_t i, EastTypeKind kin
  * when it cannot be printed: a value that is not of the kind its type says,
  * a paged one that cannot be read, a variant whose case the type does not
  * have, children deeper than EAST_TEXT_MAX_DEPTH — which no parser would
- * read back — or no memory. A failure of the buffer itself is read once, at
+ * read back, and which is posted — or no memory. A failure of the buffer itself is read once, at
  * the end. `ctx` NULL prints with no alias tracking, as TypeScript prints a
  * Set's elements and a Dict's keys, each in a context of its own: their
  * types hold no container. */
@@ -604,7 +614,7 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
             pbuf_append_str(sb, "[]");
             break;
         }
-        if (depth >= EAST_TEXT_MAX_DEPTH) return false;
+        if (!east_text_may_nest(depth)) return false;
         bool paths = ctx && may_hold_container(elem_type);
         pbuf_append_char(sb, '[');
         for (size_t i = 0; i < count; i++) {
@@ -632,7 +642,7 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
             break;
         }
         /* In order once, so each element below is read without a sync */
-        if (depth >= EAST_TEXT_MAX_DEPTH || !east_set_sync(value)) return false;
+        if (!east_text_may_nest(depth) || !east_set_sync(value)) return false;
         pbuf_append_char(sb, '{');
         for (size_t i = 0; i < count; i++) {
             if (i > 0) pbuf_append_char(sb, ',');
@@ -656,7 +666,7 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
             pbuf_append_str(sb, "{:}");
             break;
         }
-        if (depth >= EAST_TEXT_MAX_DEPTH || !east_dict_sync(value)) return false;
+        if (!east_text_may_nest(depth) || !east_dict_sync(value)) return false;
         bool paths = ctx && may_hold_container(val_type);
         pbuf_append_char(sb, '{');
         for (size_t i = 0; i < count; i++) {
@@ -684,7 +694,7 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
             pbuf_append_str(sb, "()");
             break;
         }
-        if (depth >= EAST_TEXT_MAX_DEPTH) return false;
+        if (!east_text_may_nest(depth)) return false;
         pbuf_append_char(sb, '(');
         for (size_t i = 0; i < nf; i++) {
             if (i > 0) pbuf_append_str(sb, ", ");
@@ -724,7 +734,7 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
 
         /* The payload, unless the case is of Null, as TypeScript prints it */
         if (case_type && case_type->kind != EAST_TYPE_NULL) {
-            if (depth >= EAST_TEXT_MAX_DEPTH) return false;
+            if (!east_text_may_nest(depth)) return false;
             pbuf_append_char(sb, ' ');
             /* The case's path component names it as the text spells it */
             bool path = ctx && may_hold_container(case_type);
@@ -742,7 +752,7 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
             int seen = ctx_seen(sb, ctx, value);
             if (seen <= 0) return seen == 0;
         }
-        if (depth >= EAST_TEXT_MAX_DEPTH) return false;
+        if (!east_text_may_nest(depth)) return false;
         pbuf_append_char(sb, '&');
         /* A Ref's content is a step down from it, `[]` */
         bool path = ctx && may_hold_container(type->data.element);
@@ -764,7 +774,7 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
             pbuf_append_str(sb, "vec[]");
             break;
         }
-        if (depth >= EAST_TEXT_MAX_DEPTH) return false;
+        if (!east_text_may_nest(depth)) return false;
         pbuf_append_str(sb, "vec[");
         for (size_t i = 0; i < vlen; i++) {
             if (i > 0) pbuf_append_str(sb, ", ");
@@ -791,7 +801,7 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
             pbuf_append_str(sb, "mat[]");
             break;
         }
-        if (cols > 0 && depth >= EAST_TEXT_MAX_DEPTH) return false;
+        if (cols > 0 && !east_text_may_nest(depth)) return false;
         pbuf_append_str(sb, "mat[");
         for (size_t r = 0; r < rows; r++) {
             if (r > 0) pbuf_append_str(sb, ", ");
@@ -833,7 +843,12 @@ char *east_print_value_len(EastValue *value, EastType *type, size_t *len_out)
 
 char *east_print_value(EastValue *value, EastType *type)
 {
-    return east_print_value_len(value, type, NULL);
+    size_t len = 0;
+    char *text = east_print_value_len(value, type, &len);
+    if (!text || !memchr(text, '\0', len)) return text;
+    char *whole = east_error_message(text, len);
+    free(text);
+    return whole;
 }
 
 /* ================================================================== */

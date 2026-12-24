@@ -31,6 +31,7 @@ void beast2_vt_init(Beast2ValueTable *vt)
     vt->map_mask = 63;
     vt->map_count = 0;
     vt->map = calloc(64, sizeof(Beast2PtrSlot));
+    vt->stack = (EastStackRoom){0};
     vt->failed = !vt->entries || !vt->map;
 }
 
@@ -123,12 +124,18 @@ static bool vt_add_entry(Beast2ValueTable *vt, uint8_t kind, EastType *type, Eas
 /*  Walk: collect all mutable containers depth-first                   */
 /* ================================================================== */
 
-static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type,
-                    Beast2FlatTypeTable *tt);
-
+/* Containers are read back by row, so one in another nests a value no deeper
+ * for the decoder: the walk is held to its stack alone, and what nests in a
+ * row to the encoder's bound (value_encode.c). */
 static void vt_walk(Beast2ValueTable *vt, EastValue *value, EastType *type, Beast2FlatTypeTable *tt)
 {
     if (!value || !type || vt->failed) return;
+    if (type->kind < EAST_TYPE_ARRAY) return; /* a scalar holds no container */
+    if (!east_stack_room_left(&vt->stack)) {
+        east_builtin_error(BEAST2_TOO_DEEP_TO_ENCODE_MSG);
+        vt->failed = true;
+        return;
+    }
 
     switch (type->kind) {
     case EAST_TYPE_ARRAY: {

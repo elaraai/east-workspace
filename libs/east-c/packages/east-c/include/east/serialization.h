@@ -13,6 +13,15 @@ char *east_json_encode(EastValue *value, EastType *type);
 EastValue *east_json_decode(const char *json, EastType *type);
 // JSON decode with detailed error message (caller frees *error_out on failure)
 EastValue *east_json_decode_with_error(const char *json, EastType *type, char **error_out);
+// The same of `len` bytes, a NUL among them being a character no JSON holds;
+// `error_out` may be NULL. The text is one JSON document, as JSON.parse takes
+// it, with nothing but white space round it.
+EastValue *east_json_decode_len(const char *json, size_t len, EastType *type, char **error_out);
+// The same of a file's or a message's bytes: a byte-order mark before the
+// document is dropped, as TypeScript's decodeJSONFor drops one. A String that
+// starts with one is no JSON (east_json_decode_len), as JSON.parse has it.
+EastValue *east_json_decode_bytes(const uint8_t *data, size_t len, EastType *type,
+                                  char **error_out);
 // Shared RFC 3339 date-time parser (UTC epoch ms in 0001..9999; 0 on success).
 // With allow_missing_offset=true, timezone-less timestamps default to UTC (+00:00).
 int east_json_parse_datetime_ex(const char *s, size_t len, bool allow_missing_offset,
@@ -124,6 +133,11 @@ EastType *east_beast2_extract_type(const uint8_t *data, size_t len);
 // offset i: expected 0x.., got 0x..", "Unknown Beast2 version: 0x.."),
 // formatted into `buf`. The open paths post it under their own prefix.
 const char *east_beast2_magic_problem(const uint8_t *data, size_t len, char *buf, size_t cap);
+/* After a decode of `data` gave NULL: leaves the reason it posted, or posts one
+ * when it posted none — a decoder says nothing of data that is no beast2, so a
+ * caller may try another format. For the caller that then reports the failure;
+ * it clears the posted error before the decode. */
+void east_beast2_explain_failure(const uint8_t *data, size_t len);
 
 // Decode beast2-full IR and convert to IRNode in one shot.
 // Keeps the type table alive across decode + IR conversion for O(1) type resolution.
@@ -954,6 +968,10 @@ void east_csv_reader_free(EastCsvReader *r);
 // only `\` and `` ` ``; every other character is written as itself, as every
 // runtime prints it — a NUL among them, so text that holds one is read and
 // written with its length, through the _len forms.
+//
+// This one's text is for a message, and ends at its NUL: a NUL the value holds
+// is written as an error's message writes it (east_error_message,
+// eval_result.h).
 char *east_print_value(EastValue *value, EastType *type);
 // The text and, in *len_out, its length, which counts any NUL it holds.
 char *east_print_value_len(EastValue *value, EastType *type, size_t *len_out);

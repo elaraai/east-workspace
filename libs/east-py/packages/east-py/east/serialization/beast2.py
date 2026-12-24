@@ -1284,14 +1284,13 @@ class Beast2ArrayFile(Beast2File, EastArray):
     def slice(self, start: int, end: int):
         """New in-memory array of the half-open row range ``[start, end)``.
 
-        Bounds clamp exactly like ``EastArray.slice``; only the covered
-        segments are decoded, one at a time.
+        Bounds are read exactly as ``EastArray.slice`` reads them — a negative
+        one counts back from the end, and one past either end stops there;
+        only the covered segments are decoded, one at a time.
         """
         from east.types.values.collections import EastArray
 
-        n = len(self)
-        s = min(max(int(start), 0), n)
-        e = min(max(int(end), 0), n)
+        s, e, _ = slice(int(start), int(end)).indices(len(self))
         out: Any = EastArray(self.element_type, [])
         if e <= s:
             return out

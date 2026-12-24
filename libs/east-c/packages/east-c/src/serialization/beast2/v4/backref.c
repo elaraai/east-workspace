@@ -10,10 +10,7 @@
 
 void beast2_enc_ctx_init(Beast2EncodeCtx *ctx)
 {
-    ctx->flat_type_table = NULL;
-    ctx->string_table = NULL;
-    ctx->value_table = NULL;
-    ctx->source_map = NULL;
+    memset(ctx, 0, sizeof(*ctx));
 }
 
 void beast2_enc_ctx_free(Beast2EncodeCtx *ctx)

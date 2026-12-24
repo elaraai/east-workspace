@@ -18,6 +18,7 @@ from cpython.ref cimport PyObject, Py_INCREF, Py_XDECREF
 
 from east cimport _eastc
 from east._eastc_bridge cimport py_type_to_c, c_value_to_py, py_value_to_c, _c_type_tag_to_py_type
+from east._eastc_bridge cimport check_memory, message_text, take_message, well_formed
 
 
 # ─── East-c runtime initialization ────────────────────────────────────────
@@ -43,12 +44,7 @@ cdef void _ensure_eastc_runtime():
 cdef object _consume_eastc_error(str fallback, object exc_type=RuntimeError):
     """Drain east-c's error slot and raise. Always consuming the slot matters:
     a stale message would make the next encode's own error check misfire."""
-    cdef char *err = _eastc.east_builtin_get_error()
-    if err != NULL:
-        msg = (<bytes>err).decode("utf-8", errors="replace")
-        free(err)
-        raise exc_type(msg)
-    raise exc_type(fallback)
+    raise exc_type(take_message(_eastc.east_builtin_get_error(), fallback))
 
 
 # ─── Headerless ───────────────────────────────────────────────────────────
@@ -58,7 +54,6 @@ cpdef bytes _encode_beast2(object py_type, object value):
     cdef _eastc.EastType* c_type = py_type_to_c(py_type)
     cdef _eastc.EastValue* c_val
     cdef _eastc.ByteBuffer* buf
-    cdef char *err
 
     try:
         c_val = py_value_to_c(value, c_type)
@@ -71,12 +66,7 @@ cpdef bytes _encode_beast2(object py_type, object value):
 
     if buf == NULL:
         _eastc.east_type_release(c_type)
-        err = _eastc.east_builtin_get_error()
-        if err != NULL:
-            msg = (<bytes>err).decode("utf-8", errors="replace")
-            free(err)
-            raise RuntimeError(msg)
-        raise RuntimeError("east-c beast2 encode returned NULL")
+        _consume_eastc_error("east-c beast2 encode returned NULL")
 
     cdef bytes result = buf.data[:buf.len]
     _eastc.byte_buffer_free(buf)
@@ -122,7 +112,6 @@ cpdef bytes _encode_beast2_full(object py_type, object value):
     cdef _eastc.EastType* c_type = py_type_to_c(py_type)
     cdef _eastc.EastValue* c_val
     cdef _eastc.ByteBuffer* buf
-    cdef char *err
 
     try:
         c_val = py_value_to_c(value, c_type)
@@ -135,12 +124,7 @@ cpdef bytes _encode_beast2_full(object py_type, object value):
 
     if buf == NULL:
         _eastc.east_type_release(c_type)
-        err = _eastc.east_builtin_get_error()
-        if err != NULL:
-            msg = (<bytes>err).decode("utf-8", errors="replace")
-            free(err)
-            raise RuntimeError(msg)
-        raise RuntimeError("east-c beast2 encode_full returned NULL")
+        _consume_eastc_error("east-c beast2 encode_full returned NULL")
 
     cdef bytes result = buf.data[:buf.len]
     _eastc.byte_buffer_free(buf)
@@ -259,14 +243,10 @@ class Beast2ProjectionAlias(ValueError):
 cdef object _consume_projection_error(str fallback):
     """Drain east-c's error slot, distinguishing the alias fallback signal
     from real errors."""
-    cdef char *err = _eastc.east_builtin_get_error()
-    if err != NULL:
-        msg = (<bytes>err).decode("utf-8", errors="replace")
-        free(err)
-        if "projection alias" in msg:
-            raise Beast2ProjectionAlias(msg)
-        raise ValueError(msg)
-    raise ValueError(fallback)
+    msg = take_message(_eastc.east_builtin_get_error(), fallback)
+    if "projection alias" in msg:
+        raise Beast2ProjectionAlias(msg)
+    raise ValueError(msg)
 
 
 cdef class _Beast2Projection:
@@ -673,6 +653,7 @@ cdef class _Beast2WriterCore:
     def take(self):
         cdef _eastc.ByteBuffer* buf = _eastc.east_beast2_writer_take(self._w)
         if buf == NULL:
+            check_memory()
             return b""
         cdef bytes result = buf.data[:buf.len]
         _eastc.byte_buffer_free(buf)
@@ -763,6 +744,7 @@ cdef class _Beast2ElementWriterCore:
     def take(self):
         cdef _eastc.ByteBuffer* buf = _eastc.east_beast2_element_writer_take(self._w)
         if buf == NULL:
+            check_memory()
             return b""
         cdef bytes result = buf.data[:buf.len]
         _eastc.byte_buffer_free(buf)
@@ -870,7 +852,7 @@ cdef class _Beast2RunSorterCore:
         exc = self._pending
         if exc is not None:
             self._pending = None
-            free(_eastc.east_builtin_get_error())
+            take_message(_eastc.east_builtin_get_error(), "")
             raise exc
         _consume_eastc_error(fallback)
 
@@ -1525,7 +1507,8 @@ def _write_unit_result(object path, bint ok, object message, object locations,
     cannot be written."""
     _ensure_eastc_runtime()
     cdef bytes c_path = _c_path(path)
-    cdef bytes c_message = (message or "").encode("utf-8")
+    # C text, in which C0 80 stands for a NUL (east/eval_result.h).
+    cdef bytes c_message = well_formed(message or "").encode("utf-8").replace(b"\0", b"\xc0\x80")
     cdef list names = [str(location[0]).encode("utf-8") for location in locations]
     cdef size_t n = len(names)
     cdef _eastc.EastUnitLocation* c_locations = <_eastc.EastUnitLocation*>malloc(
@@ -1739,14 +1722,9 @@ cdef class _UnitSinkCore:
         """Write what is still open — the last run, the array's manifest, the
         fold's accumulator. On failure EastError carries the sink's message
         and the output is left without its manifest."""
-        cdef char* err
         if _eastc.east_unit_sink_finish(self._sink, NULL):
             return
-        err = _eastc.east_builtin_get_error()
-        msg = "exec: the output cannot be written"
-        if err != NULL:
-            msg = (<bytes>err).decode("utf-8", errors="replace")
-            free(err)
+        msg = take_message(_eastc.east_builtin_get_error(), "exec: the output cannot be written")
         from east.runtime.errors import EastError
         raise EastError(msg, [])
 
@@ -1890,7 +1868,7 @@ def _unit_patch(object jobs, object platforms):
                               outcome.locations[i].line, outcome.locations[i].column))
         message = None
         if outcome.message != NULL:
-            message = (<bytes>outcome.message).decode("utf-8", errors="replace")
+            message = message_text(outcome.message)
         return {
             "status": _UNIT_PATCH_STATUSES[<int>outcome.status],
             "job": outcome.job,
@@ -2052,7 +2030,7 @@ cpdef str beast2_auto_to_east_text(bytes data):
     _eastc.east_value_release(c_val)
     _eastc.east_type_release(c_type)
     if text == NULL:
-        raise ValueError("east-text print failed")
+        raise ValueError(take_message(NULL, "east-text print failed"))
     try:
         result = text[:length].decode("utf-8", errors="replace")
     finally:

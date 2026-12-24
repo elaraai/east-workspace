@@ -101,42 +101,6 @@ static void proj_missing_field_error(const char *field, EastType *wire)
     free(msg);
 }
 
-/* Whether `t` contains a Function/AsyncFunction anywhere. Skipping a
- * function value means byte-walking an IR tree plus captures; that is a
- * decode in all but the allocation, so a plan that would skip one refuses
- * and the caller decodes whole instead. Depth-capped for recursive types. */
-static bool type_contains_function(const EastType *t, int depth)
-{
-    if (!t || depth > 256) return false;
-    switch (t->kind) {
-    case EAST_TYPE_FUNCTION:
-    case EAST_TYPE_ASYNC_FUNCTION:
-        return true;
-    case EAST_TYPE_ARRAY:
-    case EAST_TYPE_SET:
-    case EAST_TYPE_REF:
-    case EAST_TYPE_VECTOR:
-    case EAST_TYPE_MATRIX:
-        return type_contains_function(t->data.element, depth + 1);
-    case EAST_TYPE_DICT:
-        return type_contains_function(t->data.dict.key, depth + 1) ||
-               type_contains_function(t->data.dict.value, depth + 1);
-    case EAST_TYPE_STRUCT:
-        for (size_t i = 0; i < t->data.struct_.num_fields; i++)
-            if (type_contains_function(t->data.struct_.fields[i].type, depth + 1)) return true;
-        return false;
-    case EAST_TYPE_VARIANT:
-        for (size_t i = 0; i < t->data.variant.num_cases; i++)
-            if (type_contains_function(t->data.variant.cases[i].type, depth + 1)) return true;
-        return false;
-    case EAST_TYPE_RECURSIVE:
-        /* A recursive node's cycle is depth-capped above. */
-        return type_contains_function(t->data.recursive.node, depth + 1);
-    default:
-        return false;
-    }
-}
-
 static B2V5ProjNode *proj_build(EastType *wire, EastType *proj, int depth)
 {
     if (!wire || !proj) return NULL;
@@ -191,9 +155,12 @@ static B2V5ProjNode *proj_build(EastType *wire, EastType *proj, int depth)
             }
             n->proj_idx[wi] = (int)pi;
         }
+        /* Skipping a function value means byte-walking an IR tree plus
+         * captures; that is a decode in all but the allocation, so a plan that
+         * would skip one refuses and the caller decodes whole instead. */
         for (size_t i = 0; i < nf_wire; i++) {
             if (n->children[i]) continue;
-            if (type_contains_function(wire->data.struct_.fields[i].type, 0)) {
+            if (east_type_holds_function(wire->data.struct_.fields[i].type)) {
                 char msg[256];
                 snprintf(msg, sizeof(msg),
                          "beast2 v5 projection: cannot project away function-typed field '%s' — "
@@ -871,6 +838,16 @@ Beast2Projection *east_beast2_projection_for_loop(const IRNode *body, const char
 static bool b2v5_skip_inner(const uint8_t *data, size_t len, size_t *offset, EastType *type,
                             B2V5DecodeCtx *ctx);
 
+/* Whether a value that holds others may be skipped here: held to the depth
+ * and the stack its decode is, and refused in the same words. A scalar holds
+ * none, and pays nothing. */
+static inline bool b2v5_skip_room(B2V5DecodeCtx *ctx)
+{
+    if (ctx->depth < BEAST2_MAX_DEPTH && east_stack_room_left(&ctx->stack)) return true;
+    east_builtin_error(BEAST2_TOO_DEEP_MSG);
+    return false;
+}
+
 /* Skip one value of `type`. Sets the SKIPPED shape for the whole walk so
  * every container definition met inside records B2V5_PROJ_SKIPPED. */
 static bool b2v5_skip_value(const uint8_t *data, size_t len, size_t *offset, EastType *type,
@@ -887,7 +864,6 @@ static bool b2v5_skip_inner(const uint8_t *data, size_t len, size_t *offset, Eas
                             B2V5DecodeCtx *ctx)
 {
     if (!type) return false;
-    if (ctx->depth >= BEAST2_MAX_DEPTH) return false;
     ctx->depth++;
     bool ok = false;
 
@@ -947,7 +923,7 @@ static bool b2v5_skip_inner(const uint8_t *data, size_t len, size_t *offset, Eas
     }
 
     case EAST_TYPE_STRUCT: {
-        ok = true;
+        ok = b2v5_skip_room(ctx);
         for (size_t i = 0; i < type->data.struct_.num_fields && ok; i++)
             ok = b2v5_skip_inner(data, len, offset, type->data.struct_.fields[i].type, ctx);
         break;
@@ -956,7 +932,7 @@ static bool b2v5_skip_inner(const uint8_t *data, size_t len, size_t *offset, Eas
     case EAST_TYPE_VARIANT: {
         uint64_t ci;
         if (!read_varint_checked(data, len, offset, &ci)) break;
-        if (ci >= type->data.variant.num_cases) break;
+        if (ci >= type->data.variant.num_cases || !b2v5_skip_room(ctx)) break;
         ok = b2v5_skip_inner(data, len, offset, type->data.variant.cases[ci].type, ctx);
         break;
     }
@@ -973,7 +949,7 @@ static bool b2v5_skip_inner(const uint8_t *data, size_t len, size_t *offset, Eas
             ok = delta >= 1 && delta <= ctx->def_count;
             break;
         }
-        if (tag != B2V5_TAG_NEW) break;
+        if (tag != B2V5_TAG_NEW || !b2v5_skip_room(ctx)) break;
         /* The definition numbering must match the encoder's, so a skipped
          * container still consumes a definition slot — marked so a kept REF
          * reaching it fails loudly instead of resolving to nothing. */
@@ -1017,7 +993,7 @@ static bool b2v5_skip_inner(const uint8_t *data, size_t len, size_t *offset, Eas
     }
 
     case EAST_TYPE_RECURSIVE:
-        if (type->data.recursive.node)
+        if (type->data.recursive.node && b2v5_skip_room(ctx))
             ok = b2v5_skip_inner(data, len, offset, type->data.recursive.node, ctx);
         break;
 

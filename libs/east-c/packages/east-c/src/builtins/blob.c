@@ -6,6 +6,7 @@
 #include "east/checked.h"
 #include "east/serialization.h"
 #include "east/values.h"
+#include "errors.h"
 #include "type_params.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,7 +88,15 @@ static EastValue *blob_decode_utf8(EastValue **args, size_t n)
         east_builtin_error("Blob is not valid UTF-8");
         return NULL;
     }
-    return east_string_len((const char *)data, len);
+    /* One byte-order mark in front is dropped, as TypeScript's TextDecoder
+     * drops it: it says what the bytes are, and is no part of the text. */
+    if (len >= 3 && memcmp(data, "\xEF\xBB\xBF", 3) == 0) {
+        data += 3;
+        len -= 3;
+    }
+    EastValue *text = east_string_len((const char *)data, len);
+    if (!text) east_builtin_error("out of memory");
+    return text;
 }
 
 static EastValue *blob_decode_utf16(EastValue **args, size_t n)
@@ -297,9 +306,10 @@ static EastValue *blob_decode_beast(EastValue **args, size_t n)
         east_builtin_error("Beast decode: no type context");
         return NULL;
     }
+    free(east_builtin_get_error()); /* a reason given is this decode's own */
     EastValue *result = east_beast_decode(args[0]->data.blob.data, args[0]->data.blob.len, type);
     if (!result) {
-        east_builtin_error("Failed to decode Beast data");
+        east_builtin_error_why("Failed to decode Beast data");
         return NULL;
     }
     return result;
@@ -342,37 +352,18 @@ static EastValue *blob_decode_beast2(EastValue **args, size_t n)
         east_builtin_error("Beast2 decode: no type context");
         return NULL;
     }
+    free(east_builtin_get_error());
     EastValue *result =
         east_beast2_decode_full(args[0]->data.blob.data, args[0]->data.blob.len, type);
     if (!result) {
-        east_builtin_error("Failed to decode Beast2 data");
+        east_beast2_explain_failure(args[0]->data.blob.data, args[0]->data.blob.len);
+        east_builtin_error_why("Failed to decode Beast2 data");
         return NULL;
     }
     return result;
 }
 
 /* --- Beast2 lazy open (issue #659) --- */
-
-/* Re-post a decode failure under the open's own prefix, keeping the
- * decoder's specific message when it left one. */
-static void open_beast2_fail(void)
-{
-    char *posted = east_builtin_get_error();
-    if (posted) {
-        size_t cap = strlen(posted) + 32;
-        char *msg = malloc(cap);
-        if (msg) {
-            snprintf(msg, cap, "Failed to open Beast2 data: %s", posted);
-            east_builtin_error(msg);
-            free(msg);
-        } else {
-            east_builtin_error("Failed to open Beast2 data");
-        }
-        free(posted);
-    } else {
-        east_builtin_error("Failed to open Beast2 data");
-    }
-}
 
 /* The frozen lazy open a runner gives a task input, at the expression level:
  * an indexed, self-contained v5 collection blob becomes an EAST_VAL_PAGED
@@ -439,7 +430,8 @@ static EastValue *blob_open_beast2(EastValue **args, size_t n)
 
     EastValue *whole = east_beast2_decode_full_frozen(data, len, type);
     if (!whole) {
-        open_beast2_fail();
+        east_beast2_explain_failure(data, len);
+        east_builtin_error_why("Failed to open Beast2 data");
         return NULL;
     }
     return whole;
@@ -469,7 +461,9 @@ static EastValue *blob_decode_csv(EastValue **args, size_t n)
     east_type_release(arr_type);
 
     if (!result) {
-        east_builtin_error(error_msg ? error_msg : "Failed to decode CSV data");
+        char *msg = error_msg ? east_strfmt("Failed to decode CSV data: %s", error_msg) : NULL;
+        east_builtin_error(msg ? msg : "Failed to decode CSV data");
+        east_free(msg);
         free(error_msg);
         return NULL;
     }

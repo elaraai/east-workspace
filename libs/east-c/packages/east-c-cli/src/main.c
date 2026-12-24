@@ -217,6 +217,40 @@ static int write_file_binary(const char *path, const uint8_t *data, size_t len)
     return finish_written_file(f, fwrite(data, 1, len, f) == len, path);
 }
 
+/* Writes `len` bytes of text and a newline to stdout: -1 with a message on
+ * stderr when they are not all written, which a full disk shows only once they
+ * are flushed. */
+static int write_stdout(const char *text, size_t len)
+{
+    if (fwrite(text, 1, len, stdout) == len && fputc('\n', stdout) != EOF && fflush(stdout) == 0)
+        return 0;
+    fprintf(stderr, "Error: Cannot write to stdout\n");
+    return -1;
+}
+
+/* An error's message on stderr after `what`, whole (east_error_string). */
+static void report_message(const char *what, const char *message)
+{
+    EastValue *text = east_error_string(message);
+    fputs(what, stderr);
+    if (text)
+        fwrite(text->data.string.data, 1, text->data.string.len, stderr);
+    else
+        fputs(message, stderr);
+    fputc('\n', stderr);
+    if (text) east_value_release(text);
+}
+
+/* Says that a file could not be read as `what` — "decode Beast2" — and why,
+ * when the library posted it. */
+static void report_unread(const char *what, const char *path)
+{
+    char *why = east_builtin_get_error();
+    fprintf(stderr, "Error: Failed to %s from %s%s%s\n", what, path, why ? ": " : "",
+            why ? why : "");
+    free(why);
+}
+
 /* ------------------------------------------------------------------ */
 /*  IR / value loading and saving                                      */
 /* ------------------------------------------------------------------ */
@@ -233,14 +267,19 @@ static EastValue *load_ir(const char *path, bool verbose)
     }
 
     if (verbose) fprintf(stderr, "Loading IR from %s (format: %s)\n", path, format_name(fmt));
+    free(east_builtin_get_error()); /* a reason reported is this load's own */
 
     if (fmt == FMT_JSON) {
         size_t len = 0;
         char *text = read_file_text(path, &len);
         if (!text) return NULL;
-        EastValue *val = east_json_decode(text, east_ir_type);
+        char *why = NULL;
+        EastValue *val = east_json_decode_bytes((const uint8_t *)text, len, east_ir_type, &why);
         free(text);
-        if (!val) fprintf(stderr, "Error: Failed to decode JSON IR from %s\n", path);
+        if (!val)
+            fprintf(stderr, "Error: Failed to decode JSON IR from %s%s%s\n", path, why ? ": " : "",
+                    why ? why : "");
+        free(why);
         return val;
     }
     if (fmt == FMT_BEAST2) {
@@ -248,8 +287,9 @@ static EastValue *load_ir(const char *path, bool verbose)
         uint8_t *data = read_file_binary(path, &len);
         if (!data) return NULL;
         EastValue *val = east_beast2_decode_full(data, len, east_ir_type);
+        if (!val) east_beast2_explain_failure(data, len);
         free(data);
-        if (!val) fprintf(stderr, "Error: Failed to decode Beast2 IR from %s\n", path);
+        if (!val) report_unread("decode Beast2 IR", path);
         return val;
     }
     if (fmt == FMT_BEAST) {
@@ -258,7 +298,7 @@ static EastValue *load_ir(const char *path, bool verbose)
         if (!data) return NULL;
         EastValue *val = east_beast_decode(data, len, east_ir_type);
         free(data);
-        if (!val) fprintf(stderr, "Error: Failed to decode Beast IR from %s\n", path);
+        if (!val) report_unread("decode Beast IR", path);
         return val;
     }
     if (fmt == FMT_EAST) {
@@ -284,14 +324,19 @@ static EastValue *load_value(const char *path, EastType *type)
         fprintf(stderr, "Error: Unknown file extension for: %s\n", path);
         return NULL;
     }
+    free(east_builtin_get_error()); /* a reason reported is this load's own */
 
     if (fmt == FMT_JSON) {
         size_t len = 0;
         char *text = read_file_text(path, &len);
         if (!text) return NULL;
-        EastValue *val = east_json_decode(text, type);
+        char *why = NULL;
+        EastValue *val = east_json_decode_bytes((const uint8_t *)text, len, type, &why);
         free(text);
-        if (!val) fprintf(stderr, "Error: Failed to decode JSON from %s\n", path);
+        if (!val)
+            fprintf(stderr, "Error: Failed to decode JSON from %s%s%s\n", path, why ? ": " : "",
+                    why ? why : "");
+        free(why);
         return val;
     }
     if (fmt == FMT_BEAST2) {
@@ -299,8 +344,9 @@ static EastValue *load_value(const char *path, EastType *type)
         uint8_t *data = read_file_binary(path, &len);
         if (!data) return NULL;
         EastValue *val = east_beast2_decode_full(data, len, type);
+        if (!val) east_beast2_explain_failure(data, len);
         free(data);
-        if (!val) fprintf(stderr, "Error: Failed to decode Beast2 from %s\n", path);
+        if (!val) report_unread("decode Beast2", path);
         return val;
     }
     if (fmt == FMT_BEAST) {
@@ -309,7 +355,7 @@ static EastValue *load_value(const char *path, EastType *type)
         if (!data) return NULL;
         EastValue *val = east_beast_decode(data, len, type);
         free(data);
-        if (!val) fprintf(stderr, "Error: Failed to decode Beast from %s\n", path);
+        if (!val) report_unread("decode Beast", path);
         return val;
     }
     if (fmt == FMT_EAST) {
@@ -396,6 +442,7 @@ static EastValue *load_input_value(const char *path, EastType *type, bool lazy, 
         if (!val) fprintf(stderr, "Error: Failed to freeze input %s\n", path);
         return val;
     }
+    free(east_builtin_get_error()); /* a reason reported is this load's own */
     size_t len = 0;
     void *map_ctx = NULL;
     uint8_t *data = map_input_file(path, &len, &map_ctx);
@@ -404,8 +451,9 @@ static EastValue *load_input_value(const char *path, EastType *type, bool lazy, 
         uint8_t *bytes = read_file_binary(path, &len);
         if (!bytes) return NULL;
         EastValue *val = east_beast2_decode_full_frozen(bytes, len, type);
+        if (!val) east_beast2_explain_failure(bytes, len);
         free(bytes);
-        if (!val) fprintf(stderr, "Error: Failed to decode Beast2 from %s\n", path);
+        if (!val) report_unread("decode Beast2", path);
         return val;
     }
     bool collection = type->kind == EAST_TYPE_ARRAY || type->kind == EAST_TYPE_SET ||
@@ -436,8 +484,9 @@ static EastValue *load_input_value(const char *path, EastType *type, bool lazy, 
     }
     /* Decoded whole from the mapping, which is dropped at once. */
     EastValue *val = east_beast2_decode_full_frozen(data, len, type);
+    if (!val) east_beast2_explain_failure(data, len);
     input_release_mapping(map_ctx, data, len);
-    if (!val) fprintf(stderr, "Error: Failed to decode Beast2 from %s\n", path);
+    if (!val) report_unread("decode Beast2", path);
     return val;
 }
 
@@ -550,6 +599,31 @@ static void report_paged_loops(size_t projected, size_t whole)
             projected_now - projected, whole_now - whole);
 }
 
+/* Says that a value could not be written — `step`, "Beast2 encode" — and why,
+ * when the library posted it. */
+static void report_unwritten(const char *step)
+{
+    char *why = east_builtin_get_error();
+    fprintf(stderr, "Error: %s failed%s%s\n", step, why ? ": " : "", why ? why : "");
+    free(why);
+}
+
+/* Prints a value to stdout as East text, at its length: -1 with a message on
+ * stderr when it cannot be printed or written. */
+static int print_value(EastValue *value, EastType *type)
+{
+    free(east_builtin_get_error()); /* a reason reported is this print's own */
+    size_t len = 0;
+    char *text = east_print_value_len(value, type, &len);
+    if (!text) {
+        report_unwritten("East print");
+        return -1;
+    }
+    int rc = write_stdout(text, len);
+    free(text);
+    return rc;
+}
+
 static int save_value(const char *path, EastValue *value, EastType *type)
 {
     FileFormat fmt = detect_format(path);
@@ -557,11 +631,12 @@ static int save_value(const char *path, EastValue *value, EastType *type)
         fprintf(stderr, "Error: Unknown file extension for output: %s\n", path);
         return -1;
     }
+    free(east_builtin_get_error()); /* a reason reported is this save's own */
 
     if (fmt == FMT_JSON) {
         char *text = east_json_encode(value, type);
         if (!text) {
-            fprintf(stderr, "Error: JSON encode failed\n");
+            report_unwritten("JSON encode");
             return -1;
         }
         int rc = write_file_text(path, text);
@@ -578,7 +653,7 @@ static int save_value(const char *path, EastValue *value, EastType *type)
                               ? east_beast2_encode_paged(value, type, EAST_BEAST2_CODEC_DEFLATE)
                               : east_beast2_encode_full(value, type);
         if (!buf) {
-            fprintf(stderr, "Error: Beast2 encode failed\n");
+            report_unwritten("Beast2 encode");
             return -1;
         }
         int rc = write_file_binary(path, buf->data, buf->len);
@@ -588,7 +663,7 @@ static int save_value(const char *path, EastValue *value, EastType *type)
     if (fmt == FMT_BEAST) {
         ByteBuffer *buf = east_beast_encode(value, type);
         if (!buf) {
-            fprintf(stderr, "Error: Beast encode failed\n");
+            report_unwritten("Beast encode");
             return -1;
         }
         int rc = write_file_binary(path, buf->data, buf->len);
@@ -601,7 +676,7 @@ static int save_value(const char *path, EastValue *value, EastType *type)
         size_t len = 0;
         char *text = east_print_value_len(value, type, &len);
         if (!text) {
-            fprintf(stderr, "Error: East print failed\n");
+            report_unwritten("East print");
             return -1;
         }
         int rc = write_file_binary(path, (const uint8_t *)text, len);
@@ -728,7 +803,9 @@ static IRNode *load_program(const char *ir_path, bool verbose, EastSourceMap **m
         size_t flen = 0;
         uint8_t *fdata = read_file_binary(ir_path, &flen);
         if (!fdata) return NULL;
+        free(east_builtin_get_error()); /* a reason reported is this load's own */
         ir = east_beast2_decode_ir(fdata, flen, &ir_val, map_out);
+        if (!ir && !ir_val) east_beast2_explain_failure(fdata, flen);
         free(fdata);
     } else if (ir_fmt == FMT_JSON) {
         /* JSON: decode wrapper {ir, source_map} with source map extraction */
@@ -992,8 +1069,7 @@ static int cmd_run(const char *ir_path, const char **packages, int num_packages,
     int exit_code = 0;
 
     if (result.status == EVAL_ERROR) {
-        fprintf(stderr, "Error: %s\n",
-                result.error_message ? result.error_message : "unknown error");
+        report_message("Error: ", result.error_message ? result.error_message : "unknown error");
         for (size_t i = 0; i < result.num_locations; i++) {
             fprintf(stderr, "  at %s:%ld:%ld\n",
                     result.locations[i].filename ? result.locations[i].filename : "?",
@@ -1019,15 +1095,8 @@ static int cmd_run(const char *ir_path, const char **packages, int num_packages,
                 fprintf(stderr, "Output: %s  (%s)\n  %s\n", output_file, sz, ts ? ts : "?");
                 free(ts);
             }
-        } else {
-            /* Print as .east format to stdout, at its length */
-            size_t len = 0;
-            char *text = east_print_value_len(out_val, return_type, &len);
-            if (text) {
-                fwrite(text, 1, len, stdout);
-                fputc('\n', stdout);
-                free(text);
-            }
+        } else if (print_value(out_val, return_type) != 0) {
+            exit_code = 1;
         }
     }
 
@@ -1541,10 +1610,9 @@ static int cmd_exec(const char *unit_path, bool verbose, bool profile)
         free(err);
         code = 2;
     } else if (!ok) {
-        if (conflict)
-            fprintf(stderr, "Conflict: job %ld: %s\n", (long)patched.job, message);
-        else
-            fprintf(stderr, "Error: %s\n", message);
+        char what[48] = "Error: ";
+        if (conflict) snprintf(what, sizeof(what), "Conflict: job %ld: ", (long)patched.job);
+        report_message(what, message);
         for (size_t i = 0; i < num_locations; i++)
             fprintf(stderr, "  at %s:%ld:%ld\n", locations[i].filename, (long)locations[i].line,
                     (long)locations[i].column);
@@ -1605,9 +1673,11 @@ static int cmd_convert(const char *in_path, const char *out_path, const char *ty
         uint8_t *data = read_file_binary(in_path, &len);
         if (!data) return 1;
         /* Auto-decode: reads type from embedded header. */
+        free(east_builtin_get_error());
         value = east_beast2_decode_auto(data, len);
         if (!value) {
-            fprintf(stderr, "Error: Failed to auto-decode beast2: %s\n", in_path);
+            east_beast2_explain_failure(data, len);
+            report_unread("decode Beast2", in_path);
             free(data);
             return 1;
         }
@@ -1635,18 +1705,8 @@ static int cmd_convert(const char *in_path, const char *out_path, const char *ty
             fprintf(stderr, "Wrote %s  (%s)\n", out_path, sz);
         }
     } else {
-        /* Default: print east-text to stdout, at its length. */
-        size_t len = 0;
-        char *text = east_print_value_len(value, type, &len);
-        if (!text) {
-            fprintf(stderr, "Error: east-text print failed\n");
-            rc = 1;
-        } else {
-            fwrite(text, 1, len, stdout);
-            fputc('\n', stdout);
-            free(text);
-            rc = 0;
-        }
+        /* Default: print east-text to stdout. */
+        rc = print_value(value, type) == 0 ? 0 : 1;
     }
 
     east_value_release(value);
@@ -1680,10 +1740,12 @@ static EastValue *load_ir_with_map(const char *path, EastSourceMap **map_out)
         uint8_t *data = read_file_binary(path, &len);
         if (!data) return NULL;
         EastValue *ir_val = NULL;
+        free(east_builtin_get_error()); /* a reason reported is this load's own */
         IRNode *node = east_beast2_decode_ir(data, len, &ir_val, map_out);
+        if (!ir_val) east_beast2_explain_failure(data, len);
         free(data);
         if (node) ir_node_release(node);
-        if (!ir_val) fprintf(stderr, "Error: Failed to decode Beast2 IR from %s\n", path);
+        if (!ir_val) report_unread("decode Beast2 IR", path);
         return ir_val;
     }
     EastValue *v = load_ir(path, false);
@@ -1697,12 +1759,12 @@ static int save_ir_with_map(const char *path, EastValue *ir, EastSourceMap *map)
     if (fmt == FMT_BEAST2) {
         ByteBuffer *buf = east_beast2_encode_ir(ir, map);
         if (!buf) {
-            fprintf(stderr, "Error: beast2 encode failed\n");
+            report_unwritten("Beast2 encode");
             return 1;
         }
         int rc = write_file_binary(path, buf->data, buf->len);
         byte_buffer_free(buf);
-        return rc;
+        return rc == 0 ? 0 : 1;
     }
     if (fmt != FMT_JSON) {
         fprintf(stderr, "Error: ir writes .json or .beast2, got %s\n", path);
@@ -1717,18 +1779,12 @@ static int save_ir_with_map(const char *path, EastValue *ir, EastSourceMap *map)
     char *text = wrapper ? east_json_encode(wrapper, east_ir_wrapper_type()) : NULL;
     if (wrapper) east_value_release(wrapper);
     if (!text) {
-        fprintf(stderr, "Error: JSON encode failed\n");
+        report_unwritten("JSON encode");
         return 1;
     }
-    int rc = 0;
-    if (path) {
-        rc = write_file_text(path, text);
-    } else {
-        fputs(text, stdout);
-        fputc('\n', stdout);
-    }
+    int rc = path ? write_file_text(path, text) : write_stdout(text, strlen(text));
     free(text);
-    return rc;
+    return rc == 0 ? 0 : 1;
 }
 
 static int cmd_ir_normalize(const char *in_path, const char *out_path)

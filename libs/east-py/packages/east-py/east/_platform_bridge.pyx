@@ -25,6 +25,7 @@ from libc.string cimport strdup
 
 from east cimport _eastc
 from east._eastc_bridge cimport py_type_to_c, c_value_to_py, py_value_to_c, _c_type_tag_to_py_type, bridge_crossings
+from east._eastc_bridge cimport well_formed
 
 # asyncio, imported the first time an async platform function runs: importing
 # it costs every process that imports east some 17 ms, and only an async
@@ -144,6 +145,25 @@ cdef void _on_free_hook(_eastc.PlatformRegistry *reg) noexcept with gil:
 
 
 # ─── Shared C callback ──────────────────────────────────────────────────
+
+cdef char* _message_of(object error) noexcept:
+    """What a python exception says, as an east-c message; free with free().
+
+    Whatever the exception is, this returns: the callback below hands east-c a
+    struct, and one it left half made by raising again is freed as it stands.
+    An exception that cannot be printed is named by its class."""
+    cdef bytes text
+    try:
+        try:
+            said = str(error)
+        except BaseException:
+            said = type(error).__name__
+        text = well_formed(said).encode("utf-8")
+        return _eastc.east_error_message(<const char*>text, len(text))
+    except BaseException:
+        return NULL
+
+
 
 cdef _eastc.EvalResult _python_platform_fn(_eastc.EastValue **args,
                                             size_t num_args,
@@ -273,8 +293,7 @@ cdef _eastc.EvalResult _python_platform_fn(_eastc.EastValue **args,
         # Must catch BaseException: this trampoline is `noexcept` returning a
         # struct, so a KeyboardInterrupt/SystemExit escaping here would hand
         # east-c an uninitialized EvalResult (garbage status/value pointer).
-        msg = str(e).encode("utf-8")
-        err_result.error_message = strdup(<const char*>msg)
+        err_result.error_message = _message_of(e)
         return err_result
 
 

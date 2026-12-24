@@ -484,10 +484,8 @@ static void gc_destroy_contents(EastValue *v)
     case EAST_VAL_ARRAY:
         for (size_t i = 0; i < v->data.array.len; i++)
             east_value_release(v->data.array.items[i]);
-        east_free(v->data.array.items);
+        east_array_free_items(v);
         if (v->data.array.elem_type) east_type_release(v->data.array.elem_type);
-        v->data.array.items = NULL;
-        v->data.array.len = 0;
         break;
 
     case EAST_VAL_SET:

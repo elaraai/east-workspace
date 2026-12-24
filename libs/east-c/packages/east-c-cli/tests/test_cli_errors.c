@@ -9,7 +9,10 @@
  *      `exec`;
  *   2. a unit whose output is emitted, around a program with no parameters;
  *   3. (POSIX) a program read from a pipe, whose size cannot be told;
- *   4. (Linux) an output written to a device that is always full.
+ *   4. (Linux) an output written to a device that is always full, by `-o` or
+ *      on stdout — which exited 0 (#2109);
+ *   5. a result nested too deeply for the format it is written in, to a file
+ *      or to stdout — which exited 0, having written nothing (#2106).
  *
  * And (POSIX) the output `-o` creates is no one else's to write: under
  * umask(0) its mode is 0644, for a text output and a binary one.
@@ -272,6 +275,18 @@ static void test_output_to_a_full_device(const char *cli, const char *fixtures)
         CHECK(output_has("Cannot write file"), "full device: the refusal for %s", outputs[i]);
         remove(outputs[i]);
     }
+
+    /* The same on stdout, by every command that prints what it made there. */
+    static const char *const printers[3][2] = {{"run", "zero_param.beast2"},
+                                               {"convert", "lifeline_unit.beast2"},
+                                               {"ir normalize", "zero_param.beast2"}};
+    for (size_t i = 0; i < 3; i++) {
+        snprintf(cmd, sizeof(cmd), "(\"%s\" %s \"%s/%s\" > /dev/full)", cli, printers[i][0],
+                 fixtures, printers[i][1]);
+        CHECK(run(cmd) == 1, "full stdout: %s must exit 1", printers[i][0]);
+        CHECK(output_has("Cannot write to stdout"), "full stdout: the refusal of %s",
+              printers[i][0]);
+    }
 }
 #endif
 
@@ -298,6 +313,49 @@ static void test_output_mode(const char *cli, const char *fixtures)
 }
 #endif
 
+/* Runs the list program for `nodes` nodes with its output in `output`, or on
+ * stdout when that is NULL: its exit status. */
+static int run_deep_list(const char *cli, const char *fixtures, int nodes, const char *output)
+{
+    char cmd[4096];
+    FILE *f = east_fopen_write("cli_errors_nodes.json", "w");
+    CHECK(f && fprintf(f, "\"%d\"", nodes) > 0 && fclose(f) == 0, "deep list: its input");
+    snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/deep_list.beast2\" -i cli_errors_nodes.json%s%s",
+             cli, fixtures, output ? " -o " : "", output ? output : "");
+    int rc = run(cmd);
+    remove("cli_errors_nodes.json");
+    return rc;
+}
+
+static void test_deep_results(const char *cli, const char *fixtures)
+{
+    CHECK(run_deep_list(cli, fixtures, 3, NULL) == 0 && output_has(".cons (head=2, tail="),
+          "deep list: a short one is printed");
+
+    /* Too deep for East text and JSON, which hold 2048 levels; not for
+     * beast2, which holds 8192. */
+    CHECK(run_deep_list(cli, fixtures, 2500, NULL) == 1, "deep list: printing it must exit 1");
+    CHECK(output_has("Error: East print failed"), "deep list: printing it says so");
+    static const char *const outputs[3] = {"cli_errors_deep.east", "cli_errors_deep.json",
+                                           "cli_errors_deep.beast2"};
+    static const char *const refusals[2] = {"Error: East print failed",
+                                            "Error: JSON encode failed"};
+    for (size_t i = 0; i < 2; i++) {
+        CHECK(run_deep_list(cli, fixtures, 2500, outputs[i]) == 1, "deep list: %s must exit 1",
+              outputs[i]);
+        CHECK(output_has(refusals[i]), "deep list: the refusal for %s", outputs[i]);
+    }
+    CHECK(run_deep_list(cli, fixtures, 2500, outputs[2]) == 0, "deep list: beast2 holds 2500");
+    remove(outputs[2]);
+
+    /* Too deep for beast2: refused, with the reason, and nothing written. */
+    CHECK(run_deep_list(cli, fixtures, 100000, outputs[2]) == 1, "deep list: 100000 must exit 1");
+    CHECK(output_has("Error: Beast2 encode failed: beast2: the value is nested too deeply"),
+          "deep list: why beast2 does not hold it");
+    struct stat st;
+    CHECK(stat(outputs[2], &st) != 0, "deep list: a refused output is not written");
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) {
@@ -310,6 +368,7 @@ int main(int argc, char **argv)
 
     test_wide_signature(cli, fixtures);
     test_emitted_output_without_parameters(cli, fixtures);
+    test_deep_results(cli, fixtures);
 #ifndef _WIN32
     test_program_from_a_pipe(cli, fixtures);
     test_output_mode(cli, fixtures);

@@ -93,8 +93,9 @@ set_tests_properties(cli_ir PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_
 # CLI error paths gate: spawns the binary on what it must refuse with its
 # ordinary error status — a program whose signature prints past 4 KB given no
 # inputs (run and exec print it whole), an emitted output around a program
-# with no parameters, a program read from a pipe, and outputs written to a
-# device that is always full. Runs in the ASan tree too.
+# with no parameters, a program read from a pipe, outputs written to a device
+# that is always full, and results nested too deeply to write. Runs in the
+# ASan tree too.
 add_executable(test_cli_errors tests/test_cli_errors.c)
 target_link_libraries(test_cli_errors east-c)
 add_test(NAME cli_errors COMMAND test_cli_errors $<TARGET_FILE:east-c-cli>

@@ -30,6 +30,10 @@
  *     them — while such a token's own error stays where it is found; and
  *     naming the character a token starts at reads the text at its length,
  *     never past its end;
+ *   - white space is what JavaScript's `\s` is and `#` starts no comment, a
+ *     whole number read as a Float is the number it spells, and a failure
+ *     names a whole character, at a column counted in UTF-16 units (#2107);
+ *   - a value nested too deeply to print is said to be so;
  *   - a float's point is '.', whatever LC_NUMERIC the host process has set:
  *     under a comma locale 1.5 reads as 1.5 and prints as "1.5" (skipped where
  *     the host has no such locale).
@@ -578,6 +582,10 @@ static void test_nesting(void)
     text = east_print_value(deeper, node);
     CHECK(text == NULL, "a value deeper than any parser reads prints nothing");
     free(text);
+    char *why = east_builtin_get_error();
+    CHECK(why && strstr(why, "nested too deeply"), "and the printer says why: %s",
+          why ? why : "(nothing)");
+    free(why);
     east_value_release(deeper);
 
     /* A type's text nests no deeper than a value's */
@@ -709,6 +717,30 @@ static void test_where_failures_stand(void)
                     "a string the text ends in");
     refuses_exactly("\"a\\qb\"", &east_string_type,
                     "unexpected escape sequence in string (line 1, col 4)", "a bad escape");
+}
+
+/* A failure names the whole character it meets, once a byte of one, and a
+ * column is a UTF-16 unit's, as JavaScript counts: an emoji is two. */
+static void test_failures_past_ascii(void)
+{
+    refuses_exactly("\xC3\xA9", &east_integer_type,
+                    "expected integer, got '\xC3\xA9' (line 1, col 1)", "a letter of two bytes");
+    refuses_exactly("\xF0\x9F\x98\x80", &east_integer_type,
+                    "expected integer, got '\xF0\x9F\x98\x80' (line 1, col 1)", "an emoji");
+    EastType *strings = east_array_type(&east_string_type);
+    refuses_exactly("[\"\xC3\xA9\", x]", strings, "expected '\"', got 'x' at [1] (line 1, col 7)",
+                    "a value after a letter of two bytes");
+    refuses_exactly("[\"\xF0\x9F\x98\x80\", x]", strings,
+                    "expected '\"', got 'x' at [1] (line 1, col 8)", "a value after an emoji");
+    refuses_exactly("[\"\xF0\x9F\x98\x80\\q\"]", strings,
+                    "unexpected escape sequence in string at [0] (line 1, col 6)",
+                    "a bad escape after an emoji");
+    /* White space cut short by the end is no white space, and nothing past
+     * the end is read to tell */
+    refuses_exactly("1\xE3\x80", &east_integer_type,
+                    "unexpected input after parsed value (line 1, col 2)",
+                    "two bytes of a wide space's three");
+    east_type_release(strings);
 }
 
 /* The printer finds a variant's case by its name in the type it prints as:
@@ -896,6 +928,7 @@ int main(void)
     test_datetimes();
     test_string_errors();
     test_where_failures_stand();
+    test_failures_past_ascii();
     test_variant_by_name();
     test_vector_floats();
     test_paged();

@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, ArrayType, FloatType, SetType, DictType, VectorType, StringType } from "../src/index.js";
+import { East, ArrayType, BooleanType, FloatType, IntegerType, SetType, DictType, VectorType, StringType } from "../src/index.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 import * as ex from "./vector.examples.js";
 
@@ -407,6 +407,67 @@ await describe("Vector", (test) => {
         $(assert.equal(d.get(new Float64Array([3.0, 4.0])), "b"))
         $(assert.equal(d.has(new Float64Array([1.0, 2.0])), true))
         $(assert.equal(d.has(new Float64Array([9.0, 9.0])), false))
+    });
+
+    // Vectors are ordered element by element, as their elements are, and then
+    // by length: the order of a sort, of a Set's elements and Dict's keys as
+    // every runtime writes them, and of less.
+    test("Vectors sort by their elements, then by length", $ => {
+        const integers = $.let([
+            new BigInt64Array([256n]), new BigInt64Array([1n]), new BigInt64Array([2n, 0n]),
+            new BigInt64Array([-1n]), new BigInt64Array([1n, 5n]), new BigInt64Array([]),
+        ], ArrayType(VectorType(IntegerType)));
+        $(assert.equal(integers.sort(), [
+            new BigInt64Array([]), new BigInt64Array([-1n]), new BigInt64Array([1n]),
+            new BigInt64Array([1n, 5n]), new BigInt64Array([2n, 0n]), new BigInt64Array([256n]),
+        ]))
+
+        const floats = $.let([
+            new Float64Array([1.5]), new Float64Array([NaN]), new Float64Array([-2.0]),
+            new Float64Array([0.1, 9.0]), new Float64Array([3.0]), new Float64Array([0.0]),
+            new Float64Array([-0.0]),
+        ], ArrayType(VectorType(FloatType)));
+        $(assert.equal(floats.sort(), [
+            new Float64Array([-2.0]), new Float64Array([-0.0]), new Float64Array([0.0]),
+            new Float64Array([0.1, 9.0]), new Float64Array([1.5]), new Float64Array([3.0]),
+            new Float64Array([NaN]),
+        ]))
+
+        const booleans = $.let([
+            new Uint8ClampedArray([1]), new Uint8ClampedArray([0, 1]), new Uint8ClampedArray([0]),
+        ], ArrayType(VectorType(BooleanType)));
+        $(assert.equal(booleans.sort(), [
+            new Uint8ClampedArray([0]), new Uint8ClampedArray([0, 1]), new Uint8ClampedArray([1]),
+        ]))
+    });
+
+    test("Vector keys of a Set and a Dict are in order", $ => {
+        // Constants: every runtime reads them back out of the program's IR,
+        // where they stand in this order.
+        const s = $.let(new Set([
+            new BigInt64Array([256n]), new BigInt64Array([1n, 5n]), new BigInt64Array([-1n]),
+            new BigInt64Array([1n]),
+        ]), SetType(VectorType(IntegerType)));
+        $(assert.equal(s.toArray(($, key) => key), [
+            new BigInt64Array([-1n]), new BigInt64Array([1n]), new BigInt64Array([1n, 5n]),
+            new BigInt64Array([256n]),
+        ]))
+        $(s.insert(new BigInt64Array([2n])))
+        $(assert.equal(s.toArray(($, key) => key).get(3n), new BigInt64Array([2n])))
+
+        const d = $.let(new Map([
+            [new Float64Array([3.0]), "c"], [new Float64Array([1.5]), "b"], [new Float64Array([-2.0]), "a"],
+        ]), DictType(VectorType(FloatType), StringType));
+        $(assert.equal(d.toArray(($, value) => value), ["a", "b", "c"]))
+    });
+
+    test("Vectors of NaN are equal whatever computed it", $ => {
+        const zero = $.let(0.0);
+        const computed = $.let(East.Vector.fromArray([zero.divide(zero), 1.0]));
+        const literal = $.let(new Float64Array([NaN, 1.0]));
+        $(assert.equal(computed, literal))
+        const s = $.let(new Set([literal]), SetType(VectorType(FloatType)));
+        $(assert.equal(s.has(computed), true))
     });
 
     assert.examples(test, {

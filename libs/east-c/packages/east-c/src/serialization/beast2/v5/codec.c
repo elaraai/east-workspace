@@ -747,6 +747,24 @@ ByteBuffer *b2v5_enc_ctx_finish_blob_map(B2V5EncodeCtx *ctx, ByteBuffer *logical
 /*  Encode                                                              */
 /* ================================================================== */
 
+static EAST_COLD_PATH bool b2v5_encode_too_deep(B2V5EncodeCtx *ctx)
+{
+    east_builtin_error(BEAST2_TOO_DEEP_TO_ENCODE_MSG);
+    ctx->failed = true;
+    return false;
+}
+
+/* Enters a level of the value, which the caller leaves with ctx->depth--, or
+ * refuses it: posted, ctx->failed set. Only a value that holds others is a
+ * level; a scalar pays nothing. */
+static inline bool b2v5_encode_level(B2V5EncodeCtx *ctx)
+{
+    if (ctx->depth >= BEAST2_MAX_ENCODE_DEPTH || !east_stack_room_left(&ctx->stack))
+        return b2v5_encode_too_deep(ctx);
+    ctx->depth++;
+    return true;
+}
+
 void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5EncodeCtx *ctx)
 {
     if (!type || ctx->failed) return;
@@ -790,6 +808,7 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
 
     case EAST_TYPE_ARRAY: {
         if (!b2v5_begin_container(buf, value, ctx)) break;
+        if (!b2v5_encode_level(ctx)) return;
         bool outer = b2v5_enter_container(ctx);
         size_t n = value->data.array.len;
         EastType *elem = type->data.element;
@@ -800,11 +819,13 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
         }
         write_varint(buf, 0);
         ctx->shared_inline = outer;
+        ctx->depth--;
         break;
     }
 
     case EAST_TYPE_SET: {
         if (!b2v5_begin_container(buf, value, ctx)) break;
+        if (!b2v5_encode_level(ctx)) return;
         /* The elements are read by index: their cache made whole once. */
         if (!east_set_sync(value)) {
             east_builtin_error("beast2 v5 encode: out of memory reading a Set");
@@ -821,11 +842,13 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
         }
         write_varint(buf, 0);
         ctx->shared_inline = outer;
+        ctx->depth--;
         break;
     }
 
     case EAST_TYPE_DICT: {
         if (!b2v5_begin_container(buf, value, ctx)) break;
+        if (!b2v5_encode_level(ctx)) return;
         if (!east_dict_sync(value)) {
             east_builtin_error("beast2 v5 encode: out of memory reading a Dict");
             ctx->failed = true;
@@ -844,18 +867,22 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
         }
         write_varint(buf, 0);
         ctx->shared_inline = outer;
+        ctx->depth--;
         break;
     }
 
     case EAST_TYPE_REF: {
         if (!b2v5_begin_container(buf, value, ctx)) break;
+        if (!b2v5_encode_level(ctx)) return;
         bool outer = b2v5_enter_container(ctx);
         b2v5_encode_value(buf, value->data.ref.value, type->data.element, ctx);
         ctx->shared_inline = outer;
+        ctx->depth--;
         break;
     }
 
     case EAST_TYPE_STRUCT: {
+        if (!b2v5_encode_level(ctx)) return;
         bool outer = b2v5_enter_inline(ctx, value);
         size_t nf = type->data.struct_.num_fields;
         for (size_t i = 0; i < nf && !ctx->failed; i++) {
@@ -872,10 +899,12 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
             }
         }
         ctx->shared_inline = outer;
+        ctx->depth--;
         break;
     }
 
     case EAST_TYPE_VARIANT: {
+        if (!b2v5_encode_level(ctx)) return;
         bool outer = b2v5_enter_inline(ctx, value);
         /* Tag lookup mirrors the v4 encoder: the case_tag string is
          * authoritative; the stored case_idx is a fallback for type-less
@@ -902,6 +931,7 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
         write_varint(buf, (uint64_t)ci);
         b2v5_encode_value(buf, value->data.variant.value, type->data.variant.cases[ci].type, ctx);
         ctx->shared_inline = outer;
+        ctx->depth--;
         break;
     }
 
@@ -944,7 +974,9 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
 
     case EAST_TYPE_RECURSIVE:
         if (type->data.recursive.node) {
+            if (!b2v5_encode_level(ctx)) return;
             b2v5_encode_value(buf, value, type->data.recursive.node, ctx);
+            ctx->depth--;
         }
         break;
 
@@ -957,6 +989,7 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
             return;
         }
         if (!east_ir_type) east_type_of_type_init();
+        if (!b2v5_encode_level(ctx)) return;
         bool outer = b2v5_enter_inline(ctx, value);
 
         /* A stream with no map yet takes the first closure's that carries one,
@@ -1024,6 +1057,7 @@ void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5En
             if (cap_type) east_type_release(cap_type);
         }
         ctx->shared_inline = outer;
+        ctx->depth--;
         break;
     }
     }
@@ -1388,7 +1422,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
         const uint8_t *bytes = b2_read_string_view(data, len, offset, &slen);
         if (!bytes) return NULL;
         ctx->weight += b2v5_weight_string(slen);
-        return east_string_len((const char *)bytes, slen);
+        return east_string_decode_utf8((const char *)bytes, slen);
     }
 
     case EAST_TYPE_DATETIME: {

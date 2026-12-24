@@ -7,10 +7,10 @@
 #include "east/compiler.h"
 #include "east/serialization.h"
 #include "east/values.h"
+#include "errors.h"
 #include "key_range.h"
 #include "tree.h"
 #include "type_params.h"
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,24 +21,9 @@ static _Thread_local EastType *s_dict_key_type = NULL;
  * another Option builtin's factory. */
 static _Thread_local EastType *_option_ctx = NULL;
 
-/* Helper: format a "Dict does not contain key <key>" error message */
 static void dict_key_not_found_error(EastValue *key)
 {
-    char *printed = east_print_value(key, s_dict_key_type);
-    char msg[512];
-    snprintf(msg, sizeof(msg), "Dict does not contain key %s", printed ? printed : "?");
-    free(printed);
-    east_builtin_error(msg);
-}
-
-/* Helper: format a "Dict already contains key <key>" error message */
-static void dict_key_already_exists_error(EastValue *key)
-{
-    char *printed = east_print_value(key, s_dict_key_type);
-    char msg[512];
-    snprintf(msg, sizeof(msg), "Dict already contains key %s", printed ? printed : "?");
-    free(printed);
-    east_builtin_error(msg);
+    east_builtin_error_value("Dict does not contain key", key, s_dict_key_type);
 }
 
 /* ------------------------------------------------------------------ */
@@ -91,10 +76,10 @@ static bool dict_ready(EastValue *d)
  * stay as they were. One increment and one decrement per walk, nothing per
  * entry. DictUpdate and DictSwap never consult the lock (in TypeScript
  * either), so a callback may still replace an entry — its value, and here
- * its key object, with an equal one — which leaves a large dict's caches to
- * be collected again: each step reads its entry with dict_entry_at, and
- * anything used past a call is held by a reference of its own, read again,
- * or — in a borrowing walk (tree.h) — kept by the builtin that replaces it. */
+ * its key object, with an equal one — in the caches too (dict_insert in
+ * values.c): each step reads its entry with dict_entry_at, and anything used
+ * past a call is held by a reference of its own, read again, or — in a
+ * borrowing walk (tree.h) — kept by the builtin that replaces it. */
 static bool dict_walk_begin(EastValue *d)
 {
     if (!dict_ready(d)) return false;
@@ -218,7 +203,7 @@ static EastValue *dict_insert_impl(EastValue **args, size_t n)
     FROZEN_GUARD(args[0]);
     ITER_GUARD_DICT(args[0]);
     if (east_dict_has(args[0], args[1])) {
-        dict_key_already_exists_error(args[1]);
+        east_builtin_error_value("Dict already contains key", args[1], s_dict_key_type);
         return NULL;
     }
     east_dict_set(args[0], args[1], args[2]);
@@ -630,23 +615,23 @@ static EastValue *dict_first_map_impl(EastValue **args, size_t n)
     /* The factory's type, read before any callback: one that runs another
      * Option builtin sets the shared one to that builtin's. */
     EastType *option_type = _option_ctx;
-    if (!dict_walk_begin(d)) return NULL;
-    for (size_t i = 0; i < d->data.dict.len; i++) {
-        EastValue *k, *v;
-        EastValue *opt = NULL;
-        if (dict_entry_at(d, i, &k, &v)) {
-            EastValue *call_args[] = {v, k};
-            opt = call_fn(fn, call_args, 2);
-        }
-        if (!opt ||
-            (opt->kind == EAST_VAL_VARIANT && strcmp(east_variant_case_name(opt), "some") == 0)) {
-            dict_walk_end(d);
-            return opt;
-        }
-        east_value_release(opt);
+    /* Held still as dict_walk_begin holds it, and read no further than the
+     * answer. */
+    d->iter_lock++;
+    EastOrderWalk walk = {.of = d};
+    EastValue *k, *v;
+    EastValue *result = NULL;
+    bool settled = false;
+    while (!settled && east_order_walk_next(&walk, &k, &v)) {
+        EastValue *call_args[] = {v, k};
+        result = call_fn(fn, call_args, 2);
+        settled = !result || (result->kind == EAST_VAL_VARIANT &&
+                              strcmp(east_variant_case_name(result), "some") == 0);
+        if (!settled) east_value_release(result);
     }
+    east_order_walk_end(&walk);
     dict_walk_end(d);
-    return east_variant_new("none", east_null(), option_type);
+    return settled ? result : east_variant_new("none", east_null(), option_type);
 }
 
 static EastValue *dict_map_reduce_impl(EastValue **args, size_t n)

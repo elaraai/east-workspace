@@ -107,11 +107,14 @@ struct EastValue {
             size_t len;
         } blob;
         struct {
-            EastValue **items;
+            EastValue **items; /* the first element; its buffer starts `head` slots before */
             size_t len;
-            size_t cap;
+            size_t cap; /* slots from `items` to the buffer's end */
             EastType *elem_type;
-            bool frozen; /* task-input decode: mutating builtins refuse; value-typed under Is */
+            bool frozen;   /* task-input decode: mutating builtins refuse; value-typed under Is */
+            uint32_t head; /* free slots before `items`: what east_array_pop_first leaves and
+                            * east_array_open_front takes, so neither moves the elements. 0 in
+                            * an array neither was called on. */
         } array;
         struct {
             struct btree *tree; /* the ordered store (item = EastValue*) once the set has
@@ -238,6 +241,18 @@ static inline bool east_value_iter_locked(const EastValue *v)
     return v && east_value_kind_has_gc(v->kind) && v->iter_lock > 0;
 }
 
+/* Holds a container still while it is walked, and lets go of it: the mutating
+ * builtins refuse one that is held (east_value_iter_locked). Walks nest, so it
+ * is held until each that held it has let go. Nothing for a leaf. */
+static inline void east_value_iter_lock(EastValue *v)
+{
+    if (v && east_value_kind_has_gc(v->kind)) v->iter_lock++;
+}
+static inline void east_value_iter_unlock(EastValue *v)
+{
+    if (v && east_value_kind_has_gc(v->kind)) v->iter_lock--;
+}
+
 /* Whether a value was constructed by a frozen (task-input) decode. The flag
  * lives per union arm — only the kinds that can carry it answer true — and is
  * inherited by every nested allocation a frozen decode constructs. Frozen
@@ -342,6 +357,12 @@ EastValue *east_integer(int64_t val);
 EastValue *east_float(double val);
 EastValue *east_string(const char *str);
 EastValue *east_string_len(const char *str, size_t len);
+/* The String that bytes from outside the program say — a file's, a response's —
+ * as TypeScript decodes UTF-8 (TextDecoder, Buffer.toString): each maximal
+ * ill-formed subsequence becomes one U+FFFD, so the String is valid UTF-8
+ * whatever the bytes were. Valid UTF-8 is copied as it is after one scan. NULL
+ * when memory cannot be had. */
+EastValue *east_string_decode_utf8(const char *bytes, size_t len);
 EastValue *east_datetime(int64_t millis);
 EastValue *east_blob(const uint8_t *data, size_t len);
 
@@ -351,6 +372,21 @@ EastValue *east_array_new_with_capacity(EastType *elem_type, size_t capacity);
 void east_array_push(EastValue *arr, EastValue *val);
 EastValue *east_array_get(EastValue *arr, size_t index);
 size_t east_array_len(EastValue *arr);
+/* Room for `need` elements in all, grown as a push grows it; false when the
+ * size cannot be represented or memory cannot be had, the array as it was. */
+bool east_array_reserve(EastValue *arr, size_t need);
+/* Takes the first element out and hands it over with the reference the array
+ * held; NULL when there is none. The rest stay where they are, so draining an
+ * array from its front costs what it holds. */
+EastValue *east_array_pop_first(EastValue *arr);
+/* Puts `count` slots before the first element, each NULL for the caller to
+ * fill: `len` grows by `count`, and what was element i is element i + count.
+ * Adding to the front, however few at a time, costs what is added, as a push
+ * does. False when memory cannot be had, the array as it was. */
+bool east_array_open_front(EastValue *arr, size_t count);
+/* Frees the buffer of an array whose elements have been let go of, leaving it
+ * empty. Shared by the refcount release path and the GC cycle-collector. */
+void east_array_free_items(EastValue *arr);
 
 EastValue *east_set_new(EastType *elem_type);
 EastValue *east_set_new_with_capacity(EastType *elem_type, size_t capacity);
@@ -586,6 +622,49 @@ void east_value_release(EastValue *v);
 
 // Deallocate an EastValue (pool-aware). Called by GC after destroying contents.
 void east_value_dealloc(EastValue *v);
+
+/* A walk of a Set or a Dict in order, an entry at a time, that costs what it
+ * reads. A large collection changed since its caches were last collected is
+ * read off its tree, each entry by a search from the one before, until the
+ * walk has gone far enough for collecting them to pay (values.c). So a loop
+ * left at its first entry costs one search, however often the collection is
+ * changed between loops, and a whole walk costs the collection's length.
+ *
+ * Start one as {.of = collection} and close it with east_order_walk_end. The
+ * collection is held (east_value_iter_lock) while anything that could change
+ * it runs between two steps. A Dict's values may still be replaced then, and each
+ * entry is read as it stands at its step. What a step hands over is borrowed
+ * from the collection. */
+typedef struct {
+    EastValue *of;
+    size_t next;     /* the position the next step reads */
+    EastValue *last; /* the key before it, held, when that was read off the tree */
+} EastOrderWalk;
+
+/* The next step of a walk over a collection whose caches are stale: what
+ * east_order_walk_next calls. */
+bool east_order_walk_seek(EastOrderWalk *walk, EastValue **key, EastValue **val);
+
+/* The next entry: a Dict's key and value, or a Set's element as `key`, `val`
+ * NULL. `val` may be NULL when it is not wanted. False past the last. */
+static inline bool east_order_walk_next(EastOrderWalk *walk, EastValue **key, EastValue **val)
+{
+    const EastValue *of = walk->of;
+    bool dict = of->kind == EAST_VAL_DICT;
+    if (dict ? of->data.dict.dirty : of->data.set.dirty)
+        return east_order_walk_seek(walk, key, val);
+    if (walk->next >= (dict ? of->data.dict.len : of->data.set.len)) return false;
+    *key = dict ? of->data.dict.keys[walk->next] : of->data.set.items[walk->next];
+    if (val) *val = dict ? of->data.dict.values[walk->next] : NULL;
+    walk->next++;
+    return true;
+}
+
+static inline void east_order_walk_end(EastOrderWalk *walk)
+{
+    east_value_release(walk->last);
+    walk->last = NULL;
+}
 
 // Compiled function cleanup (defined in compiler.c)
 void east_compiled_fn_free(EastCompiledFn *fn);

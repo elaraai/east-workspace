@@ -8,7 +8,7 @@ include ../../paths.mk
 .PHONY: build rebuild clean install-cli \
         unit test test-east-c test-east-c-std test-east-c-datascience test-east-c-datascience-profile test-all \
         leak-check leak-check-std leak-check-all fuzz bench-cli \
-        gen-builtin-arity \
+        gen-builtin-arity gen-case-map \
         help lint lint-format lint-sources lint-tidy format ensure-clang-format fetch-ortools fetch-libtorch sync-datascience-deps stage-datascience check-datascience-floor
 
 # east-c-datascience (packages/east-c-datascience: OR-Tools and XGBoost) is
@@ -152,6 +152,12 @@ test-all: unit test-east-c test-east-c-std
 ## compliance run (test-east-c) fails when the committed table differs.
 gen-builtin-arity:
 	@node scripts/gen-builtin-arity.mjs
+
+## Regenerate packages/east-c/src/builtins/case_map.inc — what upper and lower
+## case make of each character — from the running Node, when it knows a newer
+## Unicode.
+gen-case-map:
+	@node scripts/gen-case-map.mjs
 
 # ── Benchmarks ──────────────────────────────────────────────────────
 
@@ -303,6 +309,7 @@ help:
 	@echo "  test-all       - Run all compliance tests"
 	@echo "  bench-cli      - Interpreter, dict-output and paged-read benchmarks (needs a built libs/east)"
 	@echo "  gen-builtin-arity - Regenerate the builtin argument-count table (needs a built libs/east)"
+	@echo "  gen-case-map   - Regenerate the case-mapping table from Node's Unicode"
 	@echo ""
 	@echo "  leak-check     - Run memory leak checks (east-c core)"
 	@echo "  leak-check-std - Run std memory leak checks"

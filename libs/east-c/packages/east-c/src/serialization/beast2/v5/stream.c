@@ -6,6 +6,7 @@
 
 #include "internal_v5.h"
 
+#include <east/arena.h>
 #include <east/compat.h>
 #include <east/key_bound.h>
 
@@ -82,6 +83,10 @@ static EAST_THREAD_ENTRY b2v5_frame_worker(void *arg)
         /* The expensive part, outside the lock. */
         ByteBuffer *frame = byte_buffer_new(logical->len + B2V5_FRAME_HEADER_MAX);
         if (frame) b2v5_write_frame(frame, logical->data, logical->len, codec);
+        if (frame && byte_buffer_failed(frame)) {
+            byte_buffer_free(frame); /* a frame not made whole is none */
+            frame = NULL;
+        }
         byte_buffer_free(logical);
 
         east_mutex_lock(&pool->lock);
@@ -211,12 +216,7 @@ Beast2StreamWriter *b2v5_writer_new(EastType *type, int32_t codec_id, bool self_
     east_source_map_retain(sm);
     b2v5_enc_ctx_init(&w->ctx, sm, self_contained);
     w->pending = byte_buffer_new(256);
-    if (!w->pending) {
-        east_source_map_release(w->sm);
-        east_type_release(w->type);
-        free(w);
-        return NULL;
-    }
+    if (!w->pending) goto unmade;
 
     /* Header: magic + type section + source map section — the map closures
      * in the stream are written against, or none — then the root tag as its
@@ -224,14 +224,32 @@ Beast2StreamWriter *b2v5_writer_new(EastType *type, int32_t codec_id, bool self_
      * definition 0 (no root object exists on the encode side — batches are
      * independent values, so nothing can alias it). */
     byte_buffer_write_bytes(w->pending, BEAST2_MAGIC_V5, 8);
-    b2v5_write_type_section(w->pending, type);
+    if (!b2v5_write_type_section(w->pending, type)) goto unmade;
     b2v5_write_source_map_section(sm, w->pending);
     static const uint8_t tag_new = B2V5_TAG_NEW;
     b2v5_write_frame(w->pending, &tag_new, 1, EAST_BEAST2_CODEC_NONE);
     w->ctx.def_count = 1;
     w->ctx.segment_base_def = 1;
     w->total_emitted = w->pending->len;
+    if (byte_buffer_failed(w->pending)) goto unmade;
     return w;
+
+unmade:
+    east_beast2_writer_free(w);
+    east_builtin_error("beast2 v5: out of memory writing a header");
+    return NULL;
+}
+
+/* Whether the writer still holds every byte written to it: a buffer that could
+ * not grow dropped what came after, and the writer has then failed. Asked
+ * wherever bytes were added, and before any are given out. */
+static bool writer_whole(Beast2StreamWriter *w)
+{
+    if (!w->failed && w->pending && byte_buffer_failed(w->pending)) {
+        east_builtin_error("beast2 v5: out of memory writing a segment");
+        w->failed = true;
+    }
+    return !w->failed;
 }
 
 /* Move completed frames at the head of the pool's ring into `pending`, in
@@ -267,6 +285,7 @@ static bool writer_pool_append(Beast2StreamWriter *w, bool wait_all, size_t min_
             w->total_emitted += frame->len;
             byte_buffer_free(frame);
         } else {
+            east_builtin_error("beast2 v5: out of memory framing a segment");
             w->failed = true;
         }
         east_mutex_lock(&pool->lock);
@@ -274,7 +293,7 @@ static bool writer_pool_append(Beast2StreamWriter *w, bool wait_all, size_t min_
     bool failed = pool->failed;
     east_mutex_unlock(&pool->lock);
     if (failed) w->failed = true;
-    return !w->failed;
+    return writer_whole(w);
 }
 
 /* Records segment `n` elements long and frames its logical bytes, taking
@@ -322,7 +341,7 @@ static bool writer_push_segment(Beast2StreamWriter *w, ByteBuffer *logical, size
         b2v5_write_frame(w->pending, logical->data, logical->len, w->codec);
         w->total_emitted += w->pending->len - before;
         byte_buffer_free(logical);
-        return true;
+        return writer_whole(w);
     }
 
     B2V5FramePool *pool = w->pool;
@@ -386,6 +405,16 @@ static bool writer_accept_keys(Beast2StreamWriter *w, EastValue *first, EastValu
     return true;
 }
 
+/* Makes a Set or a Dict ready to be read in order, element by element, as
+ * whoever is handed a segment reads it; an Array always is. False, posted, when
+ * memory runs out: read without, its elements would not be there. */
+static bool ready_in_order(EastValue *collection)
+{
+    if (east_set_sync(collection) && east_dict_sync(collection)) return true;
+    east_builtin_error("beast2 v5: out of memory reading a collection in order");
+    return false;
+}
+
 bool east_beast2_writer_write(Beast2StreamWriter *w, EastValue *batch)
 {
     if (!w || !batch) return false;
@@ -414,6 +443,7 @@ bool east_beast2_writer_write(Beast2StreamWriter *w, EastValue *batch)
     /* Empty batches are skipped — segment counts are never zero, so the
      * stream terminator stays unambiguous. */
     if (n == 0) return true;
+    if (!ready_in_order(batch)) return false;
 
     /* Set/Dict segment content is the canonical value split at segment
      * boundaries. Batches are btrees (internally sorted by construction), so
@@ -456,7 +486,8 @@ bool east_beast2_writer_write(Beast2StreamWriter *w, EastValue *batch)
         }
         break;
     }
-    if (w->ctx.failed) {
+    if (w->ctx.failed || byte_buffer_failed(logical)) {
+        if (!w->ctx.failed) east_builtin_error("beast2 v5: out of memory writing a segment");
         byte_buffer_free(logical);
         w->failed = true;
         return false;
@@ -496,8 +527,14 @@ ByteBuffer *east_beast2_writer_take(Beast2StreamWriter *w)
     /* Frames already deflated join `pending` first; frames still in flight
      * stay behind — take() never waits. */
     if (w->pool) writer_pool_append(w, false, 0);
-    if (w->pending->len == 0) return NULL;
+    if (!writer_whole(w) || !w->pending || w->pending->len == 0) return NULL;
     ByteBuffer *out = w->pending;
+    if (w->finished) {
+        /* Nothing more is written: these are the last bytes, and need no
+         * buffer after them that could be refused. */
+        w->pending = NULL;
+        return out;
+    }
     w->pending = byte_buffer_new(256);
     if (!w->pending) {
         /* Restore so the writer stays usable; the caller sees no bytes. */
@@ -528,7 +565,7 @@ bool east_beast2_writer_finish(Beast2StreamWriter *w)
                                 w->seg_count, self_contained);
         w->total_emitted += w->pending->len - before;
     }
-    return true;
+    return writer_whole(w);
 }
 
 void east_beast2_writer_set_parallel(Beast2StreamWriter *w, bool parallel)
@@ -711,7 +748,11 @@ static bool element_writer_hand_over(Beast2ElementWriter *w, const ByteBuffer *l
     static const uint8_t terminator = 0x00;
     b2v5_write_frame(blob, &terminator, 1, EAST_BEAST2_CODEC_NONE);
     b2v5_write_index_footer(blob, blob->len, &frame_at, &count, 1, true);
-    bool ok = w->sink.segment(w->sink.ctx, blob->data, blob->len, count, fence, fence_len);
+    bool ok = !byte_buffer_failed(blob);
+    if (ok)
+        ok = w->sink.segment(w->sink.ctx, blob->data, blob->len, count, fence, fence_len);
+    else
+        east_builtin_error("beast2 v5: out of memory writing a segment");
     byte_buffer_free(blob);
     if (!ok) {
         w->failed = true;
@@ -936,6 +977,13 @@ static bool element_writer_encode(Beast2ElementWriter *w, EastValue *head, EastV
     size_t key_len = w->open->len - start;
     if (value && !w->ctx.failed)
         b2v5_encode_value(w->open, value, w->type->data.dict.value, &w->ctx);
+    if (byte_buffer_failed(w->open)) {
+        /* The buffer takes no more, so neither does the writer. */
+        w->open->len = start;
+        w->failed = true;
+        if (!w->ctx.failed) east_builtin_error("beast2 v5: out of memory adding an element");
+        return false;
+    }
     if (w->ctx.failed) {
         w->open->len = start;
         w->ctx.failed = false;
@@ -976,7 +1024,8 @@ bool east_beast2_element_writer_add_encoded(Beast2ElementWriter *w, const uint8_
     if (!element_writer_open(w)) return false;
     size_t start = w->open->len;
     byte_buffer_write_bytes(w->open, element, len);
-    if (w->open->len != start + len) {
+    if (byte_buffer_failed(w->open)) {
+        w->failed = true;
         east_builtin_error("beast2 v5: out of memory adding an element");
         return false;
     }
@@ -1124,6 +1173,10 @@ ByteBuffer *east_beast2_encode_paged(EastValue *value, EastType *type, int32_t c
     }
     Beast2ElementWriter *w = east_beast2_element_writer_new(type, codec_id);
     if (!w) return NULL;
+    if (!ready_in_order(value)) {
+        east_beast2_element_writer_free(w);
+        return NULL;
+    }
     /* Frames deflate on worker threads (#763); where the segments fall never
      * depends on it. */
     east_beast2_element_writer_set_parallel(w, true);
@@ -1342,6 +1395,11 @@ EastValue *east_beast2_reader_next(Beast2SegmentReader *r)
         r->failed = true;
         return NULL;
     }
+    if (!ready_in_order(segment)) {
+        east_value_release(segment);
+        r->failed = true;
+        return NULL;
+    }
     return segment;
 }
 
@@ -1497,6 +1555,11 @@ ByteBuffer *east_beast2_splice_tail(const size_t *offsets, const size_t *counts,
     if (!buf) return NULL;
     byte_buffer_write_bytes(buf, B2V5_TAG_OR_TERMINATOR_FRAME, 4);
     b2v5_write_index_footer(buf, stream_end + 4, offsets, counts, n, true);
+    if (byte_buffer_failed(buf)) {
+        byte_buffer_free(buf);
+        east_builtin_error("beast2 v5: out of memory writing an index");
+        return NULL;
+    }
     return buf;
 }
 
@@ -2052,6 +2115,7 @@ static EastValue *pages_decode_one(Beast2Pages *p, size_t i, const Beast2Project
         east_builtin_error("beast2 v5: self-contained segments cannot add source maps");
         goto done;
     }
+    if (!ready_in_order(segment)) goto done;
     if (weight_out) *weight_out = b2v5_weight_container(p->type->kind, (size_t)n) + ctx.weight;
     result = segment;
     segment = NULL;
@@ -2728,6 +2792,11 @@ EastValue *east_beast2_pages_get_keys(Beast2Pages *p, EastValue *keys, EastValue
             east_set_insert(missing, key); /* set_insert retains */
         }
     }
+    /* A key either one could not hold would be neither found nor missing. */
+    if (east_memory_take_refusal()) {
+        east_builtin_error("out of memory");
+        goto fail;
+    }
     if (seg) east_value_release(seg);
     if (missing_out)
         *missing_out = missing;
@@ -3360,6 +3429,12 @@ static EastValue *pages_view_get_keys(Beast2Pages *p, EastValue *keys, EastValue
     for (size_t i = 0; i < n; i++) {
         EastValue *key = east_set_at(keys, i);
         if (!pages_view_holds_key(p, key)) east_set_insert(missing, key);
+    }
+    if (east_memory_take_refusal()) {
+        east_builtin_error("out of memory");
+        east_value_release(found);
+        east_value_release(missing);
+        return NULL;
     }
     if (missing_out)
         *missing_out = missing;

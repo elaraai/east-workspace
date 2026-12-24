@@ -29,6 +29,11 @@ static int g_tests_passed = 0;
 static int g_tests_failed = 0;
 static const char *g_current_describe = "";
 static int g_quiet = 0; /* Set by EAST_QUIET=1 env var */
+/* What the first testFail of the test under way said, or NULL. A test in which
+ * testFail was called has failed, whatever caught the error it raised:
+ * assert.throws raises it where its own `catch` waits for an error, so on this
+ * harness it never failed. */
+static char *g_test_failure = NULL;
 
 /* ------------------------------------------------------------------ */
 /*  Test platform functions                                            */
@@ -50,6 +55,7 @@ static EvalResult plat_test_fail(EastValue **args, size_t num_args, EastType **i
     if (num_args > 0 && args[0] && args[0]->kind == EAST_VAL_STRING) {
         message = args[0]->data.string.data;
     }
+    if (!g_test_failure) g_test_failure = strdup(message);
     return eval_error(message);
 }
 
@@ -192,6 +198,8 @@ static EvalResult plat_test(EastValue **args, size_t num_args, EastType **input_
     const char *err_msg = NULL;
     const char *err_file = NULL;
     long err_line = 0, err_col = 0;
+    free(g_test_failure);
+    g_test_failure = NULL;
 
     EastCompiledFn *body = args[1]->data.function.compiled;
     EvalResult r = east_call(body, NULL, 0);
@@ -206,6 +214,12 @@ static EvalResult plat_test(EastValue **args, size_t num_args, EastType **input_
     }
     if (r.value) east_value_release(r.value);
     eval_result_free(&r);
+
+    if (!failed && g_test_failure) {
+        failed = 1;
+        err_msg = g_test_failure;
+        g_test_failure = NULL;
+    }
 
     clock_gettime(CLOCK_MONOTONIC, &tt1);
     double test_ms = (tt1.tv_sec - tt0.tv_sec) * 1000.0 + (tt1.tv_nsec - tt0.tv_nsec) / 1e6;
