@@ -52,6 +52,8 @@ async function board(page: Page, width: number, theme: "light" | "dark" = "light
     await settled(page);
     return entry;
 }
+/** Scrolls a panel's rows, and says how far they went: each panel scrolls by itself. */
+const scrolled = (entry: Locator, slot: string, by: number) => panel(entry, slot).evaluate((el, by) => { const box = [...el.querySelectorAll("*")].find(e => e.scrollHeight > e.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(e).overflowY)); if (box === undefined) return 0; box.scrollTop = by; return box.scrollTop; }, by);
 /** Opens a folded panel, or folds an open one, and waits for the slide to end. */
 async function press(page: Page, entry: Locator, slot: string): Promise<void> {
     await panel(entry, slot).locator("button").first().click();
@@ -168,8 +170,7 @@ test.describe("the Allocation's linked panels @desktop", () => {
         await settled(page);
         expect(await linked(entry, all, "its row open")).toEqual(all);
         // Each panel scrolls by itself: its own ends alone move.
-        const scrolled = (slot: string, by: number) => panel(entry, slot).evaluate((el, by) => { const box = [...el.querySelectorAll("*")].find(e => e.scrollHeight > e.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(e).overflowY)); if (box === undefined) return 0; box.scrollTop = by; return box.scrollTop; }, by);
-        expect(await scrolled("bays", 36), "the plan day scrolls").toBeGreaterThan(0);
+        expect(await scrolled(entry, "bays", 36), "the plan day scrolls").toBeGreaterThan(0);
         await settled(page);
         expect(await linked(entry, [LINK], "the plan day scrolled")).toEqual(all);
         await press(page, entry, "lines");
@@ -177,7 +178,7 @@ test.describe("the Allocation's linked panels @desktop", () => {
         await entry.locator("[data-frame-slot=toolbar]").getByText("Week", { exact: true }).first().click();
         await settled(page);
         expect(await linked(entry, [LINK], "over the week")).toEqual([LINK]);
-        expect(await scrolled("shelves", 72), "a week's moves under an open row scroll").toBeGreaterThan(0);
+        expect(await scrolled(entry, "shelves", 72), "a week's moves under an open row scroll").toBeGreaterThan(0);
         await settled(page);
         expect(await linked(entry, [LINK], "over the week, its rows scrolled")).toEqual([LINK]);
     });
@@ -205,7 +206,9 @@ test.describe("the Allocation's linked panels @desktop", () => {
         const caption = page.locator("[data-drag-ghost], [data-drop-reason], .east-drag-ghost").filter({ visible: true }), stock = () => row(entry, ROW).innerText().then(t => t.replace(/\s+/g, " "));
         const before = await stock();
 
-        // Onto a bay that is taken: refused, naming who has it.
+        // Onto a bay that is taken: refused, naming who has it. Both cards are in view, under the summary and over the foot.
+        expect(await scrolled(entry, "bays", 144), "the plan day scrolls").toBeGreaterThan(0);
+        await settled(page);
         await pickUp(page, entry, card(entry, LOAD), "body");
         const taken = (await card(entry, "3107").boundingBox())!;
         await moveTo(page, taken.x + 30, taken.y + 8);
@@ -327,8 +330,7 @@ test.describe("the Allocation's linked panels @desktop", () => {
         await toolbar.getByText("Day", { exact: true }).first().click();
         await settled(page);
         const band = entry.locator('[data-allocation-summary="bays"]'), was = (await band.boundingBox())!.y;
-        const by = await panel(entry, "bays").evaluate(el => { const view = [...el.querySelectorAll("*")].find(e => e.scrollHeight > e.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(e).overflowY)); if (view === undefined) return 0; view.scrollTop = 72; return view.scrollTop; });
-        expect(by, "the plan day scrolls").toBeGreaterThan(0);
+        expect(await scrolled(entry, "bays", 72), "the plan day scrolls").toBeGreaterThan(0);
         await settled(page);
         expect((await band.boundingBox())!.y).toBeCloseTo(was, 0);
     });

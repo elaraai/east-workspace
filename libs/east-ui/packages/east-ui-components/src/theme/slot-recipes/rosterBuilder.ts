@@ -466,8 +466,9 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
             whiteSpace: "nowrap" },
         // On a phone (#1568), before a band's people's cards: the eyebrow — its heading, the fold's button, the week's hours rostered of needed
         // at its end, and folded the difference they state — over a card a day, 8px apart as a day's cards are in the Shifts layout's.
+        // One line, 28px, as wide as a 294px frame; where a line is too narrow for it all, its last figure goes to a second, at the end.
         demandCards: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0, paddingBottom: "8px" },
-        demandCardsHead: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, width: "100%", height: "28px", padding: "0 12px", background: "bg.canvas", textAlign: "left",
+        demandCardsHead: { display: "flex", flexWrap: "wrap", alignItems: "center", alignContent: "center", justifyContent: "flex-end", gap: "2px 6px", minWidth: 0, width: "100%", minHeight: "28px", padding: "4px 12px", background: "bg.canvas", textAlign: "left",
             borderBottomWidth: "1px", borderColor: "border.subtle", textStyle: "mono.xs", color: "fg.subtle", whiteSpace: "nowrap", ...coarseHitArea({ position: true, axis: "block" }),
             "& > [data-roster-demand-total]": { marginLeft: "auto", flexShrink: 0, fontWeight: "medium", color: "fg.muted", fontVariantNumeric: "tabular-nums" },
             "& > [data-roster-demand-difference]": { flexShrink: 0 } },
