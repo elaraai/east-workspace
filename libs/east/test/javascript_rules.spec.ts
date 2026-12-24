@@ -192,8 +192,8 @@ await describe("JavaScript's rules", (test) => {
         $(assert.notEqual(shape(-1n), "not raised"));
         const reshape = caught(($, by) => { $.let(East.Vector.zeros(0n).toMatrix(0n, by)); });
         $(assert.notEqual(reshape(-1n), "not raised"));
-        const repeat = caught(($, by) => { $.let(East.value("ab").repeat(by)); });
-        $(assert.notEqual(repeat(9223372036854775807n), "not raised"));
+        const repeat = caught(($, by) => { $.let(East.value("four").repeat(by)); });
+        $(assert.equal(repeat(9223372036854775807n), "Invalid string length"));
         $(assert.equal(repeat(-1n), "not raised"));
         const rows = caught(($, by) => {
             $.let(East.Matrix.zeros(3n, 2n).mapRows(($, _row, i) => East.Vector.zeros(i.multiply(by).add(3n))));
