@@ -5,12 +5,12 @@
  *
  * The Library follows the rail (#1339, A95, A98, A99) over the kiln yard's
  * records: each source of the one `Slice.bindRecords` narrows every place its
- * rows appear — the Resources tab with the resources, the Arrivals tab and the
- * board's bins with the arrivals — and each tab counts what it shows, `10 of
+ * rows appear — the Resources tab with the resources, the Requests tab and the
+ * board's bookings with the requests — and each tab counts what it shows, `10 of
  * 33`; a tab its source empties says so and clears that source alone; fits,
- * loads, issues and totals still read every lane, resource and arrival; and
+ * loads, issues and totals still read every lane, resource and request; and
  * each field of the rail carries its source's icon. Each source is named after
- * the slot it narrows: the bays, the kilns and the arrivals.
+ * the slot it narrows: the bays, the kilns and the requests.
  */
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
@@ -20,10 +20,13 @@ import { StateRuntime, UIStore } from "@elaraai/east-ui-components";
 import { pointAt } from "@elaraai/east-ui-components/testing";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
 import { act, allocationHarness, offering, settle, slot } from "./harness.test-utils.js";
+import { requestCard, resourceCard } from "./inspector.test-utils.js";
+import { panelGripOf } from "./panels-drag.js";
 
 const h = allocationHarness();
-type Tab = "arrivals" | "resources";
-const SEARCH = { arrivals: "Find an arrival or site", resources: "Find a resource or group" } as const;
+type Tab = "requests" | "resources";
+/** The slot each tab is named by. */
+const SLOT = { requests: "requests", resources: "kilns" } as const;
 const HALL_A = ["K-101", "K-102", "K-103", "K-104", "K-105", "K-106", "K-107", "K-108", "K-109", "K-110"];
 async function press(node: Element | null) { expect(node).not.toBeNull(); await act(async () => { fireEvent.click(node!); }); await settle(); }
 /** An example mounted over a store of its own, where each source's state is kept. */
@@ -33,7 +36,7 @@ async function open(example: { fn: { toIR(): unknown } }) {
     return { c: r.container, store };
 }
 /** A source's narrowing written as the rail writes it, under the slot the slice names it by: one field's values. */
-async function narrow(store: UIStore, example: string, source: "bays" | "kilns" | "arrivals", field: string, values: readonly string[]) {
+async function narrow(store: UIStore, example: string, source: "bays" | "kilns" | "requests", field: string, values: readonly string[]) {
     const key = `ex.${example}.${source}`;
     const state = decodeBeast2For(RecordSliceStateType)(store.read(key)!);
     await act(async () => { store.write(key, encodeBeast2For(RecordSliceStateType)({ ...state, preset: none,
@@ -51,8 +54,11 @@ async function write(store: UIStore, example: string, source: string, where: Whe
     await settle();
 }
 const where = (store: UIStore, example: string, source: string) => decodeBeast2For(RecordSliceStateType)(store.read(`ex.${example}.${source}`)!).where;
-const pane = (c: HTMLElement, tab: Tab) => c.querySelector<HTMLElement>(`[data-allocation-library="${tab}"]`)!;
-const keys = (c: HTMLElement, tab: Tab) => [...pane(c, tab).querySelectorAll("[data-library-item]")].map(el => el.getAttribute("data-library-item"));
+const pane = (c: HTMLElement, tab: Tab) => c.querySelector<HTMLElement>(`[data-allocation-library="${SLOT[tab]}"]`)!;
+const keys = (c: HTMLElement, tab: Tab) => [...pane(c, tab).querySelectorAll("[data-library-item]")].map(el => {
+    const grip = panelGripOf(el.getAttribute("data-library-item")!);
+    return grip?.type === "request" ? grip.request : grip?.type === "resource" ? grip.resource : undefined;
+});
 const heads = (c: HTMLElement, tab: Tab) => [...pane(c, tab).querySelectorAll("[data-library-head]")].map(head => head.textContent);
 const tabs = (c: HTMLElement) => within(slot(c, "start")).getAllByRole("tab").map(t => t.textContent);
 const cards = (c: HTMLElement) => [...c.querySelectorAll("[data-allocation-card]")].map(el => el.getAttribute("data-allocation-card")!).sort();
@@ -60,11 +66,11 @@ const cell = (c: HTMLElement, lane: string, at: Date) => c.querySelector<HTMLEle
 const hour = (h: number, m: number) => new Date(Date.UTC(2027, 4, 11, h, m));
 const tableRow = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-row="${key}"]`);
 const summary = (c: HTMLElement) => slot(c, "toolbar").querySelector("[data-record-slices-summary]")?.textContent;
-async function tab(c: HTMLElement, name: "Arrivals" | "Resources") {
+async function tab(c: HTMLElement, name: "Requests" | "Resources") {
     await press(within(slot(c, "start")).getAllByRole("tab").find(t => t.textContent!.startsWith(name))!);
 }
 async function search(c: HTMLElement, t: Tab, text: string) {
-    await act(async () => { fireEvent.change(within(pane(c, t)).getByRole("textbox", { name: SEARCH[t] }), { target: { value: text } }); });
+    await act(async () => { fireEvent.change(within(pane(c, t)).getByRole("textbox"), { target: { value: text } }); });
     await settle();
 }
 /** The collapsed pane's rail: its badge and its mark. */
@@ -75,18 +81,16 @@ async function rail(c: HTMLElement) {
     await press(within(start).getByRole("button", { name: "Expand Library" }));
     return seen;
 }
-/** The Table's bands, folded, each head's row count, bins and free slots, summed. */
+/** The Table's bands, folded, each head's bookings and free bins, summed. */
 async function folded(c: HTMLElement) {
     for (let i = 0; i < 4; i++) {
         const open = c.querySelector<HTMLElement>("[data-allocation-band][aria-expanded=true]");
         if (open === null) break;
         await press(open);
     }
-    return [...c.querySelectorAll<HTMLElement>("[data-allocation-band]")].reduce((sum, head) => {
-        const count = head.querySelector("[data-allocation-band-count]")!;
-        const [, bins, free] = /(\d+) bins? · (?:\d+ reserved · )?(\d+) free/.exec(head.textContent!.slice(head.textContent!.indexOf(count.textContent!, 11) + count.textContent!.length))!;
-        return { rows: sum.rows + Number(count.textContent), bins: sum.bins + Number(bins), free: sum.free + Number(free) };
-    }, { rows: 0, bins: 0, free: 0 });
+    return [...c.querySelectorAll<HTMLElement>("[data-allocation-band]")].reduce((sum, head) => ({
+        bookings: sum.bookings + Number(head.querySelector("[data-allocation-band-count]")!.textContent), free: sum.free + Number(/(\d+) free/.exec(head.textContent!)![1]),
+    }), { bookings: 0, free: 0 });
 }
 /** A drop, each key it mints offered once its drag's questions are asked. */
 async function drop(from: Element, into: Element, minted: readonly string[]) {
@@ -101,18 +105,18 @@ async function drop(from: Element, into: Element, minted: readonly string[]) {
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("the Library follows the rail (A98)", () => {
-    test("a resource narrowing narrows the Resources tab as it narrows the board: its cards, `Resources 10 of 33`, the rail's badge; the Arrivals tab is the arrivals' alone", async () => {
+    test("a resource narrowing narrows the Resources tab as it narrows the board: its cards, `Resources 10 of 33`, the rail's badge; the Requests tab is the requests' alone", async () => {
         const { c, store } = await open(ex.allocationKilnYard);
-        expect(tabs(c)).toEqual(["Arrivals 27", "Resources 33"]);
+        expect(tabs(c)).toEqual(["Requests 27", "Resources 33"]);
         await narrow(store, "allocationKilnYard", "kilns", "group", ["Hall A"]);
-        await waitFor(() => expect(tabs(c)).toEqual(["Arrivals 27", "Resources 10 of 33"]));
+        await waitFor(() => expect(tabs(c)).toEqual(["Requests 27", "Resources 10 of 33"]));
         await tab(c, "Resources");
         expect([...keys(c, "resources")].sort()).toEqual(HALL_A);
         expect((await rail(c)).badge).toBe("10");
-        // A lane narrowing hides the board's bins in other lanes, never an Arrivals card.
+        // A lane narrowing hides the board's bookings in other lanes, never a Requests card.
         await narrow(store, "allocationKilnYard", "bays", "area", ["South"]);
         await waitFor(() => expect(cards(c)).toHaveLength(8));
-        expect(tabs(c)).toEqual(["Arrivals 27", "Resources 10 of 33"]);
+        expect(tabs(c)).toEqual(["Requests 27", "Resources 10 of 33"]);
     });
 
     test("a tab its source empties says `No resources match the filters`; its Clear filters clears that source alone", async () => {
@@ -123,14 +127,14 @@ describe("the Library follows the rail (A98)", () => {
         const empty = await waitFor(() => { const el = pane(c, "resources").querySelector<HTMLElement>("[data-library-empty][data-narrowed]"); expect(el).not.toBeNull(); return el!; });
         expect(within(empty).getByText("No resources match the filters")).toBeTruthy();
         expect(within(empty).getByText("Change or clear the filters to see more resources.")).toBeTruthy();
-        expect(tabs(c)).toEqual(["Arrivals 27", "Resources 0 of 33"]);
+        expect(tabs(c)).toEqual(["Requests 27", "Resources 0 of 33"]);
         await press(within(empty).getByRole("button", { name: "Clear filters" }));
         expect(where(store, "allocationKilnYard", "kilns").size).toBe(0);
         expect([...where(store, "allocationKilnYard", "bays").keys()]).toEqual(["area"]);
-        await waitFor(() => expect(tabs(c)).toEqual(["Arrivals 27", "Resources 33"]));
-        // The summary names the bins the day's window holds and the lanes: the resources' narrowing is cleared, and the arrivals
+        await waitFor(() => expect(tabs(c)).toEqual(["Requests 27", "Resources 33"]));
+        // The summary names the bookings the day's window holds and the lanes: the resources' narrowing is cleared, and the requests
         // never narrowed (#1358).
-        await waitFor(() => expect(summary(c)).toBe("26 of 33 bin events·2 of 3 lanes"));
+        await waitFor(() => expect(summary(c)).toBe("26 of 33 bookings·2 of 3 lanes"));
     });
 
     test("a tab's search finds among what the rail shows, and its empty search counts what shows", async () => {
@@ -147,51 +151,51 @@ describe("the Library follows the rail (A98)", () => {
     });
 });
 
-describe("an arrivals source (A99)", () => {
-    test("narrows the Arrivals tab in every group, `Arrivals 3 of 27`; Overdue shows while an arrival of it does, and the rail's mark with it", async () => {
+describe("a requests source (A99)", () => {
+    test("narrows the Requests tab in every group, `Requests 3 of 27`; Overdue shows while a request of it does, and the rail's mark with it", async () => {
         const { c, store } = await open(ex.allocationKilnYard);
-        await narrow(store, "allocationKilnYard", "arrivals", "spec", ["MC12"]);
-        await waitFor(() => expect(tabs(c)).toEqual(["Arrivals 3 of 27", "Resources 33"]));
+        await narrow(store, "allocationKilnYard", "requests", "spec", ["MC12"]);
+        await waitFor(() => expect(tabs(c)).toEqual(["Requests 3 of 27", "Resources 33"]));
         // LD-2231 is overdue, LD-2234 still to book, LD-2205 in the plan.
-        expect(heads(c, "arrivals")).toEqual(["Overdue1", "Ready around now1", "Allocated1"]);
-        expect(keys(c, "arrivals")).toEqual(["arrival:LD-2231", "arrival:LD-2234", "arrival:LD-2205"]);
-        expect(await rail(c)).toEqual({ badge: "3", mark: "Overdue arrival" });
-        await narrow(store, "allocationKilnYard", "arrivals", "spec", ["MC10"]);
-        await waitFor(() => expect(heads(c, "arrivals")).toEqual(["Ready around now3"]));
+        expect(heads(c, "requests")).toEqual(["Overdue1", "Ready around now1", "Allocated1"]);
+        expect(keys(c, "requests")).toEqual(["LD-2231", "LD-2234", "LD-2205"]);
+        expect(await rail(c)).toEqual({ badge: "3", mark: "Overdue request" });
+        await narrow(store, "allocationKilnYard", "requests", "spec", ["MC10"]);
+        await waitFor(() => expect(heads(c, "requests")).toEqual(["Ready around now3"]));
         expect(await rail(c)).toEqual({ badge: "3", mark: null });
     });
 
-    test("on the Timeline, a bin of a hidden arrival has no card and its hour is still booked; a reservation stays", async () => {
+    test("on the Timeline, a booking of a hidden request has no card and its hour is still booked; a reservation stays", async () => {
         const { c, store } = await open(ex.allocationKilnYard);
         await tab(c, "Resources");
         await search(c, "resources", "K-305");
-        await drop(pane(c, "resources").querySelector("[data-library-item='K-305']")!, cell(c, "B-1", hour(0, 15)), ["V1"]);
+        await drop(resourceCard(c, "K-305"), cell(c, "B-1", hour(0, 15)), ["V1"]);
         expect(cards(c)).toContain("V1");
-        await narrow(store, "allocationKilnYard", "arrivals", "spec", ["MC12"]);
+        await narrow(store, "allocationKilnYard", "requests", "spec", ["MC12"]);
         await waitFor(() => expect(cards(c)).toEqual(["3105", "V1"]));
-        // LD-2201's bin 3101 is MC14: gone from B-3 01:55, whose hour stays booked.
+        // LD-2201's booking 3101 is MC14: gone from B-3 01:55, whose hour stays booked.
         expect(cell(c, "B-3", hour(1, 55)).hasAttribute("data-free")).toBe(false);
         expect(cell(c, "B-3", hour(1, 55)).querySelector("[data-allocation-placeholder]")).toBeNull();
-        // Its lane head counts every bin it holds, hidden or not.
+        // Its lane head counts every booking it holds, hidden or not.
         const meta = () => c.querySelector('[data-allocation-lane="B-3"]')!.textContent;
         const before = meta();
-        await narrow(store, "allocationKilnYard", "arrivals", "spec", ["MC08", "MC10", "MC12", "MC14", "MC16", "MC18", "MC20", "MC22"]);
+        await narrow(store, "allocationKilnYard", "requests", "spec", ["MC08", "MC10", "MC12", "MC14", "MC16", "MC18", "MC20", "MC22"]);
         await waitFor(() => expect(cards(c)).toHaveLength(27));
         expect(meta()).toBe(before);
     });
 
-    test("in the Table, the rows of a hidden arrival's bins go; free rows stay, and each band counts what it shows", async () => {
+    test("in the Table, the rows of a hidden request's bookings go; free rows stay, and each band counts what it shows", async () => {
         const { c, store } = await open(ex.allocationTable);
-        await narrow(store, "allocationTable", "arrivals", "spec", ["MC12"]);
-        await waitFor(() => expect(tableRow(c, "bin:3101")).toBeNull());
-        expect(await folded(c)).toEqual({ rows: 55, bins: 1, free: 54 });
-        await waitFor(() => expect(summary(c)).toBe("26 of 33 bin events·3 of 27 arrivals"));
+        await narrow(store, "allocationTable", "requests", "spec", ["MC12"]);
+        await waitFor(() => expect(tableRow(c, "booking:3101")).toBeNull());
+        expect(await folded(c)).toEqual({ bookings: 1, free: 20 });
+        await waitFor(() => expect(summary(c)).toBe("26 of 33 bookings·3 of 27 requests"));
     });
 
-    test("the arrival Chooser offers the arrivals the narrowing shows: a free row's Book here, and no Allocated arrival it hides", async () => {
+    test("the request Chooser offers the requests the narrowing shows: a free row's Book here, and no Allocated request it hides", async () => {
         const { c, store } = await open(ex.allocationTable);
         const sections = async () => {
-            await press(tableRow(c, "slot:B-1|2027-05-11T00:15:00.000")!.querySelector("[data-allocation-cell-side=arrival] [aria-haspopup=listbox]"));
+            await press(tableRow(c, "slot:B-1|2027-05-11T00:15:00.000")!.querySelector("[data-allocation-cell-side=request] [aria-haspopup=listbox]"));
             const list = document.querySelector<HTMLElement>("[data-chooser]")!;
             const seen = [...list.querySelectorAll<HTMLElement>("[role=group]")].map(group => [group.getAttribute("aria-label"),
                 [...group.querySelectorAll("[role=option]")].map(o => o.querySelector("span:nth-child(2) > span:first-child")!.textContent)]);
@@ -200,39 +204,39 @@ describe("an arrivals source (A99)", () => {
         };
         const all = await sections();
         expect(all.map(([label]) => label)).toEqual(["Book here", "Allocated"]);
-        await narrow(store, "allocationTable", "arrivals", "spec", ["MC10"]);
-        await waitFor(() => expect(tableRow(c, "bin:3101")).toBeNull());
+        await narrow(store, "allocationTable", "requests", "spec", ["MC10"]);
+        await waitFor(() => expect(tableRow(c, "booking:3101")).toBeNull());
         expect(await sections()).toEqual([["Book here", ["LD-2232", "LD-2233", "LD-2235"]]]);
     });
 
-    test("loads, issues and fits read every arrival, whatever the narrowing hides", async () => {
+    test("loads, issues and fits read every request, whatever the narrowing hides", async () => {
         const { c, store } = await open(ex.allocationKilnYard);
         const issues = () => slot(c, "toolbar").querySelector("[data-allocation-issues]")?.getAttribute("aria-label");
         await waitFor(() => expect(issues()).toBeDefined());
         const before = issues();
         await tab(c, "Resources");
         await search(c, "resources", "K-207");
-        const line = () => pane(c, "resources").querySelector("[data-library-item='K-207'] [data-library-note]")!.textContent;
+        const line = () => resourceCard(c, "K-207").querySelector("[data-library-note]")!.textContent;
         const load = line();
-        await narrow(store, "allocationKilnYard", "arrivals", "spec", ["MC10"]);
+        await narrow(store, "allocationKilnYard", "requests", "spec", ["MC10"]);
         await waitFor(() => expect(cards(c)).toEqual([]));
-        // K-207 holds two MC14 bins: hidden, its load is theirs still.
+        // K-207 holds two MC14 bookings: hidden, its load is theirs still.
         expect([issues(), line()]).toEqual([before, load]);
     });
 
-    test("a failed arrivals read keeps the last membership, says `Arrival results unavailable`, the Arrivals tab retained (#1398, CL8) — aria-disabled, never inert: a card's click still picks it and no drag of one starts; Retry reads again", async () => {
+    test("a failed requests read keeps the last membership, says `Request results unavailable`, the Requests tab retained (#1398, CL8) — aria-disabled, never inert: a card's click still picks it and no drag of one starts; Retry reads again", async () => {
         const { c, store } = await open(ex.allocationKilnYard);
-        await narrow(store, "allocationKilnYard", "arrivals", "spec", ["MC12"]);
-        await waitFor(() => expect(tabs(c)).toEqual(["Arrivals 3 of 27", "Resources 33"]));
-        const failing = h.unavailable(ex.arrivals);
-        await narrow(store, "allocationKilnYard", "arrivals", "spec", ["MC16"]);
-        const banner = () => within(slot(c, "banners")).queryByText("Arrival results unavailable");
+        await narrow(store, "allocationKilnYard", "requests", "spec", ["MC12"]);
+        await waitFor(() => expect(tabs(c)).toEqual(["Requests 3 of 27", "Resources 33"]));
+        const failing = h.unavailable(ex.requests);
+        await narrow(store, "allocationKilnYard", "requests", "spec", ["MC16"]);
+        const banner = () => within(slot(c, "banners")).queryByText("Request results unavailable");
         await waitFor(() => expect(banner()).not.toBeNull());
-        expect(tabs(c)).toEqual(["Arrivals 3 of 27", "Resources 33"]);
-        expect([pane(c, "arrivals").getAttribute("aria-disabled"), pane(c, "arrivals").hasAttribute("inert"), pane(c, "arrivals").getAttribute("aria-busy")]).toEqual(["true", false, "true"]);
+        expect(tabs(c)).toEqual(["Requests 3 of 27", "Resources 33"]);
+        expect([pane(c, "requests").getAttribute("aria-disabled"), pane(c, "requests").hasAttribute("inert"), pane(c, "requests").getAttribute("aria-busy")]).toEqual(["true", false, "true"]);
         expect([pane(c, "resources").hasAttribute("aria-disabled"), pane(c, "resources").hasAttribute("inert")]).toEqual([false, false]);
         // A card picks nothing up; its click still picks it.
-        const late = () => pane(c, "arrivals").querySelector<HTMLElement>("[data-library-item='arrival:LD-2231']")!;
+        const late = () => requestCard(c, "LD-2231");
         await act(async () => { fireEvent.pointerDown(late(), { pointerId: 1, pointerType: "mouse", button: 0, clientX: 0, clientY: 0 });
             fireEvent.pointerMove(document, { pointerId: 1, pointerType: "mouse", clientX: 20, clientY: 20 }); });
         expect(late().hasAttribute("data-dragging")).toBe(false);
@@ -243,8 +247,9 @@ describe("an arrivals source (A99)", () => {
         await press(within(slot(c, "banners")).getByRole("button", { name: "Retry" }));
         await waitFor(() => expect(banner()).toBeNull());
         // LD-2211 is in the plan; LD-2236 still to book.
-        await waitFor(() => expect(tabs(c)).toEqual(["Arrivals 2 of 27", "Resources 33"]));
-        expect(pane(c, "arrivals").hasAttribute("aria-disabled")).toBe(false);
+        // The card picked is picked still: the Resources tab lists what fits it.
+        await waitFor(() => expect(tabs(c)).toEqual(["Requests 2 of 27", "Resources 2 of 33"]));
+        expect(pane(c, "requests").hasAttribute("aria-disabled")).toBe(false);
     });
 });
 
@@ -276,14 +281,14 @@ describe("several indexes on a source", () => {
         await press(openBay);
         expect([...where(store, "allocationKilnYard", "bays").keys()]).toEqual(["cover"]);
         await waitFor(() => expect(laneHeads(c)).toEqual(["B-2"]));
-        await waitFor(() => expect(summary(c)).toBe("26 of 33 bin events·1 of 3 lanes"));
+        await waitFor(() => expect(summary(c)).toBe("26 of 33 bookings·1 of 3 lanes"));
     });
 
     test("a kiln group and a range of max, one index on group then max: the board and the Resources tab show the four Hall A kilns of 24 m³", async () => {
         const { c, store } = await open(ex.allocationKilnYard);
         await write(store, "allocationKilnYard", "kilns", new Map<string, Choice>([["group", variant("values", [text("Hall A")])], ["max", variant("range", { from: float(24), to: float(25) })]]));
         await waitFor(() => expect(resourceCount(c)).toBe(4));
-        await waitFor(() => expect(tabs(c)).toEqual(["Arrivals 27", "Resources 4 of 33"]));
+        await waitFor(() => expect(tabs(c)).toEqual(["Requests 27", "Resources 4 of 33"]));
         await tab(c, "Resources");
         expect([...keys(c, "resources")].sort()).toEqual(["K-106", "K-107", "K-109", "K-110"]);
         expect(h.requests("page", "records.kilns").some(r => r.query.get("index") === "kilns_by_group_max")).toBe(true);
@@ -293,7 +298,7 @@ describe("several indexes on a source", () => {
         const { c, store } = await open(ex.allocationKilnYard);
         await write(store, "allocationKilnYard", "kilns", new Map<string, Choice>([["name", variant("prefix", "K-2")]]));
         await waitFor(() => expect(resourceCount(c)).toBe(9));
-        await waitFor(() => expect(tabs(c)).toEqual(["Arrivals 27", "Resources 9 of 33"]));
+        await waitFor(() => expect(tabs(c)).toEqual(["Requests 27", "Resources 9 of 33"]));
         expect(h.requests(undefined, "records.kilns").some(r => r.query.get("index") === "kilns_by_name")).toBe(true);
     });
 

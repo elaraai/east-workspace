@@ -592,6 +592,14 @@ for (const theme of LAYOUT_THEMES) {
                 expect(await dayCardFaults(block), where).toEqual([]);
                 expect(await wordFaults(block.locator("[data-roster-demand-head]")), where).toEqual([]);
                 for (const card of await block.locator("[data-roster-demand-card]").all()) expect(await wordFaults(card), where).toEqual([]);
+                // Folded by its heading (east-workspace#2113) it says what its slots are short beside the week's hours, or under them, whole.
+                const head = block.locator("[data-roster-demand-head]");
+                await head.click();
+                await settled(page);
+                await expect(head.locator("[data-roster-demand-difference]"), `${where}, folded`).toBeVisible();
+                expect(await wordFaults(head), `${where}, folded`).toEqual([]);
+                await head.click();
+                await settled(page);
                 continue;
             }
             grids += 1;

@@ -2777,3 +2777,21 @@ Each wire changed under this rule, with the kind it is.
   exported again only to give tags; one that gives them needs this release's
   renderer. A tag is in no builder's payload and in nothing stored, so no
   repository upgrade step ships with it.
+- **e3-ui's `Allocation` payload says request, booking and allocations, and
+  carries its booking kinds and its panels (#2090, #2091)** — package-borne.
+  Its arrivals, bins and parts are `requests`, bookings and `allocations`, in
+  the payload, in the Schedule's allocation kind and in what a `fit`, a `check`
+  and an `optimise` take and answer. It is one closed value: `kinds`, a part
+  for each booking kind with its own requests, functions and nouns; `holders`,
+  the resources allocations are on, with what each was last counted at; and
+  `panels`, every board's, worked out where the app gives none. A booking's roles on the wire
+  (`ScheduleAllocationBookingType`) hold its `end`, its `lands` and its
+  `amounts` — how much is in each bin, for a kind that says so — beside
+  `AllocationRoles`, which app functions build and which gains nothing. A kind's
+  part holds the requests the app says are `booked`, and its `fit` is an option:
+  a kind with an amount in each bin asks none. A UI
+  task carries the type in its IR and in what it outputs, so packages are
+  re-exported with the renamed props — each old name is refused at build by its
+  new one — and the dataflow computes each UI task's output again. The app's own
+  records keep their types and their rows, so no repository upgrade step ships
+  with it.

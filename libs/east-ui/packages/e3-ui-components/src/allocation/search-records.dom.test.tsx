@@ -6,9 +6,9 @@
  * The Allocation's author leaving Search Records out of its toolbar (#1885),
  * on e3 itself: the kiln yard's Table, and the same Table given
  * `searchRecords={false}` (`allocationNoSearchRecords`). Left as it is, the
- * box is in the row at every width and a bin's key typed into it is sought
+ * box is in the row at every width and a booking's key typed into it is sought
  * through e3; turned off, it is drawn at no width, every other item of the
- * row stands where it stands with no bin to search, and a search made at each
+ * row stands where it stands with no booking to search, and a search made at each
  * width seeks nothing (`shared/search-left-out.test-utils.ts`).
  */
 import { test } from "vitest";
@@ -18,7 +18,7 @@ import { allocationHarness } from "./harness.test-utils.js";
 
 const h = allocationHarness();
 
-/** The kiln yard's Table, with Search Records and without; what is typed, the start of one of its bins' keys. */
+/** The kiln yard's Table, with Search Records and without; what is typed, the start of one of its bookings' keys. */
 const examples: SearchRecordsExamples = {
     h,
     shown: () => h.mount(ex.allocationTable),
@@ -26,11 +26,11 @@ const examples: SearchRecordsExamples = {
     typed: "310",
 };
 
-test("left as it is, Search Records is in the toolbar at every width, and a bin's key typed into it is sought through e3 (#1885)", async () => {
+test("left as it is, Search Records is in the toolbar at every width, and a booking's key typed into it is sought through e3 (#1885)", async () => {
     await searchShown(examples);
 });
 
-test("`searchRecords={false}` draws Search Records at no width, a phone's included, and every other item of the toolbar stands where it stands with no bin to search (#1885)", async () => {
+test("`searchRecords={false}` draws Search Records at no width, a phone's included, and every other item of the toolbar stands where it stands with no booking to search (#1885)", async () => {
     await searchLeftOut(examples);
 });
 

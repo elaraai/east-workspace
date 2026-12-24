@@ -17,20 +17,24 @@
  * - `section` — one section; `sectionRow` its head with its actions at its end (`sectionActions`: `Split…`, `Open resource →`).
  * - `link` — a brand text action (`Split…`, `Open resource →`, `Show →`); faint while it is off — `Split…` while the board
  *   takes no edit.
- * - `parts` — a bin's parts in Assigned to (A70, A71): each part's quantity a field of the shared form; `remainder` what they
- *   leave unallocated, in warn-text; `split` the `Split…` popover's body: its quantity over the Chooser.
+ * - `remainder` — what a booking's allocations leave unallocated, in warn-text (A70); `split` the `Split…` popover's body: its quantity over the Chooser.
  * - `resourceField` — the resource field (A58): 32px, its name in mono, `+ Choose a resource` in warn; off as the fields
  *   around it are while the board takes no edit; `fill` the fill beside it, in its tone; `meter`, `meterTick` the shared
  *   meter's track with the min tick.
  * - `line` — a mono line in ink-4: the group line, the batch line, a hint; `absent` — what is not there
- *   (`no bins today`), italic.
- * - `mates` and `mate` — a resource's bins today, 28px rows on `44px 32px 1fr auto`, the current one bold (A58).
+ *   (`no bookings today`), italic.
+ * - `mates` and `mate` — a resource's bookings today, 28px rows on `44px 32px 1fr auto`, the current one bold (A58).
  * - `option` — a fit or a booking in a list, its rank (`rank`, or the drop list's `dropRank`), its name and line,
  *   and its button (A59–A61); `dropRow` — a fit in the drop list, a dashed brand target at least 48px (A34).
  * - `was` — a draft's `was` line on paper-2 (A59, A61).
  * - `statSub`, `note` — a count's line, and the narrowing's note (A63).
  * - `issues`, `issueGroup`, `issueHead`, `issueCount`, `issue`, `issueTop`, `issueDetail`, `issueActions`, `emptyIcon` — the
  *   Issues tab (A64): an issue's fixes in a row (`Choose a resource`, `Find a fit`, A74).
+ * - On a board of panels (#2095), a booking's allocations, and a resource's: `allocations`; one, a card of its own,
+ *   `allocation` (`data-draft`), its first row `allocationMain` — the resource field, or the booking's `allocationCode`; its
+ *   `allocationAmount`, its unit inside it (`allocationUnit`); its × `allocationRemove` — why an amount is refused,
+ *   `allocationRefusal`; its second row, `allocationSub`; its `allocationMeter`; what is unallocated, the resource field at
+ *   the full width, `allocationRest`; and where there are none, `allocationNone`. `divideRest` is what `Divide…` leaves.
  *
  * @packageDocumentation
  */
@@ -51,15 +55,20 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
     slots: [
         ...planInspectorSlotRecipe.slots,
         "headActions", "refusal", "banner", "section", "sectionRow", "sectionActions", "link", "resourceField", "resourceName", "fill", "meter", "meterTick",
-        "line", "absent", "parts", "remainder", "split", "rows", "rowLabel", "rowValue", "mates", "mate", "option", "optionText", "optionName", "optionLine",
+        "line", "absent", "remainder", "split", "rows", "rowLabel", "rowValue", "mates", "mate", "option", "optionText", "optionName", "optionLine",
         "rank", "dropRow", "dropRank", "was", "statSub", "note", "error", "issues", "issueGroup", "issueHead", "issueCount", "issue", "issueTop", "issueTitle",
         "issueDetail", "issueActions", "emptyIcon",
+        "allocations", "allocation", "allocationMain", "allocationCode", "allocationAmount", "allocationUnit", "allocationRemove", "allocationSub", "allocationRefusal",
+        "allocationMeter", "allocationRest", "allocationNone", "divideRest",
     ],
     base: {
         ...plan,
+        // A booking's key's form over its row's own, the two spaced as one form's fields are, so a changed field's tint never meets the
+        // field beside it, as the Flowchart's are.
+        fields: { ...plan?.fields, gap: "{spacing.4}" },
         // A count in its tone (A63): the issues' in warn-text, the drafts' in the brand's.
         statValue: { ...plan?.statValue, "&[data-tone=warning]": { color: "fg.warning" }, "&[data-tone=brand]": { color: "brandPressed" } },
-        // A bin's actions under its head (A56): Unlink, Revert, Back to Arrivals.
+        // A booking's actions under its head (A56): Unlink, Revert, Back to Requests.
         headActions: { display: "flex", flexWrap: "wrap", gap: "8px", paddingTop: "4px", minWidth: 0 },
         refusal: { margin: "12px 16px 0", minWidth: 0 },
         banner: { ...INSPECTOR_SECTION, paddingY: "12px" },
@@ -106,13 +115,11 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         meterTick: { position: "absolute", top: "-4px", bottom: "-4px", width: "1px", background: "fg", pointerEvents: "none" },
         line: { ...mono, fontSize: "label.sm", color: "fg.subtle", overflowWrap: "anywhere", textWrap: "pretty" },
         absent: { textStyle: "absent", fontSize: "label.lg" },
-        // A bin's parts (A71): under their head, the shared form's fields, then the remainder; 8px apart, as the section's parts are.
-        parts: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 },
-        // What the parts leave unallocated (A70): `4 m³ unallocated`, warn-text 600.
+        // What the allocations leave unallocated (A70): `4 m³ unallocated`, warn-text 600.
         remainder: { ...mono, fontSize: "label.lg", fontWeight: "semibold", color: "fg.warning", overflowWrap: "anywhere" },
         // `Split…`'s popover (A71): its quantity over the Chooser, 12px apart, as the popover's body spaces its parts.
         split: { display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 },
-        // Rows on `88px 1fr` (A57–A59): the app's columns, Before · Hold · Next fill, the arrival's details — a mono caps label, a mono value.
+        // Rows on `88px 1fr` (A57–A59): the app's columns, Before · Hold · Next fill, the request's details — a mono caps label, a mono value.
         rows: { display: "grid", gridTemplateColumns: "88px minmax(0, 1fr)", alignItems: "baseline", rowGap: "8px", columnGap: "12px", margin: 0, minWidth: 0 },
         rowLabel: {
             ...mono, fontSize: "label.sm", fontWeight: "semibold", letterSpacing: "widest", textTransform: "uppercase", color: "fg.subtle",
@@ -120,17 +127,18 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         },
         rowValue: {
             margin: 0, minWidth: 0, ...mono, fontSize: "label.lg", fontWeight: "medium", color: "fg", overflowWrap: "anywhere", textWrap: "pretty",
-            "&[data-tone=warning]": { color: "fg.warning", fontWeight: "semibold" },
+            "&[data-tone=warning]": { color: "fg.warning", fontWeight: "semibold" }, "&[data-tone=danger]": { color: "fg.danger", fontWeight: "semibold" },
             "&[data-absent]": { fontStyle: "italic", fontWeight: "normal", color: "fg.subtle" },
-            // A detail of the arrival's (`Settings`): running text.
+            // A detail of the request's (`Settings`): running text.
             "&[data-text]": { fontFamily: "body", textStyle: "body.sm", fontWeight: "normal" },
         },
         mates: { display: "flex", flexDirection: "column", minWidth: 0 },
-        // A bin on the resource today: its time, lane, code and quantity; the inspected one bold on paper-3. Its words of two
+        // A booking on the resource today: its time, lane, code and quantity; the inspected one bold on paper-3. Its words of two
         // sizes on one whole line of 16px (#1638), 6px under the row's edge: 1.5 of each face — 16.5px, 15px — was centred
         // at a fraction.
+        // Of a panel run across, its day, as wide as its words, and how long it is after it.
         mate: {
-            display: "grid", gridTemplateColumns: "44px 32px minmax(0, 1fr) auto", alignItems: "center", gap: "8px", height: "28px",
+            display: "grid", gridTemplateColumns: "44px 32px minmax(0, 1fr) auto", "&[data-span]": { gridTemplateColumns: "auto 64px minmax(0, 1fr) auto" }, alignItems: "center", gap: "8px", height: "28px",
             padding: "0 8px", border: 0, borderRadius: "sm", background: "transparent", textAlign: "left", cursor: "pointer",
             ...mono, fontSize: "label.lg", lineHeight: centredLine(28, 16), color: "fg",
             "& > [data-mate=time]": { color: "fg.strong" },
@@ -216,5 +224,46 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         // An issue's fixes, in a row that wraps: its own, then Find a fit (A74).
         issueActions: { display: "flex", flexWrap: "wrap", gap: "8px", minWidth: 0 },
         emptyIcon: { ...fontAwesomeSize("22px"), color: "border.strong" },
+        // ── A board of panels (#2095) ── one card an allocation, its three rows 8px apart.
+        allocations: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 },
+        allocation: {
+            display: "flex", flexDirection: "column", gap: "8px", minWidth: 0, boxSizing: "border-box", padding: "8px 8px 12px 12px",
+            borderWidth: "1px", borderColor: "border.strong", borderRadius: "md", background: "bg.surface",
+            "&[data-draft]": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
+        },
+        allocationMain: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, "& > :first-child": { flex: "1 1 0", minWidth: 0, justifyContent: "space-between" } },
+        allocationCode: {
+            ...mono, fontSize: "14px", fontWeight: "semibold", lineHeight: "32px", textAlign: "left", cursor: "pointer", color: "fg",
+            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            _hover: { textDecoration: "underline", textUnderlineOffset: "3px" }, _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: "1px" },
+        },
+        allocationAmount: { flex: "none", width: "96px", "& input": { paddingInline: "8px 4px" }, "&[data-refused]": { borderColor: "status.neg" } },
+        allocationUnit: { flex: "none", alignSelf: "center", paddingRight: "8px", fontFamily: "body", fontSize: "12.5px", lineHeight: "20px", color: "fg.muted" },
+        allocationRemove: {
+            flex: "none", display: "inline-flex", alignItems: "center", justifyContent: "center", width: "24px", height: "24px", marginLeft: "-4px", padding: 0,
+            borderRadius: "sm", color: "fg.muted", cursor: "pointer", "& svg": fontAwesomeSize("12px"), _hover: { background: "bg.subtle", color: "fg" },
+            _disabled: { opacity: 0.5, cursor: "not-allowed", _hover: { background: "transparent", color: "fg.muted" } },
+            _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: "1px" },
+        },
+        allocationSub: {
+            display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", minWidth: 0, paddingRight: "4px", whiteSpace: "nowrap",
+            fontFamily: "body", fontSize: "12.5px", lineHeight: "20px", fontVariantNumeric: "tabular-nums", color: "fg.muted",
+            "& button": {
+                display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: "medium", color: "fg", cursor: "pointer", "& svg": { ...fontAwesomeSize("10px"), color: "fg.muted" },
+                _hover: { "& > span": { textDecoration: "underline", textUnderlineOffset: "3px" } }, _disabled: { cursor: "default", _hover: { "& > span": { textDecoration: "none" } } },
+                _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: "1px" },
+            },
+            "& [data-tone=danger], & [data-tone=danger] button": { fontWeight: "semibold", color: "fg.danger" },
+        },
+        allocationRefusal: { fontFamily: "body", fontSize: "12.5px", lineHeight: "18px", color: "fg.danger", textWrap: "pretty" },
+        // What else is there, then its own; the resource's most the whole track.
+        allocationMeter: {
+            marginRight: "4px",
+            "& [data-part=rest]": { background: "border.strong", borderRadius: 0 }, "& [data-part=own]": { background: "brand.solid", borderRadius: 0 },
+            "&[data-tone=danger] [data-part=own]": { background: "status.neg" },
+        },
+        allocationRest: { width: "100%", justifyContent: "space-between", "& > :last-child": { flex: "none", fontFamily: "body", fontSize: "12.5px", fontWeight: "medium" } },
+        allocationNone: { fontFamily: "body", fontSize: "12.5px", lineHeight: "20px", color: "fg.subtle" },
+        divideRest: { fontFamily: "body", fontSize: "12.5px", lineHeight: "20px", fontVariantNumeric: "tabular-nums", color: "fg.muted" },
     },
 });

@@ -631,8 +631,35 @@ tab `Roster.library.patterns()` lists them under; a shift's colour is the
 app's, `color` on `Roster.shifts` an accessor to `Option<ColorToken>`
 (east-ui's `ColorTokenType`, `Style.ColorToken("teal", "500")`), never a
 string. Keep these declarations visible alongside the examples so reference
-data is clearly record-backed. The Allocation is the same over its bins, its
-days, its lanes and resources and its arrivals.
+data is clearly record-backed. The Allocation is the same over its bookings, its
+days, its lanes and resources and its requests.
+
+An Allocation takes one booking kind or several (#2091), each under its slot in
+`events`, with its `requests`, `fit`, `check`, `columns` and `labels.kinds` by the
+same slot. Its resource kinds are drawn as `panels`, side by side: left out, they
+are worked out from what the kinds book into and allocate on
+(`src/allocation/panels.ts`), so only a board that wants an order, a period or a
+noun of its own says them. A kind books into one panel's resources
+(`resource`) and its allocations are on a neighbour's (`allocations`): they
+land there, or are drawn from it with `flow: "out"`, and may land after the
+booking starts (`lands`, a sparse `Dict` by resource). Resources that keep stock
+give what each was last counted at (`stock`), and `Allocation.stock` is the one
+arithmetic the board and an app's fit on e3 run. An arrangement of panels that
+is not drawn yet is refused in one function, `notDrawnYet`
+(`src/allocation/panels.ts`): drawing one takes its line out. The reference
+example is `allocationPanels`. Resources that keep no stock are drawn by the plan
+day's load and the `jobs` either side of it, as `allocationKilnYard`'s are.
+
+A kind with `amounts` holds how much of a booking is in each bin from its
+`start` to its `end`, a `Dict` of DateTime to Float in its row, in place of
+`allocations`: it is on the resource of its own row, so its board is one panel,
+across, whose bins are a day or a step a day divides into (`every`), with no
+`fit`, no `stock` and no `hours`. `amounts.split` is the app's own East function
+from a quantity and the bins' starts to an amount in each; omitted, a quantity
+is shared evenly in its field's steps, the rest in the first. A board reads the
+bookings of the time in view, so a request booked outside it looks free: `booked`
+on `Allocation.requests` says which are. The examples are `allocationWindows`
+and `allocationHalfDays`.
 
 The week is assembled from the app's rows, never stored. The renderer reads
 the week's duties through the duty kind's `rows` — each stored duty's roles
@@ -702,7 +729,7 @@ as the weeks are (#1398). Do not read a whole record to build the picker. Test
 reverse navigation.
 
 A record the app's check reads beside the period's rows — a two-step roster's
-rota beside its duties, a delivery schedule beside the Allocation's bins
+rota beside its duties, a delivery schedule beside the Allocation's bookings
 (#1551) — is the slice's `reference` source, and the check is made from
 `CheckContext(R, P)`: the builder writes its window into it as into its kind's
 (the Roster's span and the twelve hours either side, the Allocation's day) and
@@ -737,8 +764,8 @@ contract hours) over a `Roster.Types.Candidate()`, `Roster.answer()` over a
 are read over; the Allocation's are `Allocation.fit()`, `candidates()`,
 `answer()` and `lookahead()` over an `Allocation.Types.FitContext()`. Each is
 made over the records' key type (east-workspace#1709, ruling 12) — given
-`{ key: IntegerType }` where the duties or the bins are keyed by number, String
-otherwise — and names a duty or a bin by its key at that type. A measure a page's function
+`{ key: IntegerType }` where the duties or the bookings are keyed by number, String
+otherwise — and names a duty or a booking by its key at that type. A measure a page's function
 and a fit's rule share is one piece both call (`rosterPlaceOf`,
 `rosterRestBetween`, `allocationMatesOf`). Every example's fit reads its own
 builder's rows through an index of their record. Keep the duty kind's own inspector and the targets'

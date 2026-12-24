@@ -139,19 +139,18 @@ describe("the conflict ring", () => {
         expect(shadow(slot(planSlotRecipe, "milestoneDot"), "&[data-tone][data-ring]:is([data-conflict], [data-bounds])")).toBe(`${open}, ${CONFLICT_RING}`);
     });
 
-    test("a bin holding a conflict rises over the link layer when hovered or selected, as any bin does", () => {
+    test("a booking holding a conflict rises over the link layer when hovered or selected, as any booking does", () => {
         const keys = Object.keys(slot(allocationBuilderSlotRecipe, "card"));
         expect(keys.indexOf("&:hover, &[data-selected], &:focus-within")).toBeGreaterThan(keys.indexOf("&:is([data-conflict], [data-bounds])"));
     });
 
     test("a mark, a card, a node and a tile wear it outside, over what is beside them", () => {
         expect(planElementConflict).toEqual({ "&:is([data-conflict], [data-bounds])": { boxShadow: CONFLICT_RING, zIndex: 3 } });
-        for (const [recipe, name] of [[calendarSlotRecipe, "card"], [rosterBuilderSlotRecipe, "card"], [allocationBuilderSlotRecipe, "agendaCard"]] as const) {
+        for (const [recipe, name] of [[calendarSlotRecipe, "card"], [rosterBuilderSlotRecipe, "card"], [allocationBuilderSlotRecipe, "card"]] as const) {
             expect(shadow(slot(recipe, name), "&:is([data-conflict], [data-bounds])"), name).toBe(CONFLICT_RING);
         }
         expect(shadow(slot(calendarSlotRecipe, "card"), "&[data-overlap]:is([data-conflict], [data-bounds])")).toBe(CONFLICT_RING);
         expect(shadow(slot(allocationBuilderSlotRecipe, "bar"), "&[data-kind=load][data-conflict]")).toBe(CONFLICT_RING);
-        expect(shadow(slot(allocationBuilderSlotRecipe, "agendaBin"), "&:is([data-conflict], [data-bounds])")).toBe(CONFLICT_RING);
         expect(shadow(slot(schematicSlotRecipe, "item"), "&:is([data-conflict], [data-bounds])")).toBe(CONFLICT_RING);
         expect(shadow(slot(flowchartSlotRecipe, "node"), "&:is([data-conflict], [data-bounds])")).toBe(CONFLICT_RING);
         expect(shadow(slot(snapGridSlotRecipe, "frame"), "[data-conflict] > &")).toBe(CONFLICT_RING);
@@ -160,7 +159,7 @@ describe("the conflict ring", () => {
     test("a mark, a card, a node or a tile whose row holds a number outside its field's bounds wears it in every state the conflict's is drawn in (#1585)", () => {
         const parts = [
             [planSlotRecipe, ["bar", "diamond", "milestoneDot", "exceptionTri", "markIcon", "tile", "cardChip"]], [calendarSlotRecipe, ["event", "card"]],
-            [rosterBuilderSlotRecipe, ["assignment", "tile", "card"]], [allocationBuilderSlotRecipe, ["card", "tableRow", "agendaCard", "agendaBin"]],
+            [rosterBuilderSlotRecipe, ["assignment", "tile", "card"]], [allocationBuilderSlotRecipe, ["card", "rowCard", "tableRow"]],
             [schematicSlotRecipe, ["item"]], [flowchartSlotRecipe, ["node"]],
         ] as const;
         for (const [recipe, names] of parts) {

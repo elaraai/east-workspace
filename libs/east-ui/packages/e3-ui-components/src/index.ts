@@ -210,5 +210,5 @@ export { EastChakraCalendar, type EastChakraCalendarProps, type CalendarValue } 
 // The record-backed staffing roster, with its internal shared builder frame.
 export { EastChakraRoster, type EastChakraRosterProps, type RosterValue } from "./roster/index.js";
 
-// The record-backed Allocation: a day's events in lane slots, each bin allocated to a resource.
+// The record-backed Allocation: a day's events in lane slots, each booking allocated to a resource.
 export { EastChakraAllocation, type EastChakraAllocationProps, type AllocationValue } from "./allocation/index.js";

@@ -25,8 +25,11 @@
  * (#1367, `Builder Interfaces Spec.md` §4.1): the Roster's — the fields a
  * duty's shift, group, position and activity are (`shift`, `group`,
  * `position`, `activity`), and the hours it counts (`hours`, an accessor) —
- * and the Allocation's — the fields a bin's arrival, parts, hold and kind are
- * (`arrival`, `parts`, `hold`, `kind`). A kind is one builder's or the
+ * and the Allocation's — the fields a booking's request, allocations, hold and kind are
+ * (`request`, `allocations`, `hold`, `kind`), whether its allocations land on their
+ * resources or are drawn from them (`allocations.flow`), and when one lands later than its
+ * booking starts (`allocations.lands`); or, in place of its allocations, how much of it is in
+ * each bin it covers (`amounts`), its lane then its resource. A kind is one builder's or the
  * other's. A builder ignores the roles it has no use for, so one record of
  * duties drives a Calendar and the Roster at once. `title`, a String field or
  * a function of the row, is optional: the Calendar and Plan, which draw it,
@@ -98,7 +101,7 @@
  * same kind with how it draws, its roles, and its events as Plan draws them;
  * and `buildRoster(slot, part)` the Roster's ({@link ScheduleRosterKindType})
  * and `buildAllocation(slot, part)` the Allocation's
- * ({@link ScheduleAllocationKindType}): the Calendar's kind, its form over the
+ * ({@link ScheduleAllocationBookingKindType}): the Calendar's kind, its form over the
  * fields none of the builder's roles writes — the Allocation's over its
  * quantity too, as Plan's is, a hint holding it to its bounds (#1585) — with
  * the stored rows of a period, and the builder's roles read from a row and
@@ -116,7 +119,7 @@
  * a String key up and counts an Integer one on — of a composite record, under
  * the one source of its own. Any other key only the app makes, by `rowKey` or
  * `newKey`, and a kind without either is refused where the page is built: the
- * Roster's duties and the Allocation's bins; and, on a Calendar or a Plan, a
+ * Roster's duties and the Allocation's bookings; and, on a Calendar or a Plan, a
  * kind whose templates or cards make its events, or one over a composite
  * record. A Calendar or a Plan that only moves the events of a plain record
  * takes it keyed by any type (#1541, #1696), and copies none of them.
@@ -149,9 +152,9 @@ import { recordExternalSourcesOf, recordSourcesOf, resolvedSolutionSource, type 
 import { checkEntries, checkIndexWindow, keyText, optionOf, scheduleBacklogWindow, scheduleDayCount, scheduleDayWindow, typeText } from "./window.js";
 import { scheduleNewValues, type ScheduleNewValues } from "./values.js";
 import {
-    PlanEventItemType, PlanEventKindType, PlanEventReadType, ScheduleAllocationEntryType, ScheduleAllocationKindType, ScheduleAllocationNewBinType,
-    ScheduleAllocationRolesType, ScheduleCellReadType, ScheduleClockType, ScheduleDraftsType, ScheduleDurationType, ScheduleInstantType, ScheduleItemType, ScheduleKindType, ScheduleReadyEntryType,
-    ScheduleResourceRefType, ScheduleRosterEntryType, ScheduleRosterKindType, ScheduleRosterNewDutyType, ScheduleRosterRolesType, ScheduleStatusCasesFor,
+    PlanEventItemType, PlanEventKindType, PlanEventReadType, ScheduleAllocationBookingEntryType, ScheduleAllocationBookingKindType, ScheduleAllocationBookingType,
+    ScheduleAllocationNewBookingType, ScheduleCellReadType, ScheduleClockType, ScheduleDraftsType, ScheduleDurationType, ScheduleInstantType, ScheduleItemType, ScheduleKindType, ScheduleReadyEntryType,
+    ScheduleResourceRefType, ScheduleRosterEntryType, ScheduleRosterKindType, ScheduleRosterNewDutyType, ScheduleRosterRolesType, ScheduleSplitType, ScheduleStatusCasesFor,
     ScheduleStatusType, ScheduleWriteType, ScheduleTemplateType, ScheduleReadType, type ScheduleStatusCasesType,
 } from "./types.js";
 
@@ -213,14 +216,20 @@ export type ScheduleIntegerField<R extends StructType> = FieldsOf<R, IntegerType
 /** An `EventStateType` field of the row: the lifecycle an event wears on a Plan. */
 export type ScheduleStateField<R extends StructType> = FieldsOf<R, EventStateType>;
 
-/** An `Option<String>` field of the row: a duty's activity, a bin's arrival or its kind. */
+/** An `Option<String>` field of the row: a duty's activity, a booking's request or its kind. */
 export type ScheduleOptionStringField<R extends StructType> = FieldsOf<R, OptionType<StringType>>;
 
-/** A `TimeStep` field of the row (east-ui's `TimeStepType`): how long a resource holds a bin. */
+/** A `TimeStep` field of the row (east-ui's `TimeStepType`): how long a resource holds a booking. */
 export type ScheduleTimeStepField<R extends StructType> = FieldsOf<R, TimeStepType>;
 
-/** A `Dict<String, Float>` field of the row: a bin's quantity on each resource, by its key. */
+/** A `Dict<String, Float>` field of the row: a booking's quantity on each resource, by its key. */
 export type ScheduleDictFloatField<R extends StructType> = FieldsOf<R, DictType<StringType, FloatType>>;
+
+/** A `Dict<String, DateTime>` field of the row: when a booking's allocations land, by their resources' keys. */
+export type ScheduleDictDateTimeField<R extends StructType> = FieldsOf<R, DictType<StringType, DateTimeType>>;
+
+/** A `Dict<DateTime, Float>` field of the row: how much of a booking is in each bin it covers, by the bin's start. */
+export type ScheduleDictAmountField<R extends StructType> = FieldsOf<R, DictType<DateTimeType, FloatType>>;
 
 /** A `Set<String>` field of the row: the proposals a period dismissed. */
 export type ScheduleSetStringField<R extends StructType> = FieldsOf<R, SetType<StringType>>;
@@ -336,16 +345,41 @@ export interface ScheduleQuantity<R extends StructType> {
 export type ScheduleOverlapsLiteral = "warn" | "allow";
 
 /**
- * The bin's parts, the Allocation's: the field holding its quantity on each
- * resource, by key, and the resource slot those keys are of.
+ * The booking's allocations: the field holding its quantity on each
+ * resource, by key, the resource slot those keys are of, and, where the
+ * resources keep stock, whether they land on it or are drawn from it, and when.
  *
  * @typeParam R - The row type
  */
-export interface ScheduleParts<R extends StructType> {
-    /** The `Dict<String, Float>` field: the quantity on each resource, by its key; empty while the bin is linked to none. */
+export interface ScheduleAllocations<R extends StructType> {
+    /** The `Dict<String, Float>` field: the quantity on each resource, by its key; empty while the booking is linked to none. */
     field: ScheduleDictFloatField<R>;
-    /** The resource slot its keys are of: the builder's `resources` slot of the resources a bin is allocated to (`kilns`). */
+    /** The resource slot its keys are of: the builder's `resources` slot of the resources a booking is allocated to (`kilns`). */
     of: string;
+    /**
+     * The `Dict<String, DateTime>` field holding when an allocation lands, by its resource's key: only those that land later
+     * than their booking starts. Omitted, each lands at the start. Its resources keep `stock`.
+     */
+    lands?: ScheduleDictDateTimeField<R>;
+    /** Whether an allocation lands on its resource (`"in"`, the default) or is drawn from it (`"out"`), which its resources keep `stock` for. */
+    flow?: "in" | "out";
+}
+
+/**
+ * How much of a booking is in each bin it covers: the field holding it, and how
+ * a quantity is shared out as a booking's bins change.
+ *
+ * @typeParam R - The row type
+ */
+export interface ScheduleAmounts<R extends StructType> {
+    /** The `Dict<DateTime, Float>` field: how much is in each bin, by when the bin starts. A bin it holds nothing for has none. */
+    field: ScheduleDictAmountField<R>;
+    /**
+     * How a quantity is shared over a booking's bins, wherever they change — it is booked, an end of it is dragged, its length
+     * is stepped: an East function from the quantity and each bin's start, in order, to how much is in each, by its start,
+     * together no more than the quantity. Omitted, even shares, in whole steps of the quantity's field, the rest in the first.
+     */
+    split?: SubtypeExprOrValue<ScheduleSplitType>;
 }
 
 /**
@@ -369,7 +403,7 @@ export interface ScheduleEventsBase<K extends EastType, R extends StructType, F 
      * An event's title, wherever one is drawn or read: the String field it is, edited in the inspector, or a function of
      * the row returning a String, for a row where no String field says what the event is (one holding its kind as a
      * variant) — the fields it reads are edited as any others. The Calendar and Plan, which draw it, require it; the
-     * Roster and the Allocation draw a duty and a bin by their roles, and take no notice of it. On a Plan drawing the
+     * Roster and the Allocation draw a duty and a booking by their roles, and take no notice of it. On a Plan drawing the
      * kind from the copies a series index holds (#1725), it may name a String field the copy works out, which no row
      * holds: drawn, and not edited. A function is given the copy there, and reads only the fields it holds. A function
      * works the title out from the row and its key alone: a Plan places the events a reader holds a block of rows at a
@@ -475,13 +509,23 @@ export interface ScheduleEventsBase<K extends EastType, R extends StructType, F 
     activity?: ScheduleOptionStringField<R>;
     /** The Roster: the hours a duty counts for coverage, skill hours, contract hours, rest and pay. Omitted, its length. */
     hours?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<FloatType>;
-    /** The Allocation: the `Option<String>` field naming the arrival a bin books, a key of its `arrivals`; `none` is a reservation. The Allocation requires it. */
-    arrival?: ScheduleOptionStringField<R>;
-    /** The Allocation: a bin's quantity on each resource, and the resource slot it is on. The Allocation requires it. */
-    parts?: ScheduleParts<R>;
-    /** The Allocation: the TimeStep field holding how long a resource holds a bin, kept from booking. The Allocation requires it. */
+    /**
+     * The Allocation: the `Option<String>` field naming the request a booking books, a key of its `requests`; `none` is a
+     * reservation. Beside it, `of` names the `requests` slot it is a key of, which a board of several kinds needs:
+     * `{ field: "order", of: "orders" }`. The Allocation requires it.
+     */
+    request?: ScheduleOptionStringField<R> | { field: ScheduleOptionStringField<R>; of: string };
+    /** The Allocation: a booking's quantity on each resource, and the resource slot it is on. The Allocation requires it, or `amounts` in its place. */
+    allocations?: ScheduleAllocations<R>;
+    /**
+     * The Allocation: how much of a booking is in each bin it covers, in place of `allocations`: `{ field: "byDay" }`. The
+     * booking is on the one resource its `resource` names, which takes up to its `max` in a bin, and the board draws the kind
+     * in one horizontal panel, an amount in each bin of a booking's bar. The kind has a `start` and an `end`.
+     */
+    amounts?: ScheduleAmounts<R>;
+    /** The Allocation: the TimeStep field holding how long a resource holds a booking, kept from booking. The Allocation requires it, unless its resources keep `stock`. */
     hold?: ScheduleTimeStepField<R>;
-    /** The Allocation: the `Option<String>` field naming what a bin goes with on a resource, kept from booking. Omitted, kind mates don't score. */
+    /** The Allocation: the `Option<String>` field naming what a booking goes with on a resource, kept from booking. Omitted, kind mates don't score. */
     kind?: ScheduleOptionStringField<R>;
     /**
      * Plan and Calendar: the kind's own inspector for one event (PB60) — an East function
@@ -557,12 +601,12 @@ export interface ScheduleInstantEventsConfig<K extends EastType, R extends Struc
     templates?: readonly ScheduleInstantTemplate<ScheduleValuesOf<R, A | F>>[] | ScheduleTemplates<ScheduleValuesOf<R, A | F>>;
     /**
      * The Allocation: a reservation's own fields — the row's fields no role
-     * maps — from what the Allocation decided of it (`Allocation.Types.NewBin`):
-     * every role but the arrival a reservation has none of (#1526). Held at build
-     * to those fields as the Roster's are. A bin booked from an arrival takes the
-     * arrival's `values` instead. Omitted, each its type's default.
+     * maps — from what the Allocation decided of it (`Allocation.Types.NewBooking`):
+     * every role but the request a reservation has none of (#1526). Held at build
+     * to those fields as the Roster's are. A booking booked from a request takes the
+     * request's `values` instead. Omitted, each its type's default.
      */
-    values?: (bin: ExprType<ScheduleAllocationNewBinType>) => ScheduleNewValues<R>;
+    values?: (booking: ExprType<ScheduleAllocationNewBookingType>) => ScheduleNewValues<R>;
 }
 
 /**
@@ -611,24 +655,32 @@ export interface ScheduleEventKind<K extends EastType, R extends EastType> {
     readonly templatesList: "none" | "code" | "record";
     /**
      * The Roster's and the Allocation's roles it maps, by their options' names
-     * (`shift`, `position`, `arrival`, …): what a builder checks its own props
+     * (`shift`, `position`, `request`, …): what a builder checks its own props
      * against at build (#1368) — the Roster refuses `positions` beside a kind
      * with no `position`.
      */
     readonly roles: readonly string[];
     /**
-     * The resource slot its bins' parts are on, `parts.of` (#1371): what the
+     * The resource slot its bookings' allocations are on, `allocations.of` (#1371): what the
      * Allocation checks its `resources` against and names its slice's sources
      * by at build, as `takes` is `resource.of`'s; `undefined` for a kind with
-     * no `parts`.
+     * no `allocations`.
      */
-    readonly partsOf: string | undefined;
+    readonly allocationsOf: string | undefined;
+    /** The `requests` slot its bookings' requests are keys of, `request.of`; `undefined` where `request` is a field's name alone, or none. */
+    readonly requestsOf: string | undefined;
+    /** Whether its allocations land on their resources (`"in"`) or are drawn from them (`"out"`): its `allocations.flow`. */
+    readonly flow: "in" | "out";
+    /** Whether it names a field for when an allocation lands, `allocations.lands`. */
+    readonly landing: boolean;
+    /** Whether it holds how much of a booking is in each bin it covers, `amounts`, in place of `allocations`. */
+    readonly amounts: boolean;
     /**
      * The fields of its row none of the Allocation's roles maps, a struct
-     * (#1371, B13): what an arrival's `values` gives a bin booked from it, and
+     * (#1371, B13): what a request's `values` gives a booking booked from it, and
      * the kind's own `values` a reservation (#1526), each field its type's
      * default without them. The Allocation holds its
-     * arrivals' `values` to it at build, and `buildAllocation` carries it as
+     * requests' `values` to it at build, and `buildAllocation` carries it as
      * the kind's `values`.
      */
     readonly allocationValues: StructType;
@@ -712,20 +764,23 @@ export interface ScheduleEventKind<K extends EastType, R extends EastType> {
      * The kind on the wire as the Allocation takes it, under its slot (#1367):
      * the Calendar's kind, its form over the fields none of the Allocation's
      * roles writes and over its quantity, as Plan's is — the board draws the
-     * quantity in its Bin section, a hint holding it to its bounds as a form
-     * field's does (#1585) — with the stored rows of a period, a bin's roles read from
-     * its row and written into it, and a new bin from its roles and an
-     * arrival's values — a reservation's, the kind's `values` of it (#1526).
+     * quantity in its Booking section, a hint holding it to its bounds as a form
+     * field's does (#1585) — with the stored rows of a period, a booking's roles read from
+     * its row and written into it, and a new booking from its roles and a
+     * request's values — a reservation's, the kind's `values` of it (#1526).
      *
      * @param slot - The builder's slot name for it
      * @param part - Its source of the builder's `Slice.bindRecords`, when the slice has one
+     * @param stocked - Whether the resources its allocations are on keep stock, which holds a booking for no time: a kind with
+     *   no `hold` is then taken, its bookings read with one of a day, which such a board never reads, and none written
      * @returns The kind, closed
-     * @throws {Error} For a span kind (`start` and `end`), a record keyed by neither String nor Integer and given neither
-     *   `rowKey` nor `newKey`, a kind with no `resource`, `arrival`, `quantity`, `parts` or `hold`, a lane that is not a
-     *   String key of one kind, two of the Allocation's roles naming one field, and a `values` giving other fields than
-     *   the ones no role maps, or one of another type, naming it; and as `build` does
+     * @throws {Error} For times that are Options, a record keyed by neither String nor Integer and given neither
+     *   `rowKey` nor `newKey`, a kind with no `resource`, `request` or `quantity`, or with neither `allocations` nor `amounts`, or with no `hold` where its
+     *   resources keep no stock and it has no `amounts`, a lane that is not a String key of one kind, two of the Allocation's roles naming one field, a
+     *   `values` on a kind with a `start` and an `end`, and a `values` giving other fields than the ones no role maps, or one
+     *   of another type, naming it; and as `build` does
      */
-    buildAllocation(slot: string, part?: ScheduleKindPart): ExprType<ScheduleAllocationKindType>;
+    buildAllocation(slot: string, part?: ScheduleKindPart, stocked?: boolean): ExprType<ScheduleAllocationBookingKindType>;
 }
 
 /** The config, erased — what the implementation reads. */
@@ -762,8 +817,9 @@ interface AnyConfig {
     position?: string;
     activity?: string;
     hours?: (row: ExprType<EastType>, key: ExprType<EastType>) => SubtypeExprOrValue<FloatType>;
-    arrival?: string;
-    parts?: { field: string; of: string };
+    request?: string | { field: string; of: string };
+    allocations?: { field: string; of: string; lands?: string; flow?: string };
+    amounts?: { field: string; split?: unknown };
     hold?: string;
     kind?: string;
     values?: unknown;
@@ -773,7 +829,7 @@ interface AnyConfig {
 const ROSTER_ROLES = ["shift", "group", "position", "activity", "hours"] as const;
 
 /** The Allocation's roles, as a kind's options name them. */
-const ALLOCATION_ROLES = ["arrival", "parts", "hold", "kind"] as const;
+const ALLOCATION_ROLES = ["request", "allocations", "amounts", "hold", "kind"] as const;
 
 /** The field one of a kind's roles names, under the name of the option that names it; `undefined` for a role the kind is not given. */
 type RoleField = readonly [option: string, field: string | undefined];
@@ -831,11 +887,11 @@ function heldKind<T extends EastType>(build: (once: Once) => ExprType<T>): ExprT
  *   that reads no rows (`join` not true) is refused as it is read, naming `join: true`; a `slice` or a `filter`, which
  *   move to the builder's `Slice.bindRecords` (#1343);
  *   a `draw` that is not a way to draw, or draws two ends of an instant; a `state`, `quantity` or `lane` field of
- *   another type; a `review`, which is removed (#1260); an `overlaps` that is neither `"warn"` nor `"allow"`; an
- *   `inspector` that is not an East function `(row, update) => UIComponentType` over the row; and a Roster role (`shift`,
- *   `group`, `position`, `activity`) or an Allocation role (`arrival`, `parts.field`, `hold`, `kind`) naming a field of
- *   another type, a `parts.of` naming no slot, an `hours` accessor returning no Float, or roles of both builders on one
- *   kind (#1367)
+ *   another type; a `review`, which is removed (#1260); an `arrival` or a `parts`, which are `request` and `allocations`
+ *   now; an `overlaps` that is neither `"warn"` nor `"allow"`; an `inspector` that is not an East function `(row, update) => UIComponentType` over the row; and a Roster role (`shift`,
+ *   `group`, `position`, `activity`) or an Allocation role (`request`, `allocations.field`, `allocations.lands`, `hold`, `kind`)
+ *   naming a field of another type, an `allocations.of` or a `request.of` naming no slot, an `allocations.flow` that is neither
+ *   `"in"` nor `"out"`, an `amounts` beside `allocations`, on an instant kind, or whose `split` is another function, an `hours` accessor returning no Float, or roles of both builders on one kind (#1367)
  * @example
  * ```tsx
  * import { DateTimeType, DictType, East, NullType, OptionType, StringType, StructType, VariantType, variant } from "@elaraai/east";
@@ -1110,13 +1166,13 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         return cases.map(([name]) => name);
     })();
     // The builders' roles (#1367, `Builder Interfaces Spec.md` §4.1), each a field of the row, checked as Plan's are. A
-    // kind is the Roster's duties or the Allocation's bins, never both.
+    // kind is the Roster's duties or the Allocation's bookings, never both.
     const given = (roles: readonly string[]) => roles.filter((r) => (config as unknown as Readonly<Record<string, unknown>>)[r] !== undefined);
     const rosterGiven = given(ROSTER_ROLES);
     const allocationGiven = given(ALLOCATION_ROLES);
     if (rosterGiven.length > 0 && allocationGiven.length > 0) {
         throw new Error(`${where}: holds roles of both the Roster (${rosterGiven.join(", ")}) and the Allocation (${allocationGiven.join(", ")}) — ` +
-            "a kind is the Roster's duties or the Allocation's bins: give it one builder's roles");
+            "a kind is the Roster's duties or the Allocation's bookings: give it one builder's roles");
     }
     const shiftField = role("shift", config.shift, StringType, "a String field");
     // A duty's group (#1548): a String field, or an Option of one, whose `none` is a duty in no group yet.
@@ -1124,26 +1180,55 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
     const groupField = role("group", config.group, groupOptional ? OptionType(StringType) : StringType, "a String field, or an Option of a String field");
     const positionField = role("position", config.position, StringType, "a String field");
     const activityField = role("activity", config.activity, OptionType(StringType), "an Option of a String field");
-    const arrivalField = role("arrival", config.arrival, OptionType(StringType), "an Option of a String field");
-    const partsField = role("parts.field", config.parts === undefined ? undefined : config.parts.field, DictType(StringType, FloatType),
-        "a Dict of String to Float field");
-    if (config.parts !== undefined && (typeof config.parts.of !== "string" || config.parts.of === "")) {
-        throw new Error(`${where}: \`parts.of\` names the resource slot its keys are of — the builder's resources a bin is allocated to (of: "kilns")`);
+    // The request's field alone, or beside the `requests` slot it is a key of.
+    const requestRole = typeof config.request === "object" ? config.request : undefined;
+    const requestField = requestRole === undefined
+        ? role("request", config.request as string | undefined, OptionType(StringType), "an Option of a String field")
+        : role("request.field", requestRole.field, OptionType(StringType), "an Option of a String field");
+    if (requestRole !== undefined && (typeof requestRole.of !== "string" || requestRole.of === "")) {
+        throw new Error(`${where}: \`request.of\` names the \`requests\` slot its requests are of — request: { field, of }`);
     }
+    const allocationsField = role("allocations.field", config.allocations === undefined ? undefined : config.allocations.field, DictType(StringType, FloatType),
+        "a Dict of String to Float field");
+    if (config.allocations !== undefined && (typeof config.allocations.of !== "string" || config.allocations.of === "")) {
+        throw new Error(`${where}: \`allocations.of\` names the resource slot its keys are of — the builder's resources a booking is allocated to (of: "kilns")`);
+    }
+    const landsField = role("allocations.lands", config.allocations?.lands, DictType(StringType, DateTimeType), "a Dict of String to DateTime field");
+    const flow = config.allocations?.flow ?? "in";
+    if (flow !== "in" && flow !== "out") {
+        throw new Error(`${where}: \`allocations.flow\` is "in", an allocation landing on its resource, or "out", one drawn from it — and it is "${flow}"`);
+    }
+    // How much of a booking is in each bin (`amounts`), in place of its allocations: its lane is its one resource.
+    const amountsField = role("amounts.field", config.amounts === undefined ? undefined : config.amounts.field, DictType(DateTimeType, FloatType), "a Dict of DateTime to Float field");
+    if (config.amounts !== undefined && config.allocations !== undefined) {
+        throw new Error(`${where}: \`amounts\` is how much of a booking is in each bin of its one resource, in place of \`allocations\` — give one or the other`);
+    }
+    if (config.amounts !== undefined && instantKind) {
+        throw new Error(`${where}: \`amounts\` holds an amount for each bin from a booking's \`start\` to its \`end\` — give them in place of \`at\``);
+    }
+    const splitFn = config.amounts?.split === undefined ? undefined : (() => {
+        const fn = East.value(config.amounts.split as SubtypeExprOrValue<ScheduleSplitType>) as ExprType<EastType>;
+        const type = Expr.type(fn as unknown as Expr) as EastType;
+        if (!isTypeEqual(type, ScheduleSplitType)) {
+            throw new Error(`${where}: \`amounts.split\` is an East function from a quantity and each bin's start to how much is in each — ` +
+                `East.function([FloatType, ArrayType(DateTimeType)], DictType(DateTimeType, FloatType), …) — and this one is ${typeText(type)}`);
+        }
+        return fn as unknown as ExprType<ScheduleSplitType>;
+    })();
     const holdField = role("hold", config.hold, TimeStepType, "a TimeStep field");
     const kindField = role("kind", config.kind, OptionType(StringType), "an Option of a String field");
     // The fields the kind's roles name, each under its option's name, said once: every check of a role's field reads
     // these, so a role named here is held to all of them. A drop places an event's times and its resource; the Roster
-    // writes a duty's roles beside those, and the Allocation a bin's — its quantity Plan's too.
+    // writes a duty's roles beside those, and the Allocation a booking's — its quantity Plan's too.
     const timeRoles: readonly RoleField[] = instantKind ? [["at", startField]] : [["start", startField], ["end", endField]];
     const placedRoles: readonly RoleField[] = [...timeRoles, ["resource.field", resource?.field]];
     const rosterRoles: readonly RoleField[] = [...placedRoles, ["shift", shiftField], ["group", groupField], ["position", positionField], ["activity", activityField]];
-    const allocationRoles: readonly RoleField[] = [...placedRoles, ["arrival", arrivalField], ["quantity.field", quantityField], ["parts.field", partsField],
-        ["hold", holdField], ["kind", kindField]];
+    const allocationRoles: readonly RoleField[] = [...placedRoles, ["request", requestField], ["quantity.field", quantityField], ["allocations.field", allocationsField],
+        ["allocations.lands", landsField], ["amounts.field", amountsField], ["hold", holdField], ["kind", kindField]];
     // Every role's field: the two builders' — what a drop places in each of them — and the Calendar's and Plan's own.
     const roleFields: readonly RoleField[] = [["title", titleField], ...rosterRoles, ...allocationRoles, ["status.field", config.status?.field],
         ["state", stateField], ["lane", laneField], ["child.field", child?.field]];
-    // The fields none of the Allocation's roles maps (#1371): what an arrival's values give a booked bin (B13) — every
+    // The fields none of the Allocation's roles maps (#1371): what a request's values give a new booking (B13) — every
     // field but its time, its lane and its roles' fields — which the Allocation reads at build, and `buildAllocation` writes.
     const allocationMapped = new Set(allocationRoles.flatMap(([, field]) => field ?? []));
     const allocationValues = StructType(Object.entries(fields).filter(([name]) => !allocationMapped.has(name)));
@@ -1160,6 +1245,13 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
     // The removed verdict, named (#1260) — a plain JS caller would otherwise lose it silently.
     if ("review" in (config as object)) {
         throw new Error(`${where}: \`review\` is removed (#1260) — a Plan approves and rejects nothing: its changes are drafts of its session, saved together`);
+    }
+    // The Allocation's options under their old names, each with what replaces it.
+    if ("arrival" in (config as object)) {
+        throw new Error(`${where}: \`arrival\` is \`request\` now — the field naming the request a booking books, a key of the Allocation's \`requests\``);
+    }
+    if ("parts" in (config as object)) {
+        throw new Error(`${where}: \`parts\` is \`allocations\` now — allocations: { field, of }, a booking's quantity on each resource and the slot of those resources`);
     }
     // The kind's own inspector, checked against the row now and carried over bytes.
     const inspector = config.inspector === undefined ? undefined : rowInspector(config.inspector, rowType,
@@ -2562,8 +2654,8 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 resource: resource === undefined ? none : some(resource.field),
                 status: config.status === undefined ? none : some(config.status.field),
                 quantity: quantityField === undefined ? none : some(quantityField),
-                parts: partsField === undefined ? none : some(partsField),
-                // A duty's shift and group, which place it on the Roster; a bin's bay, each at its own minute.
+                parts: allocationsField !== undefined ? some(allocationsField) : amountsField !== undefined ? some(amountsField) : none,
+                // A duty's shift and group, which place it on the Roster; a booking's bay, each at its own minute.
                 withTimes: shiftField !== undefined && groupField !== undefined ? [shiftField, groupField]
                     : allocationGiven.length > 0 && resource !== undefined ? [resource.field] : [] },
             overlaps: variant(overlaps, null),
@@ -2678,7 +2770,11 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         templatesSource,
         templatesList: config.templates === undefined ? "none" : SCHEDULE_TEMPLATES in config.templates ? "record" : "code",
         roles: [...rosterGiven, ...allocationGiven],
-        partsOf: config.parts?.of,
+        allocationsOf: config.allocations?.of,
+        requestsOf: requestRole?.of,
+        flow,
+        landing: landsField !== undefined,
+        amounts: amountsField !== undefined,
         allocationValues,
         times: { start: startField, end: endField },
         axis,
@@ -2832,57 +2928,75 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 } as never, ScheduleRosterKindType);
             });
         },
-        buildAllocation(slot: string, part?: ScheduleKindPart): ExprType<ScheduleAllocationKindType> {
+        buildAllocation(slot: string, part?: ScheduleKindPart, stocked = false): ExprType<ScheduleAllocationBookingKindType> {
             return heldKind((once) => {
                 timeOnly("Allocation");
                 planOnly("Allocation");
                 checkRowTitle();
-                // A bin is one instant in one lane, booking an arrival, its quantity on its parts for its hold, under a key the
-                // Allocation makes — a String one made up, an Integer one counted on — or the app's `rowKey` or `newKey` does.
-                if (!instantKind) {
-                    throw new Error(`${where}: the Allocation's bins are an instant kind: give \`at\` in place of \`start\` and \`end\``);
-                }
-                keysMade("bins", "Allocation");
-                if (resource === undefined) throw new Error(`${where}: the Allocation books a bin into a lane, its \`resource\` — give it`);
+                // A booking is one instant, or runs from a start to an end, in one lane, booking a request, its quantity on its
+                // allocations for its hold, under a key the Allocation makes — a String one made up, an Integer one counted
+                // on — or the app's `rowKey` or `newKey` does.
+                if (optional) throw new Error(`${where}: a booking has its times — \`start\` and \`end\` are DateTime fields, not Options`);
+                keysMade("bookings", "Allocation");
+                if (resource === undefined) throw new Error(`${where}: the Allocation books a booking into a lane, its \`resource\` — give it`);
                 if (resource.shape !== "key" || resource.optional || !isTypeEqual(resource.key, StringType)) {
-                    throw new Error(`${where}: the Allocation books each bin into one lane — \`resource\` names a String field, a key of the lanes' kind, ` +
+                    throw new Error(`${where}: the Allocation books each booking into one lane — \`resource\` names a String field, a key of the lanes' kind, ` +
                         `and "${resource.field}" holds ${typeText(fields[resource.field]!)}`);
                 }
-                if (arrivalField === undefined) throw new Error(`${where}: the Allocation books a bin's \`arrival\` — give it`);
-                if (quantityField === undefined) throw new Error(`${where}: the Allocation reads a bin's \`quantity\` — give it`);
-                if (partsField === undefined || config.parts === undefined) throw new Error(`${where}: the Allocation allocates a bin's \`parts\` — give it`);
-                if (holdField === undefined) throw new Error(`${where}: the Allocation holds a bin for its \`hold\` — give it`);
+                if (requestField === undefined) throw new Error(`${where}: the Allocation books a booking's \`request\` — give it`);
+                if (quantityField === undefined) throw new Error(`${where}: the Allocation reads a booking's \`quantity\` — give it`);
+                // Its quantity on each resource, or how much of it is in each bin of the one its lane is.
+                const allocatedTo = config.allocations?.of ?? (amountsField === undefined ? undefined : resource.of as string);
+                if (allocatedTo === undefined) {
+                    throw new Error(`${where}: the Allocation allocates a booking's \`allocations\` — give it, or \`amounts\`, how much of it is in each bin`);
+                }
+                // Resources that keep stock hold a booking for no time: what lands stays until it is drawn. Nor do those a booking has an amount a bin on.
+                if (holdField === undefined && !stocked && amountsField === undefined) throw new Error(`${where}: the Allocation holds a booking for its \`hold\` — give it`);
+                // A span kind's `values` is given the Roster's new duty, which no booking is.
+                if (!instantKind && config.values !== undefined) {
+                    throw new Error(`${where}: \`values\` on a kind with \`start\` and \`end\` gives the Roster's new duty its own fields — ` +
+                        "leave it out: a booking of a request takes the request's `values`, and a reservation its types' defaults");
+                }
                 oneFieldEach("Allocation", allocationRoles);
                 const lane = resource.field;
-                const arrival = arrivalField;
+                const request = requestField;
                 const quantity = quantityField;
-                const shares = partsField;
-                const hold = holdField;
-                // The fields no role maps (`allocationValues`): what an arrival's values give a booked bin, and the kind's `values` a reservation.
+                const shares = allocationsField;
+                // The fields no role maps (`allocationValues`): what a request's values give a new booking, and the kind's `values` a reservation.
                 const mapped = allocationMapped;
                 const ValuesType = allocationValues;
-                // Its form over them, and over its quantity, as Plan's is: the board draws the quantity in its Bin section, and a
+                // Its form over them, and over its quantity, as Plan's is: the board draws the quantity in its Booking section, and a
                 // hint on it holds it to its bounds as a form field's does (#1585).
                 const parts = kindParts(once, slot, part, formOver([...mapped].filter((name) => name !== quantity)));
-                const Roles = ScheduleAllocationRolesType;
+                const Roles = ScheduleAllocationBookingType;
                 // A row with the Allocation's roles written from `roles`, and every other field from `source`: the row as it
-                // was, or a booked bin's values. A kind with no `kind` writes none.
-                const binRow = (source: ExprType<EastType>, roles: ExprType<typeof Roles>): ExprType<EastType> =>
+                // was, or a new booking's values. A kind with no `kind`, `hold` or `lands` writes none, and its landings are
+                // written as they are given: only those it holds one for.
+                const bookingRow = (source: ExprType<EastType>, roles: ExprType<typeof Roles>): ExprType<EastType> =>
                     East.value(Object.fromEntries(Object.keys(fields).map((f) => [f,
                         f === startField ? roles.at
-                            : f === lane ? roles.lane
-                                : f === arrival ? roles.arrival
-                                    : f === quantity ? roles.quantity
-                                        : f === shares ? roles.parts
-                                            : f === hold ? roles.hold
-                                                : f === kindField ? roles.kind
-                                                    : fieldOf(source, f)])) as never, rowType) as ExprType<EastType>;
-                // A bin's roles, from its row: its time and lane, the arrival it books, its quantity and parts, its hold and kind.
+                            : f === endField ? roles.end.unwrap("some")
+                                : f === lane ? roles.lane
+                                    : f === request ? roles.request
+                                        : f === quantity ? roles.quantity
+                                            : f === shares ? roles.allocations
+                                                : f === amountsField ? roles.amounts
+                                                    : f === landsField ? roles.lands
+                                                        : f === holdField ? roles.hold
+                                                            : f === kindField ? roles.kind
+                                                                : fieldOf(source, f)])) as never, rowType) as ExprType<EastType>;
+                // A booking's roles, from its row: its time, its end and its lane, the request it books, its quantity, its
+                // allocations and when they land, its hold and its kind. One with an amount a bin has one allocation, what they
+                // come to on its lane: the row holds the amounts alone.
                 const rolesOf = East.function([rowType, StringType], Roles, (_$, row, _key) => East.value({
-                    at: fieldOf(row, startField), lane: fieldOf(row, lane), arrival: fieldOf(row, arrival), quantity: fieldOf(row, quantity),
-                    parts: fieldOf(row, shares), hold: fieldOf(row, hold), kind: kindField === undefined ? none : fieldOf(row, kindField),
+                    at: fieldOf(row, startField), end: instantKind ? none : some(fieldOf(row, endField)), lane: fieldOf(row, lane),
+                    request: fieldOf(row, request), quantity: fieldOf(row, quantity),
+                    allocations: amountsField === undefined ? fieldOf(row, shares!) : new Map([[fieldOf(row, lane), (fieldOf(row, amountsField) as unknown as ExprType<DictType<DateTimeType, FloatType>>).sum()]]),
+                    amounts: amountsField === undefined ? new Map() : fieldOf(row, amountsField),
+                    lands: landsField === undefined ? new Map() : fieldOf(row, landsField),
+                    hold: holdField === undefined ? variant("days", 1.0) : fieldOf(row, holdField), kind: kindField === undefined ? none : fieldOf(row, kindField),
                 } as never, Roles));
-                // A drafted bin's roles, from its bytes: what `rows` gives a stored one in the pass that reads it.
+                // A drafted booking's roles, from its bytes: what `rows` gives a stored one in the pass that reads it.
                 const read = East.function([BlobType], Roles, ($, bytes) => {
                     const of = $.const(rolesOf);
                     return of(bytes.decodeBeast(rowType, "v2") as never, "");
@@ -2890,39 +3004,44 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 // The row with its roles written, and every other field as it was (B1).
                 const write = East.function([BlobType, Roles], BlobType, ($, bytes, roles) => {
                     const row = $.const(bytes.decodeBeast(rowType, "v2"));
-                    return East.Blob.encodeBeast(binRow(row, roles), "v2");
+                    return East.Blob.encodeBeast(bookingRow(row, roles), "v2");
                 });
                 // A reservation's own fields (#1526): the kind's `values` of what the Allocation decided of it, every role but
-                // the arrival.
-                const reservedOf = scheduleNewValues(ScheduleAllocationNewBinType, rowType, ValuesType, config.values, where);
-                // A new bin: its roles written, and every other field the arrival's values' — or, with none, a reservation's
-                // the kind's `values` of it, and a booked bin's, or a reservation's without them, its type's default (B13).
+                // the request.
+                const reservedOf = scheduleNewValues(ScheduleAllocationNewBookingType, rowType, ValuesType, config.values, where);
+                // A new booking: its roles written, and every other field the request's values' — or, with none, a reservation's
+                // the kind's `values` of it, and a new booking's, or a reservation's without them, its type's default (B13).
                 const blank = East.value(defaultValue(ValuesType) as never, ValuesType) as ExprType<EastType>;
-                // A new bin on a scoped page takes the scope's values (#1621), its roles the Allocation's.
+                // A new booking on a scoped page takes the scope's values (#1621), its roles the Allocation's.
                 const scopeOf = scopeWriter(part, [...mapped]);
                 const create = East.function([Roles, OptionType(BlobType)], BlobType, ($, roles, values) => {
                     const ownOf = reservedOf === undefined ? undefined : $.const(reservedOf);
                     const scope = scopeOf === undefined ? undefined : $.const(scopeOf);
-                    const given = $.const(templateValues(values, ValuesType, (_$2) => ownOf === undefined ? blank : roles.arrival.match({
-                        none: (_$3) => ownOf({ at: roles.at, lane: roles.lane, quantity: roles.quantity, parts: roles.parts, hold: roles.hold, kind: roles.kind } as never),
+                    const given = $.const(templateValues(values, ValuesType, (_$2) => ownOf === undefined ? blank : roles.request.match({
+                        none: (_$3) => ownOf({ at: roles.at, lane: roles.lane, quantity: roles.quantity, allocations: roles.allocations, hold: roles.hold, kind: roles.kind } as never),
                         some: (_$3) => blank,
                     }) as ExprType<EastType>));
                     const made = (row: ExprType<EastType>): ExprType<EastType> => scope === undefined ? row : scope(row) as ExprType<EastType>;
-                    return East.Blob.encodeBeast(made(binRow(given, roles)), "v2");
+                    return East.Blob.encodeBeast(made(bookingRow(given, roles)), "v2");
                 });
                 return East.value({
                     kind: East.value(parts.fields as never, ScheduleKindType),
-                    rows: storedRows(parts.reads, ScheduleAllocationEntryType, rolesOf as unknown as ExprType<FunctionType<[EastType, StringType], EastType>>),
+                    rows: storedRows(parts.reads, ScheduleAllocationBookingEntryType, rolesOf as unknown as ExprType<FunctionType<[EastType, StringType], EastType>>),
                     read,
                     write,
                     create,
                     lanes: resource.of,
-                    parts: config.parts.of,
+                    allocations: allocatedTo,
                     kinded: kindField !== undefined,
                     unit: config.quantity?.unit === undefined ? none : some(config.quantity.unit),
                     values: toEastTypeValue(ValuesType),
                     rowType: toEastTypeValue(rowType),
-                } as never, ScheduleAllocationKindType);
+                    flow: variant(flow, null),
+                    span: !instantKind,
+                    landing: landsField !== undefined,
+                    amounts: amountsField !== undefined,
+                    split: splitFn === undefined ? none : some(splitFn),
+                } as never, ScheduleAllocationBookingKindType);
             });
         },
         buildPlan(slot: string, part?: ScheduleKindPart, made?: ExprType<ArrayType<ScheduleTemplateType>>): ExprType<PlanEventKindType> {

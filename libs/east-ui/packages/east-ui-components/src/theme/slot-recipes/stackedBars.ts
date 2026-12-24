@@ -1,0 +1,187 @@
+/**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
+ */
+
+/**
+ * Stacked bars slot recipe — a bar a column, its parts stacked up from its
+ * foot against what the column is held to, its whole height: the Plan's
+ * `Plan.barCells` (#1983) and the Allocation's summary (#2113). A bar draws
+ * its capacity as an outline where its host asks for one (`data-outline`), and
+ * is ringed where it is near it (`data-warn`) or over it (`data-over`). Its
+ * label stands on a knockout at its middle, whole or not at all.
+ *
+ * Beside them their legend, a strip on the builder's footer: a caption, then a
+ * swatch and a name a part. Under the pointer a name stands out, and dims
+ * every other part's slices.
+ *
+ * @packageDocumentation
+ */
+
+import { defineSlotRecipe } from "@chakra-ui/react";
+import { centredCapitals } from "../face-capitals.js";
+import { planElementFocus } from "./plan/focus.js";
+import { wholeOrNone } from "./plan/whole-or-none.js";
+
+export const stackedBarsSlotRecipe = defineSlotRecipe({
+    className: "elara-stacked-bars",
+    slots: ["cell", "stack", "slice", "labelBox", "label", "legend", "legendTitle", "legendItems", "legendItem", "legendSwatch"],
+    base: {
+        // A bar in its column: its whole height is what it is held to, its slices up from its foot.
+        cell: {
+            position: "absolute",
+            top: "2px",
+            bottom: "2px",
+            borderRadius: "2px",
+            overflow: "hidden",
+            boxSizing: "border-box",
+            zIndex: 2,
+            "&[data-outline]": {
+                background: "bg.subtle",
+            },
+            "&[data-outline]::after": {
+                content: '""',
+                position: "absolute",
+                inset: 0,
+                borderRadius: "inherit",
+                boxShadow: "inset 0 0 0 1px {colors.border.subtle}",
+                pointerEvents: "none",
+                zIndex: 2,
+            },
+            "&[data-warn]::after": {
+                content: '""',
+                position: "absolute",
+                inset: 0,
+                borderRadius: "inherit",
+                boxShadow: "inset 0 0 0 1.5px {colors.status.warn}",
+                pointerEvents: "none",
+                zIndex: 2,
+            },
+            "&[data-over]::after": {
+                content: '""',
+                position: "absolute",
+                inset: 0,
+                borderRadius: "inherit",
+                boxShadow: "inset 0 0 0 1.5px {colors.status.neg}",
+                pointerEvents: "none",
+                zIndex: 2,
+            },
+            "&[data-ctx]": {
+                top: "50%",
+                bottom: "auto",
+                transform: "translateY(-50%)",
+                height: "var(--plan-strip-mark-h)",
+                borderRadius: "1px",
+                "&::after": { display: "none" },
+                transition: "height {durations.slow} {easings.out}",
+                "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+            },
+            ...planElementFocus,
+        },
+        stack: {
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            flexDirection: "column-reverse",
+            justifyContent: "flex-start",
+            alignItems: "stretch",
+            pointerEvents: "none",
+        },
+        slice: {
+            width: "100%",
+            flex: "none",
+            minHeight: "1px",
+            background: "var(--bar-slice-bg)",
+            transition: "opacity {durations.fast} {easings.out}",
+            "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+            "&[data-dim]": { opacity: 0.22 },
+        },
+        labelBox: {
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            overflow: "hidden",
+            pointerEvents: "none",
+            zIndex: 1,
+            ...wholeOrNone,
+            "&[data-ctx]": { display: "none" },
+        },
+        label: {
+            flex: "none",
+            paddingInline: "3px",
+            borderRadius: "2px",
+            background: "color-mix(in srgb, {colors.bg.surface} 86%, transparent)",
+            fontFamily: "mono",
+            fontSize: "label.xs",
+            lineHeight: "13px",
+            fontWeight: "semibold",
+            fontVariantNumeric: "tabular-nums",
+            whiteSpace: "nowrap",
+            color: "fg",
+        },
+        // The legend, on the builder's footer: its rail's 28px height (27px of room under the 1px rule) and
+        // `centredCapitals`' vertical metrics, so the caption, the 9px swatches and the labels share one centre line.
+        legend: {
+            flex: "none",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            columnGap: "14px",
+            rowGap: "6px",
+            minHeight: "28px",
+            paddingInline: "12px",
+            paddingBlock: "7px",
+            boxSizing: "border-box",
+            background: "bg.panel",
+            borderTopWidth: "1px",
+            borderTopStyle: "solid",
+            borderTopColor: "border.subtle",
+        },
+        legendTitle: {
+            ...centredCapitals("mono", "label.sm", 27),
+            fontWeight: "semibold",
+            letterSpacing: "caps",
+            textTransform: "uppercase",
+            color: "fg.subtle",
+            whiteSpace: "nowrap",
+        },
+        legendItems: {
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            columnGap: "14px",
+            rowGap: "6px",
+            minWidth: 0,
+        },
+        legendItem: {
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "6px",
+            paddingInline: "4px",
+            marginInline: "-4px",
+            border: "none",
+            borderRadius: "2px",
+            background: "transparent",
+            ...centredCapitals("mono", "label.md", 27),
+            fontWeight: "medium",
+            color: "fg.muted",
+            whiteSpace: "nowrap",
+            cursor: "default",
+            transition: "opacity {durations.fast} {easings.out}, color {durations.fast} {easings.out}",
+            "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+            "&:hover, &:focus-visible": { color: "fg" },
+            "&[data-active]": { color: "fg", fontWeight: "semibold" },
+            "&[data-dim]": { opacity: 0.4 },
+            ...planElementFocus,
+        },
+        legendSwatch: {
+            width: "9px",
+            height: "9px",
+            borderRadius: "2px",
+            flex: "none",
+            background: "var(--bar-swatch-bg)",
+        },
+    },
+});

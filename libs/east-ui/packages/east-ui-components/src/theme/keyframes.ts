@@ -22,6 +22,8 @@
  *  - `optimise-*`          — the Optimise run (#1409): the eye's echo, halo
  *    and blink, the banner's fade, and the landing of a run's result on a
  *    builder's entries.
+ *  - `allocation-land-*`   — the Allocation's own landing over those (#2098):
+ *    a booking added, one changed, and what a resource holds.
  *  - `refused-a`, `refused-b` — a row a gesture was refused on
  *    (`refused-mark.ts`): one flash, under two names.
  *  - `edge-grip-in`        — a resize edge's grip, drawn as the pointer comes
@@ -189,6 +191,25 @@ export const keyframes = defineKeyframes({
         "0%":   { boxShadow: "0 0 0 1px var(--chakra-colors-elara), 0 0 18px 4px var(--chakra-colors-elara-glow)" },
         "100%": { boxShadow: "0 0 0 1px var(--chakra-colors-elara-edge), 0 0 8px 1px var(--chakra-colors-elara-soft)" },
     },
+    // The Allocation's own landing (#2098), over the same 1400ms: a booking added drops into its place, then flares; one
+    // changed flares where it stands; and what a resource holds fills from its start, unseen until then, as its glow would
+    // show past the edge it fills from.
+    "allocation-land-add": {
+        "0%":   { opacity: 0, transform: "translateY(-14px) scale(0.94)", boxShadow: "0 0 0 1px transparent, 0 0 0 0 transparent" },
+        "20%":  { opacity: 1, transform: "none", boxShadow: "0 0 0 1px var(--chakra-colors-elara), 0 0 22px 5px var(--chakra-colors-elara-glow)" },
+        "100%": { opacity: 1, transform: "none", boxShadow: "0 0 0 1px var(--chakra-colors-elara-edge), 0 0 8px 1px var(--chakra-colors-elara-soft)" },
+    },
+    "allocation-land-change": {
+        "0%":   { boxShadow: "0 0 0 1px transparent, 0 0 0 0 transparent" },
+        "20%":  { boxShadow: "0 0 0 1px var(--chakra-colors-elara), 0 0 22px 5px var(--chakra-colors-elara-glow)" },
+        "100%": { boxShadow: "0 0 0 1px var(--chakra-colors-elara-edge), 0 0 8px 1px var(--chakra-colors-elara-soft)" },
+    },
+    "allocation-land-held": {
+        "0%":   { opacity: 0, clipPath: "inset(-24px 100% -24px -24px)", boxShadow: "0 0 0 1px var(--chakra-colors-elara), 0 0 22px 5px var(--chakra-colors-elara-glow)" },
+        "4%":   { opacity: 1 },
+        "32%":  { opacity: 1, clipPath: "inset(-24px -24px -24px -24px)", boxShadow: "0 0 0 1px var(--chakra-colors-elara), 0 0 22px 5px var(--chakra-colors-elara-glow)" },
+        "100%": { opacity: 1, clipPath: "inset(-24px -24px -24px -24px)", boxShadow: "0 0 0 1px var(--chakra-colors-elara-edge), 0 0 8px 1px var(--chakra-colors-elara-soft)" },
+    },
     "optimise-land-cell": {
         "0%":   { backgroundColor: "var(--chakra-colors-bg-surface)", boxShadow: "inset 0 0 0 1px transparent, inset 0 0 0 0 transparent" },
         "10%":  { backgroundColor: "var(--chakra-colors-elara-wash)", boxShadow: "inset 0 0 0 1px var(--chakra-colors-elara), inset 0 0 14px 2px var(--chakra-colors-elara-glow)" },
@@ -202,9 +223,8 @@ export const keyframes = defineKeyframes({
         "0%":   { boxShadow: "0 0 0 1px var(--chakra-colors-elara), 0 0 12px 3px var(--chakra-colors-elara-glow)" },
         "100%": { boxShadow: "0 0 0 1px transparent, 0 0 0 0 transparent" },
     },
+    // From its own fill and back to it: a count on a fill keeps it, before the flash as after.
     "optimise-flash": {
-        "0%":   { backgroundColor: "transparent" },
         "12%":  { backgroundColor: "var(--chakra-colors-elara-wash)" },
-        "100%": { backgroundColor: "transparent" },
     },
 });

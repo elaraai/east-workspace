@@ -149,12 +149,12 @@ test.describe("a key a builder acts on goes no further than the builder (#1398)"
         await goesOn(page, frame.locator("[data-roster-person-head]").first());
     });
 
-    test("the Allocation's keys: its day's steps, a bin's Enter, Escape and a keyboard drag @desktop", async ({ page }) => {
+    test("the Allocation's keys: its day's steps, a booking's Enter, Escape and a keyboard drag @desktop", async ({ page }) => {
         await page.setViewportSize({ width: 1440, height: 900 });
         const entry = await visitBuilder(page, "e3/allocation/allocation/allocationKilnYard", "[data-allocation-frame]", "light");
         const frame = entry.locator("[data-allocation-frame]").first();
         const folded = await sidebar(page);
-        // A bin selected by Enter, and Escape letting it go; the day stepped on and back from anywhere in the frame — here
+        // A booking selected by Enter, and Escape letting it go; the day stepped on and back from anywhere in the frame — here
         // its toolbar's Next day, a button, which leaves `[` and `]` to the frame.
         await pressedOn(page, frame.locator("[data-allocation-card]").first(), ["Enter", "Escape"]);
         const next = frame.getByRole("button", { name: "Next day", exact: true });
@@ -163,7 +163,7 @@ test.describe("a key a builder acts on goes no further than the builder (#1398)"
         await pressedOn(page, next, ["["]);
         await settled(page);
         expect(await sidebar(page)).toBe(folded);
-        // A bin picked up by Space, moved and let go by Escape.
+        // A booking picked up by Space, moved and let go by Escape.
         const card = frame.locator("[data-allocation-card][data-draggable]").first();
         await card.focus();
         await listen(page);

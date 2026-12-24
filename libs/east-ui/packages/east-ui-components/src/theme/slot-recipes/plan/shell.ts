@@ -23,7 +23,6 @@
 import { timeRulerBase, timeHeaderText } from "../time/axis.js";
 import { schedulePaneBase } from "../schedule-pane.js";
 import type { SystemStyleObject } from "@chakra-ui/react";
-import { centredCapitals } from "../../face-capitals.js";
 import { centredLine } from "../../one-line-box.js";
 import { planElementFocus, planRowFocus } from "./focus.js";
 
@@ -47,7 +46,7 @@ export const shellSlots = [
     "focusBack", "focusCaption", "diagnostic", "rowDiagnostic", "partError", "diagnostics",
     "diagnosticChip", "chipIcon", "runBand", "runRow", "runGutter", "runPlot", "windowRetry",
     "cursorLine", "cursorChip", "elementOverlay", "elementOverlayBody", "foldLevels", "libraryPane", "libraryPending",
-    "barLegend", "barLegendTitle", "barLegendItems", "barLegendItem", "barLegendSwatch",
+    "barLegend",
 ] as const;
 
 /** Their base styles. */
@@ -411,70 +410,7 @@ export const shellBase = {
         gap: "8px",
         padding: "12px",
     },
-    // ── Docked bottom legend strip for Plan.barCells (#1983) ──
-    // Shares the builder footer rail's 28px height (27px room under the 1px top
-    // border) and `centredCapitals` vertical metrics so the uppercase caption,
-    // 9px swatches, and stage labels sit on the exact same horizontal centreline.
-    barLegend: {
-        flex: "none",
-        position: "relative",
-        zIndex: 7,
-        display: "flex",
-        flexWrap: "wrap",
-        alignItems: "center",
-        columnGap: "14px",
-        rowGap: "6px",
-        minHeight: "28px",
-        paddingInline: "12px",
-        paddingBlock: "7px",
-        boxSizing: "border-box",
-        background: "bg.panel",
-        borderTopWidth: "1px",
-        borderTopStyle: "solid",
-        borderTopColor: "border.subtle",
-    },
-    barLegendTitle: {
-        ...centredCapitals("mono", "label.sm", 27),
-        fontWeight: "semibold",
-        letterSpacing: "caps",
-        textTransform: "uppercase",
-        color: "fg.subtle",
-        whiteSpace: "nowrap",
-    },
-    barLegendItems: {
-        display: "flex",
-        flexWrap: "wrap",
-        alignItems: "center",
-        columnGap: "14px",
-        rowGap: "6px",
-        minWidth: 0,
-    },
-    barLegendItem: {
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "6px",
-        paddingInline: "4px",
-        marginInline: "-4px",
-        border: "none",
-        borderRadius: "2px",
-        background: "transparent",
-        ...centredCapitals("mono", "label.md", 27),
-        fontWeight: "medium",
-        color: "fg.muted",
-        whiteSpace: "nowrap",
-        cursor: "default",
-        transition: "opacity {durations.fast} {easings.out}, color {durations.fast} {easings.out}",
-        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
-        "&:hover, &:focus-visible": { color: "fg" },
-        "&[data-active]": { color: "fg", fontWeight: "semibold" },
-        "&[data-dim]": { opacity: 0.4 },
-        ...planElementFocus,
-    },
-    barLegendSwatch: {
-        width: "9px",
-        height: "9px",
-        borderRadius: "2px",
-        flex: "none",
-        background: "var(--bar-swatch-bg)",
-    },
+    // The stacked bars' legend at the canvas's foot (#1983), over what sticks in it: the shared `stackedBars` recipe's
+    // strip, its place the canvas's.
+    barLegend: { position: "relative", zIndex: 7 },
 } satisfies Record<(typeof shellSlots)[number], SystemStyleObject>;

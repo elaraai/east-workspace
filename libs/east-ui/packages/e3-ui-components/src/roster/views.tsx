@@ -27,7 +27,8 @@
  * eyebrow of each day's hours, by month each week's, a lane a shift with a
  * target, each day's hours rostered against needed — by month a mark a day,
  * on the person marks' columns — opening to its skill rows, and an eyebrow
- * before the people; its figures are the Shifts layout's coverage summed over
+ * before the people. The first eyebrow folds the lanes to one row that sums
+ * them (east-workspace#2113), kept for the viewer as the open lanes are. Its figures are the Shifts layout's coverage summed over
  * the span in view ({@link demandOf}).
  *
  * A duty a load wrote says which source it came from (east-workspace#2079), in
@@ -50,12 +51,12 @@ import { ArrayType, SortedMap, StringType, none, printFor, some, variant } from 
 import {
     FrameMenuLayer, LoadingFailedLine, PlaceholderShape, VirtualRows, devicePixels, useRefusedDrag, useRevealed, useRowsTop, keptRead, type RefusedDragHandle, type StickySection,
 } from "@elaraai/east-ui-components/internal";
-import { takeKey, tickFormatOf, useDragEventChip, useDropCell, usePersistedState, type CellCoord, type DragEventValue, type DragPayload, type Formatters } from "@elaraai/east-ui-components";
+import { takeKey, tickFormatOf, useDragEventChip, useDropCell, type CellCoord, type DragEventValue, type DragPayload, type Formatters } from "@elaraai/east-ui-components";
 import type { PeriodRead } from "../shared/loading.js";
 import type { RowOrigin } from "../shared/lock.js";
 import { SourceTag } from "../shared/source-tag.js";
 import { MoveGhost, useClassesAhead, useMoveGhostClasses } from "../shared/schedule/move-ghost.js";
-import { GroupHeading, useGroupCollapse } from "../shared/schedule/group-heading.js";
+import { GroupHeading, useGroupCollapse, useKeptKeys } from "../shared/schedule/group-heading.js";
 import { readRowAnchor, useRowAnchor, type RowAnchor } from "../shared/schedule/row-anchor.js";
 import { Seg } from "../shared/schedule/segments.js";
 import { ApplyPatternAction, AssignmentActions, PlaceAction, PlacePopover, RequirementAction } from "./controls.js";
@@ -732,11 +733,12 @@ type ListRow = { kind: "group"; key: string; group: Group }
     | { kind: "person"; key: string; group: Group; person: RosterValue["people"][number] }
     | { kind: "person"; key: string; group: Group | undefined; person: undefined };
 /**
- * A row of the work requirement (#1568): its eyebrow under a band (`demand`, A2), a lane a shift (A3), a skill
+ * A row of the work requirement (#1568): its eyebrow under a band (`demand`, A2) — or, folded, the one row its lanes sum
+ * to (east-workspace#2113) — a lane a shift (A3), a skill
  * row under an open lane (A4), and the eyebrow before the band's people (`assign`, A5) — a band's, its `group`, or the
  * one block over every group's at the list's head where the layout draws no bands, its `group` `undefined`.
  */
-type DemandRow = { kind: "demand"; key: string; group: Group | undefined; demand: Demand }
+type DemandRow = { kind: "demand"; key: string; group: Group | undefined; demand: Demand; folded: boolean }
     | { kind: "lane"; key: string; group: Group | undefined; lane: DemandLane; open: boolean }
     | { kind: "skill"; key: string; group: Group | undefined; lane: DemandLane; skill: DemandSkill }
     | { kind: "assign"; key: string; group: Group | undefined; people: number };
@@ -805,9 +807,18 @@ function selectedPeopleRow(props: RosterViewsProps, rows: readonly PeopleRow[]):
 
 /**
  * A kind of People row, as its estimate is measured: a group's band, a person's row, or a group's agency requests' —
- * and the work requirement's eyebrows, lanes and skill rows (#1568).
+ * and the work requirement's eyebrows, lanes and skill rows (#1568), and its one row where it is folded.
  */
-type RowKind = "group" | "person" | "requests" | DemandRow["kind"];
+type RowKind = "group" | "person" | "requests" | DemandRow["kind"] | "folded";
+/**
+ * The kind a People row is measured as: agency requests' rows and a folded work requirement's apart, each its own height.
+ *
+ * @param row - The row
+ * @returns Its kind
+ */
+function rowKind(row: PeopleRow): RowKind {
+    return row.kind === "person" ? row.person === undefined ? "requests" : "person" : row.kind === "demand" && row.folded ? "folded" : row.kind;
+}
 /** How many rows of a kind are measured for its floor: the first to mount. */
 const FLOOR_SAMPLES = 8;
 /** Every People row may anchor the view: none is a placeholder whose edge moves as rows land beside it. */
@@ -826,7 +837,7 @@ function useRowFloors(initial: Readonly<Record<RowKind, number>>): {
 } {
     const [floors, setFloors] = useState(initial);
     const [measured, setMeasured] = useState(false);
-    const samples = useRef<Record<RowKind, number>>({ group: 0, person: 0, requests: 0, demand: 0, lane: 0, skill: 0, assign: 0 });
+    const samples = useRef<Record<RowKind, number>>({ group: 0, person: 0, requests: 0, demand: 0, lane: 0, skill: 0, assign: 0, folded: 0 });
     const report = useCallback((kind: RowKind, px: number) => {
         const taken = samples.current[kind];
         if (taken >= FLOOR_SAMPLES || !(px > 0)) return;
@@ -837,7 +848,7 @@ function useRowFloors(initial: Readonly<Record<RowKind, number>>): {
     }, []);
     const refs = useMemo(() => {
         const of = (kind: RowKind) => (el: HTMLElement | null) => { if (el !== null && samples.current[kind] < FLOOR_SAMPLES) report(kind, devicePixels(el.getBoundingClientRect().height)); };
-        return { group: of("group"), person: of("person"), requests: of("requests"), demand: of("demand"), lane: of("lane"), skill: of("skill"), assign: of("assign") };
+        return { group: of("group"), person: of("person"), requests: of("requests"), demand: of("demand"), lane: of("lane"), skill: of("skill"), assign: of("assign"), folded: of("folded") };
     }, [report]);
     const measure = useCallback((kind: RowKind) => refs[kind], [refs]);
     return { floors, measured, measure };
@@ -847,7 +858,7 @@ function useRowFloors(initial: Readonly<Record<RowKind, number>>): {
  * The People grids' estimate of each kind before one has mounted: a row one line at the density's pitch (#1406, P30),
  * the theme's band, and the work requirement's 28px eyebrows (#1568).
  */
-const PEOPLE_FLOORS: Readonly<Record<RowKind, number>> = { group: 38, person: 36, requests: 36, demand: 28, lane: 36, skill: 36, assign: 28 };
+const PEOPLE_FLOORS: Readonly<Record<RowKind, number>> = { group: 38, person: 36, requests: 36, demand: 28, lane: 36, skill: 36, assign: 28, folded: 36 };
 const SEVEN_DAYS: readonly number[] = Array.from({ length: 7 }, (_, d) => d);
 /** The selected person-week, read by the rows it marks (#1406, D11): its own context, so a duty picked draws no row again. */
 const PersonWeekContext = createContext<{ readonly key: string; readonly start: number } | undefined>(undefined);
@@ -1270,17 +1281,20 @@ function useDemands(props: RosterViewsProps): ReadonlyMap<string | undefined, De
     useEffect(() => { if (reads) held.current = made; }, [reads, made]);
     return reads || made === NO_DEMANDS ? made : held.current;
 }
+/** What the viewer opened and folded of the work requirement: the open lanes' keys, the folded headings', and what opens or folds each. */
+interface DemandFolds { readonly open: readonly string[]; readonly toggleLane: (lane: string) => void; readonly folded: readonly string[]; readonly toggleDemand: (heading: string) => void }
 /**
- * Which of the People grid's lanes are open, by their rows' keys (#1568, A4.5): the viewer's, kept as the bands' folds
- * are. Its `toggle` is the same function while the store is.
+ * Which of the work requirement's lanes are open (#1568, A4.5) and which of its headings are folded
+ * (east-workspace#2113), by their rows' keys: the viewer's, kept as the bands' folds are. A heading folds alone, as a
+ * band does, and a lane open under it is open again as it opens.
  *
  * @param surface - The Roster's surface, which its folds are kept under
- * @returns The open lanes' keys, and what opens or closes one
+ * @returns The keys, and what opens or folds each
  */
-function useOpenLanes(surface: string): { open: readonly string[]; toggle: (lane: string) => void } {
-    const { state: open, setState } = usePersistedState<string[]>(`${surface}.open-lanes`, [], keptRead.array(keptRead.string));
-    const toggle = useCallback((lane: string) => setState(current => current.includes(lane) ? current.filter(key => key !== lane) : [...current, lane]), [setState]);
-    return { open, toggle };
+function useDemandFolds(surface: string): DemandFolds {
+    const { keys: open, toggle: toggleLane } = useKeptKeys(surface, "open-lanes");
+    const { keys: folded, toggle: toggleDemand } = useKeptKeys(surface, "folded-demand");
+    return { open, toggleLane, folded, toggleDemand };
 }
 /** A work requirement row's parts — its band's group, its shift and its skill — printed by East, so no two rows' keys are alike. */
 const printParts = printFor(ArrayType(StringType));
@@ -1331,29 +1345,40 @@ function withDemand<R>(list: readonly ListRow[], value: RosterValue, demands: Re
     return list.flatMap((row, i): (ListRow | R)[] => row.kind !== "group" || list[i + 1] === undefined || list[i + 1]!.kind === "group" ? [row]
         : [row, ...rows(row.group, people.get(row.group.key) ?? 0)]);
 }
+/** A scope's work requirement's eyebrow, folded where the viewer folded it: its key is one either way, so its heading keeps the keyboard. */
+function demandHead(group: Group | undefined, demand: Demand, folded: readonly string[]): Extract<DemandRow, { kind: "demand" }> {
+    const key = demandKey("demand", group);
+    return { kind: "demand", key, group, demand, folded: folded.includes(key) };
+}
 /**
  * A scope's rows in the People grid, by week or by month (#1568): its eyebrow, its lanes — each open one's skill rows
- * under it — and the eyebrow before its people. A scope whose span names no target has its eyebrows and no lane.
+ * under it, and none where the viewer folded the eyebrow, which then sums them — and the eyebrow before its people. A
+ * scope whose span names no target has its eyebrows and no lane.
  *
  * @param open - The open lanes' keys
+ * @param folded - The folded headings' keys
  * @returns What makes a scope's rows
  */
-function gridDemand(open: readonly string[]): DemandBlock<DemandRow> {
-    return (group, demand, count) => [
-        { kind: "demand", key: demandKey("demand", group), group, demand },
-        ...demand.lanes.flatMap((lane): DemandRow[] => {
+function gridDemand(open: readonly string[], folded: readonly string[]): DemandBlock<DemandRow> {
+    return (group, demand, count) => {
+        const head = demandHead(group, demand, folded);
+        return [head, ...(head.folded ? [] : demand.lanes).flatMap((lane): DemandRow[] => {
             const key = demandKey("lane", group, lane.shift.key), opened = open.includes(key);
             return [{ kind: "lane", key, group, lane, open: opened },
                 ...(opened ? lane.skills.map((skill): DemandRow => ({ kind: "skill", key: demandKey("skill", group, lane.shift.key, skill.skill), group, lane, skill })) : [])];
-        }),
-        { kind: "assign", key: demandKey("assign", group), group, people: count },
-    ];
+        }), { kind: "assign", key: demandKey("assign", group), group, people: count }];
+    };
 }
-/** A scope's rows on a phone (#1568): its eyebrow, which holds its day cards, and the eyebrow before its people's cards. */
-const cardDemand: DemandBlock<AgendaDemandRow> = (group, demand, count) => [
-    { kind: "demand", key: demandKey("demand", group), group, demand },
-    { kind: "assign", key: demandKey("assign", group), group, people: count },
-];
+/**
+ * A scope's rows on a phone (#1568): its eyebrow, which holds its day cards — none of them where the viewer folded it —
+ * and the eyebrow before its people's cards.
+ *
+ * @param folded - The folded headings' keys
+ * @returns What makes a scope's rows
+ */
+function cardDemand(folded: readonly string[]): DemandBlock<AgendaDemandRow> {
+    return (group, demand, count) => [demandHead(group, demand, folded), { kind: "assign", key: demandKey("assign", group), group, people: count }];
+}
 /**
  * The People grid's sections whose heads stick under its header (#1568, A6): a band's work requirement — the band, its
  * eyebrow, its lanes and their skill rows heading the band's rows to the next band — or, where the grid draws no bands,
@@ -1392,15 +1417,40 @@ function BandDemand({ ctx, demand, people }: { ctx: ViewContext; demand: Demand;
                 && <Box as="span" data-tone="warning"> · {format.number(shortSlots)} {shortSlots === 1 ? "shift" : "shifts"} short</Box>}</>}</Box>
     </>;
 }
-/** The work requirement's eyebrow (#1568, A2): the vocabulary's heading, then each day's hours rostered against needed, no valence. */
-const DemandHead = memo(function DemandHead({ ctx, row, measure }: {
-    ctx: ViewContext; row: Extract<DemandRow, { kind: "demand" }>; measure: (el: HTMLElement | null) => void;
+/**
+ * The work requirement's heading in the grid's name cell: the vocabulary's word, whose press folds its lanes to the one
+ * row that sums them, and opens them again (east-workspace#2113). Folded by week it says the difference the span states
+ * at its end — what its slots are short where any is, never their net (K4) — as a lane's name cell says its own.
+ */
+function DemandHeading({ ctx, row, toggle, month = false }: {
+    ctx: ViewContext; row: Extract<DemandRow, { kind: "demand" }>; toggle: (heading: string) => void;
+    /** By month a name cell holds no figures (P16). */
+    month?: boolean;
 }) {
     const { styles, format, read, value } = ctx;
-    return <Box ref={measure} css={styles.demandRow} data-roster-demand={row.key}>
-        <Box css={styles.demandName} data-roster-demand-heading="">{value.vocabulary.demand}</Box>
-        {SEVEN_DAYS.map(day => { const figures = row.demand.days[day]!; return <Box key={day} css={styles.demandFigure} data-roster-demand-day={day}>
-            {read.state !== "held" ? <Unread read={read} kind="number" index={day} /> : `${format.number(figures.rostered)} / ${format.number(figures.needed)} h`}</Box>; })}
+    const { total } = row.demand;
+    const d = stated(total.rostered, total.needed, total.short), says = row.folded && !month && read.state === "held";
+    return <chakra.button type="button" css={[styles.demandName, styles.laneToggle]} aria-expanded={!row.folded} data-roster-demand-toggle="" onClick={() => toggle(row.key)}
+        aria-label={says ? `${value.vocabulary.demand}${differenceSaid(format.number, d)}` : undefined}>
+        <FontAwesomeIcon icon={faAngleRight} />
+        <Box as="span" css={styles.demandLabel} data-roster-demand-heading="">{value.vocabulary.demand}</Box>
+        {says && <Box as="span" css={styles.laneWeek} data-roster-demand-difference=""><Box as="span" css={styles.laneDiff} data-tone={toneOf(d)}>{signed(format.number, d)}</Box></Box>}
+    </chakra.button>;
+}
+/**
+ * The work requirement's eyebrow (#1568, A2): its heading, then each day's hours rostered against needed, no valence —
+ * or, folded (east-workspace#2113), the one row its lanes sum to: each day's figures over its bar, as a lane's day draws
+ * them, short where any of its slots is.
+ */
+const DemandHead = memo(function DemandHead({ ctx, row, toggle, measure }: {
+    ctx: ViewContext; row: Extract<DemandRow, { kind: "demand" }>; toggle: (heading: string) => void; measure: (el: HTMLElement | null) => void;
+}) {
+    const { styles, format, read, value } = ctx;
+    return <Box ref={measure} css={styles.demandRow} data-roster-demand={row.key} data-folded={row.folded ? "" : undefined} data-density={value.settings.density.type}>
+        <DemandHeading ctx={ctx} row={row} toggle={toggle} />
+        {SEVEN_DAYS.map(day => { const figures = row.demand.days[day]!; return <Box key={day} css={row.folded ? styles.laneCell : styles.demandFigure} data-roster-demand-day={day}>
+            {row.folded ? <LaneDayFigures ctx={ctx} figures={figures} index={day} />
+                : read.state !== "held" ? <Unread read={read} kind="number" index={day} /> : `${format.number(figures.rostered)} / ${format.number(figures.needed)} h`}</Box>; })}
     </Box>;
 });
 /**
@@ -1455,12 +1505,11 @@ function useLaneDay(ctx: ViewContext, group: Group | undefined, lane: DemandLane
     return { selected, label, select: () => ctx.select(target()), inspect: () => ctx.inspect(target()) };
 }
 /**
- * What a lane's day shows (A3.3): its figures over its bar, or — none of the day's slots with a target — `no target`, no
+ * What a lane's day shows (A3.3), or a folded work requirement's: its figures over its bar, or — none of the day's slots with a target — `no target`, no
  * bar (A3.6); a placeholder while the week is read.
  */
-function LaneDayFigures({ ctx, lane, day }: { ctx: ViewContext; lane: DemandLane; day: number }) {
-    const f = lane.days[day]!;
-    return ctx.read.state !== "held" ? <Unread read={ctx.read} kind="aggregate" index={day} />
+function LaneDayFigures({ ctx, figures: f, index }: { ctx: ViewContext; figures: DemandFigures; index: number }) {
+    return ctx.read.state !== "held" ? <Unread read={ctx.read} kind="aggregate" index={index} />
         : f.target ? <LaneFigures ctx={ctx} figures={f} /> : <Box as="span" css={ctx.styles.laneNoTarget} data-roster-lane-none="">no target</Box>;
 }
 /** A lane's day (#1568, A3.3): its figures, a press selecting it (A3.8). */
@@ -1468,7 +1517,7 @@ const LaneDay = memo(function LaneDay({ ctx, rowKey, group, lane, day }: { ctx: 
     const { selected, label, select } = useLaneDay(ctx, group, lane, day);
     return <chakra.button type="button" css={ctx.styles.laneCell} data-roster-lane-day={`${rowKey}.${day}`} data-selected={selected ? "" : undefined} aria-pressed={selected} aria-label={label}
         onClick={select}>
-        <LaneDayFigures ctx={ctx} lane={lane} day={day} />
+        <LaneDayFigures ctx={ctx} figures={lane.days[day]!} index={day} />
     </chakra.button>;
 });
 /**
@@ -1541,9 +1590,9 @@ function People({ props, ctx }: { props: RosterViewsProps; ctx: ViewContext }) {
     const list = usePeopleRows(props.value, collapsed);
     // The work requirement's rows (#1568): each band's, or the one block over every group's, their lanes opened by the viewer.
     const demands = useDemands(props);
-    const { open, toggle: toggleLane } = useOpenLanes(props.drag.surface);
+    const { open, toggleLane, folded, toggleDemand } = useDemandFolds(props.drag.surface);
     const people = useMemo(() => bandPeople(props.value), [props.value]);
-    const rows = useMemo(() => withDemand(list, props.value, demands, people, gridDemand(open)), [list, props.value, demands, open, people]);
+    const rows = useMemo(() => withDemand(list, props.value, demands, people, gridDemand(open, folded)), [list, props.value, demands, open, folded, people]);
     // Each band's work requirement sticks under the header while its people scroll (A6).
     const sections = useMemo(() => demandSections(rows), [rows]);
     const index = useMemo(() => peopleIndex(props.week, props.held), [props.week, props.held]);
@@ -1551,7 +1600,7 @@ function People({ props, ctx }: { props: RosterViewsProps; ctx: ViewContext }) {
     // A new floor places every row again at it, the rows measured kept: a new key function is what has the rows' places
     // worked out again.
     const getItemKey = useCallback((i: number) => rows[i]!.key, [rows, floors]); // eslint-disable-line react-hooks/exhaustive-deps -- the floors re-key the places
-    const estimateSize = useCallback((i: number) => { const row = rows[i]!; return row.kind !== "person" ? floors[row.kind] : row.person === undefined ? floors.requests : floors.person; }, [rows, floors]);
+    const estimateSize = useCallback((i: number) => floors[rowKind(rows[i]!)], [rows, floors]);
     // A row drawn again only as what it shows changes: the same function while the rows, the week and the views hold (CL9).
     const renderRow = useCallback((i: number) => {
         const row = rows[i]!;
@@ -1562,7 +1611,7 @@ function People({ props, ctx }: { props: RosterViewsProps; ctx: ViewContext }) {
                     {demand !== undefined && <BandDemand ctx={ctx} demand={demand} people={people.get(row.group.key) ?? 0} />}
                 </GroupHeading>;
             }
-            case "demand": return <DemandHead ctx={ctx} row={row} measure={measure("demand")} />;
+            case "demand": return <DemandHead ctx={ctx} row={row} toggle={toggleDemand} measure={measure(rowKind(row))} />;
             case "lane": return <LaneRow ctx={ctx} row={row} toggle={toggleLane} measure={measure("lane")} />;
             case "skill": return <SkillRow ctx={ctx} row={row} measure={measure("skill")} />;
             case "assign": return <AssignHead ctx={ctx} row={row} measure={measure("assign")} />;
@@ -1572,7 +1621,7 @@ function People({ props, ctx }: { props: RosterViewsProps; ctx: ViewContext }) {
                     measure={measure(row.person === undefined ? "requests" : "person")} />;
             }
         }
-    }, [rows, ctx, collapsed, toggle, index, measure, demands, people, toggleLane]);
+    }, [rows, ctx, collapsed, toggle, index, measure, demands, people, toggleLane, toggleDemand]);
     const density = props.value.settings.density.type;
     const header = <Box css={props.styles.peopleRow} data-roster-people-head="" data-density={density}>
         <Box css={props.styles.peopleName} data-head=""><Box css={props.styles.shiftLabel}>People · Week</Box><Box css={props.styles.shiftLabel}>Hours</Box></Box>
@@ -1817,30 +1866,42 @@ function measureDemandWeeks(row: HTMLElement): DemandWeekForm {
     return DEMAND_WEEK_FORMS.find(form => fits.has(form)) ?? "none";
 }
 /**
- * The work requirement's eyebrow by month (#1568, A2.2): the vocabulary's heading, then each week's hours rostered
- * against needed, no valence, in the form every week's column holds whole ({@link DemandWeekForm}): each form of a
- * week's hours is laid out, the one shown in its place and the others unseen beside it, so the fit measures each whole.
+ * A week's hours on the eyebrow by month (#1568, A2.2): rostered against needed, no valence, in each form its row's fit
+ * reads ({@link DemandWeekForm}) — the one shown in its place and the others unseen beside it.
  */
-const MonthDemandHead = memo(function MonthDemandHead({ ctx, row, weeks, measure }: {
-    ctx: ViewContext; row: Extract<DemandRow, { kind: "demand" }>; weeks: readonly WeekState[]; measure: (el: HTMLElement | null) => void;
+function DemandWeekHours({ ctx, figures, index }: { ctx: ViewContext; figures: DemandFigures | undefined; index: number }) {
+    const { format, read } = ctx;
+    if (read.state !== "held" || figures === undefined) return <Unread read={read} kind="number" index={index} />;
+    const rostered = format.number(figures.rostered), needed = format.number(figures.needed);
+    return <>
+        <span data-roster-demand-form="full">{`${rostered} / ${needed} h`}</span>
+        <span data-roster-demand-form="short">{`${rostered} / ${needed}`}</span>
+        <span data-roster-demand-form="stacked"><span>{rostered}</span><span>{`/ ${needed}`}</span></span>
+    </>;
+}
+/**
+ * The work requirement's eyebrow by month (#1568, A2.2): its heading, then each week's hours in the form every week's
+ * column holds whole — or, folded (east-workspace#2113), the one row its lanes sum to: a cup a day, as a lane's day
+ * draws one, short where any of its slots is, each its hours on hover.
+ */
+const MonthDemandHead = memo(function MonthDemandHead({ ctx, row, weeks, said, toggle, measure }: {
+    ctx: ViewContext; row: Extract<DemandRow, { kind: "demand" }>; weeks: readonly WeekState[]; said: boolean; toggle: (heading: string) => void;
+    measure: (el: HTMLElement | null) => void;
 }) {
-    const { styles, format, read, value } = ctx;
+    const { styles, format, value } = ctx;
     const own = useRef<HTMLDivElement>(null);
     const form = useLayoutFit(own, measureDemandWeeks, Object.is, "full");
     const ref = useCallback((el: HTMLDivElement | null) => { own.current = el; measure(el); }, [measure]);
-    return <Box ref={ref} css={styles.demandRow} data-period="month" data-roster-demand={row.key} data-demand-form={form}>
-        <Box css={styles.demandName} data-roster-demand-heading="">{value.vocabulary.demand}</Box>
-        {weeks.map((held, w) => {
-            const figures = row.demand.weeks[w];
-            const rostered = figures === undefined ? "" : format.number(figures.rostered), needed = figures === undefined ? "" : format.number(figures.needed);
-            return <Box key={held.start.getTime()} css={styles.demandFigure} data-roster-demand-week={weekKey(held.start)}>
-                {read.state !== "held" || figures === undefined ? <Unread read={read} kind="number" index={w} /> : <>
-                    <span data-roster-demand-form="full">{`${rostered} / ${needed} h`}</span>
-                    <span data-roster-demand-form="short">{`${rostered} / ${needed}`}</span>
-                    <span data-roster-demand-form="stacked"><span>{rostered}</span><span>{`/ ${needed}`}</span></span>
-                </>}
-            </Box>;
-        })}
+    return <Box ref={ref} css={styles.demandRow} data-period="month" data-roster-demand={row.key} data-demand-form={form} data-folded={row.folded ? "" : undefined} data-density={value.settings.density.type}>
+        <DemandHeading ctx={ctx} row={row} toggle={toggle} month />
+        {weeks.map((held, w) => <Box key={held.start.getTime()} css={row.folded ? styles.monthCell : styles.demandFigure} data-roster-demand-week={weekKey(held.start)}>
+            {!row.folded ? <DemandWeekHours ctx={ctx} figures={row.demand.weeks[w]} index={w} /> : <DayMarks ctx={ctx} mark={day => {
+                const f = row.demand.days[w * 7 + day]!, mark = laneMark(f);
+                const when = `${value.vocabulary.demand} · ${format.weekdayDate(new Date(held.start.getTime() + day * DAY))}${row.group === undefined ? "" : ` · ${row.group.label}`}`;
+                return <DayCup key={day} ctx={ctx} mark={mark} cup={laneCup(f)} said={said} data-roster-demand-mark={`${row.key}.${weekKey(held.start)}.${day}`}
+                    title={f.target ? `${when}: ${format.number(f.rostered)} of ${format.number(f.needed)} hours rostered${differenceSaid(format.number, mark.difference)}` : `${when}: no target`} />;
+            }} />}
+        </Box>)}
     </Box>;
 });
 /**
@@ -1906,19 +1967,22 @@ const LaneMark = memo(function LaneMark({ ctx, rowKey, group, lane, week, day, f
     </chakra.button>;
 });
 /**
- * A lane's week by month (A3.5): its seven marks on the person marks' day columns — while the span is not read, a
- * placeholder each once the frame's reveal says so, and none where its read failed, as a person's week cell draws.
+ * A week's seven marks by month of a work requirement's row, on the person marks' day columns: while the span is not
+ * read, a placeholder each once the frame's reveal says so, and none where its read failed, as a person's week cell draws.
  */
+function DayMarks({ ctx, mark }: { ctx: ViewContext; mark: (day: number) => ReactNode }) {
+    const { styles, read } = ctx;
+    const revealed = useRevealed() === true;
+    return read.state === "failed" ? null : <Box css={styles.markStrip}>
+        {SEVEN_DAYS.map(day => read.state === "held" ? mark(day) : revealed ? <Box key={day} as="span" css={styles.mark} data-pending="" /> : null)}
+    </Box>;
+}
+/** A lane's week by month (A3.5): its seven marks. */
 const LaneWeek = memo(function LaneWeek({ ctx, row, week, w, said }: {
     ctx: ViewContext; row: Extract<DemandRow, { kind: "lane" }>; week: Date; w: number; said: boolean;
 }) {
-    const { styles, read } = ctx;
-    const revealed = useRevealed() === true;
-    return <Box css={styles.monthCell} data-roster-lane-week={`${row.key}.${weekKey(week)}`}>
-        {read.state === "failed" ? null : <Box css={styles.markStrip}>
-            {SEVEN_DAYS.map(day => read.state !== "held" ? (revealed ? <Box key={day} as="span" css={styles.mark} data-pending="" /> : null)
-                : <LaneMark key={day} ctx={ctx} rowKey={row.key} group={row.group} lane={row.lane} week={week} day={day} figures={row.lane.days[w * 7 + day]!} said={said} />)}
-        </Box>}
+    return <Box css={ctx.styles.monthCell} data-roster-lane-week={`${row.key}.${weekKey(week)}`}>
+        <DayMarks ctx={ctx} mark={day => <LaneMark key={day} ctx={ctx} rowKey={row.key} group={row.group} lane={row.lane} week={week} day={day} figures={row.lane.days[w * 7 + day]!} said={said} />} />
     </Box>;
 });
 /**
@@ -1941,6 +2005,22 @@ const MonthLaneRow = memo(function MonthLaneRow({ ctx, row, weeks, said, toggle,
     </Box>;
 });
 /**
+ * A day's cup by month that nothing presses, as a lane's day's draws its own ({@link LaneMark}): a skill row's, or a
+ * folded work requirement's. Its hours are said on hover.
+ */
+function DayCup({ ctx, mark, cup, skill = false, said, title, ...data }: {
+    ctx: ViewContext; mark: DemandMark; cup: DemandCup; skill?: boolean;
+    /** Whether the mark says its difference: a day 22px wide or wider. */
+    said: boolean; title: string | undefined;
+} & { [data: `data-${string}`]: string }) {
+    const { styles, format } = ctx;
+    const figure = said && mark.state !== "off" ? signed(format.number, mark.difference) : "";
+    return <Box as="span" css={[styles.mark, styles.laneMark]} {...data} data-state={mark.state} style={cupStyle(cup)} title={title}>
+        {cupParts(cup, mark.state, skill)}
+        {figure !== "" && <span data-roster-mark-figure="">{figure}</span>}
+    </Box>;
+}
+/**
  * A skill row's week by month (A4.4): its seven marks as a lane's are, each a cup (ruled 8 Nov 2026) filled to the
  * hours assigned it of those needed, full at them, what a short day lacks open above them — an empty cup where none of
  * the day's slots needs the skill — none pressable, each its hours on hover, then the difference it states, as a
@@ -1949,23 +2029,14 @@ const MonthLaneRow = memo(function MonthLaneRow({ ctx, row, weeks, said, toggle,
 const SkillWeek = memo(function SkillWeek({ ctx, row, week, w, said }: {
     ctx: ViewContext; row: Extract<DemandRow, { kind: "skill" }>; week: Date; w: number; said: boolean;
 }) {
-    const { styles, read, format, value } = ctx;
-    const revealed = useRevealed() === true;
+    const { styles, format, value } = ctx;
     const label = activityOf(value, row.skill.skill)?.label ?? row.skill.skill;
     return <Box css={styles.monthCell} data-roster-lane-skill-week={`${row.key}.${weekKey(week)}`}>
-        {read.state === "failed" ? null : <Box css={styles.markStrip}>
-            {SEVEN_DAYS.map(day => {
-                if (read.state !== "held") return revealed ? <Box key={day} as="span" css={styles.mark} data-pending="" /> : null;
-                const f = row.skill.days[w * 7 + day], mark = skillMark(f), cup = skillCup(f);
-                const figure = said && mark.state !== "off" ? signed(format.number, mark.difference) : "";
-                return <Box key={day} as="span" css={[styles.mark, styles.laneMark]} data-roster-lane-skill-mark={`${row.key}.${weekKey(week)}.${day}`} data-state={mark.state}
-                    style={cupStyle(cup)}
-                    title={f === undefined ? undefined : `${label} · ${format.weekdayDate(new Date(week.getTime() + day * DAY))}: ${format.number(f.assigned)} of ${format.number(f.needed)} hours assigned${differenceSaid(format.number, mark.difference)}`}>
-                    {cupParts(cup, mark.state, true)}
-                    {figure !== "" && <span data-roster-mark-figure="">{figure}</span>}
-                </Box>;
-            })}
-        </Box>}
+        <DayMarks ctx={ctx} mark={day => {
+            const f = row.skill.days[w * 7 + day], mark = skillMark(f);
+            return <DayCup key={day} ctx={ctx} mark={mark} cup={skillCup(f)} skill said={said} data-roster-lane-skill-mark={`${row.key}.${weekKey(week)}.${day}`}
+                title={f === undefined ? undefined : `${label} · ${format.weekdayDate(new Date(week.getTime() + day * DAY))}: ${format.number(f.assigned)} of ${format.number(f.needed)} hours assigned${differenceSaid(format.number, mark.difference)}`} />;
+        }} />
     </Box>;
 });
 /** A skill row by month (#1568, A4.2): its code tag and name, no figures (P16), then a cell a week. */
@@ -2008,16 +2079,16 @@ function MonthGrid({ props, ctx }: { props: RosterViewsProps; ctx: ViewContext }
     const list = usePeopleRows(props.value, collapsed);
     // The work requirement's rows over the month's weeks (#1568): each band's, or the one block over every group's, their lanes opened by the viewer.
     const demands = useDemands(props);
-    const { open, toggle: toggleLane } = useOpenLanes(props.drag.surface);
+    const { open, toggleLane, folded, toggleDemand } = useDemandFolds(props.drag.surface);
     const people = useMemo(() => bandPeople(props.value), [props.value]);
-    const rows = useMemo(() => withDemand(list, props.value, demands, people, gridDemand(open)), [list, props.value, demands, open, people]);
+    const rows = useMemo(() => withDemand(list, props.value, demands, people, gridDemand(open, folded)), [list, props.value, demands, open, folded, people]);
     // Each band's work requirement sticks under the header while its people scroll (A6).
     const sections = useMemo(() => demandSections(rows), [rows]);
     const weeks = props.weeks;
     const indexes = useMemo(() => weeks.map(held => peopleIndex(held.week, held.held)), [weeks]);
     const { floors, measured, measure } = useRowFloors(PEOPLE_FLOORS);
     const getItemKey = useCallback((i: number) => rows[i]!.key, [rows, floors]); // eslint-disable-line react-hooks/exhaustive-deps -- the floors re-key the places
-    const estimateSize = useCallback((i: number) => { const row = rows[i]!; return row.kind !== "person" ? floors[row.kind] : row.person === undefined ? floors.requests : floors.person; }, [rows, floors]);
+    const estimateSize = useCallback((i: number) => floors[rowKind(rows[i]!)], [rows, floors]);
     // The letters show where a day is 13px or wider (P13), and a lane's figures where it is 22px or wider (A3.5): the
     // grid's width less the name column, over the weeks, over seven days.
     const [root, width] = useWidth();
@@ -2033,13 +2104,13 @@ function MonthGrid({ props, ctx }: { props: RosterViewsProps; ctx: ViewContext }
                     {demand !== undefined && <BandDemand ctx={ctx} demand={demand} people={people.get(row.group.key) ?? 0} />}
                 </GroupHeading>;
             }
-            case "demand": return <MonthDemandHead ctx={ctx} row={row} weeks={weeks} measure={measure("demand")} />;
+            case "demand": return <MonthDemandHead ctx={ctx} row={row} weeks={weeks} said={said} toggle={toggleDemand} measure={measure(rowKind(row))} />;
             case "lane": return <MonthLaneRow ctx={ctx} row={row} weeks={weeks} said={said} toggle={toggleLane} measure={measure("lane")} />;
             case "skill": return <MonthSkillRow ctx={ctx} row={row} weeks={weeks} said={said} measure={measure("skill")} />;
             case "assign": return <AssignHead ctx={ctx} row={row} measure={measure("assign")} />;
             case "person": return <MonthRow ctx={ctx} row={row} index={i} rows={rows} weeks={weeks} indexes={indexes} letters={letters} measure={measure(row.person === undefined ? "requests" : "person")} />;
         }
-    }, [rows, ctx, collapsed, toggle, weeks, indexes, letters, said, measure, demands, people, toggleLane]);
+    }, [rows, ctx, collapsed, toggle, weeks, indexes, letters, said, measure, demands, people, toggleLane, toggleDemand]);
     const style = { "--roster-weeks": weeks.length } as CSSProperties;
     // The selected person-week's column is marked (D11); none without a selection.
     const picked = props.selection?.type === "personWeek" ? props.selection.start : undefined;
@@ -2085,7 +2156,7 @@ function AssignmentCard({ ctx, id, assignment, removed }: { ctx: ViewContext; id
  * The phone's People cards' estimate of each kind before one has mounted: a person's card is its seven days, each a
  * place action; the work requirement's eyebrow its seven day cards (#1568), each its head alone at the least.
  */
-const AGENDA_FLOORS: Readonly<Record<RowKind, number>> = { group: 38, person: 360, requests: 60, demand: 560, lane: 36, skill: 36, assign: 28 };
+const AGENDA_FLOORS: Readonly<Record<RowKind, number>> = { group: 38, person: 360, requests: 60, demand: 560, lane: 36, skill: 36, assign: 28, folded: 36 };
 /**
  * A person's card on a phone, or a group's requests' — or every group's, each group's under its name (#1567): drawn
  * again only as what it shows changes (#1398, CL9).
@@ -2165,7 +2236,7 @@ const LaneDayLine = memo(function LaneDayLine({ ctx, laneKey, group, lane, day }
         data-selected={selected ? "" : undefined} aria-pressed={selected} aria-label={label} onClick={inspect}>
         <Box as="span" css={ctx.styles.laneSwatch} style={fillOf(lane.shift)} />
         <Box as="span" css={ctx.styles.laneLabel}>{lane.shift.label}</Box>
-        <LaneDayFigures ctx={ctx} lane={lane} day={day} />
+        <LaneDayFigures ctx={ctx} figures={lane.days[day]!} index={day} />
     </chakra.button>;
 });
 /**
@@ -2187,19 +2258,23 @@ function DemandDayCard({ ctx, row, day }: { ctx: ViewContext; row: Extract<Agend
 /**
  * The work requirement on a phone (#1568), before a band's people's cards — or, where the layout draws no bands,
  * everyone's: its eyebrow, the vocabulary's heading and the week's hours rostered of needed, then a card a day holding
- * its shifts' figures.
+ * its shifts' figures. The eyebrow's press folds the cards away (east-workspace#2113), and it then says the difference
+ * the week states beside its hours: what its slots are short where any is, never their net (K4).
  */
-const DemandCards = memo(function DemandCards({ ctx, row, measure }: {
-    ctx: ViewContext; row: Extract<AgendaDemandRow, { kind: "demand" }>; measure: (el: HTMLElement | null) => void;
+const DemandCards = memo(function DemandCards({ ctx, row, toggle, measure }: {
+    ctx: ViewContext; row: Extract<AgendaDemandRow, { kind: "demand" }>; toggle: (heading: string) => void; measure: (el: HTMLElement | null) => void;
 }) {
     const { styles, format, read, value } = ctx;
-    const { rostered, needed } = row.demand.total;
-    return <Box ref={measure} css={styles.demandCards} data-roster-demand-cards={row.key}>
-        <Box css={styles.demandCardsHead} data-roster-demand-head="">
-            <Box as="span" data-roster-demand-heading="">{value.vocabulary.demand}</Box>
+    const { rostered, needed, short } = row.demand.total;
+    const d = stated(rostered, needed, short);
+    return <Box ref={measure} css={styles.demandCards} data-roster-demand-cards={row.key} data-folded={row.folded ? "" : undefined}>
+        <chakra.button type="button" css={[styles.demandCardsHead, styles.laneToggle]} aria-expanded={!row.folded} data-roster-demand-head="" data-roster-demand-toggle="" onClick={() => toggle(row.key)}>
+            <FontAwesomeIcon icon={faAngleRight} />
+            <Box as="span" css={styles.demandLabel} data-roster-demand-heading="">{value.vocabulary.demand}</Box>
             <Box as="span" data-roster-demand-total="">{read.state !== "held" ? <Unread read={read} kind="number" index={0} /> : `${format.number(rostered)} / ${format.number(needed)} h`}</Box>
-        </Box>
-        {SEVEN_DAYS.map(day => <DemandDayCard key={day} ctx={ctx} row={row} day={day} />)}
+            {row.folded && read.state === "held" && <Box as="span" css={styles.laneDiff} data-roster-demand-difference="" data-tone={toneOf(d)}>{signed(format.number, d)}</Box>}
+        </chakra.button>
+        {!row.folded && SEVEN_DAYS.map(day => <DemandDayCard key={day} ctx={ctx} row={row} day={day} />)}
     </Box>;
 });
 /**
@@ -2212,17 +2287,18 @@ function PeopleAgenda({ props, ctx }: { props: RosterViewsProps; ctx: ViewContex
     // The work requirement's rows (#1568): each band's, or the one block over every group's, the lanes in its day cards.
     const demands = useDemands(props);
     const people = useMemo(() => bandPeople(props.value), [props.value]);
-    const rows = useMemo((): readonly AgendaRow[] => withDemand(list, props.value, demands, people, cardDemand), [list, props.value, demands, people]);
+    const { folded, toggleDemand } = useDemandFolds(props.drag.surface);
+    const rows = useMemo((): readonly AgendaRow[] => withDemand(list, props.value, demands, people, cardDemand(folded)), [list, props.value, demands, people, folded]);
     const index = useMemo(() => peopleIndex(props.week, props.held), [props.week, props.held]);
     const { floors, measured, measure } = useRowFloors(AGENDA_FLOORS);
     const getItemKey = useCallback((i: number) => rows[i]!.key, [rows, floors]); // eslint-disable-line react-hooks/exhaustive-deps -- the floors re-key the places
-    const estimateSize = useCallback((i: number) => { const row = rows[i]!; return row.kind !== "person" ? floors[row.kind] : row.person === undefined ? floors.requests : floors.person; }, [rows, floors]);
+    const estimateSize = useCallback((i: number) => floors[rowKind(rows[i]!)], [rows, floors]);
     // A card drawn again only as what it shows changes: the same function while the rows, the week and the views hold (CL9).
     const renderRow = useCallback((i: number) => {
         const row = rows[i]!;
         switch (row.kind) {
             case "group": return <GroupHeading scope="roster" group={row.group} styles={ctx.styles} collapsed={collapsed.includes(row.group.key)} toggle={toggle} measure={measure("group")} />;
-            case "demand": return <DemandCards ctx={ctx} row={row} measure={measure("demand")} />;
+            case "demand": return <DemandCards ctx={ctx} row={row} toggle={toggleDemand} measure={measure(rowKind(row))} />;
             case "assign": return <AssignHead ctx={ctx} row={row} measure={measure("assign")} />;
             case "person": {
                 const days = row.person === undefined ? requestDays(index, row.group) : index.person.get(row.person.key);
@@ -2231,7 +2307,7 @@ function PeopleAgenda({ props, ctx }: { props: RosterViewsProps; ctx: ViewContex
                     measure={measure(row.person === undefined ? "requests" : "person")} />;
             }
         }
-    }, [rows, ctx, collapsed, toggle, index, measure]);
+    }, [rows, ctx, collapsed, toggle, index, measure, toggleDemand]);
     // Where the cards' view rests, by its top card's key (#1398): saved as a scroll settles, brought back as they mount.
     const { onAnchor } = props;
     const save = useCallback((at: RowAnchor) => onAnchor?.({ cards: at }), [onAnchor]);

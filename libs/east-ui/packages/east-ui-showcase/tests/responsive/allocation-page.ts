@@ -4,14 +4,31 @@
  */
 /**
  * The Allocation's showcase entries, for its specs: opening one on the real
- * in-page e3, sizing its frame, and a theme token as the page resolves it.
+ * in-page e3, sizing its frame, one of its Library's cards, and a theme token
+ * as the page resolves it.
  */
+import { ArrayType, StringType, printFor } from "@elaraai/east";
 import { expect, type Locator, type Page } from "playwright/test";
 import { settled } from "./settle";
 
 export { token } from "./tokens";
 
 export const FILE = "e3/allocation/allocation";
+
+/** What a Library's card is keyed by: its grip's parts, as the board prints them. */
+const printKey = printFor(ArrayType(StringType));
+
+/**
+ * A card of an Allocation's Library: a request's, a removed booking's or a resource's, by its kind or its slot and its key.
+ *
+ * @param frame - The board's frame
+ * @param type - What the card is of
+ * @param of - The booking kind's slot, or the resources'
+ * @param key - The request's, the booking's or the resource's key
+ * @returns The card
+ */
+export const libraryCard = (frame: Locator, type: "request" | "removed" | "resource", of: string, key: string): Locator =>
+    frame.locator(`[data-allocation-library] [data-library-item=${JSON.stringify(printKey([type, of, key]))}]`);
 
 /**
  * Opens an Allocation example in a theme and waits for its board at rest.

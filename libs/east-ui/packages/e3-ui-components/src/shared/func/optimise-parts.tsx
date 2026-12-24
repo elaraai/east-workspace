@@ -22,7 +22,9 @@
  * carry the run's marks. So the landing waits for the builder's data to move
  * ({@link OptimisePartsArgs.landKey}) before it measures the entries and
  * starts the cascade — on a result, and on a Redo that re-inserts the run's
- * step, which replays the landing without the banner (R9).
+ * step, which replays the landing without the banner (R9). A builder that
+ * stages its own landing ({@link OptimisePartsArgs.staged}) has the banner in
+ * its slot before anything of it starts.
  *
  * @packageDocumentation
  */
@@ -30,7 +32,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
     OptimiseBanner, OptimiseEntry, optimiseRunningLine, optimiseStoppedLine, optimiseToolbarItem,
-    type HistoryAction, type Landing, type OptimiseButtonSize, type OptimiseOutcome, type ToolbarItem,
+    type HistoryAction, type Landing, type LandingStage, type OptimiseButtonSize, type OptimiseOutcome, type ToolbarItem,
 } from "@elaraai/east-ui-components";
 import type { LoadingLineValue } from "@elaraai/east-ui-components/internal";
 import type { OptimiseRun } from "./use-optimise.js";
@@ -66,6 +68,8 @@ export interface OptimisePartsArgs<Req> {
     readonly landKey: unknown;
     /** The eye's size: `toolbar` — 32 × 28, the builders' toolbar rows' — unless given. */
     readonly size?: OptimiseButtonSize | undefined;
+    /** How the builder stages a landing of its own: the shared cascade unless given. */
+    readonly staged?: LandingStage | undefined;
 }
 
 /** The parts, as a builder lists them in its frame. */
@@ -110,19 +114,19 @@ export interface OptimiseParts {
  * @param args - The run, the landing, the period, its request and what moves as the builder's reads do
  * @returns The parts
  */
-export function useOptimiseParts<Req>({ run, landing, period, readOnly, busy = false, request, landKey, size = "toolbar" }: OptimisePartsArgs<Req>): OptimiseParts {
+export function useOptimiseParts<Req>({ run, landing, period, readOnly, busy = false, request, landKey, size = "toolbar", staged }: OptimisePartsArgs<Req>): OptimiseParts {
     // Whether the banner stays away for this highlight: a Redo's replay (R9).
     const [quiet, setQuiet] = useState(false);
     // A landing waiting for the builder's reads to move from where they stood as its step was recorded.
     const [waiting, setWaiting] = useState<{ run: number; key: unknown } | undefined>(undefined);
-    const live = useRef({ request, period, landKey });
-    live.current = { request, period, landKey };
+    const live = useRef({ request, period, landKey, staged });
+    live.current = { request, period, landKey, staged };
     // The landing's commands hold still while its phase moves: what the effects below hang on, never the landing itself.
-    const { land, light, end, lit } = landing;
+    const { land, light, end, lit, coming } = landing;
     useLayoutEffect(() => {
         if (waiting === undefined || Object.is(waiting.key, landKey)) return;
         setWaiting(undefined);
-        land(waiting.run);
+        land(waiting.run, live.current.staged);
     }, [waiting, landKey, land]);
     const landAfter = useCallback((landed: number) => { setWaiting({ run: landed, key: live.current.landKey }); }, []);
     const onRun = useCallback(() => {
@@ -152,11 +156,12 @@ export function useOptimiseParts<Req>({ run, landing, period, readOnly, busy = f
     const shown: OptimiseOutcome | undefined = useMemo(() => {
         if (outcome === undefined) return undefined;
         if (outcome.kind === "fail") return { kind: "fail", period: outcome.period, ...(outcome.refused === undefined ? {} : { reason: outcome.refused }) };
-        if (!lit || quiet) return undefined;
+        // It leads a staged landing: what the builder brings into view is measured with the banner in its slot.
+        if (!(lit || coming) || quiet) return undefined;
         return outcome.kind === "done"
             ? { kind: "done", period: outcome.period, added: outcome.counts.added, changed: outcome.counts.changed, removed: outcome.counts.removed }
             : { kind: "none", period: outcome.period };
-    }, [outcome, lit, quiet]);
+    }, [outcome, lit, coming, quiet]);
     // No close on the banner (§8): done and none go with the highlight, a failure with the next run.
     const banner = useMemo(() => run.offered ? <OptimiseBanner outcome={shown} /> : null, [run.offered, shown]);
     const line = run.running ? optimiseRunningLine(period, run.seconds) : run.stopped ? optimiseStoppedLine() : undefined;

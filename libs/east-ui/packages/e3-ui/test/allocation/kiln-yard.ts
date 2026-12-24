@@ -4,13 +4,13 @@
  */
 /**
  * The kiln yard, transcribed from docs/proposals/Allocation Spec.html into
- * records of its own (#1371, `Builder Interfaces Spec.md` §6.5): its bins and
+ * records of its own (#1371, `Builder Interfaces Spec.md` §6.5): its bookings and
  * the days of its plan — or its weeks (#1550) — which the board writes, and
  * its kilns, its loads and its bays, which it reads — three unloading bays in
  * two areas, 33 drying kilns in six groups, the day's loads and Tue 11 May
  * 2027's plan — and the mills' delivery schedule, which a check reads beside
- * the bins (#1551). Every name, code and figure is generated. Beside them, the
- * board's reading of the plan day (`Allocation.Types.Day(KilnBin)`), each bin
+ * the bookings (#1551). Every name, code and figure is generated. Beside them, the
+ * board's reading of the plan day (`Allocation.Types.Day(KilnBooking)`), each booking
  * its roles and the yard's own row, which the pure functions' specs hold to
  * the spec's worked facts (§0).
  */
@@ -22,13 +22,13 @@ import { TimeStepType } from "@elaraai/east-ui";
 import { Allocation } from "@elaraai/e3-ui";
 
 /**
- * A bin, the yard's own: where it is booked (its bay and its time), the load
+ * A booking, the yard's own: where it is booked (its bay and its time), the load
  * it books (none: a reservation), its m³, its spec, how long it dries and its
  * split across kilns — the board's roles — and the yard's own fields beside
  * them: the moisture target and grade booked, and as measured on arrival, and
  * its loading instruction.
  */
-export const KilnBin = StructType({
+export const KilnBooking = StructType({
     bay: StringType, at: DateTimeType, load: OptionType(StringType),
     m3: FloatType, spec: OptionType(StringType), dryFor: TimeStepType,
     kilns: DictType(StringType, FloatType),
@@ -39,8 +39,8 @@ export const KilnBin = StructType({
 export const YardDay = StructType({ state: VariantType({ draft: NullType, issued: StructType({ at: DateTimeType }) }) });
 /** A week of the yard's plan, what a board publishing a week at a time writes (#1550): a draft, or issued and when. */
 export const YardWeek = StructType({ state: VariantType({ draft: NullType, issued: StructType({ at: DateTimeType }) }) });
-/** A bin of the smallest board's: the board's roles alone — its bay, its time, its load, its m³, its split across kilns and how long it dries. */
-export const MinimalBin = StructType({
+/** A booking of the smallest board's: the board's roles alone — its bay, its time, its load, its m³, its split across kilns and how long it dries. */
+export const MinimalBooking = StructType({
     bay: StringType, at: DateTimeType, load: OptionType(StringType), m3: FloatType, kilns: DictType(StringType, FloatType), dryFor: TimeStepType,
 });
 /** A drying kiln: its range, the days it usually dries for, and its charges — the one drying now and the next planned. */
@@ -48,7 +48,7 @@ export const Kiln = StructType({
     name: StringType, group: StringType, min: FloatType, max: FloatType, days: FloatType, note: OptionType(StringType),
     charges: ArrayType(Allocation.Types.Job),
 });
-/** An unloading bay: its name, the yard area it stands in, whether it is covered or open, and how far past each hour it takes its bin. */
+/** An unloading bay: its name, the yard area it stands in, whether it is covered or open, and how far past each hour it takes its booking. */
 export const Bay = StructType({ name: StringType, area: StringType, cover: StringType, offset: TimeStepType });
 /** A load of sawn timber on its way from a mill. */
 export const TimberLoad = StructType({
@@ -58,10 +58,10 @@ export const TimberLoad = StructType({
 });
 /** A load's delivery as the mills' schedule has it (#1551): the bay it is unloaded at and the hour the mill delivers it in, `[from, to)`. */
 export const Delivery = StructType({ bay: StringType, from: DateTimeType, to: DateTimeType });
-/** The board's reading of a bin of the yard's: its roles, and the yard's own row. */
-export const YardBin = Allocation.Types.Bin(KilnBin);
-/** The board's reading of a day of the yard's: its status, and its bins. */
-export const YardPlan = Allocation.Types.Day(KilnBin);
+/** The board's reading of a booking of the yard's: its roles, and the yard's own row. */
+export const YardBooking = Allocation.Types.Booking(KilnBooking);
+/** The board's reading of a day of the yard's: its status, and its bookings. */
+export const YardPlan = Allocation.Types.Day(KilnBooking);
 
 const byString = compareFor(StringType);
 const byDate = compareFor(DateTimeType);
@@ -74,7 +74,7 @@ export const yardPublishedDay: Date = new Date("2027-05-04T00:00:00Z");
 export const yardIssuedAt: Date = new Date("2027-05-03T17:40:00Z");
 /** A day of loads split across kilns: Wed 12 May 2027. */
 export const yardSplitDay: Date = new Date("2027-05-12T00:00:00Z");
-/** The unloading bays, by key: two in the north yard, one in the south, B-2 the open one; each takes one bin an hour, at its offset past the hour. */
+/** The unloading bays, by key: two in the north yard, one in the south, B-2 the open one; each takes one booking an hour, at its offset past the hour. */
 export const yardBayRows: SortedMap<string, ValueTypeOf<typeof Bay>> = new SortedMap<string, ValueTypeOf<typeof Bay>>([
     ["B-1", { name: "B-1", area: "North", cover: "Covered", offset: variant("minutes", 15) }],
     ["B-2", { name: "B-2", area: "North", cover: "Open", offset: variant("minutes", 35) }],
@@ -115,14 +115,14 @@ export const yardKilns: SortedMap<string, ValueTypeOf<typeof Kiln>> = new Sorted
     ["K-601", { name: "K-601", group: "Bulk", min: 40, max: 60, days: 8, note: none, charges: [] }],
     ["K-602", { name: "K-602", group: "Bulk", min: 40, max: 60, days: 8, note: none, charges: [{ label: "C-3155", start: new Date("2027-04-28T00:00:00Z"), end: new Date("2027-05-08T00:00:00Z") }, { label: "planned", start: new Date("2027-05-16T00:00:00Z"), end: new Date("2027-05-24T00:00:00Z") }] }],
 ], byString);
-export const yardArrivals: SortedMap<string, ValueTypeOf<typeof TimberLoad>> = new SortedMap<string, ValueTypeOf<typeof TimberLoad>>([
+export const yardRequests: SortedMap<string, ValueTypeOf<typeof TimberLoad>> = new SortedMap<string, ValueTypeOf<typeof TimberLoad>>([
     ["LD-2231", { code: "LD-2231", mill: "BRK", spec: "MC12", grade: "R2", m3: 21, dryingDays: 8, due: new Date("2027-05-09T00:00:00Z"), from: new Date("2027-05-07T00:00:00Z"), to: new Date("2027-05-10T00:00:00Z"), schedule: "Schedule KS-2 · 55 °C dry bulb · 10 % target", instruction: some("Sticker every 600 mm before loading") }],
     ["LD-2232", { code: "LD-2232", mill: "RDG", spec: "MC10", grade: "R1", m3: 30, dryingDays: 8, due: new Date("2027-05-11T00:00:00Z"), from: new Date("2027-05-10T00:00:00Z"), to: new Date("2027-05-14T00:00:00Z"), schedule: "Schedule KS-2 · 55 °C dry bulb · 10 % target", instruction: some("Sticker every 600 mm before loading") }],
     ["LD-2233", { code: "LD-2233", mill: "RDG", spec: "MC10", grade: "R1", m3: 26, dryingDays: 8, due: new Date("2027-05-12T00:00:00Z"), from: new Date("2027-05-11T00:00:00Z"), to: new Date("2027-05-15T00:00:00Z"), schedule: "Schedule KS-2 · 55 °C dry bulb · 10 % target", instruction: some("Sticker every 600 mm before loading") }],
     ["LD-2234", { code: "LD-2234", mill: "ASH", spec: "MC12", grade: "P2", m3: 18, dryingDays: 9, due: new Date("2027-05-12T00:00:00Z"), from: new Date("2027-05-11T00:00:00Z"), to: new Date("2027-05-14T00:00:00Z"), schedule: "Schedule KS-2 · 55 °C dry bulb · 10 % target", instruction: some("Sticker every 600 mm before loading") }],
     ["LD-2235", { code: "LD-2235", mill: "MRS", spec: "MC10", grade: "P1", m3: 8, dryingDays: 9, due: new Date("2027-05-11T00:00:00Z"), from: new Date("2027-05-10T00:00:00Z"), to: new Date("2027-05-13T00:00:00Z"), schedule: "Schedule KS-2 · 55 °C dry bulb · 10 % target", instruction: some("Sticker every 600 mm before loading") }],
     ["LD-2236", { code: "LD-2236", mill: "STB", spec: "MC16", grade: "U2", m3: 11, dryingDays: 6, due: new Date("2027-05-13T00:00:00Z"), from: new Date("2027-05-12T00:00:00Z"), to: new Date("2027-05-16T00:00:00Z"), schedule: "Schedule KS-2 · 55 °C dry bulb · 10 % target", instruction: some("Sticker every 600 mm before loading") }],
-    ["LD-2201", { code: "LD-2201", mill: "BRK", spec: "MC14", grade: "R1", m3: 35, dryingDays: 8, due: new Date("2027-05-11T00:00:00Z"), from: new Date("2027-05-10T00:00:00Z"), to: new Date("2027-05-13T00:00:00Z"), schedule: "Schedule KS-4 · 70 °C dry bulb · continuous venting", instruction: some("Load into K-209 first; any balance goes with bin 3102. Sticker every 600 mm before loading") }],
+    ["LD-2201", { code: "LD-2201", mill: "BRK", spec: "MC14", grade: "R1", m3: 35, dryingDays: 8, due: new Date("2027-05-11T00:00:00Z"), from: new Date("2027-05-10T00:00:00Z"), to: new Date("2027-05-13T00:00:00Z"), schedule: "Schedule KS-4 · 70 °C dry bulb · continuous venting", instruction: some("Load into K-209 first; any balance goes with booking 3102. Sticker every 600 mm before loading") }],
     ["LD-2202", { code: "LD-2202", mill: "STB", spec: "MC08", grade: "P1", m3: 27, dryingDays: 9, due: new Date("2027-05-11T00:00:00Z"), from: new Date("2027-05-10T00:00:00Z"), to: new Date("2027-05-13T00:00:00Z"), schedule: "Schedule KS-2 · 55 °C dry bulb · 12 % target", instruction: some("Hold the kiln at 40 °C on arrival") }],
     ["LD-2203", { code: "LD-2203", mill: "STB", spec: "MC14", grade: "U1", m3: 24, dryingDays: 6, due: new Date("2027-05-11T00:00:00Z"), from: new Date("2027-05-10T00:00:00Z"), to: new Date("2027-05-13T00:00:00Z"), schedule: "Schedule KS-2 · 55 °C dry bulb · 12 % target", instruction: some("Hold the kiln at 40 °C on arrival") }],
     ["LD-2204", { code: "LD-2204", mill: "CLY", spec: "MC14", grade: "U1", m3: 47, dryingDays: 6, due: new Date("2027-05-11T00:00:00Z"), from: new Date("2027-05-10T00:00:00Z"), to: new Date("2027-05-13T00:00:00Z"), schedule: "Schedule KS-4 · 70 °C dry bulb · continuous venting", instruction: none }],
@@ -145,17 +145,17 @@ export const yardArrivals: SortedMap<string, ValueTypeOf<typeof TimberLoad>> = n
     ["LD-2221", { code: "LD-2221", mill: "FRN", spec: "MC08", grade: "R3", m3: 17, dryingDays: 8, due: new Date("2027-05-11T00:00:00Z"), from: new Date("2027-05-10T00:00:00Z"), to: new Date("2027-05-13T00:00:00Z"), schedule: "Schedule KS-4 · 70 °C dry bulb · continuous venting", instruction: some("Hold the kiln at 40 °C on arrival") }],
 ], byString);
 
-type Row = ValueTypeOf<typeof KilnBin>;
-/** Tue 4 May 2027's bins: the week before's plan, published. */
-const publishedBins: [string, Row][] = [
+type Row = ValueTypeOf<typeof KilnBooking>;
+/** Tue 4 May 2027's bookings: the week before's plan, published. */
+const publishedBookings: [string, Row][] = [
     ["3001", { bay: "B-1", at: new Date("2027-05-04T06:15:00Z"), load: some("LD-2201"), m3: 35, spec: some("MC14"), dryFor: variant("days", 8), kilns: new SortedMap([["K-209", 35]], byString), specBooked: "MC14", specMeasured: "MC14", gradeBooked: "R", gradeMeasured: "R1", instruction: some("Sticker every 600 mm before loading") }],
     ["3002", { bay: "B-2", at: new Date("2027-05-04T06:35:00Z"), load: some("LD-2205"), m3: 39, spec: some("MC12"), dryFor: variant("days", 6), kilns: new SortedMap([["K-203", 39]], byString), specBooked: "MC12", specMeasured: "MC12", gradeBooked: "U", gradeMeasured: "U1", instruction: some("Sticker every 600 mm before loading") }],
     ["3003", { bay: "B-3", at: new Date("2027-05-04T08:55:00Z"), load: some("LD-2213"), m3: 10, spec: some("MC22"), dryFor: variant("days", 8), kilns: new SortedMap([["K-303", 10]], byString), specBooked: "MC22", specMeasured: "MC22", gradeBooked: "R", gradeMeasured: "R2", instruction: some("Sticker every 600 mm before loading") }],
     ["3004", { bay: "B-1", at: new Date("2027-05-04T10:15:00Z"), load: some("LD-2215"), m3: 15, spec: some("MC14"), dryFor: variant("days", 6), kilns: new SortedMap([["K-401", 15]], byString), specBooked: "MC14", specMeasured: "MC14", gradeBooked: "U", gradeMeasured: "U2", instruction: some("Sticker every 600 mm before loading") }],
 ];
-/** Tue 11 May 2027's bins, as the mock opens: 26 bins in 18 slots, 556 m³. */
-const planBins: [string, Row][] = [
-    ["3101", { bay: "B-3", at: new Date("2027-05-11T01:55:00Z"), load: some("LD-2201"), m3: 35, spec: some("MC14"), dryFor: variant("days", 7), kilns: new SortedMap([["K-209", 35]], byString), specBooked: "MC14", specMeasured: "MC14", gradeBooked: "R", gradeMeasured: "R1", instruction: some("Load into K-209 first; any balance goes with bin 3102. Sticker every 600 mm before loading") }],
+/** Tue 11 May 2027's bookings, as the mock opens: 26 bookings in 18 slots, 556 m³. */
+const planBookings: [string, Row][] = [
+    ["3101", { bay: "B-3", at: new Date("2027-05-11T01:55:00Z"), load: some("LD-2201"), m3: 35, spec: some("MC14"), dryFor: variant("days", 7), kilns: new SortedMap([["K-209", 35]], byString), specBooked: "MC14", specMeasured: "MC14", gradeBooked: "R", gradeMeasured: "R1", instruction: some("Load into K-209 first; any balance goes with booking 3102. Sticker every 600 mm before loading") }],
     ["3102", { bay: "B-3", at: new Date("2027-05-11T01:56:00Z"), load: some("LD-2202"), m3: 27, spec: some("MC22"), dryFor: variant("days", 9), kilns: new SortedMap([["K-102", 27]], byString), specBooked: "MC08", specMeasured: "MC22", gradeBooked: "P", gradeMeasured: "P1", instruction: some("Hold the kiln at 40 °C on arrival") }],
     ["3103", { bay: "B-1", at: new Date("2027-05-11T02:15:00Z"), load: some("LD-2203"), m3: 24, spec: some("MC14"), dryFor: variant("days", 9), kilns: new SortedMap([["K-109", 24]], byString), specBooked: "MC14", specMeasured: "MC14", gradeBooked: "U", gradeMeasured: "U1", instruction: some("Hold the kiln at 40 °C on arrival") }],
     ["3104", { bay: "B-1", at: new Date("2027-05-11T03:15:00Z"), load: some("LD-2204"), m3: 47, spec: some("MC14"), dryFor: variant("days", 7), kilns: new SortedMap([["K-501", 47]], byString), specBooked: "MC14", specMeasured: "MC14", gradeBooked: "P", gradeMeasured: "U1", instruction: none }],
@@ -182,14 +182,14 @@ const planBins: [string, Row][] = [
     ["3125", { bay: "B-2", at: new Date("2027-05-11T22:35:00Z"), load: some("LD-2220"), m3: 31, spec: some("MC18"), dryFor: variant("days", 9), kilns: new SortedMap([["K-101", 31]], byString), specBooked: "MC18", specMeasured: "MC18", gradeBooked: "U", gradeMeasured: "R1", instruction: none }],
     ["3126", { bay: "B-2", at: new Date("2027-05-11T23:35:00Z"), load: some("LD-2221"), m3: 17, spec: some("MC08"), dryFor: variant("days", 8), kilns: new SortedMap([["K-202", 17]], byString), specBooked: "MC08", specMeasured: "MC08", gradeBooked: "U", gradeMeasured: "R3", instruction: some("Hold the kiln at 40 °C on arrival") }],
 ];
-/** Wed 12 May 2027's bins: loads split across kilns, one with a remainder still unallocated. */
-const splitBins: [string, Row][] = [
+/** Wed 12 May 2027's bookings: loads split across kilns, one with a remainder still unallocated. */
+const splitBookings: [string, Row][] = [
     ["3201", { bay: "B-1", at: new Date("2027-05-12T06:15:00Z"), load: some("LD-2232"), m3: 30, spec: some("MC10"), dryFor: variant("days", 8), kilns: new SortedMap([["K-208", 6], ["K-601", 20]], byString), specBooked: "MC10", specMeasured: "MC10", gradeBooked: "R", gradeMeasured: "R1", instruction: some("Sticker every 600 mm before loading") }],
     ["3202", { bay: "B-2", at: new Date("2027-05-12T07:35:00Z"), load: some("LD-2234"), m3: 18, spec: some("MC12"), dryFor: variant("days", 9), kilns: new SortedMap([["K-107", 12], ["K-110", 6]], byString), specBooked: "MC12", specMeasured: "MC12", gradeBooked: "P", gradeMeasured: "P2", instruction: some("Sticker every 600 mm before loading") }],
     ["3203", { bay: "B-3", at: new Date("2027-05-12T09:55:00Z"), load: some("LD-2236"), m3: 11, spec: some("MC16"), dryFor: variant("days", 6), kilns: new SortedMap([["K-110", 3], ["K-305", 8]], byString), specBooked: "MC16", specMeasured: "MC16", gradeBooked: "U", gradeMeasured: "U2", instruction: some("Sticker every 600 mm before loading") }],
 ];
-/** The yard's bins, every day's, by key: Tue 4 May's four, published; Tue 11's 26, the mock's day; and Wed 12's three, split across kilns. */
-export const yardBinRows: SortedMap<string, Row> = new SortedMap<string, Row>([...publishedBins, ...planBins, ...splitBins], byString);
+/** The yard's bookings, every day's, by key: Tue 4 May's four, published; Tue 11's 26, the mock's day; and Wed 12's three, split across kilns. */
+export const yardBookingRows: SortedMap<string, Row> = new SortedMap<string, Row>([...publishedBookings, ...planBookings, ...splitBookings], byString);
 /** The days of the yard's plan: Tue 4 May issued, Tue 11 and Wed 12 drafts. */
 export const yardDayRows: SortedMap<Date, ValueTypeOf<typeof YardDay>> = new SortedMap<Date, ValueTypeOf<typeof YardDay>>([
     [yardPublishedDay, { state: variant("issued", { at: yardIssuedAt }) }],
@@ -205,20 +205,20 @@ export const yardWeekRows: SortedMap<Date, ValueTypeOf<typeof YardWeek>> = new S
     [yardPublishedWeek, { state: variant("issued", { at: new Date("2027-04-30T17:40:00Z") }) }],
     [yardPlanWeek, { state: variant("draft", null) }],
 ], byDate);
-/** The smallest board's bins: the plan day's, their roles alone. */
-export const yardMinimalBinRows: SortedMap<string, ValueTypeOf<typeof MinimalBin>> = new SortedMap<string, ValueTypeOf<typeof MinimalBin>>(planBins.map(([id, row]) => [id, {
+/** The smallest board's bookings: the plan day's, their roles alone. */
+export const yardMinimalBookingRows: SortedMap<string, ValueTypeOf<typeof MinimalBooking>> = new SortedMap<string, ValueTypeOf<typeof MinimalBooking>>(planBookings.map(([id, row]) => [id, {
     bay: row.bay, at: row.at, load: row.load, m3: row.m3, kilns: new SortedMap([...row.kilns], byString), dryFor: row.dryFor,
 }] as const), byString);
 const HOUR = 3_600_000;
 /**
  * The mills' delivery schedule, by load (#1551): each load the plan day books
- * delivered to its first bin's bay in that bin's hour — but LD-2210, which the
+ * delivered to its first booking's bay in that booking's hour — but LD-2210, which the
  * mill now delivers to B-3 at noon, and LD-2214, moved to Wed 12 May — and
- * LD-2233, which the day books no bin of, delivered to B-1 at 19:00.
+ * LD-2233, which the day has no booking of, delivered to B-1 at 19:00.
  */
 export const yardDeliveryRows: SortedMap<string, ValueTypeOf<typeof Delivery>> = (() => {
     const deliveries = new SortedMap<string, ValueTypeOf<typeof Delivery>>([], byString);
-    for (const [, row] of planBins) {
+    for (const [, row] of planBookings) {
         if (row.load.type === "some" && !deliveries.has(row.load.value)) {
             const from = Math.floor(row.at.getTime() / HOUR) * HOUR;
             deliveries.set(row.load.value, { bay: row.bay, from: new Date(from), to: new Date(from + HOUR) });
@@ -230,14 +230,14 @@ export const yardDeliveryRows: SortedMap<string, ValueTypeOf<typeof Delivery>> =
     return deliveries;
 })();
 /**
- * Two years of the yard's bins to Tue 11 May 2027, for the board read a day
+ * Two years of the yard's bookings to Tue 11 May 2027, for the board read a day
  * at a time through its slice: on each day before it, four of the plan day's
- * bins at their times on that day, keyed by how many days before; and the plan
+ * bookings at their times on that day, keyed by how many days before; and the plan
  * day's own.
  */
-export const yardBinHistoryRows: SortedMap<string, Row> = (() => {
-    const history = new SortedMap<string, Row>(planBins, byString);
-    const sample = planBins.slice(0, 4);
+export const yardBookingHistoryRows: SortedMap<string, Row> = (() => {
+    const history = new SortedMap<string, Row>(planBookings, byString);
+    const sample = planBookings.slice(0, 4);
     for (let n = 1; n <= 730; n++) {
         for (const [id, row] of sample) {
             history.set(`h${n}-${id}`, { ...row, at: new Date(row.at.getTime() - n * DAY), kilns: new SortedMap([...row.kilns], byString) });
@@ -256,15 +256,15 @@ export const yardDayHistoryRows: SortedMap<Date, ValueTypeOf<typeof YardDay>> = 
 })();
 
 /**
- * A bin as the board reads it: its roles from the yard's fields — its bay its
- * lane, its load its arrival, its m³ its quantity, its spec its kind, how long
- * it dries its hold, its split its parts — beside the row itself.
+ * A booking as the board reads it: its roles from the yard's fields — its bay its
+ * lane, its load its request, its m³ its quantity, its spec its kind, how long
+ * it dries its hold, its split its allocations — beside the row itself.
  */
-function boardBin(row: Row): ValueTypeOf<typeof YardBin> {
-    return { lane: row.bay, at: row.at, arrival: row.load, quantity: row.m3, kind: row.spec, hold: row.dryFor, parts: new SortedMap([...row.kilns], byString), row };
+function boardBooking(row: Row): ValueTypeOf<typeof YardBooking> {
+    return { lane: row.bay, at: row.at, request: row.load, quantity: row.m3, kind: row.spec, hold: row.dryFor, allocations: new SortedMap([...row.kilns], byString), row };
 }
-/** Tue 11 May 2027 as the board reads it: a draft, its 26 bins. */
+/** Tue 11 May 2027 as the board reads it: a draft, its 26 bookings. */
 export const yardPlanDay: ValueTypeOf<typeof YardPlan> = {
     status: variant("draft", null),
-    bins: new SortedMap(planBins.map(([id, row]) => [id, boardBin(row)] as const), byString),
+    bookings: new SortedMap(planBookings.map(([id, row]) => [id, boardBooking(row)] as const), byString),
 };

@@ -973,9 +973,9 @@ export {
 export * from './schedule/types.js';
 export {
     scheduleEvents,
-    type ScheduleAtField, type ScheduleBacklog, type ScheduleCaseOf, type ScheduleDictFloatField, type ScheduleEventKind, type ScheduleEventsBase,
+    type ScheduleAtField, type ScheduleBacklog, type ScheduleAmounts, type ScheduleCaseOf, type ScheduleDictAmountField, type ScheduleDictDateTimeField, type ScheduleDictFloatField, type ScheduleEventKind, type ScheduleEventsBase,
     type ScheduleEventsConfig, type ScheduleFloatField, type ScheduleInstantEventsConfig, type ScheduleIntegerField, type ScheduleInstantField, type ScheduleInstantTemplate,
-    type ScheduleOptionStringField, type ScheduleOverlapsLiteral, type ScheduleParts, type ScheduleQuantity, type ScheduleRecordHandle,
+    type ScheduleOptionStringField, type ScheduleOverlapsLiteral, type ScheduleAllocations, type ScheduleQuantity, type ScheduleRecordHandle,
     type ScheduleResourceField, type ScheduleResourceOf, type ScheduleSetStringField, type ScheduleStateField, type ScheduleStatusCasesOf,
     type ScheduleStatusConfig, type ScheduleStatusField, type ScheduleStringField, type ScheduleTemplate, type ScheduleTimeStepField,
     type ScheduleValuesOf,
@@ -1100,8 +1100,10 @@ export * from "./roster/lists.js";
 export * from "./roster/targets.js";
 
 // The Allocation's renderer contracts, its adapters and its pure functions,
-// which the renderer compiles over the bins' row type (#1371).
+// which the renderer compiles over the bookings' row type (#1371).
 export * from "./allocation/index.js";
 export * from "./allocation/types.js";
 export * from "./allocation/functions.js";
 export * from "./allocation/adapters.js";
+export * from "./allocation/panels.js";
+export * from "./allocation/stock.js";

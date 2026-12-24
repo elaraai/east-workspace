@@ -22,6 +22,13 @@
  * the view keeps its scroll and selection (R13). Under reduced motion the
  * recipe cascades nothing, and the steady highlight shows at once (R18).
  *
+ * A builder may stage a landing of its own ({@link LandingStage}): once its
+ * banner is in its slot it does what comes first — the Allocation scrolls each
+ * panel to its changes — what the run added unseen meanwhile
+ * (`data-optimise-coming`), and it writes each entry's delay in place of the
+ * cascade's. The highlight, the totals and every early end are as they are for
+ * the cascade.
+ *
  * @packageDocumentation
  */
 
@@ -96,7 +103,26 @@ export function cascadeDelays(boxes: readonly CascadeBox[]): number[] {
 export type LandingAttributes = {
     readonly "data-optimise-landing"?: "" | undefined;
     readonly "data-optimise-lit"?: "" | undefined;
+    readonly "data-optimise-coming"?: "" | undefined;
 };
+
+/** How a builder stages a landing of its own: what it does before anything comes in, and when each entry does. */
+export interface LandingStage {
+    /**
+     * Does what comes before anything lands, once the banner is in its slot and the entries are marked: brings what changed
+     * into view, say. What the run added stays unseen (`data-optimise-coming`) until it is ready.
+     *
+     * @param ready - Starts the landing; called at once where nothing comes before it
+     * @returns What stops it, where the landing is ended, or the builder goes, before it is ready
+     */
+    before(ready: () => void): () => void;
+    /**
+     * Writes each entry's delay (`--optimise-delay`) over the cascade's, as the landing starts.
+     *
+     * @returns When the last of them starts, in ms
+     */
+    stage(): number;
+}
 
 /** The landing and the highlight, as a builder drives them. */
 export interface Landing {
@@ -104,6 +130,8 @@ export interface Landing {
     readonly lit: boolean;
     /** Whether the entries are landing: their flares are under way. */
     readonly landing: boolean;
+    /** Whether a landing the builder stages is about to start: the banner shows, and what the run added is unseen. */
+    readonly coming: boolean;
     /** The attributes for main. */
     readonly attributes: LandingAttributes;
     /**
@@ -112,16 +140,20 @@ export interface Landing {
      * `data-opn` total flashes after them, and the highlight starts.
      *
      * @param run - The run that landed
+     * @param staged - How the builder stages it; left out, the cascade
      */
-    land(run: number): void;
+    land(run: number, staged?: LandingStage): void;
     /** Starts the highlight with no landing: a result with nothing to change, whose banner shows for the highlight. */
     light(): void;
     /** Ends the highlight now: dismiss, Undo, a new run, Apply or Cancel (R16). */
     end(): void;
 }
 
-interface Phase { readonly landing: boolean; readonly lit: boolean }
-const OFF: Phase = { landing: false, lit: false };
+interface Phase { readonly landing: boolean; readonly lit: boolean; readonly coming: boolean }
+const OFF: Phase = { landing: false, lit: false, coming: false }, LIT: Phase = { ...OFF, lit: true };
+
+/** A landing asked for: its run, and how the builder stages it. */
+interface Asked { readonly run: number; readonly staged: LandingStage | undefined }
 
 /** The `optimise` recipe's landing styles, for the element a builder spreads {@link Landing.attributes} on. */
 export interface LandingStyles {
@@ -157,38 +189,60 @@ export function useLandingStyles(): LandingStyles {
 export function useLanding(root: RefObject<HTMLElement | null>): Landing {
     const [phase, setPhase] = useState<Phase>(OFF);
     // A landing asked for: measured after the commit that marked the entries, so each delay is from where it stands.
-    const [asked, setAsked] = useState<number | undefined>(undefined);
+    const [asked, setAsked] = useState<Asked | undefined>(undefined);
+    // One its builder stages, before that: what comes first is under way.
+    const [coming, setComing] = useState<{ readonly run: number; readonly staged: LandingStage } | undefined>(undefined);
     const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
     const clearTimers = useCallback(() => { for (const timer of timers.current) clearTimeout(timer); timers.current = []; }, []);
     const after = useCallback((ms: number, fn: () => void) => { timers.current.push(setTimeout(fn, ms)); }, []);
+    // Ended or superseded before it is ready, it never starts.
+    useLayoutEffect(() => {
+        if (coming === undefined) return undefined;
+        let waits = true;
+        const stop = coming.staged.before(() => {
+            if (!waits) return;
+            waits = false;
+            setComing(undefined);
+            setAsked(coming);
+        });
+        return () => { waits = false; stop(); };
+    }, [coming]);
     useLayoutEffect(() => {
         if (asked === undefined) return;
         const el = root.current;
         const entries = el === null ? [] : [...el.querySelectorAll<HTMLElement>("[data-op]")];
         const delays = cascadeDelays(entries.map((entry) => entry.getBoundingClientRect()));
         entries.forEach((entry, i) => entry.style.setProperty(DELAY_VAR, `${Math.round(delays[i]!)}ms`));
-        // The cascade ends after its n steps; the totals flash 120ms after it, and the landing settles 1500ms after that.
-        const end = Math.round(entries.length * cascadeStep(entries.length)) + OPTIMISE_TOTALS_DELAY_MS;
+        // The cascade ends after its n steps, or with the last entry its builder stages after them; the totals flash 120ms
+        // after it, and the landing settles 1500ms after that.
+        const end = Math.max(Math.round(entries.length * cascadeStep(entries.length)), Math.round(asked.staged?.stage() ?? 0)) + OPTIMISE_TOTALS_DELAY_MS;
         const totals = el === null ? [] : [...el.querySelectorAll<HTMLElement>("[data-opn]")];
         for (const total of totals) total.style.setProperty(DELAY_VAR, `${end}ms`);
         clearTimers();
-        setPhase({ landing: true, lit: true });
-        after(end + OPTIMISE_SETTLE_MS, () => setPhase((was) => (was.lit ? { landing: false, lit: true } : OFF)));
+        setPhase({ ...LIT, landing: true });
+        after(end + OPTIMISE_SETTLE_MS, () => setPhase((was) => (was.lit ? LIT : OFF)));
         after(OPTIMISE_HIGHLIGHT_MS, () => setPhase(OFF));
         setAsked(undefined);
     }, [asked, root, clearTimers, after]);
     useEffect(() => clearTimers, [clearTimers]);
-    const land = useCallback((run: number) => { setAsked(run); }, []);
+    const land = useCallback((run: number, staged?: LandingStage) => {
+        if (staged === undefined) { setComing(undefined); setAsked({ run, staged }); return; }
+        clearTimers();
+        setAsked(undefined);
+        setPhase({ ...OFF, coming: true });
+        setComing({ run, staged });
+    }, [clearTimers]);
     const light = useCallback(() => {
         clearTimers();
-        setPhase({ landing: false, lit: true });
+        setPhase(LIT);
         after(OPTIMISE_HIGHLIGHT_MS, () => setPhase(OFF));
     }, [clearTimers, after]);
-    const end = useCallback(() => { clearTimers(); setAsked(undefined); setPhase(OFF); }, [clearTimers]);
+    const end = useCallback(() => { clearTimers(); setAsked(undefined); setComing(undefined); setPhase(OFF); }, [clearTimers]);
     return useMemo(() => ({
         lit: phase.lit,
         landing: phase.landing,
-        attributes: { "data-optimise-landing": phase.landing ? "" : undefined, "data-optimise-lit": phase.lit ? "" : undefined },
+        coming: phase.coming,
+        attributes: { "data-optimise-landing": phase.landing ? "" : undefined, "data-optimise-lit": phase.lit ? "" : undefined, "data-optimise-coming": phase.coming ? "" : undefined },
         land, light, end,
     }), [phase, land, light, end]);
 }

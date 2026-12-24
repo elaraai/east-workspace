@@ -27,6 +27,7 @@
  *     rail expands it; a tab, the control and a pane that never collapses
  *     take none (the browser measures where it stands: `dock.spec.ts`), nor
  *     does a phone's drawer's head, nor the second click of a double-click;
+ *     a host may have the open tab's press collapse the pane too (#2093);
  *   - a pane that never collapses has no control's side, and keeps its row's
  *     own inset; the keyboard's focus follows the control as it toggles; and
  *     a sidebar hands its rail's size to its styles, which inset the control
@@ -345,6 +346,34 @@ describe("DockPane — the control stands where the rail's does, and the row and
         await act(async () => { fireEvent.click(pane.firstElementChild!); });
         expect(pane.hasAttribute("data-collapsed")).toBe(true);
         expect(document.activeElement).toBe(document.body);
+    });
+
+    test("#2093 — `tabCollapses`: a press on the open tab collapses the pane, as the row's; another tab's still opens it, and a double-click's second is nothing", async () => {
+        initializeStore(new UIStore());
+        const told: boolean[] = [];
+        const { container, getByRole } = mountPane({ storageKey: "dock-tab-collapses", tabs: TABS, tabCollapses: true, onCollapsedChange: (next) => told.push(next) });
+        const pane = paneOf(container), tabs = () => [...pane.querySelectorAll<HTMLElement>("[role=tab]")];
+        await act(async () => { fireEvent.click(tabs()[1]!, { detail: 1 }); });
+        expect([pane.hasAttribute("data-collapsed"), tabs()[1]!.getAttribute("aria-selected")]).toEqual([false, "true"]);
+        await act(async () => { fireEvent.click(tabs()[1]!, { detail: 2 }); });
+        expect(pane.hasAttribute("data-collapsed")).toBe(false);
+        await act(async () => { fireEvent.click(tabs()[1]!, { detail: 1 }); });
+        expect([pane.hasAttribute("data-collapsed"), told, document.activeElement === document.body]).toEqual([true, [true], true]);
+        // By the keyboard, whose click has no count: the focus goes on to the rail's control.
+        await act(async () => { fireEvent.click(getByRole("button", { name: "Expand Components" })); });
+        tabs()[1]!.focus();
+        await act(async () => { fireEvent.click(tabs()[1]!); });
+        expect(document.activeElement).toBe(getByRole("button", { name: "Expand Components" }));
+    });
+
+    test("a pane that never collapses, and one whose host does not ask, take a press on the open tab as a tab's", async () => {
+        initializeStore(new UIStore());
+        for (const props of [{ collapsible: false, tabCollapses: true }, {}]) {
+            const { container } = mountPane({ storageKey: "dock-tab-stays", tabs: TABS, ...props });
+            await act(async () => { fireEvent.click(paneOf(container).querySelector("[role=tab]")!, { detail: 1 }); });
+            expect(paneOf(container).hasAttribute("data-collapsed")).toBe(false);
+            cleanup();
+        }
     });
 
     test("a sidebar hands its rail's size to its styles, which inset the control by it; a tray's bar keeps its own, and so does a rail its host sizes", () => {

@@ -875,21 +875,21 @@ describe("event kinds on a number axis", () => {
             });
         }), /`start` \("start"\) and `end` \("end"\) holds Float — the Roster schedules events in time \(DateTime\)/);
 
-        const NumericBin = StructType({
-            title: StringType, day: FloatType, lane: StringType, arrival: OptionType(StringType), quantity: FloatType,
-            parts: DictType(StringType, FloatType), hold: TimeStepType,
+        const NumericBooking = StructType({
+            title: StringType, day: FloatType, lane: StringType, request: OptionType(StringType), quantity: FloatType,
+            allocations: DictType(StringType, FloatType), hold: TimeStepType,
         });
-        const numericBins = e3.record("plan_spec_num_bins", DictType(StringType, NumericBin), {
+        const numericBookings = e3.record("plan_spec_num_bookings", DictType(StringType, NumericBooking), {
             initial: new Map(), mutations: (m) => ({ patch: m.patch() }),
         });
         assert.match(refusal(($) => {
             const staff = $.let(Record.bind(people, []));
             return Allocation({
                 events: {
-                    bin: Schedule.events($.let(Record.bind(numericBins)), {
-                        name: "Bin", icon: "box", title: "title", at: "day",
-                        resource: { field: "lane", of: "lanes" }, arrival: "arrival", quantity: { field: "quantity", unit: "m3" },
-                        parts: { field: "parts", of: "resources" }, hold: "hold",
+                    booking: Schedule.events($.let(Record.bind(numericBookings)), {
+                        name: "Booking", icon: "box", title: "title", at: "day",
+                        resource: { field: "lane", of: "lanes" }, request: "request", quantity: { field: "quantity", unit: "m3" },
+                        allocations: { field: "allocations", of: "resources" }, hold: "hold",
                     }),
                 },
                 resources: {

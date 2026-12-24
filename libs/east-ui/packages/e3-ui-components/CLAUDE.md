@@ -128,65 +128,95 @@ place: an item's Connect to…, and the Backlog's card picked as an item with no
 position, its Place, beside its Move fields, ends, sides and Delete, every
 route that connects held to the host's veto (`edits.ts`' `connectVeto`). The
 Allocation's renderer (`src/allocation/`, #1319) registers against its
-`Allocation` tag and renders in its `BuilderFrame` the same way: its frame and
-toolbar (`index.tsx`, `toolbar.tsx`); its words (`messages.ts`: the editing
-session's, and its own that are no noun of the app's — what Search Records
-searches, `Search bins by key`, and what its line says of a bin the rail's
-narrowing hides, the shared hidden pick's words); one history over a session per record it
-writes, the bins' and the days' (`editing.ts`, #1372); the day's reads in a
-component of their own (`data.ts`), and the day assembled from the bins the
-kind's `rows` read, drafts in place (`model.ts`); the
-Timeline (`timeline.tsx`) and the Table (`table.tsx`) over one drag grammar
-and verdict (`drag.ts`), the app's fit called by name through the shared fit
-(`fit.ts` over `shared/func/use-fit.ts`, as the Roster's), its
-commands (`actions.ts`: each records the bins it changes as one step, a
-changed bin's row through the bin kind's `write`, a new one's through `create`
-with its arrival's `values`), its Library (`library.tsx`) and its Inspector
-(`inspector.tsx`, #1331) — the end pane: Details (a refused drop's note, the
-drop list while a drag or a pick is under way, else the selection — a bin's
-key printed first among its facts, a reservation's in a section of its own,
-what Search Records finds them by (#1398) — else the
-summary) and Issues, on the shared inspector's head and sections, `FieldForm`
-(the lane's segments and the time's stepper drawn through `renderControl`; on
-a day that takes no edit, a published one, neither — the lane, by its name,
-and the time are printed as the form prints every field, since their controls,
-though off, looked editable: the hand retest),
-the Chooser laid in the pane and the meter, its words and figures pure in
-`inspector-model.ts`. Every edit there is one of the board's commands, a draft
-of the bins' session until Save — the bin kind's form over the fields no role
-writes, or its own `inspector`, writing the row; an explicit inspection opens
-Details, and a
-selection a command makes keeps the tab. A drop a cell's veto refuses never
-reaches a drag target's `onDrag`: its `onRefuse` hears it, which is how the
-refusal's note reaches the inspector (A40). A bin split across resources
-(#1332) is its parts and what they leave: Assigned to holds each part's
-quantity as a field of the shared form, keyed by its resource, its Clear the
-part's Unlink, the remainder in warn, and `Split…` (`split.tsx`), an anchored
-popover that puts the remainder — or, on a bin wholly on its resources, a
-quantity off its largest part, half of it by default (#1362) — on another
-resource through the Chooser; the Table lists the parts as chips across its
-Resource and Load columns with `+ resource` for the remainder, and a card's
-line says what is left. Every one of them asks
-the fit for the quantity it places — a part's, or the remainder's (A73) — and
-each edit is one of the board's commands (`split`, `setPart`, `link`,
-`unlink`). Find a fit (A74) asks the fit to place a bin's remainder and shows
-the answer in the Library's Resources tab — the fits among what the rail
-shows, best first, each card's reason the fit's — under a chip that clears
-it, as the Roster's Find fixes do: the tab's, never a filter. Below 480px of
-main (#1333, A78) the Timeline is a card per resource the rail shows — its
-load line, its bins with Unlink, Move (the part, to another resource),
-`Split…` (off the part there) and Back to Arrivals, and `Book an arrival…` —
-and the Table a card per row in its bands, with `Book…`, `Reserve…`,
-`Allocate…`, a whole bin's `Split…`, `Unlink` and `Back to Arrivals`
-(`cards.tsx`): a choice is the Table's Chooser in its anchored popover
-(`ChoiceCell`), `Split…` the Inspector's popover, Unlink and Back to Arrivals
-act at once, every action one
-of the board's commands, and nothing registers a drag source, a drop target or
-a handle. The cards' looks are the shared agenda part
-(`slot-recipes/schedule-agenda.ts`) the Roster's and the Calendar's cards are
-on too. The segment strip
+`Allocation` tag and renders in its `BuilderFrame` the same way: its frame
+(`panels-frame.tsx`) and toolbar (`toolbar.tsx`, `panels-toolbar.tsx`); its words
+(`messages.ts`: the editing session's, and its own that are no noun of the app's —
+what Search Records searches, `Search bookings by key`, and what its line says of
+a booking the rail's narrowing hides, the shared hidden pick's words); one history
+over a session per record it writes, each kind's bookings' and the days'
+(`editing.ts`, #1372); the reads in a component of their own (`data.ts`), and the
+day assembled from the bookings each kind's `rows` read, drafts in place
+(`model.ts`); the Timeline (`panels-view.tsx`) and the Table (`panel-table.tsx`)
+over one drag grammar and verdict (`panels-drag.ts` over `drag.ts`), the app's fit
+called by name through the shared fit (`panel-fit.ts` over `fit.ts` and
+`shared/func/use-fit.ts`, as the Roster's), its commands (`actions.ts`: each
+records the bookings it changes as one step, a changed booking's row through the
+booking kind's `write`, a new one's through `create` with its request's `values`),
+its Library (`panel-library.tsx`) and its Inspector (`panel-inspector.tsx`, #1331)
+— the end pane: Details (a refused drop's note, the drop list while a drag or a
+pick is under way, else the selection — a booking's key printed first among its
+fields, a reservation's in a section of its own, what Search Records finds them by
+(#1398) — else the summary) and Issues, on the shared inspector's head and
+sections, `FieldForm` (the lane's segments and the time's stepper drawn through
+`renderControl`; on a day that takes no edit, a published one, neither — the lane,
+by its name, and the time are printed as the form prints every field, since their
+controls, though off, looked editable: the hand retest), the Chooser in its
+anchored popover and the meter, its words and figures pure in `inspector-model.ts`
+and `allocations-model.ts`. Every edit there is one of the board's commands, a
+draft of the bookings' session until Save — the booking kind's form over the fields
+no role writes, or its own `inspector`, writing the row; an explicit inspection
+opens Details, and a selection a command makes keeps the tab. A drop a cell's veto
+refuses never reaches a drag target's `onDrag`: its `onRefuse` hears it, which is
+how the refusal's note reaches the inspector (A40). A booking split across
+resources (#1332) is its allocations and what they leave: a card each
+(`allocations.tsx`), its resource opening the Chooser that moves it, its amount
+typed, its × what unlinks it, and `+ Choose a resource` for the remainder; where
+nothing is left, `Split…` takes a quantity off its largest allocation, half of it
+by default (#1362), in an anchored popover (`divide.tsx`). The Table draws a line
+an allocation, and one more for the remainder, and a card's line says what is
+left. Every one of them asks the fit for the quantity it places — an allocation's,
+or the remainder's (A73) — and each edit is one of the board's commands (`split`,
+`setAllocation`, `link`, `unlink`). Find a fit (A74) opens that Chooser: the fits
+best first, each reason the fit's. Below 480px of main (#2097) one panel shows at a
+time, the strip that switches them over it, and nothing drags, nor does a tooltip or
+a hint say so (`board.narrow`): a card is picked, then booked, and every other
+gesture is the Inspector's. A press on the strip shows another panel and folds none
+(`panels.ts`), so what was open is open again with room for it. The segment strip
 and the one chip it folds into, which the Plan's and the Flowchart's
 toolbars share, are `src/shared/schedule/segments.tsx`.
+
+Every Allocation is drawn as **panels** (#2089): its resource kinds side by side,
+each on its own time axis. `panels` says which, and in what order; left out, e3-ui
+works them out from what the kinds book into and allocate on. A panel that *books*
+draws the plan day down, a lane a resource (`lane-panel.tsx`); one that *holds*
+draws a row a resource across (`holder-panel.tsx`) — resources that keep stock
+over the period, a figure in each bin (`bin-bar.tsx`), and resources that keep
+none over the days `horizon` says, the plan day's load, its hold, and the jobs
+either side of it (`load-row.tsx`). A drag draws what the fit says over either
+(`fit-marks.tsx`: the reasons, a run of refusals said once, the marker of the fits
+out of view). `panels-board.ts` is
+the contract every part reads — `PanelsBoard`, a `KindBoard` for each booking
+kind and a `HolderBoard` for each slot that holds — and `panels-frame.tsx` makes
+it: a hook a kind or a slot goes through `EachSource`, never a loop. What it
+works out is pure, and tested as such: which panels fit (`panels.ts`), what
+shares a selection (`panels-model.ts`), stock over time by e3-ui's one rule
+(`stock.ts`, `allocationStock`), bins and lane time (`lane-time.ts`), rows
+(`panel-rows.ts`), the links between neighbours (`panel-links.ts` over
+`shared/links/trunks.ts`), a drop's verdict (`panels-drag.ts`), the Inspector's
+sections and choices (`allocations-model.ts`) and the Table's rows
+(`panel-table-rows.ts`, `ledger-rows.ts`). What stands over the panels — links,
+the selected card's bar, a drag's line — is `panels-over.tsx`, placed by what
+each panel publishes of its scroll (`panel-places.ts`), so a scroll draws no
+panel again. A folded panel is the Dock's rail, its boxes what it has that
+shares the selection (`rail-boxes.tsx`). A drop, a chooser and a landing refuse
+in the same words, from the same function; an amount typed is taken and flagged.
+A kind with `amounts` is one panel of its own, across (`row-panel.tsx`, over
+`panel-across.tsx`, which the panel that holds is on too): a lane a row, a
+booking a bar over its bins with an amount in each. `KindBoard.across` says so,
+and `amounts.ts` is its arithmetic: what is in each bin, a quantity shared over
+them, an end dragged, what a lane has in each and the bins over its most. An
+amount is typed in its bar, there and in a move's under an open resource, in one
+field (`amount-field.tsx` over `shared/cell-field.tsx`); a bar and its ends are
+dragged, a whole bin at a time, over one drop cell a lane.
+A run of the optimiser lands one thing after another (`run-landing.ts`, the
+board's own stage of the shared landing): each open panel says where its changes
+are from its own rows (`useRunPlace`), drawn or not, and scrolls to them, what the
+run added unseen meanwhile; then the bookings come in, their links draw, and what
+a resource holds fills as a link reaches it.
+A command asks the period of the booking's own day, not the plan day's. Nothing
+here knows what an app's slots hold: `test/allocation-general.spec.ts` fails on
+a word of an example's.
+
 The time parts the Plan shares with the Calendar are in `src/shared/time/`
 (#1148): the scale (its engine and
 time arm), the move, draw and slot arithmetic, the now line, lane packing
@@ -278,7 +308,7 @@ private files. Extract a missing common part into a neutral owner and move the
 existing consumer onto it too. Do not copy markup/CSS into a new component's
 recipe and call that reuse. Preserve the app's data model: a builder takes the
 app's own records through Schedule's kinds and writes only the fields its
-roles map — the Roster's duties and the Allocation's bins are the app's rows,
+roles map — the Roster's duties and the Allocation's bookings are the app's rows,
 never a shape of the builder's (#1365).
 
 ### Slice controls and data have one declared owner
@@ -518,11 +548,11 @@ rows of, and the Filters editor counts each source in its heading (#1358).
 Search Records remains primary-key navigation, not Slice field search: the
 Sheet's and the Plan's over their sources' keys, the Roster's over its staff,
 the Calendar's over each event kind's record and the Allocation's over its
-bins' (each one's `find.ts`, #1398, CL10). The Allocation's board draws a
-bin's key only in its Details, and the Calendar's views name an event by its
-title, so each box says what it searches — `Search bins by key`, `Search
+bookings' (each one's `find.ts`, #1398, CL10). The Allocation's board draws a
+booking's key only in its Details, and the Calendar's views name an event by its
+title, so each box says what it searches — `Search bookings by key`, `Search
 events by key`, each builder's message table (`messages.ts`) — and, where
-nothing matches, where a bin's key is, or to search by an event's key. It
+nothing matches, where a booking's key is, or to search by an event's key. It
 lists the rows a query finds wherever they are — read through the source by their place, never only what is
 drawn.
 
@@ -573,7 +603,7 @@ keyboard (`usePickHandOff`). A row its source's page's scope does not hold
 (#1621) — a run's crew member of another press's, a draft that left the scope
 — is hidden by no choice and brought by none (`hiddenByScope`): its line says
 what it stands on is not on this page (`notOnPageText`, the noun the
-builder's own: the Calendar's resource kind, the Allocation's lane, arrival
+builder's own: the Calendar's resource kind, the Allocation's lane, request
 or resource), names no filter, and a pick clears nothing of that source.
 Each source's pick is read in a component of its
 own, in order (`HideSources`), over the one chain every builder reads its
@@ -585,13 +615,12 @@ builder supplies only its own:
   Its box is its snapshot's: it starts afresh with each narrowing and each
   revision of the rows (#1345). Go to issue asks the engine where its key is
   (`useSeekPlace`), leaving the box as it is.
-- **The Allocation**: what hides a bin is what hides its row in the layout
-  shown (`allocation/hidden.ts` over `table-rows.ts`' `rowHiding`) — on the
-  Table its lane, its arrival or every resource it has parts on, on the
-  Timeline's lanes its lane or its arrival, on a phone's Timeline of resources
-  its resources — each of the lanes', the arrivals' and the resources' sources
-  asked for the rows the listed bins stand on, in the rail's order; a pick
-  steps to the bin's day and selects it once drawn, the Table following it
+- **The Allocation**: what hides a booking is what hides its row in the layout
+  shown (`allocation/panels-hidden.ts` over `table-rows.ts`' `rowHiding`) — on the
+  Table its lane, its request or every resource it has allocations on, on the
+  Timeline's lanes its lane or its request — each of the lanes', the requests' and the resources' sources
+  asked for the rows the listed bookings stand on, in the rail's order; a pick
+  steps to the booking's day and selects it once drawn, the Table following it
   into view at its time.
 - **The Roster**: its people's source (`roster/find.ts`), asked for the people
   the box lists that its shown people leave out; a pick selects the person,
@@ -637,7 +666,7 @@ the box — hands the keyboard to the builder's view, where the selection's ring
 lands, once the match is drawn and the box has let it go, and a step leaves it
 in the box (east-ui-components' `usePickHandOff`): the Sheet's grid, its focus
 on the ring's cell, the Plan's row, the Roster's person's name in People, their
-row's or their card's, the Allocation's bin, its Timeline card, its Table
+row's or their card's, the Allocation's booking, its Timeline card, its Table
 row (focusable for it, no tab stop) or its narrow card
 (`allocation/bin-focus.ts`), and the Calendar's event where its ring is drawn
 — its block in a time grid or on the timeline, its month chip or its agenda
@@ -1096,8 +1125,8 @@ A field a refusal names says why under it (ruled 13 Nov 2026). An entry's
 panel shows its refusals holding Save in a banner over its form, and each
 field one names is ringed there with the app's words for it under it — the
 shared form's `issues`, given as `shared/schedule/refusals.ts`' `refusedFields`
-makes them from the entry's issues: the Roster's duties, the Allocation's bins
-and reservations (the quantity too, which its Bin section draws), the
+makes them from the entry's issues: the Roster's duties, the Allocation's bookings
+and reservations (the quantity too, which its Booking section draws), the
 Calendar's events, in whichever of their two forms draws the field, and the
 Plan's — a field one of its roles reads saying them under its fact, where the
 Plan draws it. So going to a refusal lands the keyboard beside its reason
@@ -1210,7 +1239,7 @@ Plan's several events, several links and a row (`plan/frame/inspector.tsx`),
 the Flowchart's `Head`, its several and the flowchart's own
 (`flowchart/inspector.tsx`), the Schematic's several and the drawing
 (`schematic/inspector.tsx`), the Allocation's drop list
-(`allocation/inspector.tsx`) and the Calendar's several
+(`allocation/panel-inspector.tsx`) and the Calendar's several
 (`calendar/inspector.tsx`). A head that is a summary alone gives it as the
 bar's title with no lead (`2 events selected`); a head with an eyebrow and no
 name gives the eyebrow as the title. A new view's head does the same: its bar
@@ -1224,7 +1253,7 @@ Every builder's Details keeps the keyboard (`shared/focus-home.ts`'
 `useFocusHome`: the Schematic's, the Flowchart's, the Plan's, the Calendar's,
 the Roster's and the Allocation's). A control whose view goes with it —
 Delete, Unplace, Duplicate, Return to backlog, Remove, Accept proposal, Back
-to Arrivals, Unlink — leaves the focus on the heading of the view drawn in its
+to Requests, Unlink — leaves the focus on the heading of the view drawn in its
 place: the shared inspector head's `home`, or the view itself where it has no
 head (`FOCUS_HOME_PROPS`: the Plan's Nothing selected, the Calendar's empty
 state), focusable by script, out of the tab order, ringed by the inspector
@@ -1243,7 +1272,7 @@ surface and its anchor, never a tab stop (their main's `tabIndex={-1}`, and
 the frame's root through `rootProps`): a click on a part of a builder that
 holds nothing focusable puts the keyboard in it, where `[` and `]` step its
 period, and Delete on what the keyboard is on — an event, a duty or a
-proposal, a bin — hands it to the board as it goes, never the page's body,
+proposal, a booking — hands it to the board as it goes, never the page's body,
 where the Undo that brings it back goes unheard (retest C4).
 
 A builder's Elara eye waits on nothing the page reads (east-workspace#1622,
@@ -1277,10 +1306,10 @@ the context — what the page reads, and the sessions' drafts by identity
 (`ScheduleEditing.drafts`) — so a draft, another page's save and a change of
 what the page reads each ask again, and a choice on the rail asks nothing. A
 plan a builder derives from its drafts — the Allocation's day without a
-reservation, with a probe reservation, with a removed bin back on it — goes as
+reservation, with a probe reservation, with a removed booking back on it — goes as
 one more draft of the record, laid after the pending Save: its change from the
 drafts, made by `patch-draft.ts` as a draft of the session's patch door
-(e3-ui's `SCHEDULE_PATCH_DOOR`), so a derived bin holds the row the record
+(e3-ui's `SCHEDULE_PATCH_DOOR`), so a derived booking holds the row the record
 would, its roles written into it. A question waits while a session cannot hand
 its edits over; a record that refuses them fails the fit in its words; and a
 call that ends `conflict` takes the optimiser's path — `conflict.ts`, the one
@@ -1444,24 +1473,20 @@ The shared links layer (`src/shared/links/layer.tsx`) draws only what a host
 opts into beyond Plan's links, and Plan opts into none of it: a `grip`, the
 host's component drawn in each link's line and in each caption that takes the
 pointer, spreading the host's drag handle on them (the shared drag engine
-takes an SVG element as a draggable); `guides`, thin lines from the pointer
-into rows; `lights={false}`, nothing lit while a drag is under way; and a link
-drag's `preview`, its `was` line and the new line. The preview and the guides
-follow the pointer past the bounds' clip: the host's box cuts them, and they
-draw over the captions. The Allocation's Timeline uses them all (#1328): every
-link of the day is numbered once (`links.ts`' `linkIds`), so the grip a drag
-starts on outlives the families the drag draws in the focus's place
-(`dragFamilies`, A65). What follows the pointer (`PointerLines`) is the only
-part drawn again as the pointer moves, its point read from the page's pointer
-moves while a button is held, so a keyboard's drag draws no new line; each
-link's words are made once for the day as drafted (A35). Where a drag rests is
-the board's `DragRestStore` (`drag.ts`), which each drop target's
-`dropTarget(drag, target)` sets as the drag rests on it and lets go through
-the engine's `onLeave` as the drag leaves it; the marks on the cards and on the
-runs' labels (A29) and the links read it outside React's renders. A new drop
-target of the board's, such as a fit in the inspector's drop list (A26, A34),
-is `dropTarget(drag, { kind: "resource", resource })` at
-`rowCoord(drag.surface, resource)`, as a resource row is.
+takes an SVG element as a draggable); `lights={false}`, nothing lit while a drag
+is under way; and a link drag's `preview`, its `was` line and the new line. The
+preview follows the pointer past the bounds' clip: the host's box cuts it, and it
+draws over the captions. The Allocation's Timeline uses them all (#1328,
+`panels-over.tsx`): every link of the day is numbered once (`panel-links.ts`), so
+the grip a drag starts on outlives what the drag draws. The line that follows the
+pointer is the only part drawn again as the pointer moves, its point read from the
+page's pointer moves while a button is held, so a keyboard's drag draws no new
+line. Where a drag rests is the board's `DragRestStore` (`drag.ts`), which each
+drop target sets as the drag rests on it and lets go through the engine's
+`onLeave` as the drag leaves it; the marks on the cards and on the runs' labels
+(A29) read it outside React's renders. A new drop target of the board's, such as a
+fit in the inspector's drop list (A26, A34), is a `PanelTarget` of
+`panels-drag.ts`, as a resource row is.
 
 ### A part's own pointers
 
@@ -1586,13 +1611,13 @@ it — never its coordinate's keys, which the layer falls back to: the Roster's
 (`roster/drag.ts`), the Calendar's lanes by their resource's name — the
 Unassigned row's, or none in a view of no resources — and the time
 (`calendar/views.tsx`' `DropLane`), and the Allocation's targets by their
-lane and time, their resource, or their Table row's bin (`allocation/drag.ts`'
+lane and time, their resource, or their Table row's booking (`allocation/drag.ts`'
 `name`).
 
 ### The app's own records: sessions per record
 
 The Roster and the Allocation write the app's own records (#1365): the
-Roster's duties, weeks and targets, the Allocation's bins and days. Each record
+Roster's duties, weeks and targets, the Allocation's bookings and days. Each record
 is a session of its own under one history (`roster/editing.ts`,
 `allocation/editing.ts`, over `shared/schedule/editing.ts`'
 `useScheduleEditing`, as the Calendar's kinds are): a gesture that changes rows
@@ -1734,8 +1759,8 @@ back to). Every builder that saves runs the three removals: the Record
 (`calendar/remote-rows.dom.test.tsx`), the Sheet, over a record read a
 window at a time (`sheet/remote-rows.dom.test.tsx`), the Plan
 (`plan/frame/plan-remote-rows.dom.test.tsx`, with the row added on both
-sides), the Allocation over its bins (`allocation/remote-rows.dom.test.tsx`:
-its board reads a bin it draws back from its day's own pages, so no read is
+sides), the Allocation over its bookings (`allocation/remote-rows.dom.test.tsx`:
+its board reads a booking it draws back from its day's own pages, so no read is
 held apart), the Roster over its duties (`roster/remote-rows.dom.test.tsx`),
 the Flowchart over its states (`flowchart/remote-rows.dom.test.tsx`) and the
 Schematic over its racks (`schematic/remote-rows.dom.test.tsx`) — the last two
@@ -1820,7 +1845,7 @@ it: the Record over the crew read a window at a time and read whole
 (`record/put-back.dom.test.tsx`), the Sheet and the Calendar each of the three
 changes over a record read a window at a time and two over one read whole
 (their `put-back.dom.test.tsx`), the Plan a job duplicated, the Roster a duty
-placed and one removed, the Allocation a bin removed, the Flowchart a state
+placed and one removed, the Allocation a booking removed, the Flowchart a state
 renamed, and the Schematic a rack moved over racks read whole. A record read whole holds, put back,
 the bytes it held before the Save under the hash it had, so nothing it holds
 tells when it was read: the record runtime does (`platform/record-runtime.ts`'
@@ -1932,7 +1957,7 @@ moves its selection (`calendar/remote-rows.dom.test.tsx`), and so does the
 Plan (`plan/canvas.tsx`, `plan/frame/plan-remote-rows.dom.test.tsx`): nothing
 it drafts names an event by its key, and its banners name an event through
 the boards' one `scheduleIssueName`. The Roster's duties and targets and the
-Allocation's bins ask their sessions too (`roster/actions.ts`,
+Allocation's bookings ask their sessions too (`roster/actions.ts`,
 `allocation/actions.ts`): a key made up at random, as it was. Still to move
 to their sessions: the keys the Plan's own rows, the Schematic and the
 Flowchart make up through `shared/schedule/records.ts`' `mintKey`; and still a
@@ -1949,11 +1974,11 @@ through theirs. It keeps what it read by its bytes, so a row read again as it
 was keeps its decoded row, and hands the frame what it read only when that
 moves; a period it has not read is never drawn as empty. The model places
 each row with the drafts in place (`roster/model.ts`' `placeStored` and
-`placeDrafted`, the Allocation's `binOf`), its domain compiled once per row
+`placeDrafted`, the Allocation's `bookingOf`), its domain compiled once per row
 type, East deciding which types are the same. Each command works out the
 period as it leaves it, then records the rows it changed: a changed row
 through the kind's `write`, every field no role maps as it was; a new one
-through `create` — a booked bin's with its arrival's `values` — under a key
+through `create` — a booking's with its request's `values` — under a key
 its record's session makes (`ScheduleEditing.mint`: made up at random, a
 UUID). Publish saves first, and only once every record reads
 back as saved writes the period's status and saves the periods
@@ -2178,7 +2203,7 @@ overtime is the app's pay's to say) — Calendar its configured event kinds
 using the existing marks/icons and the
 shared footer rail; the line says the period being read (`Loading 12–18 Mar`),
 a source's new narrowing (`Filtering people…`; the Allocation's, whichever
-source it narrows, `Filtering bins…`: the board waits for which of its bins
+source it narrows, `Filtering bookings…`: the board waits for which of its bookings
 show) or a read that failed, with Retry, and nothing while nothing is in
 flight. Do not repeat status, pending
 edits, counts, costs or hours there: shared history/toolbar controls and the
@@ -2322,7 +2347,7 @@ Chakra element is given, in the one emotion cache every package shares, so it
 serves a plain element or a styled one. The showcase's
 `calendar-first-drag.spec.ts` and `builder-first-drag.spec.ts`, each test on a
 page of its own, hold that nothing is added as a card, an event, a duty, a bar,
-an arrival or a connector is picked up or carried.
+a request or a connector is picked up or carried.
 
 Keep a proposal's compact placement and detailed explanation separate in the
 existing regions: a dashed single-line chip in the desktop grid, the complete
@@ -2716,8 +2741,8 @@ A table position its row says takes a typed number (`edits.values`, each
 `{ position, whole }`) takes one while the canvas's session takes a gesture
 (`PlanEditContextValue.typing`). The canvas holds one input in a store outside
 React (`plan/edit/typing.ts`); a table row (`rows/TableRow.tsx`) draws it only
-while it holds it, over the cell's column (`rows/CellInput.tsx`: the Sheet's
-number field, the Plan recipe's `tableCellInput` slots), or below 480px of
+while it holds it, over the cell's column (`shared/cell-field.tsx`: the Sheet's
+number field, the `cellField` recipe, which an Allocation's bars use too), or below 480px of
 main in a popover anchored to the cell — the design system's smallest, xs 240
 wide — kept inside the builder's frame while it fits (east-ui-components'
 `frameBounds`, #1393). Its bounds are made as Zag
@@ -3034,7 +3059,7 @@ and agenda) or, where no row can hold one, a box at the grid's top-left in
 view (`LoadingFailedBox`: the Calendar's time and month grids), and on the
 footer's line — never a "… unavailable" status over the grid. A period not
 read gives no issue and counts nothing (`…`); a true empty is said once, only
-after its read (the Allocation's `No bins on …`, `LoadingEmptyLine`). The
+after its read (the Allocation's `No bookings on …`, `LoadingEmptyLine`). The
 Issues list shows a placeholder until the period's rows and the check's record
 are read, its count unsaid, and never says there are none (the Roster's and the
 Allocation's inspector, over `read`). The toolbar's status, issues, history and Publish hold their slots from cold load
@@ -3249,7 +3274,7 @@ key where the narrowing holds it — drawn already, or sought where it is as a k
 search's jump is, and put back once drawn — and else starts at the top; the
 Allocation's Table keeps the line its view rested on so too, once the
 narrowing's rows are in (`useRowAnchor`'s `narrowing`: the board's narrowing as
-text, the bins' own choices and its lanes', resources' and arrivals'). A
+text, the bookings' own choices and its lanes', resources' and requests'). A
 bounded Plan keeps the row at the top of its view across a new narrowing of its
 paged rows, the `rows` source's (#1344), by its key
 and the px into it where the new rows' first windows draw it, and else starts

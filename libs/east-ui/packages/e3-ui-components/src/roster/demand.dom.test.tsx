@@ -10,7 +10,9 @@
  * target` where the slot has none — a target needing no hours, none rostered, being none; and the assignment's eyebrow. With no bands, one block at the list's head, a lane's day
  * opening the shift's day across the groups in the inspector — the sum as the lane says it, each group's slot as the
  * Shifts layout draws it — the day, the lane's week and the sum each stating what its slots are short, never their net
- * (K4). A lane opens to its skill rows and stays open across a remount; Hide requirements takes the
+ * (K4). A lane opens to its skill rows and stays open across a remount; the heading folds its lanes to one row that
+ * sums them, by week, by month and on a phone, each day short by what its slots are (east-workspace#2113), and stays
+ * folded across them and a remount; Hide requirements takes the
  * strip away and a Roster with no targets draws none; while a week is read, each figure is a placeholder.
  *
  * By month, each of the month's weeks as the Week layout draws it: the eyebrow's week its band's week, a lane's marks
@@ -683,6 +685,146 @@ describe("the People layout's work requirement by month (#1568)", () => {
     });
 });
 
+/** A scope's folded heading's row, or its open one: the first of main's. */
+const demandRow = (c: HTMLElement) => slot(c, "main").querySelector<HTMLElement>("[data-roster-demand], [data-roster-demand-cards]")!;
+/** The heading's button in it. */
+const heading = (c: HTMLElement) => demandRow(c).querySelector<HTMLElement>("[data-roster-demand-toggle]")!;
+/** A figure's difference read back, a true minus and all: `−13` is -13, nothing 0. */
+const differenceIn = (text: string) => text === "" ? 0 : Number(text.replace("−", "-").replace("+", "").replace(/,/gu, ""));
+/** What a lane's day says, as numbers: its hours rostered and needed, and what it states it is short. */
+function laneSaid(words: string): { rostered: number; needed: number; short: number } {
+    if (words === "no target") return { rostered: 0, needed: 0, short: 0 };
+    const { rostered, needed } = laneFigures(words), short = /, (.+) short$/u.exec(words)?.[1];
+    return { rostered: hoursIn(rostered), needed: hoursIn(needed), short: short === undefined ? 0 : hoursIn(short) };
+}
+/** Days added: their hours, and what each is short, each its own (K4). */
+const added = (list: readonly { rostered: number; needed: number; short: number }[]) => list.reduce((n, f) => ({ rostered: n.rostered + f.rostered, needed: n.needed + f.needed, short: n.short + f.short }), { rostered: 0, needed: 0, short: 0 });
+/** The difference hours state: what is short below zero where anything is, never the net (K4). */
+const states = (f: { rostered: number; needed: number; short: number }) => f.short > 0 ? -f.short : f.rostered - f.needed;
+
+describe("the work requirement folds to one row by its heading (east-workspace#2113)", () => {
+    test("by week: the lanes go, and each day says their hours summed and what their slots are short, never the net; the heading its week's; it keeps the keyboard, opens again to the lanes as they were, and stays folded across a remount", async () => {
+        const first = await open(ex.rosterPeopleNoBands);
+        const lanes = (c: HTMLElement) => [...slot(c, "main").querySelectorAll<HTMLElement>("[data-roster-lane]")];
+        const skills = (c: HTMLElement) => slot(c, "main").querySelectorAll("[data-roster-lane-skill]").length;
+        const before = lanes(first.container)[0]!.getAttribute("data-roster-lane");
+        const days = DAYS.map(d => added(lanes(first.container).map(lane => laneSaid(said(lane.querySelectorAll("[data-roster-lane-day]")[d]!.getAttribute("aria-label")!)))));
+        const people = slot(first.container, "main").querySelectorAll("[data-roster-person-row]").length;
+        // A lane opened first: folded away and back, it is open still.
+        await press(lanes(first.container)[0]!.querySelector("[data-roster-lane-head]"));
+        const opened = skills(first.container);
+        expect(opened).toBeGreaterThan(0);
+        const toggle = heading(first.container);
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+        await act(async () => { toggle.focus(); });
+        await press(toggle);
+        const folded = (c: HTMLElement) => {
+            expect(heading(c).getAttribute("aria-expanded")).toBe("false");
+            expect(lanes(c)).toEqual([]);
+            expect(skills(c)).toBe(0);
+            expect(slot(c, "main").querySelectorAll("[data-roster-person-row]").length).toBeGreaterThan(people);
+            const cells = [...demandRow(c).querySelectorAll<HTMLElement>("[data-roster-demand-day]")];
+            cells.forEach((cell, d) => {
+                expect(cell.querySelector("[data-rostered]")?.textContent, `${d}`).toBe(enUS(days[d]!.rostered));
+                expect(cell.querySelector("[data-needed]")?.textContent, `${d}`).toBe(`/ ${enUS(days[d]!.needed)}`);
+                expect(differenceIn(cell.querySelector("[data-roster-lane-difference]")!.textContent!), `${d}`).toBe(states(days[d]!));
+                // What its slots are short stands open on its bar, whatever another slot is over.
+                expect(barFill(cell)!.kinds.includes("open"), `${d}`).toBe(days[d]!.short > 0);
+            });
+            expect(cells).toHaveLength(7);
+            const week = states(added(days));
+            expect(differenceIn(demandRow(c).querySelector("[data-roster-demand-difference]")!.textContent!)).toBe(week);
+            expect(heading(c).getAttribute("aria-label")).toBe(`Work requirement${differenceWords(week)}`);
+        };
+        folded(first.container);
+        // Some day is short in one shift and over in another: a net would have hidden it.
+        expect(days.some(day => day.short > 0 && states(day) !== day.rostered - day.needed)).toBe(true);
+        expect(toggle.isConnected).toBe(true);
+        expect(document.activeElement).toBe(toggle);
+        // Remounted, it is folded still; pressed, its lanes are as they were, the open one among them.
+        first.unmount();
+        const { container: c } = await h.mount(ex.rosterPeopleNoBands);
+        folded(c);
+        await press(heading(c));
+        expect(heading(c).getAttribute("aria-expanded")).toBe("true");
+        expect(heading(c).hasAttribute("aria-label")).toBe(false);
+        expect(lanes(c)[0]!.getAttribute("data-roster-lane")).toBe(before);
+        expect(skills(c)).toBe(opened);
+    });
+
+    test("by month: the one fold, a cup a day that sums the lanes' — short where any is, off where none has a target — and each week's hours again as it opens; one band's heading folds no other's", async () => {
+        const { container: c } = await open(ex.rosterWorkRequirement);
+        const [group] = ordered(await h.read(ex.rosterTeams));
+        await press(toolbar(c).getByRole("radio", { name: "Month" }));
+        const lanes = () => [...slot(c, "main").querySelectorAll<HTMLElement>(`[data-roster-lane][data-roster-lane-group="${group}"]`)];
+        const marksOf = (lane: HTMLElement) => MONTH.map(week => laneMarks(c, lane.getAttribute("data-roster-lane")!, week).map(mark => said(mark.getAttribute("aria-label")!)));
+        const byLane = lanes().map(marksOf);
+        expect(byLane.length).toBeGreaterThan(1);
+        const toggle = heading(c);
+        expect(partsOf(demandRow(c).getAttribute("data-roster-demand")!)).toEqual([group]);
+        await press(toggle);
+        expect(toggle.isConnected).toBe(true);
+        expect(lanes()).toEqual([]);
+        const key = demandRow(c).getAttribute("data-roster-demand")!;
+        const cells = [...demandRow(c).querySelectorAll<HTMLElement>("[data-roster-demand-week]")];
+        MONTH.forEach((week, w) => {
+            const marks = [...cells.find(cell => cell.getAttribute("data-roster-demand-week") === weekKey(week))!.querySelectorAll<HTMLElement>("[data-roster-demand-mark]")];
+            expect(marks.map(mark => mark.getAttribute("data-roster-demand-mark"))).toEqual(DAYS.map(d => `${key}.${weekKey(week)}.${d}`));
+            marks.forEach((mark, d) => {
+                const each = byLane.map(lane => lane[w]![d]!), at = `${weekKey(week)} ${d}`;
+                const words = said(mark.getAttribute("title")!), off = each.every(says => says === "no target");
+                expect(mark.getAttribute("data-state") === "off", at).toBe(off);
+                if (off) { expect(words, at).toBe("no target"); return; }
+                const sum = added(each.map(laneSaid));
+                expect(laneSaid(words), at).toEqual(sum);
+                expect(mark.getAttribute("data-state") === "short", at).toBe(sum.short > 0);
+                expect(cupFill(mark).kinds.includes("open"), at).toBe(sum.short > 0);
+            });
+        });
+        // A heading of another band is open still: a fold is its band's own.
+        const next = await (async () => { for (let step = 0; step <= 40; step++) {
+            const other = [...slot(c, "main").querySelectorAll<HTMLElement>("[data-roster-demand]")].find(el => el.getAttribute("data-roster-demand") !== key);
+            if (other !== undefined) return other;
+            await rest(c, scroller(c).scrollTop + 3 * 62);
+        } return undefined; })();
+        expect(next?.querySelector("[data-roster-demand-toggle]")?.getAttribute("aria-expanded")).toBe("true");
+        // The one fold, by week too; opened there, by month its weeks say their hours again.
+        await rest(c, 0);
+        await press(toolbar(c).getByRole("radio", { name: "Week" }));
+        expect(heading(c).getAttribute("aria-expanded")).toBe("false");
+        await press(heading(c));
+        await press(toolbar(c).getByRole("radio", { name: "Month" }));
+        expect(heading(c).getAttribute("aria-expanded")).toBe("true");
+        expect(demandRow(c).querySelectorAll("[data-roster-demand-mark]")).toHaveLength(0);
+        expect(demandRow(c).querySelectorAll('[data-roster-demand-form="full"]')).toHaveLength(MONTH.length);
+    });
+
+    test("on a phone the heading folds the day cards, saying the week's hours and what its slots are short; and while a week is read a folded row's days are placeholders", async () => {
+        const { container: c } = await open(ex.rosterPeopleNoBands);
+        await press(heading(c));
+        const difference = demandRow(c).querySelector("[data-roster-demand-difference]")!.textContent!;
+        // Two weeks on, past the week read ahead, every read of the weeks and the duties held.
+        const held = h.e3.hold(weekRead);
+        for (let at = 0; at < 2; at++) await step(c, "]");
+        const cells = () => [...demandRow(c).querySelectorAll("[data-roster-demand-day]")];
+        await waitFor(() => expect(cells().filter(el => el.querySelector("[data-shape]") === null)).toEqual([]));
+        expect(cells()).toHaveLength(7);
+        expect(demandRow(c).querySelector("[data-roster-demand-difference], [data-rostered]")).toBeNull();
+        await act(async () => { held.release(); });
+        await settle();
+        for (let at = 0; at < 2; at++) await step(c, "[");
+        await waitFor(() => expect(demandRow(c).querySelector("[data-roster-demand-difference]")?.textContent).toBe(difference));
+        await width(390);
+        expect(heading(c).getAttribute("aria-expanded")).toBe("false");
+        expect(demandRow(c).querySelectorAll("[data-roster-demand-card]")).toHaveLength(0);
+        expect(demandRow(c).querySelector("[data-roster-demand-total]")!.textContent).toMatch(/^.+ \/ .+ h$/u);
+        expect(demandRow(c).querySelector("[data-roster-demand-difference]")!.textContent).toBe(difference);
+        await press(heading(c));
+        expect(demandRow(c).querySelectorAll("[data-roster-demand-card]")).toHaveLength(7);
+        expect(demandRow(c).querySelector("[data-roster-demand-difference]")).toBeNull();
+    });
+});
+
 /** A row of main's frame as it stands: what it draws, its place, and while it sticks its rail and how far under the header. */
 interface Placed {
     /** What it draws: `band:<group>`, a work requirement row by its key (`demand:…`, `lane:…`, `skill:…`, `assign:…`), or `row:<key>`. */
@@ -847,6 +989,29 @@ describe("the work requirement sticks under the header while its people scroll (
         // Its rows went with the fold: the next band follows it.
         const rows = placed(c).map(row => row.name);
         expect(rows[rows.indexOf(`band:${second}`) + 1]).toBe(`band:${third}`);
+    });
+
+    test("a stuck heading folded keeps its element, the focus and its place under its band: its lanes go from under it, and the people the view was at stay in it (east-workspace#2113)", async () => {
+        scrollsAsAPageDoes();
+        const { container: c } = await open(ex.rosterWorkRequirement);
+        const [first, second] = ordered(await h.read(ex.rosterTeams));
+        await rest(c, await placeOf(c, `row:requests:${first}`) - 300);
+        const row = scroller(c).querySelector<HTMLElement>("[data-roster-demand]")!, toggle = row.querySelector<HTMLElement>("[data-roster-demand-toggle]")!;
+        const name = row.getAttribute("data-roster-demand")!, box = row.closest('[data-slot="virtualRow"]')!;
+        expect(box.hasAttribute("data-virtual-stuck")).toBe(true);
+        await act(async () => { toggle.focus(); });
+        await press(toggle);
+        await settle();
+        expect(toggle.isConnected).toBe(true);
+        expect(document.activeElement).toBe(toggle);
+        expect(toggle.getAttribute("aria-expanded")).toBe("false");
+        expect(box.hasAttribute("data-virtual-stuck")).toBe(true);
+        // What heads the band now is the band and the one row, and they stick as its whole head did.
+        await rest(c, 0);
+        const head = headAt(c, `band:${first}`);
+        expect(head.map(at => at.name)).toEqual([`band:${first}`, name]);
+        await rest(c, await placeOf(c, `row:requests:${first}`) - 300);
+        holdsStuck(c, head, placed(c).find(at => at.name === `band:${second}`)!.place, second);
     });
 });
 

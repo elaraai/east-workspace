@@ -19,10 +19,7 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import {
-    ArrayType, DateTimeType, East, OptionType, SetType, SortedMap, SortedSet, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor,
-    fromEastTypeValue, isTypeEqual, none, printFor, some, variant, type ValueTypeOf,
-} from "@elaraai/east";
+import { ArrayType, DateTimeType, East, OptionType, SetType, SortedMap, SortedSet, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, printFor, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Editing } from "@elaraai/east-ui/internal";
 import { Data, Record, Schedule } from "@elaraai/e3-ui/internal";
 import { datasetGetStatus } from "@elaraai/e3-api-client";
@@ -35,7 +32,7 @@ const h = e3Spec({ "schedule/schedule": sx });
 
 /** An instant as its author writes it: UTC, with its zone. */
 const at = (text: string): Date => new Date(text);
-const byString = compareFor(StringType);
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType);
 
 type RosterKind = ValueTypeOf<typeof Schedule.Types.RosterKind>;
 type AllocationKind = ValueTypeOf<typeof Schedule.Types.AllocationKind>;
@@ -45,14 +42,16 @@ type Kind = ValueTypeOf<typeof Schedule.Types.Kind>;
 const encodeDuty = encodeBeast2For(sx.ScheduleDuty);
 const decodeDuty = decodeBeast2For(sx.ScheduleDuty);
 const dutyEqual = equalFor(sx.ScheduleDuty);
-const encodeBin = encodeBeast2For(sx.ScheduleBin);
-const decodeBin = decodeBeast2For(sx.ScheduleBin);
-const binEqual = equalFor(sx.ScheduleBin);
+const encodeBooking = encodeBeast2For(sx.ScheduleBooking);
+const decodeBooking = decodeBeast2For(sx.ScheduleBooking);
+const bookingEqual = equalFor(sx.ScheduleBooking);
 const encodeWeek = encodeBeast2For(sx.ScheduleWeek);
 const decodeWeek = decodeBeast2For(sx.ScheduleWeek);
 const weekEqual = equalFor(sx.ScheduleWeek);
 const rosterRolesEqual = equalFor(Schedule.Types.RosterRoles);
 const allocationRolesEqual = equalFor(Schedule.Types.AllocationRoles);
+/** The roles the yard maps no field to: its bookings have no end, and each allocation starts as its booking does. */
+const ENDLESS = { end: none, lands: new SortedMap<string, Date>([], byString), amounts: new SortedMap<Date, number>([], byDate) };
 const statusEqual = equalFor(Schedule.Types.PeriodStatus);
 
 /** The warehouse's duty kind, every one of the Roster's roles mapped, its hours less the unpaid break. */
@@ -102,13 +101,13 @@ const plainProgram = East.function([], Schedule.Types.RosterKind, ($) => {
     }).buildRoster("duty");
 });
 
-/** The yard's bin kind, every one of the Allocation's roles mapped. */
-const binProgram = East.function([], Schedule.Types.AllocationKind, ($) => {
-    const bins = $.let(Record.bind(sx.scheduleBins, ["patch"]));
-    return Schedule.events(bins, {
-        name: "Bin", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-        quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
-    }).buildAllocation("bin");
+/** The yard's booking kind, every one of the Allocation's roles mapped. */
+const bookingProgram = East.function([], Schedule.Types.AllocationKind, ($) => {
+    const bookings = $.let(Record.bind(sx.scheduleBookings, ["patch"]));
+    return Schedule.events(bookings, {
+        name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+        quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+    }).buildAllocation("booking");
 });
 
 /** The warehouse's weeks: its status mapped, and the proposals each dismissed. */
@@ -128,8 +127,8 @@ async function builtRoster(program: typeof dutyProgram): Promise<RosterKind> {
     const { platform } = await h.platform(program);
     return East.compile(program, platform)();
 }
-/** An Allocation's bin kind built over e3. */
-async function builtAllocation(program: typeof binProgram): Promise<AllocationKind> {
+/** An Allocation's booking kind built over e3. */
+async function builtAllocation(program: typeof bookingProgram): Promise<AllocationKind> {
     const { platform } = await h.platform(program);
     return East.compile(program, platform)();
 }
@@ -291,89 +290,89 @@ describe("Schedule.events — the Roster's roles (buildRoster)", () => {
 // ============================================================================
 
 describe("Schedule.events — the Allocation's roles (buildAllocation)", () => {
-    const bin = async () => (await h.read(sx.scheduleBins)).get("3103")!;
+    const booking = async () => (await h.read(sx.scheduleBookings)).get("3103")!;
 
-    test("reads a bin's roles: its time, lane, arrival, quantity, parts, hold and kind", async () => {
-        const binKind = await builtAllocation(binProgram);
-        const B1 = await bin();
-        assert.ok(allocationRolesEqual(binKind.read(encodeBin(B1)), {
-            at: B1.at, lane: "B-1", arrival: some("LD-2203"), quantity: 24, parts: new SortedMap([["K-109", 24]], byString),
-            hold: variant("days", 9), kind: some("MC14"),
+    test("reads a booking's roles: its time, lane, request, quantity, allocations, hold and kind", async () => {
+        const bookingKind = await builtAllocation(bookingProgram);
+        const B1 = await booking();
+        assert.ok(allocationRolesEqual(bookingKind.read(encodeBooking(B1)), {
+            at: B1.at, lane: "B-1", request: some("LD-2203"), quantity: 24, allocations: new SortedMap([["K-109", 24]], byString),
+            hold: variant("days", 9), kind: some("MC14"), ...ENDLESS,
         }));
-        assert.deepEqual([binKind.lanes, binKind.parts, binKind.kinded], ["bays", "kilns", true]);
-        assert.ok(equalFor(OptionType(StringType))(binKind.unit, some("m³")), "the quantity's unit, its role's");
+        assert.deepEqual([bookingKind.lanes, bookingKind.allocations, bookingKind.kinded], ["bays", "kilns", true]);
+        assert.ok(equalFor(OptionType(StringType))(bookingKind.unit, some("m³")), "the quantity's unit, its role's");
     });
 
-    test("writes a bin's roles, and the yard's own fields read back as they were (B1)", async () => {
-        const binKind = await builtAllocation(binProgram);
-        const B1 = await bin();
-        const moved = binKind.write(encodeBin(B1), {
-            at: at("2027-05-11T06:35:00Z"), lane: "B-2", arrival: some("LD-2203"), quantity: 24,
-            parts: new SortedMap([["K-109", 12], ["K-110", 12]], byString), hold: variant("days", 9), kind: some("MC14"),
+    test("writes a booking's roles, and the yard's own fields read back as they were (B1)", async () => {
+        const bookingKind = await builtAllocation(bookingProgram);
+        const B1 = await booking();
+        const moved = bookingKind.write(encodeBooking(B1), {
+            at: at("2027-05-11T06:35:00Z"), lane: "B-2", request: some("LD-2203"), quantity: 24,
+            allocations: new SortedMap([["K-109", 12], ["K-110", 12]], byString), hold: variant("days", 9), kind: some("MC14"), ...ENDLESS,
         });
-        assert.ok(binEqual(decodeBin(moved), { ...B1, bay: "B-2", at: at("2027-05-11T06:35:00Z"), kilns: new SortedMap([["K-109", 12], ["K-110", 12]], byString) }));
+        assert.ok(bookingEqual(decodeBooking(moved), { ...B1, bay: "B-2", at: at("2027-05-11T06:35:00Z"), kilns: new SortedMap([["K-109", 12], ["K-110", 12]], byString) }));
     });
 
-    test("a reservation's own fields are the kind's `values` of it; a booked bin's are its arrival's, or their defaults (#1526)", async () => {
+    test("a reservation's own fields are the kind's `values` of it; a booking's own are its request's, or their defaults (#1526)", async () => {
         const program = East.function([], Schedule.Types.AllocationKind, ($) => {
-            const bins = $.let(Record.bind(sx.scheduleBins, ["patch"]));
-            return Schedule.events(bins, {
-                name: "Bin", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            const bookings = $.let(Record.bind(sx.scheduleBookings, ["patch"]));
+            return Schedule.events(bookings, {
+                name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 values: (b) => ({ specMeasured: "unmeasured", instruction: some(East.str`Reserved in ${b.lane}`) }),
-            }).buildAllocation("bin");
+            }).buildAllocation("booking");
         });
-        const binKind = await builtAllocation(program);
-        const roles: ValueTypeOf<typeof Schedule.Types.AllocationRoles> = { at: at("2027-05-11T00:15:00Z"), lane: "B-1", arrival: none, quantity: 0,
-            parts: new SortedMap([["K-109", 0]], byString), hold: variant("days", 0), kind: none };
-        assert.ok(binEqual(decodeBin(binKind.create(roles, none)), {
-            bay: "B-1", at: roles.at, load: none, m3: 0, kilns: roles.parts, dryFor: variant("days", 0), spec: none,
+        const bookingKind = await builtAllocation(program);
+        const roles = { at: at("2027-05-11T00:15:00Z"), lane: "B-1", request: none, quantity: 0,
+            allocations: new SortedMap([["K-109", 0]], byString), hold: variant("days", 0), kind: none, ...ENDLESS };
+        assert.ok(bookingEqual(decodeBooking(bookingKind.create(roles, none)), {
+            bay: "B-1", at: roles.at, load: none, m3: 0, kilns: roles.allocations, dryFor: variant("days", 0), spec: none,
             specMeasured: "unmeasured", instruction: some("Reserved in B-1"),
         }), "a reservation: the kind's values of it, its roles written over them");
-        assert.ok(binEqual(decodeBin(binKind.create({ ...roles, arrival: some("LD-2235"), quantity: 8 }, none)), {
-            bay: "B-1", at: roles.at, load: some("LD-2235"), m3: 8, kilns: roles.parts, dryFor: variant("days", 0), spec: none, specMeasured: "", instruction: none,
-        }), "a bin booked from an arrival with no values: their defaults, never a reservation's");
+        assert.ok(bookingEqual(decodeBooking(bookingKind.create({ ...roles, request: some("LD-2235"), quantity: 8 }, none)), {
+            bay: "B-1", at: roles.at, load: some("LD-2235"), m3: 8, kilns: roles.allocations, dryFor: variant("days", 0), spec: none, specMeasured: "", instruction: none,
+        }), "a booking booked from a request with no values: their defaults, never a reservation's");
         assert.throws(() => East.function([], Schedule.Types.AllocationKind, ($) => {
-            const bins = $.let(Record.bind(sx.scheduleBins, ["patch"]));
-            return Schedule.events(bins, {
-                name: "Bin", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            const bookings = $.let(Record.bind(sx.scheduleBookings, ["patch"]));
+            return Schedule.events(bookings, {
+                name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 values: () => ({ specMeasured: "" }),
-            }).buildAllocation("bin");
-        }), /Schedule\.events: "Bin": `values` gives every one of a new row's own fields \(specMeasured, instruction\) — and it leaves out "instruction"/);
+            }).buildAllocation("booking");
+        }), /Schedule\.events: "Booking": `values` gives every one of a new row's own fields \(specMeasured, instruction\) — and it leaves out "instruction"/);
     });
 
-    test("books a new bin from its roles and an arrival's values; a reservation's own fields are their type's default (B13)", async () => {
-        const binKind = await builtAllocation(binProgram);
-        const roles: ValueTypeOf<typeof Schedule.Types.AllocationRoles> = { at: at("2027-05-11T00:15:00Z"), lane: "B-1", arrival: some("LD-2235"), quantity: 8,
-            parts: new SortedMap<string, number>([], byString), hold: variant("days", 9), kind: some("MC10") };
+    test("books a new booking from its roles and a request's values; a reservation's own fields are their type's default (B13)", async () => {
+        const bookingKind = await builtAllocation(bookingProgram);
+        const roles = { at: at("2027-05-11T00:15:00Z"), lane: "B-1", request: some("LD-2235"), quantity: 8,
+            allocations: new SortedMap<string, number>([], byString), hold: variant("days", 9), kind: some("MC10"), ...ENDLESS };
         const Values = StructType({ specMeasured: StringType, instruction: OptionType(StringType) });
-        const booked = binKind.create(roles, some(encodeBeast2For(Values)({ specMeasured: "MC10", instruction: some("Sticker every 600 mm") })));
-        assert.ok(binEqual(decodeBin(booked), {
-            bay: "B-1", at: roles.at, load: some("LD-2235"), m3: 8, kilns: roles.parts, dryFor: variant("days", 9), spec: some("MC10"),
+        const booked = bookingKind.create(roles, some(encodeBeast2For(Values)({ specMeasured: "MC10", instruction: some("Sticker every 600 mm") })));
+        assert.ok(bookingEqual(decodeBooking(booked), {
+            bay: "B-1", at: roles.at, load: some("LD-2235"), m3: 8, kilns: roles.allocations, dryFor: variant("days", 9), spec: some("MC10"),
             specMeasured: "MC10", instruction: some("Sticker every 600 mm"),
         }));
-        const reserved = binKind.create({ ...roles, arrival: none, quantity: 0, kind: none }, none);
-        assert.ok(binEqual(decodeBin(reserved), {
-            bay: "B-1", at: roles.at, load: none, m3: 0, kilns: roles.parts, dryFor: variant("days", 9), spec: none, specMeasured: "", instruction: none,
+        const reserved = bookingKind.create({ ...roles, request: none, quantity: 0, kind: none }, none);
+        assert.ok(bookingEqual(decodeBooking(reserved), {
+            bay: "B-1", at: roles.at, load: none, m3: 0, kilns: roles.allocations, dryFor: variant("days", 9), spec: none, specMeasured: "", instruction: none,
         }));
     });
 
-    test("names the fields no role maps: what an arrival's values give a booked bin", async () => {
-        const binKind = await builtAllocation(binProgram);
-        assert.ok(isTypeEqual(fromEastTypeValue(binKind.values), StructType({ specMeasured: StringType, instruction: OptionType(StringType) })));
+    test("names the fields no role maps: what a request's values give a new booking", async () => {
+        const bookingKind = await builtAllocation(bookingProgram);
+        assert.ok(isTypeEqual(fromEastTypeValue(bookingKind.values), StructType({ specMeasured: StringType, instruction: OptionType(StringType) })));
     });
 
-    test("reads the bins of [from, to) by their time, each its roles beside its row", async () => {
-        const binKind = await builtAllocation(binProgram);
-        const B1 = await bin();
-        const rows = binKind.rows(at("2027-05-11T00:00:00Z"), at("2027-05-12T00:00:00Z"));
+    test("reads the bookings of [from, to) by their time, each its roles beside its row", async () => {
+        const bookingKind = await builtAllocation(bookingProgram);
+        const B1 = await booking();
+        const rows = bookingKind.rows(at("2027-05-11T00:00:00Z"), at("2027-05-12T00:00:00Z"));
         if (rows.type !== "some") assert.fail("expected the rows");
         assert.deepEqual([...rows.value.keys()], ["3103"]);
         const read = rows.value.get("3103")!;
-        assert.ok(binEqual(decodeBin(read.row), B1));
-        assert.ok(allocationRolesEqual(read.roles, binKind.read(encodeBin(B1))));
-        const none_ = binKind.rows(at("2027-05-12T00:00:00Z"), at("2027-05-13T00:00:00Z"));
+        assert.ok(bookingEqual(decodeBooking(read.row), B1));
+        assert.ok(allocationRolesEqual(read.roles, bookingKind.read(encodeBooking(B1))));
+        const none_ = bookingKind.rows(at("2027-05-12T00:00:00Z"), at("2027-05-13T00:00:00Z"));
         if (none_.type !== "some") assert.fail("expected the rows");
         assert.equal(none_.value.size, 0);
     });

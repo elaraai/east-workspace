@@ -6,7 +6,7 @@
 /**
  * A builder's reference record (#1551): a second record of the app's — a
  * rota beside the Roster's duties, a delivery schedule beside the
- * Allocation's bins — read only for the builder's check. Its source is the
+ * Allocation's bookings — read only for the builder's check. Its source is the
  * builder's slice's source named `reference`: a paged read of the record
  * through an interval index, with a `range`, the field it is read over. The
  * builder writes the period in view into the source, as into its own kind's,

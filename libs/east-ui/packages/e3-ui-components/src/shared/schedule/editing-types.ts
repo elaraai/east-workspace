@@ -711,7 +711,7 @@ export interface ScheduleEditingArgs<I extends Item = Item> {
     /**
      * The fields of a kind's form a changed row's numbers are held to the bounds of (#1585), by the kind's slot, from the
      * row as its draft holds it — every bounded field of its form unless given: an Allocation's reservation holds no
-     * quantity until an arrival is booked into it, so none of its quantity's bounds are its own.
+     * quantity until a request is booked into it, so none of its quantity's bounds are its own.
      */
     boundsOf?: Readonly<Record<string, (row: unknown) => readonly FieldSpecValue[]>> | undefined;
     /**

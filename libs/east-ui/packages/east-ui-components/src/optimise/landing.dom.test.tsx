@@ -8,7 +8,9 @@
  * delay in reading order — by column in 12px buckets, then top to bottom —
  * the totals' delay after the cascade's n steps, the landing settling 1500ms
  * after that, the 8s highlight and each early end, and a highlight lit with
- * no landing. jsdom lays nothing out: each entry says where it stands.
+ * no landing; and a landing its builder stages, which waits for what comes
+ * first, writes its own delays over the cascade's, and never starts once it
+ * is ended. jsdom lays nothing out: each entry says where it stands.
  */
 
 import { useRef } from "react";
@@ -16,7 +18,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import {
     OPTIMISE_CASCADE_MS, OPTIMISE_HIGHLIGHT_MS, OPTIMISE_SETTLE_MS, OPTIMISE_TOTALS_DELAY_MS, cascadeDelays, cascadeOrder, cascadeStep, useLanding,
-    type Landing,
+    type Landing, type LandingStage,
 } from "./landing.js";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -133,5 +135,69 @@ describe("the landing and the highlight (R13, R16)", () => {
         expect(state()).toEqual([false, true]);
         advance(1);
         expect(state()).toEqual([false, false]);
+    });
+});
+
+describe("a landing its builder stages", () => {
+    /** A stage that waits until it is told, and gives every entry a delay of its own. */
+    function stage(last: number) {
+        const calls: string[] = [];
+        let ready!: () => void;
+        const staged = (entries: () => HTMLElement[]): LandingStage => ({
+            before: (go) => { calls.push("before"); ready = go; return () => { calls.push("stopped"); }; },
+            stage: () => { calls.push("stage"); for (const el of entries()) el.style.setProperty("--optimise-delay", `${last}ms`); return last; },
+        });
+        return { calls, staged, ready: () => ready() };
+    }
+    const entriesOf = (main: () => HTMLElement) => () => [...main().querySelectorAll<HTMLElement>("[data-op]")];
+    const coming = (main: () => HTMLElement) => main().hasAttribute("data-optimise-coming");
+
+    test("it is coming until its builder is ready: nothing is lit and no delay is written; then its own delays stand over the cascade's, the totals after its last, and the highlight runs its 8s from there", () => {
+        const { landing, main, delays, total, state, advance } = mount(column(2)), { calls, staged, ready } = stage(900);
+        act(() => { landing().land(1, staged(entriesOf(main))); });
+        expect([coming(main), landing().coming, state(), delays(), calls]).toEqual([true, true, [false, false], ["", ""], ["before"]]);
+        advance(3000);
+        expect([coming(main), state()]).toEqual([true, [false, false]]);
+        act(ready);
+        expect([coming(main), landing().coming, state(), delays()]).toEqual([false, false, [true, true], ["900ms", "900ms"]]);
+        expect(calls.filter((call) => call !== "stopped")).toEqual(["before", "stage"]);
+        const end = 900 + OPTIMISE_TOTALS_DELAY_MS;
+        expect(total()).toBe(`${end}ms`);
+        advance(end + OPTIMISE_SETTLE_MS - 1);
+        expect(state()).toEqual([true, true]);
+        advance(1);
+        expect(state()).toEqual([false, true]);
+        advance(OPTIMISE_HIGHLIGHT_MS - end - OPTIMISE_SETTLE_MS);
+        expect(state()).toEqual([false, false]);
+    });
+
+    test("a builder ready at once lands in the same commit; an entry it gives no delay keeps the cascade's, whose end the totals wait for where it is the later", () => {
+        const { landing, main, delays, total, state } = mount(column(3));
+        act(() => { landing().land(1, { before: (go) => { go(); return () => undefined; }, stage: () => { entriesOf(main)()[0]!.style.setProperty("--optimise-delay", "10ms"); return 10; } }); });
+        expect([coming(main), state(), delays(), total()]).toEqual([false, [true, true], ["10ms", "40ms", "80ms"], `${3 * 40 + OPTIMISE_TOTALS_DELAY_MS}ms`]);
+    });
+
+    test.each([
+        ["ended — Undo, a new run, Apply or Cancel", (landing: Landing) => landing.end(), [false, false]],
+        ["superseded by a result with nothing to change", (landing: Landing) => { landing.end(); landing.light(); }, [false, true]],
+    ])("%s before its builder is ready, it stops what was under way and never starts, though the builder says so late", (_name, leave, after) => {
+        const { landing, main, state, advance } = mount(column(2)), { calls, staged, ready } = stage(500);
+        act(() => { landing().land(1, staged(entriesOf(main))); });
+        act(() => { leave(landing()); });
+        expect([coming(main), state(), calls]).toEqual([false, after, ["before", "stopped"]]);
+        act(ready);
+        advance(500);
+        expect([state(), calls]).toEqual([after, ["before", "stopped"]]);
+    });
+
+    test("a second landing asked for while the first is coming takes its place, and one whose builder goes stops", () => {
+        const { landing, main, unmount } = mount(column(1)), first = stage(100), second = stage(200);
+        act(() => { landing().land(1, first.staged(entriesOf(main))); });
+        act(() => { landing().land(2, second.staged(entriesOf(main))); });
+        expect([first.calls, second.calls, coming(main)]).toEqual([["before", "stopped"], ["before"], true]);
+        act(first.ready);
+        expect([first.calls, coming(main)]).toEqual([["before", "stopped"], true]);
+        unmount();
+        expect(second.calls).toEqual(["before", "stopped"]);
     });
 });

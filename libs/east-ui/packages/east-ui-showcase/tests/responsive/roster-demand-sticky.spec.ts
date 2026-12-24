@@ -8,7 +8,9 @@
  * under the header, each under the one above it, and the next band pushes them out together (A6.1); past half of main
  * an open lane's skill rows scroll with the people while the band, the eyebrow and the lanes stay, the stuck block no
  * taller than half of main (A6.2). A lane toggled while the head sticks shows or hides its own skill rows alone
- * (#1684): what stuck sticks still, what went by stays by, and no lane above it moves. A drag over the stuck block
+ * (#1684): what stuck sticks still, what went by stays by, and no lane above it moves. Folded by its heading
+ * (east-workspace#2113) the block is the band and one row, whose days stand on the grid's columns, by week and by month,
+ * and stick as the lanes did. A drag over the stuck block
  * lands on none of the rows it covers, and what the
  * keyboard reaches under it — a Shift+Tab onto a covered row, a keyboard drag's step to one — is brought out from
  * under it.
@@ -290,6 +292,54 @@ for (const theme of LAYOUT_THEMES) {
             }
             await toggle(early, false);
         });
+    });
+
+    test(`folded by its heading, the work requirement is one row a lane's height under its band, its days on the grid's columns with no word of it cut, and it sticks as its lanes did; opened there, its lanes are back in place (east-workspace#2113) (${theme}) @desktop`, async ({ page }) => {
+        await page.setViewportSize({ width: 1920, height: 1080 });
+        const { frame, rows } = await open(page, theme);
+        const heading = rows.locator("[data-roster-demand-toggle]").first(), first = firstGroup(await viewOf(rows));
+        const whole = headOf(await viewOf(rows), first);
+        await heading.click();
+        await settled(page);
+        for (const period of ["Week", "Month"] as const) {
+            await test.step(period, async () => {
+                if (period === "Month") {
+                    await frame.locator('[data-frame-slot="toolbar"]').getByRole("radio", { name: "Month", exact: true }).click();
+                    await settled(page);
+                    await expect(frame.locator('[data-roster-grid="people-month"]')).toBeVisible();
+                }
+                await rest(page, rows, 0);
+                await expect(heading).toHaveAttribute("aria-expanded", "false");
+                const head = headOf(await viewOf(rows), first);
+                expect(head.map(row => row.kind)).toEqual(["band", "demand"]);
+                expect(head[1]!.size, "a lane's height").toBe(36);
+                // Its days on the columns the people's are on, its words whole: a figure by month shows whole, clear of its cup's edge, or not at all.
+                const off = await rows.evaluate((el) => {
+                    const out: string[] = [], row = el.querySelector("[data-roster-demand]")!, person = el.querySelector("[data-roster-person-row]")!;
+                    const own = [...row.querySelectorAll<HTMLElement>("[data-roster-demand-day], [data-roster-demand-mark]")];
+                    const theirs = [...person.querySelectorAll<HTMLElement>("[data-roster-person-day], [data-roster-mark]")];
+                    if (own.length === 0 || own.length !== theirs.length) out.push(`${own.length} days over ${theirs.length}`);
+                    own.forEach((day, i) => {
+                        const is = day.getBoundingClientRect(), of = theirs[i]!.getBoundingClientRect();
+                        if (Math.abs(is.left - of.left) > 0.5 || Math.abs(is.right - of.right) > 0.5) out.push(`day ${i} is at ${is.left}–${is.right}, not ${of.left}–${of.right}`);
+                        const figure = day.querySelector("[data-roster-mark-figure]")?.getBoundingClientRect();
+                        if (figure !== undefined && figure.top < is.bottom && (figure.left < is.left + 1.5 || figure.right > is.right - 1.5)) out.push(`day ${i}'s figure runs to its edge`);
+                    });
+                    for (const word of row.querySelectorAll<HTMLElement>("*")) if (word.children.length === 0 && word.clientWidth > 0 && word.scrollWidth > word.clientWidth + 1) out.push(`"${word.textContent}" is cut`);
+                    return out;
+                });
+                expect(off).toEqual([]);
+                await rest(page, rows, await placeOf(page, rows, `row:requests:${first}`) - 300);
+                stacks(await viewOf(rows), head);
+            });
+        }
+        // Opened while it sticks: the lanes are under it as they were, and the view's head is whole again.
+        await heading.click();
+        await settled(page);
+        await frame.locator('[data-frame-slot="toolbar"]').getByRole("radio", { name: "Week", exact: true }).click();
+        await settled(page);
+        await rest(page, rows, 0);
+        expect(headOf(await viewOf(rows), first)).toEqual(whole);
     });
 
     test(`arrowed down the People grid, the row the keyboard moves to ends above main's horizontal scrollbar, inside its view (#1595) (${theme}) @desktop`, async ({ page }) => {

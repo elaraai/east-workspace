@@ -12,7 +12,7 @@
  * list that is no list of declared items, an empty key and a key given twice
  * are refused in the Allocation's name, each naming the remedy, before a kind
  * is built. An Allocation's payload reads the app's records as it is
- * evaluated — the bin kind's session, the lanes and the resources from their
+ * evaluated — the booking kind's session, the lanes and the resources from their
  * accessors — so what it carries of the items is held on e3 itself, by the
  * renderer's test (e3-ui-components' `allocation/toolbar-items.dom.test.tsx`,
  * over the yard's board under its rail and over the smallest board read
@@ -53,28 +53,28 @@ const declared = () => [
 
 describe("the items an Allocation's toolbar is given", () => {
     /**
-     * Builds the payload of the smallest board over the kiln yard's records — its bins, its bays, its kilns and its loads,
+     * Builds the payload of the smallest board over the kiln yard's records — its bookings, its bays, its kilns and its loads,
      * each read whole, and its fit — given `toolbarItems`, or none, and whatever else the test gives in place of its props:
      * refused, if it is, as it is built.
      */
     const payloadWith = (given: unknown, others: Readonly<{ [prop: string]: unknown }> = {}): void => {
         East.function([], AllocationPayloadType, ($) => {
-            const bins = $.let(Record.bind(yard.minimalBins));
-            const loads = $.let(Data.bind(yard.arrivals));
+            const bookings = $.let(Record.bind(yard.minimalBookings));
+            const loads = $.let(Data.bind(yard.requests));
             const kilns = $.let(Data.bind(yard.kilns));
             const bays = $.let(Data.bind(yard.yardBays));
             const fit = $.let(Func.bind(yard.minimalFit));
             return createAllocationPayload({
                 fit,
-                events: { bin: Schedule.events(bins, {
-                    name: "Bin", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                    quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
+                events: { booking: Schedule.events(bookings, {
+                    name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                    quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
                 }) },
                 resources: {
                     bays: Schedule.resources(bays.read(), { name: "Bays", icon: "warehouse", label: row => row.name, offset: row => row.offset }),
                     kilns: Schedule.resources(kilns.read(), { name: "Kilns", icon: "fire", label: row => row.name, min: row => row.min, max: row => row.max }),
                 },
-                arrivals: Allocation.arrivals(loads.read(), { label: row => row.code, quantity: row => row.m3, hold: row => variant("days", row.dryingDays) }),
+                requests: Allocation.requests(loads.read(), { label: row => row.code, quantity: row => row.m3, hold: row => variant("days", row.dryingDays) }),
                 ...(given === undefined ? {} : { toolbarItems: given }),
                 ...others,
             } as never);
@@ -105,28 +105,28 @@ describe("the items an Allocation's toolbar is given", () => {
     });
 
     test("the items are refused before a kind is built: a list that is none is named, whatever else the Allocation is given", () => {
-        // An Allocation with no bin kind is refused too, after the items.
-        assert.throws(() => payloadWith(declared(), { events: {} }), /^Error: Allocation: `events` holds the bins — /);
+        // An Allocation with no booking kind is refused too, after the items.
+        assert.throws(() => payloadWith(declared(), { events: {} }), /^Error: Allocation: `events` holds the bookings — /);
         assert.throws(() => payloadWith("print", { events: {} }), /^Error: Allocation: `toolbarItems` is a list of items, each declared with /);
     });
 });
 
 describe("the examples", () => {
-    test("the yard's board under its rail reads its kilns, its loads, its bays and its days whole and pages the bins, the bays and the kilns — the bins never read whole — and declares the two records its Saves commit to and the fit it asks", () => {
+    test("the yard's board under its rail reads its kilns, its loads, its bays and its days whole and pages the bookings, the bays and the kilns — the bookings never read whole — and declares the two records its Saves commit to and the fit it asks", () => {
         const manifest = deriveManifest(ex.allocationToolbarItems.fn);
         assert.deepEqual(manifest.paths.map(pathToString),
-            [`.records.${yard.kilns.name}`, `.records.${yard.arrivals.name}`, `.records.${yard.yardBays.name}`, `.records.${yard.yardDays.name}`]);
-        assert.deepEqual(manifest.pages.map(pathToString), [`.records.${yard.kilnBins.name}`, `.records.${yard.yardBays.name}`, `.records.${yard.kilns.name}`]);
-        assert.deepEqual([...new Set(manifest.records)], [yard.kilnBins.name, yard.yardDays.name]);
+            [`.records.${yard.kilns.name}`, `.records.${yard.requests.name}`, `.records.${yard.yardBays.name}`, `.records.${yard.yardDays.name}`]);
+        assert.deepEqual(manifest.pages.map(pathToString), [`.records.${yard.kilnBookings.name}`, `.records.${yard.yardBays.name}`, `.records.${yard.kilns.name}`]);
+        assert.deepEqual([...new Set(manifest.records)], [yard.kilnBookings.name, yard.yardDays.name]);
         assert.deepEqual([...new Set(manifest.functions)], [yard.yardFit.name]);
     });
 
-    test("the smallest board read only, with no rail and no days, reads the loads, the kilns, the bays and the bins whole, pages nothing, and declares the bins' record and the fit it asks", () => {
+    test("the smallest board read only, with no rail and no days, reads the loads, the kilns, the bays and the bookings whole, pages nothing, and declares the bookings' record and the fit it asks", () => {
         const manifest = deriveManifest(ex.allocationToolbarItemsReadOnly.fn);
         assert.deepEqual(manifest.paths.map(pathToString),
-            [`.records.${yard.arrivals.name}`, `.records.${yard.kilns.name}`, `.records.${yard.yardBays.name}`, `.records.${yard.minimalBins.name}`]);
+            [`.records.${yard.requests.name}`, `.records.${yard.kilns.name}`, `.records.${yard.yardBays.name}`, `.records.${yard.minimalBookings.name}`]);
         assert.deepEqual(manifest.pages.map(pathToString), []);
-        assert.deepEqual([...new Set(manifest.records)], [yard.minimalBins.name]);
+        assert.deepEqual([...new Set(manifest.records)], [yard.minimalBookings.name]);
         assert.deepEqual([...new Set(manifest.functions)], [yard.minimalFit.name]);
     });
 });

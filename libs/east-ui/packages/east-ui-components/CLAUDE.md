@@ -325,7 +325,13 @@ component, nothing in east-ui.
   — `data-op="add|chg|del|from"`, `data-fill="own|cell"`, `data-opn` on a
   total — and from main's own (`data-optimise-landing` while the result
   lands, `data-optimise-lit` for the highlight's 8 s), the cascade's one
-  binding `--optimise-delay` the hook writes. The slot goes on a builder's
+  binding `--optimise-delay` the hook writes. A builder may stage a landing of
+  its own (`LandingStage`, `land(run, staged)`): `before` does what comes first
+  — the Allocation's panels scroll to what changed in each — with main
+  `data-optimise-coming`, in which its recipe hides what the run added, and
+  answers what stops it; `stage` then writes each entry's delay over the
+  cascade's. The highlight, the totals and every early end stay the hook's.
+  The slot goes on a builder's
   own root, or — for a builder with no root of its own around its frame, the
   Sheet — on the frame's root through `BuilderFrame`'s `rootCss` and
   `rootProps`, never on a wrapper of the builder's own around the frame: a

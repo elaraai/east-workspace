@@ -25,6 +25,7 @@ import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 import { faClone, faPen, faTrashCan } from "@fortawesome/free-solid-svg-icons";
 import { EastChakraComponent } from "../../component";
 import { useDragEventChip } from "../../dnd/drag-layer";
+import { useSlotStyles } from "../../theme/slot-styles.js";
 import type { SnapGridDraftMark, SnapGridNode } from "./use-snap-grid-editing.js";
 import type { SnapGridWords } from "./messages.js";
 import { ALWAYS_STACKED, useTileGrows } from "./tile-grows.js";
@@ -102,6 +103,7 @@ interface TileProps {
 export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
     const { node, cell, styles, words, register } = p;
     const m = words.m;
+    const bar = useSlotStyles("iconBar");
     const key = node.key;
     // A move's origin names the node itself, as a drop names the node it lands beside.
     const from = useMemo(() => ({ surface: p.surface, row: key, slot: "", event: key }), [p.surface, key]);
@@ -175,17 +177,17 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
                     )}
                     {/* Its name and sizes over its top edge, and its toolbar at the other end (#1672, BLD-3); the tile's own name says both. */}
                     <Box as="span" css={styles.tileBadge} aria-hidden data-snap-grid-badge="">{p.badge}</Box>
-                    <Box css={styles.tileBar} data-snap-grid-tile-bar=""
+                    <Box css={bar.root} data-snap-grid-tile-bar=""
                         onPointerDown={(e: ReactPointerEvent) => e.stopPropagation()}
                         onKeyDown={(e: ReactKeyboardEvent) => { if (e.key !== "Escape") e.stopPropagation(); }}>
                         {onEdit !== undefined && (
-                            <chakra.button type="button" css={styles.tileAction} aria-label={m.edit()} title={m.edit()} data-snap-grid-edit=""
+                            <chakra.button type="button" css={bar.action} aria-label={m.edit()} title={m.edit()} data-snap-grid-edit=""
                                 onClick={(e: ReactMouseEvent) => { e.stopPropagation(); onEdit(key); }}>
                                 <FontAwesomeIcon icon={faPen} />
                             </chakra.button>
                         )}
                         {p.actions?.map((action) => (
-                            <chakra.button key={action.key} type="button" css={styles.tileAction} aria-label={action.label} title={action.label} data-snap-grid-action={action.key}
+                            <chakra.button key={action.key} type="button" css={bar.action} aria-label={action.label} title={action.label} data-snap-grid-action={action.key}
                                 onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
                                     e.stopPropagation();
                                     // The focus back on its tile, as a menu hands it back to its trigger: the keys a mode the action
@@ -196,11 +198,11 @@ export const SnapGridTileBox = memo(function SnapGridTileBox(p: TileProps) {
                                 <FontAwesomeIcon icon={action.icon} />
                             </chakra.button>
                         ))}
-                        <chakra.button type="button" css={styles.tileAction} aria-label={m.duplicate()} title={m.duplicate()} data-snap-grid-duplicate=""
+                        <chakra.button type="button" css={bar.action} aria-label={m.duplicate()} title={m.duplicate()} data-snap-grid-duplicate=""
                             onClick={(e: ReactMouseEvent) => { e.stopPropagation(); onDuplicate(key); }}>
                             <FontAwesomeIcon icon={faClone} />
                         </chakra.button>
-                        <chakra.button type="button" css={styles.tileAction} aria-label={m.remove()} title={m.remove()} data-snap-grid-remove="" data-danger=""
+                        <chakra.button type="button" css={bar.action} aria-label={m.remove()} title={m.remove()} data-snap-grid-remove="" data-danger=""
                             onClick={(e: ReactMouseEvent) => { e.stopPropagation(); onRemove(key); }}>
                             <FontAwesomeIcon icon={faTrashCan} />
                         </chakra.button>

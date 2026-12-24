@@ -175,6 +175,11 @@ export interface FitAnswers<Q, P, R> {
     error: string | undefined;
     /** Asks the failed question again (F3). */
     retry: () => void;
+    /**
+     * How many questions have settled: an answer landed, or one failed alone. `answer` and `refused` read what is kept and stay
+     * the same functions as it grows, so what is handed on from this fit, and drawn elsewhere, lists this to be drawn again.
+     */
+    settled: number;
 }
 
 /** A question waiting: what it asks, of which plan, and the plan and context it was asked over. */
@@ -223,6 +228,7 @@ export function useFit<Q, P extends object, C extends object, R>(questions: FitQ
     // The sessions' pending Save as drafts, made once for each context: the same drafts, the same patch.
     const handed = useRef(new WeakMap<C, readonly FuncCallDraft[]>());
     const [, changed] = useReducer((n: number) => n + 1, 0);
+    const [settled, settle] = useReducer((n: number) => n + 1, 0);
     // Why the question in flight failed before it was sent, or after its conflict: what `error` says beside a failed call's own.
     const [refused, setRefused] = useState<string | undefined>(undefined);
     // The questions waiting, the latest asked first.
@@ -245,7 +251,7 @@ export function useFit<Q, P extends object, C extends object, R>(questions: FitQ
         keptFor(asked.context, asked.plan).set(asked.key, result);
         flight.current = undefined;
         resent.current = 0;
-        changed();
+        settle();
     }, [call.result, call.pending, call.status, keptFor]);
     // A call refused because a record moved under its drafts lands nothing (rule 12): the page reads those records again. One
     // whose derived plan's change its record refused fails that question alone (rule 10).
@@ -262,7 +268,7 @@ export function useFit<Q, P extends object, C extends object, R>(questions: FitQ
             // The channel holds the failure until the next call is out: the question's, no failure of the fit's.
             passed.current = call.error;
             flight.current = undefined;
-            changed();
+            settle();
             return;
         }
         if (call.error.kind.type !== "conflict") return;
@@ -390,7 +396,7 @@ export function useFit<Q, P extends object, C extends object, R>(questions: FitQ
     // and one that failed alone (rule 10).
     const unanswered = waiting.current.some(w => Object.is(w.base, plan) && questions.complete?.(w.question) !== false && answer(w.question, w.of) === undefined
         && refusedOf(w.question, w.of) === undefined);
-    return { answer, ask, refused: refusedOf, pending: error === undefined && (call.pending || unanswered), error, retry };
+    return { answer, ask, refused: refusedOf, pending: error === undefined && (call.pending || unanswered), error, retry, settled };
 }
 
 /**
