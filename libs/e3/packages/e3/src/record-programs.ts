@@ -45,7 +45,8 @@ import { functionAt, sameEastType, signatureOf, type IndexFunction } from './rec
 import { argumentsType, callWithArguments, programOverArguments } from './record-arguments.js';
 import { emptiedRow } from './record-index.js';
 import { NestedPatchedType, NestedTouchedType } from './record-nested-programs.js';
-import { patchTypeOf } from './record-patches.js';
+import type { RowType } from './record-keys.js';
+import { patchTypeOf, structPatchOf } from './record-patches.js';
 import { sourceLoadEmitType } from './record-composite.js';
 import type { IRBundle, MigrationDef, MutationDef, RecordDef, RecordIndexDef, RecordSourceLoadDef } from './types.js';
 import { lazyBuilds, withoutLocation } from './lazy-build.js';
@@ -844,11 +845,7 @@ function entriesByPatch(
     if (valueType.type !== 'Struct') {
       throw new Error(`an entries index's row is a Struct, not ${printType(valueType)}`);
     }
-    const patchesType = StructType(Object.entries(valueType.fields).map(([name, type]) => [name, patchTypeOf(type)] as const));
-    const rowPatchType = VariantType({ unchanged: NullType, replace: StructType({ before: valueType, after: valueType }), patch: patchesType });
-    if (!sameEastType(rowPatchType, patchTypeOf(valueType))) {
-      throw new Error(`an entries index's patch of ${printType(valueType)} is not East's ${printType(patchTypeOf(valueType))}`);
-    }
+    const rowPatchType = structPatchOf(valueType);
     const fieldPatchType = VariantType({
       unchanged: NullType,
       replace: StructType({ before: entriesType, after: entriesType }),
@@ -1136,14 +1133,78 @@ function wholeRowsMaintenance(index: RecordIndexDef, keyType: EastType, valueTyp
 }
 
 /**
+ * The row's fields that alone say what an index holds of a row, where it is
+ * declared by fields and carries nothing of the row: an index `on` fields, an
+ * interval index, a summary and the record's totals.
+ *
+ * @returns The fields; undefined for an index whose key is a function of the
+ *   author's, for one that carries something of its row, and for one that is
+ *   maintained by the row's patch already
+ */
+function fieldsRead({ on = [], interval, summary, valueFn, nested, entries, span }: RecordIndexDef): readonly string[] | undefined {
+  if (valueFn !== undefined || nested !== undefined || entries !== undefined || span !== undefined) return undefined;
+  const event = interval ?? summary;
+  const fields = [...on, ...(summary?.key === undefined ? [] : [summary.key]), ...(event === undefined ? [] : [event.from, event.to])];
+  // Each once: an event may start and end at one field, and an interval index may be led by the field its events end at
+  return fields.length === 0 ? undefined : [...new Set(fields)];
+}
+
+/** Whether a row's patch leaves some of its fields as they were: `(RowPatch) → Boolean`. One that replaces the row, or a field, changes it. */
+function leavesFields(rowType: RowType, fields: readonly string[]) {
+  const patchType = structPatchOf(rowType);
+  // Those fields' patches, and what they are where each leaves its field
+  const patchesType: RowType = StructType(fields.map((field): readonly [string, EastType] => [field, patchType.cases.patch.fields[field]!]));
+  const left = Object.fromEntries(fields.map((field) => [field, variant('unchanged', null)]));
+  return East.function([patchType], BooleanType, ($, patch) => {
+    const unchanged = $.const(left, patchesType);
+    $.match(patch, {
+      unchanged: ($) => {
+        $.return(true);
+      },
+      replace: () => {},
+      patch: ($, patches) => {
+        $.return(East.equal(East.struct(patchesType, East.fields(patches, fields)), unchanged));
+      },
+    });
+    return false;
+  });
+}
+
+/**
  * What one index makes of one row a write changes: `(K, Option<V>, Option<V>,
- * Option<RowPatch>, Emit, Add) → Null`, its maintenance ({@link
- * indexMaintenance}) run on the row, and each op it gives emitted under the
- * index. A summary's are given to `add` instead, since many rows move one total
- * and a delta names an entry once ({@link withTotals}); in a composite record
- * each is of the row's source.
+ * Option<RowPatch>, Emit, Add) → Null`, given to it as {@link maintainedRow}
+ * gives it. An index is passed over for a row whose patch leaves every field it
+ * reads as it was ({@link fieldsRead}): what it holds of the row is what it held.
  */
 function indexChange(index: RecordIndexDef, types: DictWrite) {
+  const { keyType, valueType, rows, emitType, addType } = types;
+  const maintained = maintainedRow(index, types);
+  const fields = fieldsRead(index);
+  if (fields === undefined || valueType.type !== 'Struct') return maintained;
+  const leaves = leavesFields(valueType, fields);
+  const inputs = [keyType, OptionType(valueType), OptionType(valueType), OptionType(rows.patchType), emitType, addType] as const;
+  return East.function([...inputs], NullType, ($, key, held, next, patch, emit, add) => {
+    const leavesFn = $.const(leaves);
+    const maintainFn = $.const(maintained);
+    $.match(patch, {
+      some: ($, rowPatch) => {
+        $.if(leavesFn(rowPatch as never), ($) => {
+          $.return(null);
+        });
+      },
+      none: () => {},
+    });
+    $(maintainFn(key, held, next, patch, emit, add));
+  });
+}
+
+/**
+ * An index's maintenance ({@link indexMaintenance}) run on one row a write
+ * changes, and each op it gives emitted under the index. A summary's are given
+ * to `add` instead, since many rows move one total and a delta names an entry
+ * once ({@link withTotals}); in a composite record each is of the row's source.
+ */
+function maintainedRow(index: RecordIndexDef, types: DictWrite) {
   const { keyType, valueType, rows, emitType, addType, tagOf } = types;
   const inputs = [keyType, OptionType(valueType), OptionType(valueType), OptionType(rows.patchType), emitType, addType] as const;
   if (!summed(index)) {
@@ -1686,7 +1747,8 @@ function reduceOps(fn: IndexFunction, argTypes: readonly EastType[], steps: Writ
  * the reducer's result, the writes of an `edit` body, or the client's own patch
  * — after which the rest is shared: a row at a time in key order, its op
  * emitted under its key, and each index asked what the row's entries were and
- * what they become.
+ * what they become, but for one that reads none of what the row's patch changes
+ * ({@link indexChange}).
  *
  * An `edit` is two functions ({@link TwoPassFunctions}): the body, which emits
  * its writes as it makes them ({@link editWrites}), and what goes over them

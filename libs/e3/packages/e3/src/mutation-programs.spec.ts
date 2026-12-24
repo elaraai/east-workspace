@@ -21,16 +21,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ArrayType, DateTimeType, DictType, East, IntegerType, NullType, PatchType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
-  compareFor, equalFor, isVariant, parseFor, printFor, toEastTypeValue, variant, type EastType, type ValueTypeOf,
+  ArrayType, DateTimeType, DictType, East, IntegerType, NullType, OptionType, PatchType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
+  compareFor, diffFor, equalFor, isVariant, parseFor, printFor, some, toEastTypeValue, variant, type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import { DELTA_CONFLICT, RecordSummaryOpType, editTypeOf, mutationDeltaType } from '@elaraai/e3-types';
 import e3 from './index.js';
 import { record } from './record.js';
 import type { MutationBuilder, MutationDraft } from './record-builders.js';
 import { buildMutationProgram, deltaTargets } from './record-programs.js';
-import { compiledProgram } from './test-helpers.js';
-import type { MutationDef, RecordDef } from './types.js';
+import { at, compiledProgram, indexEntries } from './test-helpers.js';
+import type { MutationDef, RecordDef, RecordIndexDef } from './types.js';
 
 const RowType = StructType({ status: StringType, due: IntegerType, title: StringType });
 const PlansType = DictType(StringType, RowType);
@@ -584,6 +584,103 @@ describe('index maintenance inside the delta', () => {
       'by_tag:(ik="c", k="t1")=insert',
       'primary:"t1"=update',
     ]);
+  });
+});
+
+describe('an index declared by its fields, and a write that leaves some of them as they were (#2100)', () => {
+  const EventRow = StructType({
+    status: StringType, team: StringType, press: StringType, tags: SetType(StringType), start: OptionType(DateTimeType), end: DateTimeType, note: StringType,
+  });
+  const EventsType = DictType(StringType, EventRow);
+  type Event = ValueTypeOf<typeof EventRow>;
+  const rec = record('events', EventsType, {
+    initial: new Map(),
+    indexes: (index) => ({
+      by_status: index.on(['status']),
+      by_tag: index.on(['tags', 'team']),
+      running: index.interval({ on: ['team'], from: 'start', to: 'end' }),
+      // Declared by one field twice: the field its events end at leads it, and one is both ends of an event
+      ending: index.interval({ on: ['end'], from: 'start', to: 'end' }),
+      ended: index.interval({ from: 'end', to: 'end' }),
+      press_months: index.summary({ on: ['status'], key: 'press', from: 'start', to: 'end', tile: 'month' }),
+      months: index.totals({ on: ['team'], from: 'start', to: 'end', tile: 'month' }),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+  });
+  /** The fields each index of entries is declared by. */
+  const reads: Readonly<Record<string, readonly string[]>> = {
+    by_status: ['status'], by_tag: ['tags', 'team'], running: ['team', 'start', 'end'], ending: ['start', 'end'], ended: ['end'],
+  };
+
+  const held: Event = {
+    status: 'late', team: 'red', press: 'P-1', tags: new Set(['a', 'b']), start: some(at('2026-09-30T06:00:00.000')), end: at('2026-10-02T06:00:00.000'), note: 'was',
+  };
+  const moved: Event = {
+    status: 'ok', team: 'blue', press: 'P-2', tags: new Set(['b', 'c']), start: some(at('2026-08-30T06:00:00.000')), end: at('2026-10-09T06:00:00.000'), note: 'is',
+  };
+  const fields = Object.keys(EventRow.fields) as (keyof Event)[];
+  /** A row for every choice of fields: its key, the fields a write moves, and the row it leaves. */
+  const rows = Array.from({ length: 2 ** fields.length }, (_, choice) => {
+    const moves = fields.filter((_, place) => (choice >> place) % 2 === 1);
+    const left: Event = { ...held, ...Object.fromEntries(moves.map((field) => [field, moved[field]])) };
+    return { key: `e${choice.toString(2).padStart(fields.length, '0')}`, moves, left };
+  });
+  const state = (rowOf: (row: (typeof rows)[number]) => Event) => new SortedMap(rows.map((row) => [row.key, rowOf(row)] as const), compareFor(StringType));
+  const before = state(() => held);
+  const after = state(({ left }) => left);
+
+  /** What a write changes of an index: each entry it deletes or inserts, or each total's `add`. */
+  const written = (out: Emitted[], index: RecordIndexDef): string[] => out
+    .filter(({ target }) => target === index.name)
+    .map(({ key, op }) => `${key} ${index.summary === undefined ? partOf(op).type : printFor(RecordSummaryOpType)(op as never)}`)
+    .sort();
+  /** The same, as the index's build gives it: what it files of the rows before the write, and after it. */
+  const rebuilt = (index: RecordIndexDef): string[] => {
+    const print = printFor(toEastTypeValue(StructType({ ik: index.keyType, k: index.summary === undefined ? StringType : NullType })));
+    const [was, is] = [before, after].map((of) => indexEntries(rec.type, index, of).map(([entry, value]) => [print(entry), value] as const));
+    if (index.summary === undefined) {
+      const [gone, come] = [new Set(was!.map(([key]) => key)), new Set(is!.map(([key]) => key))];
+      return [...[...gone].filter((key) => !come.has(key)).map((key) => `${key} delete`), ...[...come].filter((key) => !gone.has(key)).map((key) => `${key} insert`)].sort();
+    }
+    const sums = new Map<string, { count: bigint; ms: bigint }>();
+    for (const [sign, given] of [[-1n, was!], [1n, is!]] as const) {
+      for (const [key, value] of given) {
+        const { count, ms } = value as { count: bigint; ms: bigint };
+        const sum = sums.get(key) ?? { count: 0n, ms: 0n };
+        sums.set(key, { count: sum.count + sign * count, ms: sum.ms + sign * ms });
+      }
+    }
+    return [...sums].filter(([, { count, ms }]) => count !== 0n || ms !== 0n).map(([key, sum]) => `${key} ${printFor(RecordSummaryOpType)(variant('add', sum))}`).sort();
+  };
+
+  /** Holds every index, as a write of the rows by these patches leaves it, to its rebuild. */
+  const assertRebuilt = (patchOf: (row: (typeof rows)[number]) => unknown): Emitted[] => {
+    const ops = new SortedMap<string, unknown>(rows.map((row) => [row.key, variant('update', patchOf(row))] as const), compareFor(StringType));
+    const out = emitted(rec, rec.mutations.patch, before, [variant('patch', ops)]);
+    assert.equal(conflictOf(out), undefined);
+    for (const index of Object.values<RecordIndexDef>(rec.indexes)) {
+      const expected = rebuilt(index);
+      assert.ok(expected.length > 0, `the write changes ${index.name}`);
+      assert.deepEqual(written(out, index), expected, index.name);
+    }
+    return out;
+  };
+
+  it('changes each index as its rebuild does, whichever fields a row\'s patch changes, and nothing of one that reads none of them', () => {
+    const diff = diffFor(EventRow);
+    const out = assertRebuilt(({ left }) => diff(held, left));
+    for (const [name, fields] of Object.entries(reads)) {
+      const changed = new Set(out.filter(({ target }) => target === name).map(({ keyValue }) => (keyValue as { k: string }).k));
+      assert.deepEqual([...changed].sort(), rows.filter(({ moves }) => moves.some((field) => fields.includes(field))).map(({ key }) => key).sort(), name);
+    }
+  });
+
+  it('takes a row replaced, or a field replaced, as a change of it, however little it changes', () => {
+    assertRebuilt(({ left }) => variant('replace', { before: held, after: left }));
+    assertRebuilt(({ moves }) => variant('patch', Object.fromEntries(fields.map((field) =>
+      [field, moves.includes(field) ? variant('replace', { before: held[field], after: moved[field] }) : variant('unchanged', null)]))));
+    // Every field of every row, most of them by what they already were
+    assertRebuilt(({ left }) => variant('patch', Object.fromEntries(fields.map((field) => [field, variant('replace', { before: held[field], after: left[field] })]))));
   });
 });
 
