@@ -643,7 +643,7 @@ describe("a board of several kinds: its slice, its fits' drafts and its optimise
         const several = optimiser("panels_spec_optimise", Several, (held) => ({ events: { deliveries: East.diff(held, held), runs: East.diff(held, held) } }));
         const one = optimiser("panels_spec_optimise_one", Allocation.Types.OptimiseResult(wh.WarehouseBookings), (held) => ({ bookings: East.diff(held, held) }));
         const payload = evaluated(() => ({ optimise: Func.bind(several as never) }));
-        assert.equal(payload.optimise.type === "some" && payload.optimise.value.name, "panels_spec_optimise");
+        assert.deepEqual(payload.optimise.map(({ run }) => run.name), ["panels_spec_optimise"]);
         assert.throws(() => board(() => ({ optimise: Func.bind(one as never) })), (error: Error) =>
             error.message.includes("not Allocation.Types.OptimiseResult({ deliveries: ") && error.message.endsWith(" — a patch of each record the Allocation edits"));
         assert.throws(() => East.compile(East.function([], FuncBindingType, () => allocationOptimiseBinding(undefined, { runs: wh.WarehouseBookings }, [])), refusingPlatform),

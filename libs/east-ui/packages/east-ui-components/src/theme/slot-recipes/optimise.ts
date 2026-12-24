@@ -24,6 +24,15 @@
  *     (`data-blink`): one blink, 560ms. Disabled: `--rule` edge, `--ink-5`
  *     mark. Under reduced motion the running state is its colours alone.
  *   - stop: the 11px stop glyph a running eye shows on hover.
+ *   - split / splitMore: the eye beside its menu, where the optimiser takes
+ *     one decision at a time — one box of two parts, the chevron 16px wide,
+ *     28 in a phone's second row.
+ *   - choiceTitle / choice / choiceIcons / choiceLabel / choiceDetail: the
+ *     menu's head and its entries — the icons of what a run decides in one
+ *     52px column, an arrow between two, or the eye; its words; what of it
+ *     changes, in the subtle mono at the row's end. The entry it is on has its
+ *     icons in the Elara ink. On a phone the menu is a view of its own, headed
+ *     by the view.
  *   - entry / entryReason: the eye as an entry of its builder's View, where
  *     the row's floor folds it (ruled 27 Oct 2026, "Into the View menu") —
  *     the View's own `xs` ghost button, the 14px mark before its words: the
@@ -132,7 +141,7 @@ const LANDING = {
 
 export const optimiseSlotRecipe = defineSlotRecipe({
     className: "elara-optimise",
-    slots: ["eye", "button", "stop", "entry", "entryReason", "banner", "bannerBox", "legendItem", "legendSwatch", "landing"],
+    slots: ["eye", "button", "stop", "split", "splitMore", "choiceTitle", "choice", "choiceIcons", "choiceLabel", "choiceDetail", "entry", "entryReason", "banner", "bannerBox", "legendItem", "legendSwatch", "landing"],
     base: {
         eye: {
             display: "block",
@@ -211,6 +220,38 @@ export const optimiseSlotRecipe = defineSlotRecipe({
             pointerEvents: "none",
             "& svg": { width: "1em", height: "1em" },
         },
+        // The eye beside its menu, one box of two parts, as Save and its chevron are.
+        split: {
+            display: "inline-flex", alignItems: "stretch", flex: "none", borderRadius: "md",
+            "& [data-optimise-button]": { borderTopRightRadius: "0", borderBottomRightRadius: "0" },
+            // The focus stands over the edge between them, never under it.
+            "& [data-optimise-button]:focus-visible": { position: "relative", zIndex: 1 },
+        },
+        splitMore: {
+            display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "none", boxSizing: "border-box", width: "16px", height: "auto", alignSelf: "stretch", padding: "0",
+            borderWidth: "1px", borderLeftWidth: "0", borderStyle: "solid", borderColor: "border.strong", borderTopRightRadius: "md", borderBottomRightRadius: "md",
+            background: "bg.surface", color: "fg.muted", cursor: "pointer", transitionProperty: "background, border-color", transitionDuration: "{durations.fast}",
+            "& svg": { fontSize: "8px", transform: "translateY(-0.0625em)" },
+            _hover: { background: "bg.canvas", color: "fg.strong" },
+            "&[data-state=open], &[aria-expanded=true]": { background: "bg.subtle", color: "fg.strong" },
+            _focusVisible: { outline: "none", boxShadow: "{shadows.focus}", position: "relative", zIndex: 2 },
+            _disabled: { color: "fg.faint", cursor: "default", _hover: { background: "bg.surface", color: "fg.faint" } },
+            "[data-running] > &": { borderColor: "elara.ink" },
+        },
+        // A run in the menu: its icons in a column of one width, its words, and what of it changes at the row's end.
+        choice: { gap: "{spacing.3}", minWidth: "300px", "[data-frame-layer-content] &": { minWidth: "0" }, "&[data-highlighted] [data-eye-iris]": { fill: "elara" }, "&[data-highlighted] [data-eye]": { color: "elara.ink" } },
+        choiceIcons: {
+            display: "inline-flex", alignItems: "center", justifyContent: "flex-start", gap: "5px", flex: "none", width: "52px", color: "fg.muted",
+            "& svg:not([data-eye])": { width: "14px", height: "12px" }, "& [data-choice-arrow]": { width: "8px", height: "8px", color: "fg.subtle" },
+            "[data-highlighted] > &": { color: "elara.ink" },
+        },
+        choiceLabel: { flex: "1 1 auto", whiteSpace: "nowrap" },
+        choiceDetail: {
+            flex: "none", textStyle: "mono.xs", color: "fg.subtle", whiteSpace: "nowrap",
+            "[data-frame-layer-content] &": { flex: "0 1 auto", minWidth: "0", whiteSpace: "normal", textAlign: "end" },
+        },
+        // On a phone the menu is a view of its own, headed with the same words.
+        choiceTitle: { "[data-frame-layer-content] &": { display: "none" } },
         // On the View's own button (`xs`, ghost), which lays it out and draws its states: the mark's own colours here — a run
         // out keeps its running colours under the pointer, as its words say Stop.
         entry: {
@@ -271,7 +312,7 @@ export const optimiseSlotRecipe = defineSlotRecipe({
             sm: { button: { width: "24px", height: "24px" } },
             toolbar: { button: { width: "32px", height: "28px" } },
             // A phone's second row: the history's 44px squares beside it (`Mobile Builder Frame Spec.md` FR6).
-            row: { button: { width: "44px", height: "44px" } },
+            row: { button: { width: "44px", height: "44px" }, splitMore: { width: "28px", "& svg": { fontSize: "12px" } } },
         },
     },
     defaultVariants: { size: "md" },

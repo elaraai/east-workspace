@@ -302,6 +302,12 @@ export interface BuilderFramePanes {
      */
     reveal(side: "start" | "end"): void;
     /**
+     * Folds a pane where it is open: what main needs more room for than the pane leaves it.
+     *
+     * @param side - The pane's side
+     */
+    close(side: "start" | "end"): void;
+    /**
      * What of main shows beside the panes: main's box, less what an overlay pane open over it covers as it is drawn
      * now — what the host keeps an item it shows clear of, as the Calendar brings a picked event out from under the
      * Inspector the pick opened. A pinned pane sits beside main, and a phone's pane is a view over the whole builder,
@@ -924,6 +930,7 @@ export function BuilderFrame(props: BuilderFrameProps) {
     useImperativeHandle(panesRef, (): BuilderFramePanes => ({
         open: (side) => fromCode.current.open(side, false),
         reveal: (side) => fromCode.current.open(side, true),
+        close: (side) => fromCode.current.close(side),
         mainShown: () => fromCode.current.shown(),
     }), []);
     const paneHandles = useMemo((): Record<Side, FramePaneHandle> => ({

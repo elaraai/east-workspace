@@ -22,6 +22,7 @@ import { HolderPanel, holderBinLeast } from "./holder-panel.js";
 import { LanePanel, lanesShown, type ShownLanes } from "./lane-panel.js";
 import { compareString } from "./model.js";
 import type { LinkedPanel, PanelPlace } from "./panel-links.js";
+import type { OptimiseAim } from "./optimise-runs.js";
 import { PanelPlaces } from "./panel-places.js";
 import { holderRows, panelLanes, type HolderRows } from "./panel-rows.js";
 import { PanelTable, tableLeast } from "./panel-table.js";
@@ -72,6 +73,8 @@ export interface PanelsViewProps {
     readonly open: readonly string[];
     readonly toggle: (slot: string) => void;
     readonly sessions: OptimiseSessions;
+    /** What a run of the optimiser would change, or is changing. */
+    readonly aim?: (OptimiseAim & { readonly running: boolean }) | undefined;
 }
 
 /**
@@ -104,7 +107,7 @@ function useRestMarks(root: RefObject<HTMLElement | null>, board: PanelsBoard): 
 interface Drawn { readonly slot: string; readonly name: string; readonly icon: string; readonly kind: KindBoard | undefined; readonly holder: HolderBoard | undefined; readonly lanes: ShownLanes | undefined; readonly rows: HolderRows | undefined }
 
 /** The panels (see the module docs). */
-export function PanelsView({ board, room, open, toggle }: PanelsViewProps) {
+export function PanelsView({ board, room, open, toggle, aim }: PanelsViewProps) {
     const { styles, payload, window, kinds, holders, day, range, drag } = board, root = useRef<HTMLDivElement | null>(null), [places] = useState(() => new PanelPlaces());
     const timeline = window.view.layout === "timeline";
     const { isOpen, optimised, lit } = board;
@@ -130,6 +133,9 @@ export function PanelsView({ board, room, open, toggle }: PanelsViewProps) {
     const books = (slot: string) => drawn.find(panel => sameKey(panel.slot, slot))?.kind !== undefined;
     // To the right of the panel its allocations are on, a panel that books is mirrored.
     const mirrored = (kind: KindBoard, i: number) => payload.panels.findIndex(({ slot }) => sameKey(slot, kind.holder)) < i;
+    // The panels a run is about say so on their own labels, and the channel between two on its link: never what is in them.
+    const litChannel = (left: string, right: string) => aim?.links.some(([a, b]) => sameKey(a, left) && sameKey(b, right)) === true ? (aim.running ? "running" : "") : undefined;
+    const litPanel = (slot: string) => aim !== undefined && (aim.panels.has(slot) || aim.links.some(pair => pair.includes(slot))) ? (aim.running ? "running" : "") : undefined;
     const alone = open.length === 1, holds = open.some(slot => !books(slot)), says = open[0];
     const pane = ({ slot, name, icon, kind, holder, lanes, rows }: Drawn, i: number) => {
         const isShown = open.includes(slot), lane = widths.get(slot) ?? LANE_LEAST, { boxes, total, totalSays } = railBoxes(board, slot), range = panelRange(board, slot);
@@ -142,10 +148,10 @@ export function PanelsView({ board, room, open, toggle }: PanelsViewProps) {
                 : holder !== undefined && rows !== undefined ? <HolderPanel board={board} holder={holder} rows={rows} says={says === slot} root={root} places={places} /> : null;
         // The board's one panel is its main area, and where one shows at a time the strip over it names it: no row of its own
         // says so again, and there is nothing to fold it beside.
-        if (drawn.length === 1 || narrow) return <Box css={styles.panel} style={sized()} data-allocation-panel-box={slot} data-fill="" data-bare="">{body}</Box>;
+        if (drawn.length === 1 || narrow) return <Box css={styles.panel} style={sized()} data-allocation-panel-box={slot} data-fill="" data-bare="" data-optimise-aim={litPanel(slot)}>{body}</Box>;
         // Beside a panel that holds, a panel that books is as wide as its lanes; else, as in the Table, the open panels share the room.
         const fixed = timeline && holds && kind !== undefined, width = `${48 + (lanes?.keys.length ?? 0) * lane + room.gutter}px`;
-        return <Box css={styles.panel} style={!isShown ? { width: `${PANEL_RAIL}px` } : sized(fixed ? { width } : undefined)} data-allocation-panel-box={slot} data-fill={isShown && !fixed ? "" : undefined}>
+        return <Box css={styles.panel} style={!isShown ? { width: `${PANEL_RAIL}px` } : sized(fixed ? { width } : undefined)} data-allocation-panel-box={slot} data-fill={isShown && !fixed ? "" : undefined} data-optimise-aim={litPanel(slot)}>
             <DockPane storageKey={`${board.storageKey}.panel.${slot}`} tabs={[{ key: slot, label: name, count: range, body }]} label={name} icon={icon} surface="shell" railSize={`${PANEL_RAIL}px`}
                 expandedSize="100%" side={panelSide(room.panels, open, i)} collapsible={!alone || !isShown} tabCollapses collapsed={!isShown} onCollapsedChange={() => toggle(slot)} keepMounted={false}
                 badge={boxes.length > 0 ? boxes.length : total} active={boxes.length > 0} detail={boxes.length > 0 ? undefined : sums} railBody={boxes.length === 0 ? undefined : <RailBoxes styles={styles} boxes={boxes} onBox={key => board.reveal(slot, key)} />} />
@@ -165,7 +171,7 @@ export function PanelsView({ board, room, open, toggle }: PanelsViewProps) {
     return <Box ref={root} css={styles.panels} data-allocation-panels="" data-allocation-timeline={timeline ? "" : undefined} data-allocation-drag={drag.grip?.type}
         data-allocation-pick={board.pick !== undefined && drag.grip === undefined ? "" : undefined} data-reserve={unheld ? "refused" : undefined}>
         {drawn.map((panel, i) => <Fragment key={panel.slot}>
-            {timeline && i > 0 && open.includes(panel.slot) && open.includes(drawn[i - 1]!.slot) && <Box css={styles.panelChannel} data-allocation-channel="">
+            {timeline && i > 0 && open.includes(panel.slot) && open.includes(drawn[i - 1]!.slot) && <Box css={styles.panelChannel} data-allocation-channel="" data-optimise-aim={litChannel(drawn[i - 1]!.slot, panel.slot)}>
                 <Box css={styles.panelChannelHead} />
                 <Box css={styles.channelHead} title="Links run through this channel"><span /><span><FontAwesomeIcon icon={faLink} aria-hidden="true" /></span></Box>
             </Box>}

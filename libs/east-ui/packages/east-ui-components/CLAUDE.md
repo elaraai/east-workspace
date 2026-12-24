@@ -311,7 +311,14 @@ component, nothing in east-ui.
   (`toolbar`, 32 × 28 as the builders' rows' controls stand; `md` 32 × 32;
   `sm` 24 × 24), running, blinking and disabled states, its names
   `optimiseMessages`' — a period that cannot be optimised at all lists no
-  eye, one whose reads are in flight a disabled one; `OptimiseEntry` — the eye
+  eye, one whose reads are in flight a disabled one; `OptimiseMenuButton` — the
+  eye beside a menu, where the app's optimiser takes one decision at a time as
+  well as them all (`optimiseToolbarItem`'s `menu`): the eye starts the run that
+  may change everything, or opens the menu where there is none, and the menu lists
+  each run by its words and the icons of what it decides, that one first; the
+  entry it is on is told to the builder (`onAim`), which marks the heads of what
+  the run is about — never what they hold: an item glows only where a run changed
+  it; `OptimiseEntry` — the eye
   as an entry of its builder's View, which the row's floor folds it into
   (below), the View's own `xs` button: the same run, its Stop, and while the
   eye is off, off too, saying why (`Read-only`) beside its name; `OptimiseBanner`

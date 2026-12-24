@@ -26,13 +26,17 @@
  * stages its own landing ({@link OptimisePartsArgs.staged}) has the banner in
  * its slot before anything of it starts.
  *
+ * Where the app's optimiser takes one decision at a time ({@link OptimisePartsArgs.menu}),
+ * the eye has a menu of the runs, and the View an entry each: the builder is told
+ * which was picked, puts the run over that one's function, and the run starts.
+ *
  * @packageDocumentation
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
     OptimiseBanner, OptimiseEntry, optimiseRunningLine, optimiseStoppedLine, optimiseToolbarItem,
-    type HistoryAction, type Landing, type LandingStage, type OptimiseButtonSize, type OptimiseOutcome, type ToolbarItem,
+    type HistoryAction, type Landing, type LandingStage, type OptimiseButtonSize, type OptimiseChoice, type OptimiseOutcome, type ToolbarItem,
 } from "@elaraai/east-ui-components";
 import type { LoadingLineValue } from "@elaraai/east-ui-components/internal";
 import type { OptimiseRun } from "./use-optimise.js";
@@ -68,8 +72,19 @@ export interface OptimisePartsArgs<Req> {
     readonly landKey: unknown;
     /** The eye's size: `toolbar` — 32 × 28, the builders' toolbar rows' — unless given. */
     readonly size?: OptimiseButtonSize | undefined;
+    /** The runs to choose from, where the app's optimiser takes several decisions: the eye has a menu of them. None, and it is the eye alone. */
+    readonly menu?: OptimiseMenu | undefined;
     /** How the builder stages a landing of its own: the shared cascade unless given. */
     readonly staged?: LandingStage | undefined;
+}
+
+/** Several runs, and the one asked for: `run` is the run over the asked one's function. */
+export interface OptimiseMenu {
+    readonly choices: readonly OptimiseChoice[];
+    /** The run asked for, how many have been asked for so far, and what its period is called: starts as `n` moves, once `run` is over its function. */
+    readonly asked: { readonly n: number; readonly period: string } | undefined;
+    readonly onPick: (key: string) => void;
+    readonly onAim: (key: string | undefined) => void;
 }
 
 /** The parts, as a builder lists them in its frame. */
@@ -114,7 +129,7 @@ export interface OptimiseParts {
  * @param args - The run, the landing, the period, its request and what moves as the builder's reads do
  * @returns The parts
  */
-export function useOptimiseParts<Req>({ run, landing, period, readOnly, busy = false, request, landKey, size = "toolbar", staged }: OptimisePartsArgs<Req>): OptimiseParts {
+export function useOptimiseParts<Req>({ run, landing, period, readOnly, busy = false, request, landKey, size = "toolbar", menu, staged }: OptimisePartsArgs<Req>): OptimiseParts {
     // Whether the banner stays away for this highlight: a Redo's replay (R9).
     const [quiet, setQuiet] = useState(false);
     // A landing waiting for the builder's reads to move from where they stood as its step was recorded.
@@ -136,6 +151,16 @@ export function useOptimiseParts<Req>({ run, landing, period, readOnly, busy = f
         run.start(live.current.request, live.current.period);
     }, [end, run]);
     const { outcome } = run;
+    // A run picked from the menu: started once the run is over its function, once each time one is picked.
+    const asked = menu?.asked, begun = useRef(0);
+    useEffect(() => {
+        if (asked === undefined || asked.n === begun.current) return;
+        begun.current = asked.n;
+        end();
+        setQuiet(false);
+        run.start(live.current.request, asked.period);
+    }, [asked, end, run]);
+    const listed = menu?.choices, onPick = menu?.onPick, onAim = menu?.onAim;
     // A result with nothing to change lights the highlight with no landing: its banner shows for the 8s (R10) — once per outcome.
     useEffect(() => {
         if (outcome?.kind === "none") light();
@@ -148,11 +173,12 @@ export function useOptimiseParts<Req>({ run, landing, period, readOnly, busy = f
     }, [readOnly, running, stop]);
     const toolbarItem = useMemo(() => run.offered && !readOnly ? optimiseToolbarItem({
         period, running: run.running, blink: run.blinks, disabled: busy, onRun, onStop: run.stop, size,
-    }) : undefined, [run.offered, run.running, run.blinks, run.stop, period, readOnly, busy, onRun, size]);
+    }, listed === undefined || onPick === undefined ? undefined : { choices: listed, onPick, onAim }) : undefined, [run.offered, run.running, run.blinks, run.stop, period, readOnly, busy, onRun, size, listed, onPick, onAim]);
     // The eye's entry in the View: the same run, named and off as the eye is.
     const entry = useMemo(() => run.offered && !readOnly
-        ? <OptimiseEntry period={period} running={run.running} disabled={busy} onRun={onRun} onStop={run.stop} />
-        : undefined, [run.offered, run.running, run.stop, period, readOnly, busy, onRun]);
+        ? listed === undefined || onPick === undefined || run.running ? <OptimiseEntry period={period} running={run.running} disabled={busy} onRun={onRun} onStop={run.stop} />
+            : <>{listed.map(({ key, label }) => <OptimiseEntry key={key} period={label} running={false} disabled={busy} onRun={() => onPick(key)} onStop={run.stop} />)}</>
+        : undefined, [run.offered, run.running, run.stop, period, readOnly, busy, onRun, listed, onPick]);
     const shown: OptimiseOutcome | undefined = useMemo(() => {
         if (outcome === undefined) return undefined;
         if (outcome.kind === "fail") return { kind: "fail", period: outcome.period, ...(outcome.refused === undefined ? {} : { reason: outcome.refused }) };
@@ -164,7 +190,7 @@ export function useOptimiseParts<Req>({ run, landing, period, readOnly, busy = f
     }, [outcome, lit, coming, quiet]);
     // No close on the banner (§8): done and none go with the highlight, a failure with the next run.
     const banner = useMemo(() => run.offered ? <OptimiseBanner outcome={shown} /> : null, [run.offered, shown]);
-    const line = run.running ? optimiseRunningLine(period, run.seconds) : run.stopped ? optimiseStoppedLine() : undefined;
+    const line = run.running ? optimiseRunningLine(asked?.period ?? period, run.seconds) : run.stopped ? optimiseStoppedLine() : undefined;
     const acted = useCallback((action: HistoryAction, redoOrigin?: string) => {
         if (action === "undo" || action === "apply" || action === "discard") end();
         else if (action === "redo" && redoOrigin === "optimise" && outcome?.kind === "done") { setQuiet(true); landAfter(outcome.run); }
