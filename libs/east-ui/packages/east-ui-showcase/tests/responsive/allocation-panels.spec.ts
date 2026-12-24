@@ -21,6 +21,9 @@
  *    its delivery has left, and its landing dragged with nothing selected first.
  *  - N6 below 480px of main, one panel at a time behind a strip that names them
  *    all, its lanes filling it.
+ *  - N7 a panel's summary (#2113): a bar on each of its columns, over a day, a
+ *    week and a month; its title on the lines a row's own name is on; the band
+ *    under the head as its rows scroll; folded, one 28px row that cuts nothing.
  *
  * Every measurement is taken from the laid-out page.
  */
@@ -92,7 +95,7 @@ const links = (entry: Locator) => entry.locator("[data-allocation-panels]").firs
         const at = (length: number) => { const p = path.getPointAtLength(length).matrixTransform(matrix); return { x: p.x, y: p.y }; };
         const ends = [at(0), at(path.getTotalLength())], cardEl = root.querySelector(`[data-allocation-card="${id}"]`);
         const own = root.querySelector(`[data-allocation-item="${resource}|${id}"]`), rowEl = own ?? root.querySelector(`[data-allocation-resource="${resource}"]`);
-        const seen = (el: Element | null | undefined) => { if (el === null || el === undefined || view === undefined) return undefined; const b = el.getBoundingClientRect(), middle = b.top + b.height / 2; return middle > view.top + 36 && middle < view.bottom - 36 ? b : undefined; };
+        const seen = (el: Element | null | undefined) => { if (el === null || el === undefined || view === undefined) return undefined; const b = el.getBoundingClientRect(), middle = b.top + b.height / 2; const under = el.closest("[data-allocation-panel-box]")?.querySelector("[data-allocation-summary]")?.getBoundingClientRect().height ?? 0; return middle > view.top + under + 36 && middle < view.bottom - 36 ? b : undefined; };
         const cardBox = seen(cardEl), rowBox = seen(rowEl);
         const near = (what: string, end: { y: number }, box: DOMRect | undefined) => { if (box !== undefined && (end.y < box.top - 1 || end.y > box.bottom + 1)) off.push(`${path.dataset.allocationLink}'s ${what} end is at ${Math.round(end.y)}, its ${what} from ${Math.round(box.top)} to ${Math.round(box.bottom)}`); };
         // The card's end is the one nearer it across.
@@ -275,6 +278,57 @@ test.describe("the Allocation's linked panels @desktop", () => {
         await undo(entry).click();
         await expect(undo(entry)).toBeDisabled();
         expect(await figures()).toEqual(["6", "6", "6"]);
+    });
+
+    /** What is off in the summaries drawn: a bar not on its column, a title off a row's lines, a band not under its head, or one the wrong height. */
+    const summaries = (entry: Locator, tall: number) => entry.locator("[data-allocation-frame]").first().evaluate((frame, tall) => {
+        const out: string[] = [], bands = [...frame.querySelectorAll<HTMLElement>("[data-allocation-summary]")];
+        const apart = (what: string, is: number, of: number, by = 0.75) => { if (Math.abs(is - of) > by) out.push(`${what} is at ${is.toFixed(2)}, not ${of.toFixed(2)}`); };
+        for (const band of bands) {
+            const slot = band.dataset.allocationSummary!, box = band.closest("[data-allocation-panel-box]")!, at = band.getBoundingClientRect();
+            apart(`${slot}'s height`, at.height, tall);
+            const lanes = [...box.querySelectorAll("[data-allocation-lane]")].map(lane => lane.getBoundingClientRect()), plot = box.querySelector("[data-allocation-plot]")?.getBoundingClientRect();
+            const bars = [...band.querySelectorAll<HTMLElement>("[data-allocation-summary-bar]")];
+            if (bars.length === 0) out.push(`${slot} has no bar`);
+            if (lanes.length > 0 && bars.length !== lanes.length) out.push(`${slot} has ${bars.length} bars over ${lanes.length} lanes`);
+            bars.forEach((bar, i) => {
+                const is = bar.getBoundingClientRect(), wide = plot === undefined ? 0 : plot.width / bars.length;
+                const column = lanes[i] ?? (plot === undefined ? undefined : { left: plot.left + wide * i, right: plot.left + wide * (i + 1) });
+                if (column === undefined) { out.push(`${slot}'s bar ${i} has no column`); return; }
+                apart(`${slot}'s bar ${i}`, (is.left + is.right) / 2, (column.left + column.right) / 2, 1);
+                if (is.width > column.right - column.left) out.push(`${slot}'s bar ${i} is wider than its column`);
+                if (is.top < at.top || is.bottom > at.bottom) out.push(`${slot}'s bar ${i} is out of its band`);
+            });
+            // Open, its name is as far under the band's top as a row's name is under the row's.
+            const row = box.querySelector("[data-allocation-resource]"), name = row?.querySelector("[data-allocation-line]")?.parentElement?.firstElementChild, title = band.querySelector("[data-allocation-summary-title]")!;
+            if (band.hasAttribute("data-open") && row !== null && name !== null && name !== undefined) apart(`${slot}'s title`, title.getBoundingClientRect().top - at.top, name.getBoundingClientRect().top - row.getBoundingClientRect().top);
+        }
+        return { bands: bands.map(band => band.dataset.allocationSummary!), off: out };
+    }, tall);
+    test("N7: a summary's bars stand on its panel's columns, over a day, a week and a month, open and folded, its band under the head as its rows scroll, and no word of it is cut", async ({ page }) => {
+        const entry = await board(page, 1920), all = ["bays", "shelves", "lines"];
+        await openAll(page, entry, ["shelves", "lines"]);
+        const toolbar = entry.locator("[data-frame-slot=toolbar]"), fold = async () => { for (const slot of all) await entry.locator(`[data-allocation-summary="${slot}"] button`).click(); await settled(page); };
+        for (const period of ["Day", "Week", "Month"]) {
+            await toolbar.getByText(period, { exact: true }).first().click();
+            await settled(page);
+            expect(await summaries(entry, 96), period).toEqual({ bands: all, off: [] });
+            expect(await broken(entry), period).toEqual([]);
+            await fold();
+            expect(await summaries(entry, 28), `${period}, folded`).toEqual({ bands: all, off: [] });
+            expect(await broken(entry), `${period}, folded`).toEqual([]);
+            await fold();
+        }
+        // One legend for them all, at the builder's foot.
+        await expect(entry.locator("[data-plan-bar-legend]")).toHaveCount(1);
+        await expect(entry.locator("[data-plan-bar-stage]")).toHaveText(["Aisle A", "Aisle B", "Aisle C"]);
+        await toolbar.getByText("Day", { exact: true }).first().click();
+        await settled(page);
+        const band = entry.locator('[data-allocation-summary="bays"]'), was = (await band.boundingBox())!.y;
+        const by = await panel(entry, "bays").evaluate(el => { const view = [...el.querySelectorAll("*")].find(e => e.scrollHeight > e.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(e).overflowY)); if (view === undefined) return 0; view.scrollTop = 72; return view.scrollTop; });
+        expect(by, "the plan day scrolls").toBeGreaterThan(0);
+        await settled(page);
+        expect((await band.boundingBox())!.y).toBeCloseTo(was, 0);
     });
 
     for (const theme of LAYOUT_THEMES) {

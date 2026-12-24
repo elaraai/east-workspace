@@ -21,12 +21,15 @@
  */
 
 import {
-    Expr, FloatType, NullType, StringType, StructType, VariantType, isVariant, variant,
+    Expr, FloatType, NullType, OptionType, StringType, StructType, VariantType, isVariant, variant,
     type EastType, type SubtypeExprOrValue, type ValueTypeOf,
 } from "@elaraai/east";
 import { TimeStepType } from "@elaraai/east-ui";
 import type { ScheduleEventKind } from "../schedule/events.js";
 import type { ScheduleResourceKind } from "../schedule/resources.js";
+import { AllocationPanelSummaryType, allocationSummaryOf, type AllocationPanelSummaryConfig } from "./summary.js";
+
+export { AllocationPanelSummaryType, type AllocationPanelSummaryConfig, type AllocationSummaryFunction } from "./summary.js";
 
 // ============================================================================
 // A panel, as an app declares it and as the payload carries it
@@ -57,6 +60,13 @@ export interface AllocationPanel {
     every?: SubtypeExprOrValue<TimeStepType> | { readonly [P in AllocationPeriod]?: SubtypeExprOrValue<TimeStepType> };
     /** The hours of a day it draws, `0 ≤ from < to ≤ 24`; the whole day by default, and always for a kind with an amount in each bin, whose bins are its days, or parts of them. */
     hours?: { from: number; to: number };
+    /**
+     * A summary over its rows (#2113): a stacked bar for each of its columns, a bin or a lane, as tall as the column's
+     * capacity, which the app works out in one East function. It stays under the panel's head as its rows scroll, and folds to
+     * one thin row. It follows every draft, and the bars a run of `optimise` changed light with the bookings it changed. Left
+     * out, none.
+     */
+    summary?: AllocationPanelSummaryConfig;
 }
 
 /**
@@ -79,11 +89,13 @@ export type AllocationAxisType = typeof AllocationAxisType;
  * @property axis - Which way its time runs
  * @property every - Its bin in each period; the same in all three for a vertical panel
  * @property hours - The hours of a day it draws
+ * @property summary - The summary over its rows; `none` for none
  */
 export const AllocationPanelType = StructType({
     slot: StringType, name: StringType, icon: StringType, axis: AllocationAxisType,
     every: StructType({ day: TimeStepType, week: TimeStepType, month: TimeStepType }),
     hours: StructType({ from: FloatType, to: FloatType }),
+    summary: OptionType(AllocationPanelSummaryType),
 });
 
 /** Type representing {@link AllocationPanelType}. */
@@ -214,7 +226,8 @@ function binsOf(panel: AllocationPanel, axis: "vertical" | "horizontal", stocked
  * @returns The panels as the payload carries them, left to right
  * @throws {Error} When `panels` lists other slots than the ones the events book into or have allocations on, or one twice;
  *   for an axis, an `every` or `hours` of another form, or of one a kind with an amount in each bin does not take; for an
- *   arrangement that is not drawn yet; and for a kind whose two panels are not beside each other
+ *   arrangement that is not drawn yet; for a kind whose two panels are not beside each other; and for a `summary` with no
+ *   title, or whose function is over other booking kinds than the panel's
  * @internal
  */
 export function allocationPanelsOf(panels: readonly AllocationPanel[], places: readonly AllocationPlace[], resources: Kinds) {
@@ -251,7 +264,13 @@ export function allocationPanelsOf(panels: readonly AllocationPanel[], places: r
         if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to > 24 || from >= to) {
             throw new Error(`Allocation: \`panels\`' "${panel.of}" draws its \`hours\` from ${from} to ${to} — hours are within a day, 0 to 24, from before to`);
         }
-        return { slot: panel.of, name: kind.name, icon: kind.icon, axis: variant(axis, null), every: amounts(panel.of) ? amountBinOf(panel) : binsOf(panel, axis, kind.accessors.stock !== undefined), hours: { from, to } };
+        // The booking kinds on it: the one it books, or every one with allocations on it.
+        const on = Object.fromEntries(places.filter((place) => place.lanes === panel.of || place.allocations === panel.of).map((place) => [place.slot, place.kind.rowType]));
+        return {
+            slot: panel.of, name: kind.name, icon: kind.icon, axis: variant(axis, null), hours: { from, to },
+            every: amounts(panel.of) ? amountBinOf(panel) : binsOf(panel, axis, kind.accessors.stock !== undefined),
+            summary: allocationSummaryOf(panel.summary, panel.of, on),
+        };
     });
 }
 

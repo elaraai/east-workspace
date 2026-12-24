@@ -15,8 +15,8 @@ import {
     deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,
 } from "./delivery-windows.js";
 import {
-    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,
-    warehouseShelfFit, warehouseShelves,
+    warehouseAisles, warehouseBayLoad, warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLineLoad, warehouseLines, warehouseOrders, warehousePulls,
+    warehouseRuns, warehouseShelfFit, warehouseShelves, warehouseStockByAisle,
 } from "./warehouse.js";
 
 // The warehouse's records and its fit (`warehouse.ts`), which its board of linked panels binds: the examples' package carries
@@ -1327,8 +1327,8 @@ export const allocationNoSearchRecords = example({
 });
 
 export const allocationPanels = example({
-    description: "A board of linked panels over a warehouse's own records: its bays, its shelves and its lines side by side, joined by links. Deliveries are booked into bays and land on shelves, runs are booked into lines and drawn from them, each kind with its own requests, fit, columns and nouns by its slot; and each shelf shows its stock over time, worked out from what it was last counted at. A bay's panel runs down in half hours, the shelves' across in 4 hour bins, or days in a week or a month. The fit, on e3, judges a placement by what the shelf has and is left with (Allocation.stock.answer). Its days are published one at a time. It opens on the bays; the other panels fold to rails.",
-    keywords: ["Allocation", "panels", "linked panels", "stock", "Allocation.stock", "Allocation.Types.StockFitRequest", "lands", "flow", "period", "viewPeriods", "open", "request.of", "several kinds", "labels.kinds", "Schedule.events", "Schedule.resources", "Allocation.requests", "duration", "start", "end", "Func.bind", "e3.function", "drafts", "Schedule.periods", "Publish"], inputs: [],
+    description: "A board of linked panels over a warehouse's own records: its bays, its shelves and its lines side by side, joined by links. Deliveries are booked into bays and land on shelves, runs are booked into lines and drawn from them, each kind with its own requests, fit, columns and nouns by its slot; and each shelf shows its stock over time, worked out from what it was last counted at. A bay's panel runs down in half hours, the shelves' across in 4 hour bins, or days in a week or a month. The fit, on e3, judges a placement by what the shelf has and is left with (Allocation.stock.answer). Over each panel's rows is a summary of the app's own (panels[].summary), an East function from Allocation.Types.SummaryContext to Allocation.Types.Summary: a stacked bar by aisle for each bin of the shelves' panel, against all the shelves take, ringed where any one shelf is over; and for each bay and line, what it moves in the day. It folds to one thin row with the peak in words. Its days are published one at a time. It opens on the bays; the other panels fold to rails.",
+    keywords: ["Allocation", "panels", "linked panels", "stock", "Allocation.stock", "Allocation.Types.StockFitRequest", "lands", "flow", "period", "viewPeriods", "open", "request.of", "several kinds", "summary", "stacked bars", "capacity", "legend", "stages", "Allocation.Types.SummaryContext", "Allocation.Types.Summary", "labels.kinds", "Schedule.events", "Schedule.resources", "Allocation.requests", "duration", "start", "end", "Func.bind", "e3.function", "drafts", "Schedule.periods", "Publish"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
         const ins = $.let(Record.bind(warehouseDeliveries));
         const outs = $.let(Record.bind(warehouseRuns));
@@ -1347,9 +1347,9 @@ export const allocationPanels = example({
         const fit = $.let(Func.bind(warehouseShelfFit));
         return <Box width="100%" height="760px"><Allocation id="allocationPanels" title="Warehouse day" inspector
             panels={[
-                { of: "bays", every: variant("minutes", 30), hours: { from: 6, to: 15 } },
-                { of: "shelves", every: { day: variant("hours", 4) } },
-                { of: "lines", every: variant("hours", 1), hours: { from: 6, to: 22 } },
+                { of: "bays", every: variant("minutes", 30), hours: { from: 6, to: 15 }, summary: { title: "Load", of: warehouseBayLoad, stages: warehouseAisles, legend: "By aisle" } },
+                { of: "shelves", every: { day: variant("hours", 4) }, summary: { title: "Stock by aisle", of: warehouseStockByAisle, stages: warehouseAisles, legend: "By aisle" } },
+                { of: "lines", every: variant("hours", 1), hours: { from: 6, to: 22 }, summary: { title: "Load", of: warehouseLineLoad, stages: warehouseAisles, legend: "By aisle" } },
             ]}
             view={{ layout: "timeline", date: warehouseDay, period: "day", open: ["bays"] }}
             events={{

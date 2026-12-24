@@ -49,10 +49,11 @@ import { a, lower } from "./nouns.js";
 import { AcrossHead, DayColumn, PendingBar, useAcross, type DaySpan } from "./panel-across.js";
 import type { PanelPlaces } from "./panel-places.js";
 import { acrossRows, acrossSpan, freeStack, type AcrossCard, type AcrossRow } from "./panel-rows.js";
-import { binNoun, bookingFocusId, mostText, opOf, quantityText, runMark, runTitle, startText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { binNoun, binText, bookingFocusId, mostText, opOf, quantityText, runMark, runTitle, startText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { binsOfRequest, panelDropTarget, panelGripCoord, panelLaneCoord, panelLaneDrop, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import { CardBar } from "./panels-over.js";
 import { ReadLine } from "./read-line.js";
+import { SummaryBand } from "./summary-band.js";
 import { LABEL_W, ROW_H } from "./timeline-layout.js";
 
 const sameKey = equalFor(StringType);
@@ -111,13 +112,14 @@ export function RowPanel({ board, kind, holder, shown, says, root, places }: Row
     useTypedInView({ pane, room, plot }, bins.length, typedBin);
 
     const sizes = useMemo(() => rows.map(({ stacks }) => stacks * ROW_H), [rows]), getItemKey = useCallback((index: number) => rows[index]!.key, [rows]);
-    const chosen = board.slots.get(kind.lanes)?.source;
+    const chosen = board.slots.get(kind.lanes)?.source, names = useMemo(() => bins.map(bin => binText(bins, bin)), [bins]);
     if (rows.length === 0 && chosen?.chosen === true && chosen.clear !== undefined) return <NarrowedEmpty styles={styles} clear={chosen.clear} />;
     const nothing = read.state === "held" && !board.notStarted && kind.today.plan.bookings.size === 0, under = kind.bin < 86_400_000;
     const scope: RowScope = { board, kind, holder, now, today, typing: open, type, home, first: rows[0]?.key, last: rows.length > 1 ? rows[rows.length - 1]?.key : undefined };
     return <VirtualRows fillParent height={undefined} maxHeight={undefined} rootCss={styles.resourcePane} minWidth={`calc(${LABEL_W}px + ${bins.length * ROW_BIN_LEAST}px)`} scrollElRef={pane} headerZIndex={6}
         count={rows.length} getItemKey={getItemKey} sizes={sizes} measureRows={false}
-        header={<AcrossHead board={board} slot={kind.lanes} bins={bins} scale={scale} start={start} captions={[under || period === "day" ? "Day" : "Week", labels.lane.one]} units={under || period === "day" ? "day" : "week"} />}
+        header={<><AcrossHead board={board} slot={kind.lanes} bins={bins} scale={scale} start={start} captions={[under || period === "day" ? "Day" : "Week", labels.lane.one]} units={under || period === "day" ? "day" : "week"} />
+            <SummaryBand board={board} slot={kind.lanes} columns={names} beside="labels"><DayColumn board={board} today={today} /></SummaryBand></>}
         overlay={says ? <ReadLine board={board} pane={pane} across empty={!nothing ? undefined : { message: `No ${labels.booking.other.toLowerCase()} here yet`,
             hint: board.editable && !board.narrow ? `Drag ${a(labels.request)} onto ${a(labels.lane)}` : undefined }} /> : undefined}
         renderRow={index => <LaneRow scope={scope} row={rows[index]!} ghosts={shown.run.ghosts} />} />;

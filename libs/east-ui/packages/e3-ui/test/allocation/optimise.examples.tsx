@@ -26,7 +26,8 @@ import { Allocation, Data, Func, Record, Schedule } from "@elaraai/e3-ui";
 import { KilnBooking, YardPlan, yardDay } from "./kiln-yard.js";
 import { requests, kilnBookings, kilns, yardBays, yardBookingRoles, yardDays, yardFit } from "./allocation.examples.js";
 import {
-    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOptimise, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,
+    warehouseAisles, warehouseBayLoad, warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLineLoad, warehouseLines, warehouseOptimise, warehouseOrders, warehousePulls, warehouseRuns,
+    warehouseShelfFit, warehouseShelves, warehouseStockByAisle,
 } from "./warehouse.js";
 
 // The warehouse's optimiser, which its board binds: the examples' package carries what an example module exports.
@@ -265,8 +266,8 @@ export const allocationOptimise = example({
 });
 
 export const allocationPanelsOptimise = example({
-    description: "The Elara eye on a board of linked panels (#2093): `optimise` is Func.bind of one e3.function over both booking kinds — Allocation.Types.OptimiseRequest in; Allocation.Types.OptimiseResult({ deliveries: WarehouseBookings, runs: WarehouseBookings }) out, a patch of each kind's record by its slot in `events`, both records listed in `drafts`. The warehouse's books every delivery due and waiting into the bay free first, then every run due into the line free first, each on the shelf its fit's own rule ranks best (Allocation.stock.answer, Allocation.stock.rule), the runs after the deliveries so that what lands can be drawn. The answer lands as one edit over both records: each booking's mark in its own panel, one Undo for all of it, and Save a commit a record.",
-    keywords: ["Allocation", "panels", "linked panels", "optimise", "Optimise", "Elara", "OptimiseRequest", "OptimiseResult", "several kinds", "Func.bind", "e3.function", "drafts", "East.diff", "patch", "Allocation.stock", "Allocation.stock.answer", "Allocation.stock.rule", "StockCandidate", "one edit", "Undo"], inputs: [],
+    description: "The Elara eye on a board of linked panels (#2093): `optimise` is Func.bind of one e3.function over both booking kinds — Allocation.Types.OptimiseRequest in; Allocation.Types.OptimiseResult({ deliveries: WarehouseBookings, runs: WarehouseBookings }) out, a patch of each kind's record by its slot in `events`, both records listed in `drafts`. The warehouse's books every delivery due and waiting into the bay free first, then every run due into the line free first, each on the shelf its fit's own rule ranks best (Allocation.stock.answer, Allocation.stock.rule), the runs after the deliveries so that what lands can be drawn. The answer lands as one edit over both records: each booking's mark in its own panel, one Undo for all of it, and Save a commit a record. Each panel's summary is worked out over the drafts, so its bars are the run's at once, those it changed lit with the bookings.",
+    keywords: ["Allocation", "panels", "linked panels", "summary", "optimise", "Optimise", "Elara", "OptimiseRequest", "OptimiseResult", "several kinds", "Func.bind", "e3.function", "drafts", "East.diff", "patch", "Allocation.stock", "Allocation.stock.answer", "Allocation.stock.rule", "StockCandidate", "one edit", "Undo"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
         const ins = $.let(Record.bind(warehouseDeliveries));
         const outs = $.let(Record.bind(warehouseRuns));
@@ -286,9 +287,9 @@ export const allocationPanelsOptimise = example({
         const optimise = $.let(Func.bind(warehouseOptimise));
         return <Box width="100%" height="760px"><Allocation id="allocationPanelsOptimise" title="Warehouse day" inspector fit={{ deliveries: fit, runs: fit }} optimise={optimise}
             panels={[
-                { of: "bays", every: variant("minutes", 30), hours: { from: 6, to: 15 } },
-                { of: "shelves", every: { day: variant("hours", 4) } },
-                { of: "lines", every: variant("hours", 1), hours: { from: 6, to: 22 } },
+                { of: "bays", every: variant("minutes", 30), hours: { from: 6, to: 15 }, summary: { title: "Load", of: warehouseBayLoad, stages: warehouseAisles, legend: "By aisle" } },
+                { of: "shelves", every: { day: variant("hours", 4) }, summary: { title: "Stock by aisle", of: warehouseStockByAisle, stages: warehouseAisles, legend: "By aisle" } },
+                { of: "lines", every: variant("hours", 1), hours: { from: 6, to: 22 }, summary: { title: "Load", of: warehouseLineLoad, stages: warehouseAisles, legend: "By aisle" } },
             ]}
             view={{ layout: "timeline", date: warehouseDay, period: "day" }}
             events={{

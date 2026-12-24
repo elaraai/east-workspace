@@ -38,6 +38,7 @@ import { heldScroll, type DayBands, type PanelCard, type PanelGhost, type PanelL
 import { binNoun, bookingFocusId, loadLine, opOf, quantityText, runMark, runTitle, timeText, type KindBoard, type PanelRun, type PanelsBoard } from "./panels-board.js";
 import { holdsFor, panelDropTarget, panelGripCoord, panelTargetCoord, type PanelTarget } from "./panels-drag.js";
 import { ReadLine } from "./read-line.js";
+import { SummaryBand } from "./summary-band.js";
 import { ROW_H } from "./timeline-layout.js";
 
 const sameKey = equalFor(StringType);
@@ -77,14 +78,15 @@ function LaneBin({ board, target, free, wash, style }: { readonly board: PanelsB
 export function LanePanel({ board, kind, shown, lane, mirrored, says, root, places }: LanePanelProps) {
     const { styles, read, day, follow } = board, { keys, lanes, run } = shown, { labels } = kind.value, { unit } = kind.context;
     const pane = useRef<HTMLDivElement | null>(null), grid = useRef<HTMLDivElement | null>(null);
-    usePanelPlace(places, kind.lanes, root, pane, grid);
+    const under = board.summaries.of(kind.lanes)?.height ?? 0;
+    usePanelPlace(places, kind.lanes, root, pane, under, grid);
     const unread = read.state !== "held", pending = read.state === "pending";
     // What is followed into view (A12): the booking selected, the first of its joined to it, or what a rail's box named.
     const wanted = follow.thing !== undefined ? (sameKey(follow.thing.slot, kind.lanes) ? follow.thing.key : undefined)
         : board.selection?.type === "booking" && sameKey(board.selection.kind, kind.slot) ? board.selection.id : lanes.cards.find(({ id }) => board.linked(kind.slot, id) !== undefined)?.id;
     const card = wanted === undefined ? undefined : lanes.cards.find(({ id }) => sameKey(id, wanted));
-    const at = useRef(card);
-    at.current = card;
+    const at = useRef({ card, under });
+    at.current = { card, under };
     // The hour at the top of the view holds as the bins change (#1398, CL8); what is followed, after it, wins.
     const drawn = useRef<DayBands | undefined>(undefined);
     useLayoutEffect(() => {
@@ -96,14 +98,14 @@ export function LanePanel({ board, kind, shown, lane, mirrored, says, root, plac
     }, [day, lanes.bands]);
     const found = card !== undefined;
     useLayoutEffect(() => {
-        const el = pane.current, to = at.current;
+        const el = pane.current, { card: to, under: pinned } = at.current;
         if (follow.nonce === 0 || el === null || to === undefined) return;
-        const top = to.row * ROW_H, height = to.bins * ROW_H, view = el.clientHeight - PANEL_HEAD;
+        const top = to.row * ROW_H, height = to.bins * ROW_H, view = el.clientHeight - PANEL_HEAD - pinned;
         if (top >= el.scrollTop && top + height <= el.scrollTop + view) return;
         el.scrollTop = Math.max(0, Math.round((top - view / 3) / ROW_H) * ROW_H);
         // The follow request, and what it follows coming to be drawn, are the triggers.
     }, [follow.nonce, found]);
-    const chosen = board.slots.get(kind.lanes)?.source;
+    const chosen = board.slots.get(kind.lanes)?.source, names = useMemo(() => keys.map(({ label }) => label), [keys]);
     if (keys.length === 0 && chosen?.chosen === true && chosen.clear !== undefined) return <NarrowedEmpty styles={styles} clear={chosen.clear} />;
     const vars = { "--allocation-lanes": keys.length, "--allocation-rows": lanes.rows, "--allocation-lane": `${lane}px` } as CSSProperties;
     const caption = <Box data-head-caption="" css={styles.headCaption}><span>{labels.lane.one}</span><span>Time</span></Box>;
@@ -123,6 +125,7 @@ export function LanePanel({ board, kind, shown, lane, mirrored, says, root, plac
                 })}
                 {mirrored && caption}
             </Box>
+            <SummaryBand board={board} slot={kind.lanes} columns={names} beside={mirrored ? "timesAfter" : "times"} />
             <Box ref={grid} css={styles.laneGrid} data-allocation-grid="" data-allocation-unread={unread ? read.state : undefined}>
                 {keys.map(({ key, offset }, i) => lanes.bands.map((band, k) => <LaneBin key={`${key}:${k}`} board={board} free={!unread && lanes.free(i, k)} wash={pending}
                     target={{ type: "lane", kind: kind.slot, lane: key, at: new Date(band.at.getTime() + offset) }}

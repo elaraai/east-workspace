@@ -56,6 +56,7 @@ import {
 } from "./panels-board.js";
 import { holdsFor, panelDropTarget, panelGripCoord, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import type { StockView } from "./stock.js";
+import { SummaryLine } from "./summary-band.js";
 import { ChooserPopover, Placeholder, UnreadRow, firstUnreadInView, rowOf, sayOf, type Say } from "./table.js";
 import { rowStatus, type TableBand, type TableRow } from "./table-rows.js";
 
@@ -87,6 +88,7 @@ export function PanelTable({ board, slot }: { readonly board: PanelsBoard; reado
     const kind = board.kinds.find(({ lanes }) => sameKey(lanes, slot)), holder = board.holderOf(kind?.holder ?? slot);
     if (holder === undefined) return null;
     return <Box css={board.styles.panelTable} data-allocation-panel-table={slot}>
+        <SummaryLine board={board} slot={slot} />
         <NounsContext.Provider value={(kind ?? holder.kinds[0]!).value.labels}>
             {kind === undefined ? <Ledger board={board} holder={holder} /> : <Bookings board={board} kind={kind} holder={holder} />}
         </NounsContext.Provider>

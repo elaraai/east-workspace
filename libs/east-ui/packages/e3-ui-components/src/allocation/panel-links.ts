@@ -98,8 +98,9 @@ export interface PanelPlace {
     readonly width: number;
     /** The panel's own left edge: where the channel before it ends. */
     readonly edge: number;
-    /** Its rows' height in view. */
+    /** Its rows' height in view, and how far under the layer's top they start: its summary's height. */
     readonly height: number;
+    readonly under: number;
     /** How far its rows have scrolled, down and across. */
     readonly top: number;
     readonly across: number;
@@ -113,12 +114,15 @@ export type LinkedPanel =
 /** A box in the layer. */
 export interface PanelRect { readonly left: number; readonly top: number; readonly width: number; readonly height: number }
 
+/** Where a row of a panel stands, in the layer's px. */
+const rowTop = ({ under, top }: PanelPlace, row: number): number => under + row * ROW_H - top;
+
 /** A card's box, in the layer's px. */
 export function cardRect(panel: Extract<LinkedPanel, { type: "lanes" }>, id: string): PanelRect | undefined {
     const card = panel.lanes.cards.find(c => sameKey(c.id, id));
     if (card === undefined) return undefined;
     const { place, lane } = panel;
-    return { left: place.left - place.across + (panel.mirrored ? 0 : HOUR_W) + card.lane * lane + CARD_INSET, top: card.row * ROW_H + CARD_INSET - place.top,
+    return { left: place.left - place.across + (panel.mirrored ? 0 : HOUR_W) + card.lane * lane + CARD_INSET, top: rowTop(place, card.row) + CARD_INSET,
         width: lane - 2 * CARD_INSET, height: card.bins * ROW_H - 2 * CARD_INSET };
 }
 
@@ -127,7 +131,7 @@ export function moveRect(panel: Extract<LinkedPanel, { type: "holds" }>, link: P
     const row = panel.rows.move(link.resource, link.kind, link.booking), bin = binAt(panel.bins, at);
     if (row === undefined || bin < 0) return undefined;
     const { place, plot } = panel, wide = plot / panel.bins.length, from = place.left + LABEL_W + bin * wide - place.across;
-    return { left: from, top: row * ROW_H - place.top, width: flow === "in" ? place.left + LABEL_W + plot - place.across - from : wide, height: ROW_H };
+    return { left: from, top: rowTop(place, row), width: flow === "in" ? place.left + LABEL_W + plot - place.across - from : wide, height: ROW_H };
 }
 
 /** What an optimiser's link weighs (px), whatever it carries: a run's links are a bus a booking, outlined, which splits whole only between lines of one weight; its amount is on its caption. */
@@ -140,9 +144,9 @@ interface LinkEnd { readonly end: RibbonEnd; readonly inside: boolean; readonly 
 
 /** Where a link meets a panel, on the side that faces the channel. */
 function endOf(panel: LinkedPanel, link: PanelLink, at: Date, flow: KindBoard["flow"], side: "left" | "right"): LinkEnd | undefined {
-    const { place } = panel;
-    const seen = (end: RibbonEnd): RibbonEnd => end.bottom <= 0 ? { ...end, top: 0, bottom: 0, off: "above" }
-        : end.top >= place.height ? { ...end, top: place.height, bottom: place.height, off: "below" } : end;
+    const { place } = panel, from = place.under, to = place.under + place.height;
+    const seen = (end: RibbonEnd): RibbonEnd => end.bottom <= from ? { ...end, top: from, bottom: from, off: "above" }
+        : end.top >= to ? { ...end, top: to, bottom: to, off: "below" } : end;
     if (panel.type === "lanes") {
         const card = cardRect(panel, link.booking);
         return card === undefined ? undefined : { inside: true, key: link.booking, end: seen({ leftX: card.left, rightX: card.left + card.width, top: card.top, bottom: card.top + card.height }) };
@@ -150,7 +154,7 @@ function endOf(panel: LinkedPanel, link: PanelLink, at: Date, flow: KindBoard["f
     const row = panel.rows.row(link.resource);
     if (row === undefined) return undefined;
     const right = place.left + place.width, edge = side === "left" ? place.edge : right, own = moveRect(panel, link, at, flow);
-    if (own === undefined) { const top = row * ROW_H - place.top; return { inside: false, key: link.resource, end: seen({ leftX: edge, rightX: edge, top, bottom: top + ROW_H }) }; }
+    if (own === undefined) { const top = rowTop(place, row); return { inside: false, key: link.resource, end: seen({ leftX: edge, rightX: edge, top, bottom: top + ROW_H }) }; }
     const labels = place.left + LABEL_W, y = { top: own.top, bottom: own.top + own.height }, key = `${link.resource}\u0000${link.booking}`;
     if (side === "right") { const x = Math.min(Math.max(own.left + own.width, labels), right); return { inside: true, key, end: seen({ leftX: x, rightX: x, ...y }) }; }
     // No room for its head past the labels: it is at the row's own edge. Past the panel's end, it runs out of it.

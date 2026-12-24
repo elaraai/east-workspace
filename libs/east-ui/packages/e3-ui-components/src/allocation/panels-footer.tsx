@@ -7,12 +7,15 @@
  * The board's footer (#2093): the builders' shared rail
  * (`footer.tsx`), with the legend of the layout shown and the loading line.
  * Its legend's words are the board's kinds' and its stock's, and it lists
- * nothing the board cannot show.
+ * nothing the board cannot show. Over the rail is the legend of the panels'
+ * summaries (#2113), one for them all, where the board draws any.
  *
  * @packageDocumentation
  */
 
 import type { LoadingLineValue } from "@elaraai/east-ui-components/internal";
+import { BarLegend } from "../shared/bars/bar-legend.js";
+import type { BarLegendData } from "../shared/bars/stages.js";
 import { joinedWords } from "../shared/schedule/words.js";
 import { LegendFooter, type LegendFooterProps, type LegendItem } from "./footer.js";
 import { lower, one, other } from "./nouns.js";
@@ -60,7 +63,12 @@ export function panelsLegend({ payload, kinds, holders }: Pick<PanelsBoard, "pay
 }
 
 /** The footer's rail: what a run of the app's optimiser says there, and its highlight's legend, as every builder's do (#1409). */
-export function PanelsFooter({ board, line, optimise }: { readonly board: PanelsBoard; readonly line: LoadingLineValue | undefined; readonly optimise?: LegendFooterProps["optimise"] }) {
+export function PanelsFooter({ board, line, optimise, bars }: {
+    readonly board: PanelsBoard; readonly line: LoadingLineValue | undefined; readonly optimise?: LegendFooterProps["optimise"]; /** The stages of the summaries drawn. */ readonly bars?: BarLegendData | undefined;
+}) {
     const { layout } = board.window.view;
-    return <LegendFooter styles={board.styles} layout={layout} items={panelsLegend(board, layout)} line={line} optimise={optimise} />;
+    return <>
+        {bars !== undefined && <BarLegend legend={bars} label="Summary" />}
+        <LegendFooter styles={board.styles} layout={layout} items={panelsLegend(board, layout)} line={line} optimise={optimise} />
+    </>;
 }

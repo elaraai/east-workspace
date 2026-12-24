@@ -104,7 +104,7 @@ export function payloadOf(options: BoardOptions = {}): AllocationPayload {
             lanes: [{ key: "g1", label: "Gate 1", offset: variant("minutes", 0) }], source: "pulls", requests: [request("P-1", 12, on(0)), request("P-2", 7, on(0))], durations: map<TimeStep>([["P-2", variant("hours", 2)]]),
         }, { lane: noun("Gate"), request: noun("Pull"), resource: noun("Rack"), booking: noun("Transfer"), groups: { ...DEFAULT_NOUNS.groups, ready: "Due today" }, ...options.labels?.outs }),
     };
-    const panel = (slot: string, name: string, axis: "vertical" | "horizontal", every: unknown) => ({ slot, name, icon: "box", axis: variant(axis, null), every: { day: every, week: every, month: every }, hours: { from: 6, to: 22 } });
+    const panel = (slot: string, name: string, axis: "vertical" | "horizontal", every: unknown) => ({ slot, name, icon: "box", axis: variant(axis, null), every: { day: every, week: every, month: every }, hours: { from: 6, to: 22 }, summary: none });
     const kinds = options.kinds ?? ["ins", "outs"];
     return {
         kinds: kinds.map(slot => parts[slot]()),
@@ -170,7 +170,7 @@ function useTestBoard(payload: AllocationPayload, options: BoardOptions, made: T
         window: { view, layouts: payload.settings.views.map(v => v.type), periods: payload.settings.viewPeriods.map(p => p.type), setView, change, day: planDay, range, step: (by: number) => change(was => ({ ...was, date: stepDay(new Date(was.date), was.period, by).getTime() })) },
         kindOf: (slot: string) => kinds.find(kind => kind.slot === slot), holderOf: (slot: string) => holders.find(held => held.slot === slot),
         slots: new Map([...kinds.flatMap(kind => [slotShown(kind.lanes, kind.value.labels.lane), slotShown(kind.value.source, kind.value.labels.request)]), racks].map(slot => [slot.slot, slot] as const)),
-        focus: focusesOf(selection, bookings), editable, current: true, retained: false, issues: (options.issues ?? []).map(issue => ({ kind: "ins", issue })), refusals: [], refuse: () => {}, pick, setPick, toDay: () => {}, reveal: () => {}, focusBooking: () => {},
+        focus: focusesOf(selection, bookings), editable, current: true, retained: false, issues: (options.issues ?? []).map(issue => ({ kind: "ins", issue })), summaries: { of: () => undefined, failed: [], hold: () => {} }, refusals: [], refuse: () => {}, pick, setPick, toDay: () => {}, reveal: () => {}, focusBooking: () => {},
         drag: {
             surface: "test", enabled: editable, grip: options.grip, subject: options.grip ?? pick, arm: made.arm, askAt: () => {}, basis: "", fits, ranks: [...fits.keys()], pending: options.pending ?? false,
             verdict: options.verdict ?? (() => ({ allowed: true, caption: "to there", warn: false, refusal: undefined, pending: false, run: () => true })),

@@ -69,8 +69,8 @@ export interface AcrossPane {
 
 /** A panel that runs across (see the module docs). */
 export function useAcross({ board, slot, bins, scale, least, root, places, to: wanted, when }: AcrossArgs): AcrossPane {
-    const { day, period, range, follow } = board, pane = useRef<HTMLDivElement | null>(null);
-    usePanelPlace(places, slot, root, pane);
+    const { day, period, range, follow } = board, pane = useRef<HTMLDivElement | null>(null), under = board.summaries.of(slot)?.height ?? 0;
+    usePanelPlace(places, slot, root, pane, under);
     const across = useScrollLeft(pane, true), [room, setRoom] = useState(0);
     useLayoutEffect(() => {
         const el = pane.current;
@@ -87,12 +87,12 @@ export function useAcross({ board, slot, bins, scale, least, root, places, to: w
     const from = bins[0]?.from.getTime() ?? range.from.getTime(), to = bins[bins.length - 1]?.to.getTime() ?? range.to.getTime();
     useEffect(() => { start.set(from + (plot > 0 ? across / plot : 0) * (to - from)); }, [start, from, to, across, plot]);
     const clock = useNow(undefined).getTime(), now = clock >= from && clock < to ? (clock - from) / (to - from) : undefined;
-    const aim = useRef({ to: wanted, bin: -1 });
-    aim.current = { to: wanted, bin: binAt(bins, when ?? (now === undefined ? day : new Date(clock))) };
+    const aim = useRef({ to: wanted, bin: -1, under });
+    aim.current = { to: wanted, under, bin: binAt(bins, when ?? (now === undefined ? day : new Date(clock))) };
     useLayoutEffect(() => {
-        const el = pane.current, { to: at } = aim.current;
+        const el = pane.current, { to: at, under: pinned } = aim.current;
         if (follow.nonce === 0 || el === null || at === undefined) return;
-        const view = el.clientHeight - PANEL_HEAD;
+        const view = el.clientHeight - PANEL_HEAD - pinned;
         if (at.top >= el.scrollTop && at.top + at.height <= el.scrollTop + view) return;
         el.setAttribute("data-snap-suspended", "");
         el.scrollTop = Math.max(0, Math.round((at.top - view / 3) / ROW_H) * ROW_H);

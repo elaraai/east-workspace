@@ -529,6 +529,92 @@ describe("a board of panels, refused as it is built, in its words", () => {
 });
 
 // ============================================================================
+// A panel's summary (#2113)
+// ============================================================================
+
+describe("a panel's summary: a bar for each of its columns, worked out by the app", () => {
+    const [bays, shelves, lines] = [{ of: "bays" }, { of: "shelves" }, { of: "lines" }];
+    const load = { title: "Load", of: wh.warehouseBayLoad, stages: wh.warehouseAisles, legend: "By aisle" }, stock = { title: "Stock by aisle", of: wh.warehouseStockByAisle, open: false };
+    /** A summary the board carries, by its panel's place. */
+    const summaryOf = (payload: Payload, i: number) => {
+        const { summary } = payload.panels[i]!;
+        if (summary.type !== "some") assert.fail("the panel has a summary");
+        return summary.value;
+    };
+    const Both = Allocation.Types.SummaryContext({ deliveries: wh.WarehouseBooking, runs: wh.WarehouseBooking }), Ins = Allocation.Types.SummaryContext({ deliveries: wh.WarehouseBooking });
+    const shelf = (key: string, max: number): [string, ValueTypeOf<typeof Allocation.Types.Resource>] =>
+        [key, { key, label: key, group: none, meta: none, note: none, min: 0, max, hold: variant("days", 0), jobs: [] }];
+    const resources = new SortedMap([shelf("S-A1", 60), shelf("S-A2", 60), shelf("S-B1", 60)], byString), courses = new SortedMap<string, ValueTypeOf<typeof Allocation.Types.StockCourse>>([], byString);
+    const hour = (h: number) => new Date(wh.warehouseDay.getTime() + h * 3_600_000);
+    const none2 = new SortedMap<string, never>([], byString);
+
+    test("it is carried with its title, its stages, its legend's caption and whether it opens; a panel with none carries none", () => {
+        const payload = evaluated(() => ({ panels: [{ ...bays, summary: load }, { ...shelves, summary: stock }, lines] }));
+        const [first, second] = [summaryOf(payload, 0), summaryOf(payload, 1)];
+        assert.deepEqual([first.title, first.legend, first.open, first.stages.map(({ key, label, color }) => [key, label, color])],
+            ["Load", some("By aisle"), true, wh.warehouseAisles.map(({ key, label, color }) => [key, some(label), some(color)])]);
+        assert.deepEqual([second.title, second.legend, second.open, second.stages], ["Stock by aisle", none, false, []]);
+        assert.equal(payload.panels[2]!.summary.type, "none");
+    });
+
+    test("of a panel that runs across it is given its bins: the stock by aisle against all the shelves take, and a bin over where any one shelf is", () => {
+        const { of } = summaryOf(evaluated(() => ({ panels: [bays, { ...shelves, summary: stock }, lines] })), 1);
+        const { columns, note } = of(encodeBeast2For(Both)({
+            day: wh.warehouseDay, columns: [{ lane: none, from: hour(0), to: hour(4) }, { lane: none, from: hour(4), to: hour(8) }], bookings: { deliveries: none2, runs: none2 }, resources, courses, unit: "pal",
+            figures: new SortedMap([["S-A1", [10, 74]], ["S-A2", [16, 0]], ["S-B1", [8, 20]]], byString),
+        }));
+        assert.deepEqual(columns.map(({ values, max, label, tone }) => [[...values], max, label, tone]), [
+            [[["A", 26], ["B", 8]], some(180), none, none],
+            [[["A", 74], ["B", 20]], some(180), none, some(variant("danger", null))],
+        ], "S-A1 is over its 60 with 94 of 180 on the shelves together");
+        assert.deepEqual(note, some({ text: "1 over · peak 52%", tone: some(variant("danger", null)) }));
+    });
+
+    test("of a panel that runs down it is given its lanes: what each one's bookings put on each shelf", () => {
+        const { of } = summaryOf(evaluated(() => ({ panels: [{ ...bays, summary: load }, shelves, lines] })), 0);
+        const { columns, note } = of(encodeBeast2For(Ins)({
+            day: wh.warehouseDay, columns: ["Bay 1", "Bay 2"].map((lane) => ({ lane: some(lane), from: hour(6), to: hour(15) })), bookings: { deliveries: none2 }, resources, courses, unit: "pal",
+            figures: new SortedMap([["S-A1", [12, 0]], ["S-A2", [24, 0]], ["S-B1", [18, 30]]], byString),
+        }));
+        assert.deepEqual([columns.map(({ values, max }) => [[...values], max]), note], [[[[["A", 36], ["B", 18]], some(80)], [[["A", 0], ["B", 30]], some(80)]], none]);
+    });
+
+    test("how a bin is rolled up is the app's: one that counts what is left as each bin closes reads each move, not the board's figure", () => {
+        const closing = East.function([Both], Allocation.Types.Summary, ($, { columns, courses: each }) => ({
+            columns: columns.map((_$2, column) => {
+                const left = each.map((_$3, course) => course.steps.filter((_$4, step) => East.less(step.move.at, column.to)).reduce((_$4, _was, step) => step.after, course.opening));
+                return East.value({ values: left, max: none, label: none, tone: none }, Allocation.Types.SummaryBar);
+            }),
+            note: none,
+        }));
+        const { of } = summaryOf(evaluated(() => ({ panels: [bays, { ...shelves, summary: { title: "Left", of: closing } }, lines] })), 1);
+        const step = (at: number, flow: "in" | "out", quantity: number, before: number, after: number) =>
+            ({ move: { resource: "S-A1", at: hour(at), quantity, flow: variant(flow, null), kind: "runs", booking: "1", label: "U-1" }, before, after });
+        const { columns } = of(encodeBeast2For(Both)({
+            day: wh.warehouseDay, columns: [{ lane: none, from: hour(0), to: hour(4) }, { lane: none, from: hour(4), to: hour(8) }], bookings: { deliveries: none2, runs: none2 }, resources, unit: "pal",
+            figures: new SortedMap([["S-A1", [34, 30]]], byString),
+            courses: new SortedMap([["S-A1", { opening: 10, steps: [step(1, "in", 24, 10, 34), step(3, "out", 4, 34, 30), step(6, "out", 18, 30, 12)] }]], byString),
+        }));
+        assert.deepEqual(columns.map(({ values }) => [...values]), [[["S-A1", 30]], [["S-A1", 12]]], "30 and 12 left, where the most in each bin is 34 and 30");
+    });
+
+    test("one with no title, and one whose function is over other kinds than its panel's, are refused in its words", () => {
+        refused(() => ({ panels: [{ ...bays, summary: { ...load, title: " " } }, shelves, lines] }), "Allocation: `panels`' \"bays\" gives its `summary` no `title` — name what its bars count: \"Stock by aisle\"");
+        const row = printType(wh.WarehouseBooking), of = (slot: string, kinds: string) =>
+            `Allocation: \`panels\`' "${slot}" works its \`summary\` out by \`of\`, an East function from Allocation.Types.SummaryContext({ ${kinds} }) to Allocation.Types.Summary — each booking kind on the panel, by its \`events\` slot`;
+        refused(() => ({ panels: [bays, { ...shelves, summary: load }, lines] }), of("shelves", `deliveries: ${row}, runs: ${row}`));
+        refused(() => ({ panels: [bays, shelves, { ...lines, summary: load }] }), of("lines", `runs: ${row}`));
+        const answers = East.function([Ins], ArrayType(FloatType), () => []);
+        refused(() => ({ panels: [{ ...bays, summary: { title: "Load", of: answers } }, shelves, lines] }), of("bays", `deliveries: ${row}`));
+    });
+
+    test("its context is over the kinds it is given, each a row type, at least one", () => {
+        assert.throws(() => Allocation.Types.SummaryContext({}), { message: "Allocation.Types.SummaryContext takes each booking kind on the panel, its row type by its `events` slot — { deliveries: Delivery }" });
+        assert.throws(() => Allocation.Types.SummaryContext({ runs: "Run" as never }), /— and "runs" is given no East type$/);
+    });
+});
+
+// ============================================================================
 // The narrowing, the drafts rule and the optimiser over several kinds
 // ============================================================================
 

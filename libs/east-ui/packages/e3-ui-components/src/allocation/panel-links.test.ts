@@ -37,7 +37,7 @@ const board = (selection: PanelSelection | undefined) => ({
 const bins = Array.from({ length: 6 }, (_, i) => ({ from: at(i * 4), to: at(i * 4 + 4) }));
 const moves = movesByResource(kinds.flatMap(k => movesOf({ kind: { key: k.slot }, flow: variant(k.flow, null) } as never, k.plan.bookings, (_, id) => id)));
 const views = new Map(["S1", "S2", "S3"].map(key => [key, stockView({ stock: { at: at(0), quantity: 10 }, max: 60, bins, moves: moves.get(key) ?? [] })] as const));
-const place = (left: number, width: number, more: Partial<PanelPlace> = {}): PanelPlace => ({ left, width, edge: left, height: 500, top: 0, across: 0, ...more });
+const place = (left: number, width: number, more: Partial<PanelPlace> = {}): PanelPlace => ({ left, width, edge: left, height: 500, under: 0, top: 0, across: 0, ...more });
 const lanes = (slot: string, k: string, left: number, mirrored: boolean, more: Partial<PanelPlace> = {}): LinkedPanel => {
     const of = kinds.find(({ slot: s }) => s === k)!, keys = slot === "L" ? ["L1", "L2"] : ["M1", "M2"];
     return { type: "lanes", slot, kind: k, place: place(left, 240, more), lane: 96, count: 2, mirrored,
@@ -149,6 +149,19 @@ describe("where they run", () => {
         expect(ribbons.map(r => [r.link.resource, r.to.off])).toEqual([["S1", "above"], ["S2", undefined]]);
         const gone = lay(A, [lanes("L", "ins", 0, false, { top: 400 }), holds(288, [], { top: 200 }), undefined]);
         expect(gone.ribbons).toEqual([]);
+    });
+    test("a panel's summary stands over its rows: its cards, its rows and its landings are that much lower, and an end scrolled up behind it meets its foot (#2113)", () => {
+        const ends = (under: number, top = 0) => lay(A, [lanes("L", "ins", 0, false), holds(288, [], { under, top }), undefined]).ribbons.map(r => [r.link.resource, (r.to.top + r.to.bottom) / 2, r.to.off]);
+        expect([ends(0), ends(96)]).toEqual([[["S1", 18, undefined], ["S2", 54, undefined]], [["S1", 114, undefined], ["S2", 150, undefined]]]);
+        // Scrolled a row and a bit: the first is behind the summary, not past the top of the layer.
+        expect(ends(96, 40)).toEqual([["S1", expect.any(Number), "above"], ["S2", 110, undefined]]);
+        expect(ends(96, 40)[0]![1]).toBeGreaterThanOrEqual(96);
+        const left = lanes("L", "ins", 0, false, { under: 96 }), plain = lanes("L", "ins", 0, false);
+        if (left.type !== "lanes" || plain.type !== "lanes") throw new Error();
+        expect(cardRect(left, "a")!.top - cardRect(plain, "a")!.top).toBe(96);
+        const open = holds(288, ["S1"], { under: 28 });
+        if (open.type !== "holds") throw new Error();
+        expect(moveRect(open, { kind: "outs", booking: "x", resource: "S1" }, at(12), "out")!.top).toBe(28 + 5 * 36);
     });
     test("with a neighbour folded there is no channel, and no link", () => {
         expect(lay(A, [lanes("L", "ins", 0, false), undefined, lanes("M", "outs", 400, true)]).ribbons).toEqual([]);

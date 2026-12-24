@@ -10,7 +10,7 @@
  * @packageDocumentation
  */
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { Box } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faLink } from "@fortawesome/free-solid-svg-icons";
@@ -133,19 +133,22 @@ export function PanelsView({ board, room, open, toggle }: PanelsViewProps) {
     const alone = open.length === 1, holds = open.some(slot => !books(slot)), says = open[0];
     const pane = ({ slot, name, icon, kind, holder, lanes, rows }: Drawn, i: number) => {
         const isShown = open.includes(slot), lane = widths.get(slot) ?? LANE_LEAST, { boxes, total, totalSays } = railBoxes(board, slot), range = panelRange(board, slot);
+        // A panel's summary is as tall as this says, wherever it is drawn; on the panel's rail its words are after the panel's total.
+        const summary = board.summaries.of(slot), sized = (style?: CSSProperties): CSSProperties | undefined => summary === undefined ? style : { ...style, "--allocation-summary": `${summary.height}px` } as CSSProperties;
+        const sums = summary?.made?.note === undefined ? totalSays : `${totalSays} · ${summary.made.note.text}`;
         const body = !isShown ? null : !timeline ? <PanelTable board={board} slot={slot} />
             : kind?.across === true && lanes !== undefined && holder !== undefined ? <RowPanel board={board} kind={kind} holder={holder} shown={lanes} says={says === slot} root={root} places={places} />
             : kind !== undefined && lanes !== undefined ? <LanePanel board={board} kind={kind} shown={lanes} lane={lane} mirrored={mirrored(kind, i)} says={says === slot} root={root} places={places} />
                 : holder !== undefined && rows !== undefined ? <HolderPanel board={board} holder={holder} rows={rows} says={says === slot} root={root} places={places} /> : null;
         // The board's one panel is its main area, and where one shows at a time the strip over it names it: no row of its own
         // says so again, and there is nothing to fold it beside.
-        if (drawn.length === 1 || narrow) return <Box css={styles.panel} data-allocation-panel-box={slot} data-fill="" data-bare="">{body}</Box>;
+        if (drawn.length === 1 || narrow) return <Box css={styles.panel} style={sized()} data-allocation-panel-box={slot} data-fill="" data-bare="">{body}</Box>;
         // Beside a panel that holds, a panel that books is as wide as its lanes; else, as in the Table, the open panels share the room.
         const fixed = timeline && holds && kind !== undefined, width = `${48 + (lanes?.keys.length ?? 0) * lane + room.gutter}px`;
-        return <Box css={styles.panel} style={!isShown ? { width: `${PANEL_RAIL}px` } : fixed ? { width } : undefined} data-allocation-panel-box={slot} data-fill={isShown && !fixed ? "" : undefined}>
+        return <Box css={styles.panel} style={!isShown ? { width: `${PANEL_RAIL}px` } : sized(fixed ? { width } : undefined)} data-allocation-panel-box={slot} data-fill={isShown && !fixed ? "" : undefined}>
             <DockPane storageKey={`${board.storageKey}.panel.${slot}`} tabs={[{ key: slot, label: name, count: range, body }]} label={name} icon={icon} surface="shell" railSize={`${PANEL_RAIL}px`}
                 expandedSize="100%" side={panelSide(room.panels, open, i)} collapsible={!alone || !isShown} tabCollapses collapsed={!isShown} onCollapsedChange={() => toggle(slot)} keepMounted={false}
-                badge={boxes.length > 0 ? boxes.length : total} active={boxes.length > 0} detail={boxes.length > 0 ? undefined : totalSays} railBody={boxes.length === 0 ? undefined : <RailBoxes styles={styles} boxes={boxes} onBox={key => board.reveal(slot, key)} />} />
+                badge={boxes.length > 0 ? boxes.length : total} active={boxes.length > 0} detail={boxes.length > 0 ? undefined : sums} railBody={boxes.length === 0 ? undefined : <RailBoxes styles={styles} boxes={boxes} onBox={key => board.reveal(slot, key)} />} />
         </Box>;
     };
     if (narrow && drawn.length > 1) {

@@ -30,6 +30,7 @@ import {
     useLandingStyles, usePersistedState, useSliceReactivity, useTrackedEvaluation, type BuilderFramePanes, type EditIssue, type HistoryAction,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, keptRead, useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { BarStageContext, createBarStageStore, legendOf } from "../shared/bars/stages.js";
 import { rowBreaches } from "../shared/bounds.js";
 import { optimiseLandedCounts } from "../shared/func/optimise-diff.js";
 import { useOptimiseParts } from "../shared/func/optimise-parts.js";
@@ -88,6 +89,7 @@ import { PanelsView, panelLeast, useScrollGutter } from "./panels-view.js";
 import { movesByResource, movesOf, stockViews, type StockMove, type StockViews } from "./stock.js";
 import { ROW_H } from "./timeline-layout.js";
 import { pickerDays } from "./toolbar.js";
+import { usePanelSummaries } from "./use-summaries.js";
 import { panelReads, stepDay, usePanelsWindow, type PanelsWindow } from "./window.js";
 import { periodRange } from "../shared/schedule/window.js";
 
@@ -403,7 +405,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     const keyTypes = useDataStable(read.map(kind => kind.keyType), sameEach), domains = useDataStable(read.map(kind => kind.domain), sameEach);
     const optimiseTypes = useMemo(() => panelsOptimiseTypes(domains.map(({ rowType }, i) => ({ slot: payload.kinds[i]!.booking.kind.key, keyType: keyTypes[i]!, rowType }))), [payload.kinds, keyTypes, domains]);
     const { marks: optimised, keep: keepOptimised, clear: clearOptimised } = useOptimiseMarks<PanelsOptimised, SchedulePoint>(editing?.schedule, editing?.schedule.version ?? 0, panelsMarksUnder);
-    const landAfter = useRef<(run: number) => void>(() => undefined);
+    const landAfter = useRef<(run: number) => void>(() => undefined), holdSummaries = useRef<() => void>(() => undefined);
     const latestRun = useRef({ read, editing, optimised, current, periods: reads.periods, editableAt });
     latestRun.current = { read, editing, optimised, current, periods: reads.periods, editableAt };
     const unit = byWeek(payload) ? "week" : "day", planDayOpen = editableStatus(heldPeriod.status) && editableStatus(period.status);
@@ -421,7 +423,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
                 kinds: now.read, types: optimiseTypes, result, editing: now.editing, held: (kind, id) => schedule.row(kind, id) ?? byKey(kind, id), label: optimiseMessages.step({ run: runText }), runText,
                 period: periodWords(words, view.period, day, range), before: now.optimised, periods: now.periods, editableAt: now.editableAt, unit, m: words.m,
             });
-            return optimiseLandedCounts(landed, left => { keepOptimised(left); landAfter.current(n); });
+            return optimiseLandedCounts(landed, left => { keepOptimised(left); holdSummaries.current(); landAfter.current(n); });
         },
     });
     const locked = run.running;
@@ -512,6 +514,12 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
             ...(custom.result.ok ? custom.result.value : [])];
     }, [current, kinds, holders, day, view.period, breaches, custom.result]);
 
+    // ── What sums each panel up, the app's own (#2113) ──
+    const summaries = usePanelSummaries({ payload, storageKey: key, day, kinds, holders, current, marked: optimised !== undefined, words });
+    holdSummaries.current = summaries.hold;
+    // Which stage their legend holds up: the bars alone hear it.
+    const [barStages] = useState(createBarStageStore);
+
     // ── The panels' room ──
     const layout = view.layout, inPanel = selectionPanel(selection, bookings);
     const panelsRoom = useMemo((): PanelsRoom => ({
@@ -547,7 +555,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     const base: Omit<PanelsBoard, "drag" | "drop"> = {
         payload, storageKey: key, styles, format: words, words, window, day, period: view.period, range, kinds, holders, bookings, editing, selection, select, inspect, follow, focus,
         kindOf: slot => kinds.find(kind => keyEqual(kind.slot, slot)), holderOf: slot => holders.find(holder => keyEqual(holder.slot, slot)),
-        linked: (kind, id) => linkedOf(kind, id, selection, bookings), editable, narrow, retained, read: state, current, notStarted, issues, refusals: refused, optimised, lit: landing.lit,
+        linked: (kind, id) => linkedOf(kind, id, selection, bookings), editable, narrow, retained, read: state, current, notStarted, issues, summaries, refusals: refused, optimised, lit: landing.lit,
         isOpen: (slot, resource) => openRows.has(rowId(slot, resource)), toggleRow, cut, setCut, refuse: setError, toDay, reveal,
         refusal, dismissRefusal: () => setRefusal(undefined), pick, setPick: pickCard, chooser, choose, slots: shown, link, selectLink, focusBooking,
     };
@@ -601,6 +609,11 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
         if (kind.plan.bookings.has(id)) { inspect({ type: "booking", kind: kind.slot, id }); return; }
         toDay(booking.at); setGoing({ kind: kind.slot, id });
     };
+    // The legend of the summaries drawn: the open panels', on the Timeline.
+    const bars = useMemo(() => layout !== "timeline" ? undefined : legendOf(open.flatMap(slot => {
+        const summary = summaries.of(slot);
+        return summary?.made === undefined ? [] : [{ title: summary.legend, stages: summary.made.stages }];
+    })), [layout, open, summaries]);
     const start = usePanelsLibrary(board, { narrow });
     const end = usePanelsInspector(board, { tab: inspectorTab.tab, onTab: tab => setInspectorTab({ tab }), onRefusal: (refusal: ScheduleRefusal) => goTo(refusal.kind, refusal.issue.entry, refusal.issue.field) });
     const toolbar = usePanelsToolbar(board, {
@@ -632,7 +645,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
         const kind = board.kindOf(selection.kind);
         return kind === undefined || !kind.commands.canEdit(selection.id) ? undefined : { kind, id: selection.id };
     };
-    return <NounsContext.Provider value={kinds[0]!.value.labels}><BookingFocusContext.Provider value={bookingFocused}><FieldAskProvider value={fieldAsks.asks}><Box ref={root} css={[styles.root, landingStyles.main]} data-allocation-frame=""
+    return <NounsContext.Provider value={kinds[0]!.value.labels}><BarStageContext.Provider value={barStages}><BookingFocusContext.Provider value={bookingFocused}><FieldAskProvider value={fieldAsks.asks}><Box ref={root} css={[styles.root, landingStyles.main]} data-allocation-frame=""
         data-allocation-readonly={readOnly ? "" : undefined} onPointerDownCapture={dropBookingFocus} onKeyDownCapture={dropBookingFocus} {...landing.attributes}>
         <LoadingReveal waiting={line?.kind === "loading"}>
         <BuilderFrame storageKey={`${key}.frame`} label={settings.title} loading={cold} loadingPitch={ROW_H} busy={data.loading || narrowingLoading} liveFooter phonePanel toolbar={row}
@@ -662,17 +675,18 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
             {current && heldPeriod.status.type === "other" && <BannerView status="info" title={`${heldPeriod.status.value} ${unit}`} description={`This ${unit} is read-only.`} />}
             {notStarted && <BannerView status="info" title="Day not started" description={`Book ${a(kinds[0]!.value.labels.request)} ${kinds.some(kind => !kind.across && kind.fit.takes !== undefined) ? "or reserve a slot " : ""}to start this day's plan.`} />}
             {!custom.result.ok && <BannerView status="warning" title="Additional checks unavailable" description="The plan's additional checks could not run. Built-in checks are still shown." />}
+            {summaries.failed.length > 0 && <BannerView status="warning" title="Summary unavailable" description={`${summaries.failed.map(title => `“${title}”`).join(" and ")} could not be worked out. The plan itself is not affected.`} />}
             {[...shown.values()].map(({ slot, noun, shown: { error: why, retry: again } }) => why !== undefined && <BannerView key={slot} status="error" title={`${noun.one} results unavailable`} description={why}
                 actions={<Button size="xs" variant="outline" onClick={again}>Retry</Button>} />)}
             {fitFailed !== undefined && <BannerView status="error" title="Fits couldn't be checked" description={fitFailed.error} actions={<Button size="xs" variant="outline" onClick={fitFailed.retry}>Retry</Button>} />}
             {rangeError !== undefined && <BannerView status="error" title="Period unavailable" description={rangeError} />}
             {error !== undefined && <Box css={styles.error} role="alert">{error}</Box>}
-        </>} footer={<PanelsFooter board={board} line={line} optimise={{ line: optimiseParts.line, legend: optimiseParts.legend }} />}>
+        </>} footer={<PanelsFooter board={board} line={line} optimise={{ line: optimiseParts.line, legend: optimiseParts.legend }} bars={bars} />}>
             <Box ref={main} css={styles.main} data-allocation-main="" tabIndex={-1} data-allocation-layout={layout} data-allocation-day={dayEpoch} data-allocation-period={view.period}
                 aria-disabled={retained && state.state !== "failed" ? true : undefined} data-allocation-stale={stale ? "" : undefined} data-allocation-narrow={narrow ? "" : undefined}>
                 <PanelsView board={board} room={panelsRoom} open={open} toggle={toggle} sessions={sessions} />
             </Box>
         </BuilderFrame>
         </LoadingReveal>
-    </Box></FieldAskProvider></BookingFocusContext.Provider></NounsContext.Provider>;
+    </Box></FieldAskProvider></BookingFocusContext.Provider></BarStageContext.Provider></NounsContext.Provider>;
 }

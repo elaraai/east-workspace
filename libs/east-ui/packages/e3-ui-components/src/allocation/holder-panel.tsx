@@ -46,10 +46,11 @@ import { lower, useNouns } from "./nouns.js";
 import { AcrossHead, DayColumn, PendingBar, useAcross, type DaySpan } from "./panel-across.js";
 import type { PanelPlaces } from "./panel-places.js";
 import { barStretches, moveStretch, type BinWindow, type HolderRow, type HolderRows } from "./panel-rows.js";
-import { dayText, loadLine, opOf, quantityText, resourceRun, runMark, severalDays, signed, timeText, troubleText, type HolderBoard, type PanelsBoard } from "./panels-board.js";
+import { binText, dayText, loadLine, opOf, quantityText, resourceRun, runMark, severalDays, signed, timeText, troubleText, type HolderBoard, type PanelsBoard } from "./panels-board.js";
 import { panelDropTarget, panelGripCoord, panelTargetCoord, type PanelTarget } from "./panels-drag.js";
 import { ReadLine } from "./read-line.js";
 import { binAt, landsOn } from "./stock.js";
+import { SummaryBand } from "./summary-band.js";
 import { LABEL_W, ROW_H } from "./timeline-layout.js";
 
 const sameKey = equalFor(StringType);
@@ -121,7 +122,7 @@ export function HolderPanel({ board, holder, rows, says, root, places }: HolderP
         const el = [...(pane.current?.querySelectorAll<HTMLElement>("[data-allocation-item]") ?? [])].find(of => sameKey(of.dataset.allocationItem ?? "", moveMark(resource, id)));
         el?.focus({ preventScroll: true });
     }, [pane]);
-    const nouns = useNouns();
+    const nouns = useNouns(), names = useMemo(() => bins.map(bin => binText(bins, bin)), [bins]);
     const sizes = useMemo(() => rows.rows.map(() => ROW_H), [rows]);
     const getItemKey = useCallback((index: number) => {
         const at = rows.rows[index]!;
@@ -132,8 +133,9 @@ export function HolderPanel({ board, holder, rows, says, root, places }: HolderP
     const scope: RowScope = { board, holder, drawn, now, drafted, previews, weeks: drawsWeeks(holder), typing: open, type, home, reason };
     return <VirtualRows fillParent height={undefined} maxHeight={undefined} rootCss={styles.resourcePane} minWidth={`calc(${LABEL_W}px + ${bins.length * least}px)`} scrollElRef={pane} headerZIndex={6}
         count={rows.rows.length} getItemKey={getItemKey} sizes={sizes} measureRows={false}
-        header={<AcrossHead board={board} slot={holder.slot} bins={bins} scale={scale} start={start} captions={[several ? "Week" : "Day", holder.noun.one ?? nouns.resource.one]} units={several ? "week" : "day"}
-            wide={plot / Math.max(1, bins.length)} marked={several && hold !== undefined ? { from: board.day, to: hold.to } : undefined} />}
+        header={<><AcrossHead board={board} slot={holder.slot} bins={bins} scale={scale} start={start} captions={[several ? "Week" : "Day", holder.noun.one ?? nouns.resource.one]} units={several ? "week" : "day"}
+            wide={plot / Math.max(1, bins.length)} marked={several && hold !== undefined ? { from: board.day, to: hold.to } : undefined} />
+            <SummaryBand board={board} slot={holder.slot} columns={names} beside="labels"><DayColumn board={board} today={today} /></SummaryBand></>}
         overlay={<>
             {says && <ReadLine board={board} pane={pane} across />}
             <FitMarks board={board} holder={holder} rows={rows} pane={pane} across={across} end={reason} />

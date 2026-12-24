@@ -47,6 +47,7 @@ import type { PanelCardGrip, PanelGrip, PanelTarget, PanelsDrag } from "./panels
 import type { PanelLinkRef } from "./panel-links.js";
 import { onFocus, type BookingsByKind, type Focus, type Linked, type PanelSelection } from "./panels-model.js";
 import { landsOn, type StockMove, type StockView } from "./stock.js";
+import type { PanelSummaries } from "./use-summaries.js";
 import type { PanelsWindow } from "./window.js";
 
 const sameKey = equalFor(StringType);
@@ -185,6 +186,8 @@ export interface PanelsBoard {
     /** Whether the period has no row and no booking yet: a banner over the board says so, and no panel says it again. */
     readonly notStarted: boolean;
     readonly issues: readonly BoardIssue[];
+    /** Each panel's summary (#2113), as the app works it out over the drafted board. */
+    readonly summaries: PanelSummaries;
     readonly refusals: readonly ScheduleRefusal[];
     /** What the runs of the app's optimiser left on the bookings, by kind and then by key, until Save (#1409); and whether a run's highlight is on. */
     readonly optimised: PanelsOptimised | undefined;
@@ -278,6 +281,10 @@ export function aroundDay({ before, after }: AllocationPayload["settings"]["hori
 
 /** Whether a panel's bins run over more than a day: they are said by their day, and the plan day is one stretch of them. */
 export const severalDays = (bins: readonly Range[]): boolean => bins.length > 0 && bins[bins.length - 1]!.to.getTime() - bins[0]!.from.getTime() > DAY;
+
+/** A bin of a panel that runs across, in words: its time over a day alone, else its day, and its time where it is under a day long. */
+export const binText = (bins: readonly Range[], { from, to }: Range): string =>
+    !severalDays(bins) ? timeText(from) : to.getTime() - from.getTime() < DAY ? `${dayText(from)} ${timeText(from)}` : dayText(from);
 
 /** What each resource says of the plan day, by the loads it is worked out from: said once a day as drafted. */
 const lines = new WeakMap<SortedLoads, Map<string, ResourceLine>>();

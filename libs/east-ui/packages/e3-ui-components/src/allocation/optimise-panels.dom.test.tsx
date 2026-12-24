@@ -51,6 +51,14 @@ const panelsOptimise = e3.function("panels_test_optimise", {
 const h = e3Harness({ "allocation/allocation": ex, "allocation/optimise-panels": { panelsOptimise } }, { main: "data-allocation-main" });
 const calls = fitCalls(h, { request: Allocation.Types.OptimiseRequest, result: Answer });
 const NAME = "panels_test_optimise";
+/** A summary of what each column has, a part a resource, and the most any of them comes to; over the kinds named. */
+const moved = (...kinds: ("ins" | "outs")[]) => East.function([Allocation.Types.SummaryContext(Object.fromEntries(kinds.map(kind => [kind, Bookings.value])))], Allocation.Types.Summary, ($, { columns, figures }) => {
+    const totals = $.const(columns.map((_$2, _column, i) => figures.sum((_$3, each) => each.get(i))));
+    return {
+        columns: columns.map((_$2, _column, i) => East.value({ values: figures.map((_$3, each) => each.get(i)), max: none, label: none, tone: none }, Allocation.Types.SummaryBar)),
+        note: some({ text: East.str`Most ${East.Float.roundHalf(totals.maximum())}`, tone: none }),
+    };
+});
 /** The example's board, with the file's optimiser, every panel open. */
 const board: Example = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
     const ins = $.let(Record.bind(ex.warehouseDeliveries, ["patch"])), outs = $.let(Record.bind(ex.warehouseRuns, ["patch"])), days = $.let(Record.bind(ex.warehouseDays, ["patch"]));
@@ -59,7 +67,11 @@ const board: Example = { fn: East.function([], UIComponentType, (_$) => Reactive
     const fit = $.let(Func.bind(ex.warehouseShelfFit)), optimise = $.let(Func.bind(panelsOptimise));
     return Allocation({
         id: "optimisePanels", title: "Panels", inspector: true, optimise,
-        panels: [{ of: "west", every: variant("minutes", 30), hours: { from: 6, to: 15 } }, { of: "middle", every: { day: variant("hours", 4) } }, { of: "east", every: variant("hours", 1), hours: { from: 6, to: 22 } }],
+        panels: [
+            { of: "west", every: variant("minutes", 30), hours: { from: 6, to: 15 }, summary: { title: "In", of: moved("ins") } },
+            { of: "middle", every: { day: variant("hours", 4) }, summary: { title: "Held", of: moved("ins", "outs") } },
+            { of: "east", every: variant("hours", 1), hours: { from: 6, to: 22 }, summary: { title: "Out", of: moved("outs") } },
+        ],
         view: { layout: "timeline", date: TUE },
         events: {
             ins: Schedule.events(ins, { name: "Arrival", icon: "box", start: "start", end: "end", resource: { field: "lane", of: "west" }, request: { field: "order", of: "orders" },
@@ -158,6 +170,34 @@ describe("a run on the board", () => {
         await waitFor(() => expect(c.querySelectorAll("[data-op]")).toHaveLength(0));
         const [ins, outs] = [await h.read(ex.warehouseDeliveries), await h.read(ex.warehouseRuns)];
         expect([ins.get(MOVED)!.start, ins.get(ADDED)!.shelves.get("S-C3"), [...outs.get(RELINKED)!.shelves.keys()], outs.has(DROPPED)]).toEqual([at(8), 18, ["S-A1"], false]);
+    });
+
+    test("the summaries' bars it changed are lit with the cards, in every panel, and no other; Undo leaves none lit, Redo lights them again, and Save lets them go (#2113)", async () => {
+        const c = await mounted(), bars = (of: string) => [...panel(c, of).querySelectorAll("[data-allocation-summary-bar]")];
+        const says = (of: string) => bars(of).map(bar => bar.getAttribute("aria-label")!), lights = (of: string) => bars(of).map(bar => bar.getAttribute("data-op"));
+        const all = ["west", "middle", "east"], before = all.map(says);
+        expect(all.map(of => lights(of).every(op => op === null))).toEqual([true, true, true]);
+        await press(eye(c));
+        await landed(c);
+        await waitFor(() => expect(lit(c)).toBe(true));
+        const after = all.map(says);
+        // Bay 1 has one booked and one moved: the one moved is as much as it was, the one booked is more. Its own fill stays.
+        expect(lights("west")).toEqual(["chg", null, null]);
+        expect(bars("west")[0]!.getAttribute("data-fill")).toBe("own");
+        // A bar is lit where it says otherwise than it did, and nowhere else.
+        expect(all.map(lights)).toEqual(before.map((was, i) => was.map((said, at) => said === after[i]![at] ? null : "chg")));
+        expect(all.map(of => lights(of).includes("chg"))).toEqual([true, true, true]);
+        // What sums it up flashes where its words are others.
+        expect(panel(c, "west").querySelector("[data-allocation-summary]")!.querySelector("[data-allocation-summary-title]")).not.toBeNull();
+        expect(panel(c, "middle").querySelector("[data-allocation-summary-note]")!.hasAttribute("data-opn")).toBe(true);
+        await press(history(c, editingMessages.undo()));
+        expect([all.map(says), all.map(of => lights(of).every(op => op === null))]).toEqual([before, [true, true, true]]);
+        await press(history(c, editingMessages.redo()));
+        await landed(c);
+        expect([all.map(says), lights("west")]).toEqual([after, ["chg", null, null]]);
+        await press(history(c, editingMessages.apply()));
+        await waitFor(() => expect(c.querySelectorAll("[data-op]")).toHaveLength(0), { timeout: 15_000 });
+        expect(all.map(says)).toEqual(after);
     });
 
     test("in the Table each changed booking's row is marked in its own kind's table, and its move in the ledger; the bands and the figures it changed flash", async () => {

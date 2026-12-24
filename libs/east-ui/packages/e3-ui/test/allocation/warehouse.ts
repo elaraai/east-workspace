@@ -6,10 +6,10 @@
  * The warehouse of the Allocation's linked panels: its deliveries, booked into
  * bays and landing on shelves, and its production runs, booked into lines and
  * drawn from them; the orders and the pulls they book; its shelves, each last
- * counted on 1 May, its bays and its lines; the days it publishes; and its fit
- * and its optimiser on e3. Records and data
- * alone, no board: the examples, the showcase and an end-to-end page read the
- * same ones.
+ * counted on 1 May, its bays and its lines; the days it publishes; its fit
+ * and its optimiser on e3; and what sums its panels up, by aisle. Records, data
+ * and functions alone, no board: the examples, the showcase and an end-to-end
+ * page read the same ones.
  *
  * May 2027 is the design's month. Tue 11, the day its boards draw, is written
  * out; every other weekday is made by one fixed sequence, the days before it
@@ -17,7 +17,7 @@
  * shelf is ever drawn below nothing. Every name and figure is made up.
  */
 import {
-    ArrayType, DateTimeType, DictType, East, FloatType, NullType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, none, some, variant, type ValueTypeOf,
+    ArrayType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, none, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 import { Allocation } from "@elaraai/e3-ui";
@@ -344,4 +344,56 @@ export const warehouseOptimise = e3.function("warehouse_optimise", {
     const landed = $.const(book(LANDS, request, deliveries, orders, bays, 6.0, 15.0, { stocks, most, moves, unit: "pal" }));
     const drawn = $.const(book(DRAWN, request, runs, pulls, lines, 6.0, 22.0, { stocks, most, moves: landed.moves, unit: "pal" }));
     return { events: { deliveries: East.diff(deliveries, landed.bookings), runs: East.diff(runs, drawn.bookings) } };
+});
+
+/** A figure for each of a panel's columns, by shelf, as a summary is given them. */
+const Figures = DictType(StringType, ArrayType(FloatType));
+/** One column's figures by aisle: a shelf's is the letter after its `S-`. */
+const warehouseByAisle = East.function([Figures, IntegerType], DictType(StringType, FloatType), (_$, figures, column) =>
+    figures.groupSum((_$2, _each, shelf) => shelf.substring(2n, 3n), (_$2, each) => each.get(column)));
+/** What the warehouse's bars are split by: its aisles, bottom to top, each in its colour, none near a warning's or an over bin's. */
+export const warehouseAisles = [
+    { key: "A", label: "Aisle A", color: "brand.solid" }, { key: "B", label: "Aisle B", color: "accent.teal" }, { key: "C", label: "Aisle C", color: "accent.blue" },
+];
+/**
+ * What the shelves have between them, bin by bin, by aisle, against all they take. A bin is over where any one shelf is,
+ * whatever room the others have: a pallet with no place on its shelf is not helped by a free place on another.
+ */
+export const warehouseStockByAisle = East.function(
+    [Allocation.Types.SummaryContext({ deliveries: WarehouseBooking, runs: WarehouseBooking })], Allocation.Types.Summary, ($, { columns, resources, figures, unit }) => {
+        const byAisle = $.const(warehouseByAisle);
+        const room = $.const(resources.sum((_$2, shelf) => shelf.max));
+        const over = $.const(columns.map((_$2, _column, i) => figures.some((_$3, each, shelf) => East.greater(each.get(i), resources.get(shelf).max))));
+        const total = $.const(columns.map((_$2, _column, i) => figures.sum((_$3, each) => each.get(i))));
+        const peak = $.const(East.Float.roundHalf(total.maximum()));
+        const times = $.const(over.filter((_$2, is) => is).size());
+        // What is wrong comes first: beside the shelves' names there is room for some twenty letters.
+        const share = $.const(East.Float.roundHalf(peak.toFloat().divide(room).multiply(100.0)));
+        return {
+            columns: columns.map((_$2, _column, i) => East.value({
+                values: byAisle(figures, i), max: some(room), label: none,
+                tone: over.get(i).ifElse(() => some(variant("danger", null)), () => none),
+            }, Allocation.Types.SummaryBar)),
+            note: some({
+                text: East.equal(times, 0n).ifElse(() => East.str`Peak ${peak} of ${East.Float.roundHalf(room)} ${unit}`, () => East.str`${times} over · peak ${share}%`),
+                tone: East.equal(times, 0n).ifElse(() => none, () => some(variant("danger", null))),
+            }),
+        };
+    });
+/** The most a bay or a line moves in a day (pal). */
+const LANE_ROOM = 80.0;
+/** What one lane's column shows: the pallets it moves in the day, by the aisle they go to or come from, against what it has time for. */
+const warehouseLaneBars = East.function([Figures, IntegerType], ArrayType(Allocation.Types.SummaryBar), ($, figures, lanes) => {
+    const byAisle = $.const(warehouseByAisle);
+    return East.Array.generate(lanes, Allocation.Types.SummaryBar, (_$2, i) => ({ values: byAisle(figures, i), max: some(LANE_ROOM), label: none, tone: none }));
+});
+/** What each bay takes in the day, by the aisle it goes to. */
+export const warehouseBayLoad = East.function([Allocation.Types.SummaryContext({ deliveries: WarehouseBooking })], Allocation.Types.Summary, ($, { columns, figures }) => {
+    const bars = $.const(warehouseLaneBars);
+    return { columns: bars(figures, columns.size()), note: none };
+});
+/** What each line draws in the day, by the aisle it comes from. */
+export const warehouseLineLoad = East.function([Allocation.Types.SummaryContext({ runs: WarehouseBooking })], Allocation.Types.Summary, ($, { columns, figures }) => {
+    const bars = $.const(warehouseLaneBars);
+    return { columns: bars(figures, columns.size()), note: none };
 });

@@ -18,11 +18,11 @@
 import { useCallback, useLayoutEffect, type RefObject } from "react";
 import type { PanelPlace } from "./panel-links.js";
 
-/** The panes' head, the recipe's: the rows are under it. */
+/** The panes' head, the recipe's: the rows are under it, and under the panel's summary where it has one. */
 export const PANEL_HEAD = 48;
 
 const samePlace = (a: PanelPlace | undefined, b: PanelPlace | undefined): boolean => a === b || (a !== undefined && b !== undefined
-    && a.left === b.left && a.width === b.width && a.edge === b.edge && a.height === b.height && a.top === b.top && a.across === b.across);
+    && a.left === b.left && a.width === b.width && a.edge === b.edge && a.height === b.height && a.under === b.under && a.top === b.top && a.across === b.across);
 
 /** Every open panel's place, by its slot. */
 export class PanelPlaces {
@@ -66,15 +66,16 @@ const insetIn = (content: HTMLElement, pane: HTMLElement): number => content.get
  * @param slot - The panel's slot
  * @param root - The panels' box, which the places are in
  * @param pane - The panel's scroll element
+ * @param under - How tall what is pinned under the panel's head is: its summary, or nothing (px)
  * @param content - What its places are counted from, where a scrollbar stands before it; the pane itself where left out
  */
-export function usePanelPlace(places: PanelPlaces, slot: string, root: RefObject<HTMLElement | null>, pane: RefObject<HTMLElement | null>, content?: RefObject<HTMLElement | null>): void {
+export function usePanelPlace(places: PanelPlaces, slot: string, root: RefObject<HTMLElement | null>, pane: RefObject<HTMLElement | null>, under: number, content?: RefObject<HTMLElement | null>): void {
     const read = useCallback(() => {
         const around = root.current, el = pane.current;
         if (around === null || el === null) return;
         const edge = offsetIn(el, around);
-        places.set(slot, { edge, left: content?.current == null ? edge : edge + insetIn(content.current, el), width: el.clientWidth, height: Math.max(0, el.clientHeight - PANEL_HEAD), top: el.scrollTop, across: el.scrollLeft });
-    }, [places, slot, root, pane, content]);
+        places.set(slot, { edge, left: content?.current == null ? edge : edge + insetIn(content.current, el), width: el.clientWidth, height: Math.max(0, el.clientHeight - PANEL_HEAD - under), under, top: el.scrollTop, across: el.scrollLeft });
+    }, [places, slot, root, pane, under, content]);
     // A neighbour that opens or folds moves this one: read again with every render of the board.
     useLayoutEffect(read);
     useLayoutEffect(() => {

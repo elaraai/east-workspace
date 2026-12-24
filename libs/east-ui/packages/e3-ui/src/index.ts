@@ -379,4 +379,5 @@ export {
     type AllocationContextConfig, type AllocationKindLabels, type AllocationLibraryDeclaration, type AllocationNoun,
 } from "./allocation/index.js";
 export type { AllocationPanel, AllocationPeriod } from "./allocation/panels.js";
+export type { AllocationPanelSummaryConfig, AllocationSummaryFunction } from "./allocation/summary.js";
 export type { AllocationRequests, AllocationRequestsConfig } from "./allocation/adapters.js";

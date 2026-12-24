@@ -61,7 +61,7 @@ export function PanelsOver({ board, panels, slots, open, places, root }: PanelsO
     const links = useMemo(() => panelLinks(board), [board]), [lit, setLit] = useState<number>();
     const selected = links.find(link => sameLink(link, chosen))?.id, resting = grip === undefined;
     const { ribbons, trunks, clip, width } = layoutPanelLinks(links, placed, { board, selected: resting ? selected : undefined, lit, words: quantityText });
-    const height = Math.max(0, ...placed.map(panel => panel?.place.height ?? 0));
+    const height = Math.max(0, ...placed.map(panel => panel === undefined ? 0 : panel.place.under + panel.place.height));
     const byId = new Map(links.map(link => [link.id, link] as const));
     // Each link in words, once a render of the board: a grip reads them as the pointer moves.
     const names = useMemo(() => new Map(links.map(link => {
@@ -96,7 +96,7 @@ export function PanelsOver({ board, panels, slots, open, places, root }: PanelsO
             </Box>
         </GripContext.Provider>}
         {grip !== undefined && (grip.type === "link" || grip.type === "port") && <DragLine board={board} placed={placed} booking={grip} root={root} height={height} />}
-        {resting && <SelectedBars board={board} placed={placed} height={height} />}
+        {resting && <SelectedBars board={board} placed={placed} />}
     </>;
 }
 
@@ -171,7 +171,7 @@ function DragLine({ board, placed, booking, root, height }: { readonly board: Pa
 }
 
 /** The bars on what is selected: the card's own, and one on each of its landings under an open resource. */
-function SelectedBars({ board, placed, height }: { readonly board: PanelsBoard; readonly placed: readonly (LinkedPanel | undefined)[]; readonly height: number }) {
+function SelectedBars({ board, placed }: { readonly board: PanelsBoard; readonly placed: readonly (LinkedPanel | undefined)[] }) {
     const cardBox = useRef<HTMLDivElement>(null), hangFrom = useCallback(() => cardBox.current?.getBoundingClientRect() ?? null, []);
     const { selection, styles } = board, kind = selection?.type === "booking" ? board.kindOf(selection.kind) : undefined, id = selection?.type === "booking" ? selection.id : undefined;
     const booking = id === undefined ? undefined : kind?.plan.bookings.get(id);
@@ -179,15 +179,17 @@ function SelectedBars({ board, placed, height }: { readonly board: PanelsBoard; 
     const lanes = placed.find(p => p?.type === "lanes" && sameKey(p.kind, kind.slot)), holds = placed.find(p => p?.type === "holds" && sameKey(p.slot, kind.holder));
     const card = lanes?.type === "lanes" ? cardRect(lanes, id) : undefined, boxes: ReactNode[] = [];
     // A card whose own row is out of the view has its bar out of it too.
-    const seen = (box: PanelRect) => box.top + ROW_H / 2 > 0 && box.top + Math.min(box.height, ROW_H) / 2 < height;
+    const seen = (box: PanelRect, { under, height }: PanelPlace) => box.top + ROW_H / 2 > under && box.top + Math.min(box.height, ROW_H) / 2 < under + height;
+    // One with no room over it, under its panel's head, has its bar under it.
+    const below = (box: PanelRect, { under }: PanelPlace) => box.top - under < 30;
     const place = (box: PanelRect) => ({ left: box.left, top: TOP + box.top, width: box.width, height: box.height });
-    if (card !== undefined && seen(card)) boxes.push(<Box key="card" ref={cardBox} style={place(card)}><CardBar board={board} kind={kind} id={id} below={card.top < 30} hangFrom={hangFrom} /></Box>);
+    if (card !== undefined && seen(card, lanes!.place)) boxes.push(<Box key="card" ref={cardBox} style={place(card)}><CardBar board={board} kind={kind} id={id} below={below(card, lanes!.place)} hangFrom={hangFrom} /></Box>);
     if (holds?.type === "holds") for (const resource of booking.allocations.keys()) {
         const own = moveRect(holds, { kind: kind.slot, booking: id, resource }, landsOn(booking, resource), kind.flow);
-        if (own === undefined || !seen(own)) continue;
+        if (own === undefined || !seen(own, holds.place)) continue;
         const left = Math.max(own.left, holds.place.left + LABEL_W), right = Math.min(own.left + own.width, holds.place.left + holds.place.width);
         if (right - left < 20) continue;
-        boxes.push(<Box key={resource} style={place({ left, top: own.top + 8, width: right - left, height: 20 })}><PartBar board={board} kind={kind} id={id} resource={resource} below={own.top < 30} /></Box>);
+        boxes.push(<Box key={resource} style={place({ left, top: own.top + 8, width: right - left, height: 20 })}><PartBar board={board} kind={kind} id={id} resource={resource} below={below(own, holds.place)} /></Box>);
     }
     return boxes.length === 0 ? null : <Box css={styles.overLinks} data-allocation-over="">{boxes}</Box>;
 }

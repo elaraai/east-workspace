@@ -121,11 +121,11 @@ export interface FitMarksProps {
 
 /** The labels, and the marker (see the module docs). */
 export function FitMarks({ board, holder, rows, pane, across, end }: FitMarksProps) {
-    const { drag, styles } = board, { subject, fits, ranks, grip, rest } = drag, kind = subject === undefined || subject.type === "resource" ? undefined : board.kindOf(subject.kind);
+    const { drag, styles } = board, { subject, fits, ranks, grip, rest } = drag, kind = subject === undefined || subject.type === "resource" ? undefined : board.kindOf(subject.kind), under = board.summaries.of(holder.slot)?.height ?? 0;
     const judged = kind !== undefined && sameKey(kind.holder, holder.slot) && fits.size > 0, marking = judged && grip !== undefined;
     const top = useScrollTop(pane, marking), [view, setView] = useState(0), at = useSyncExternalStore(rest.subscribe, rest.get, rest.get);
     // Read once the panel is attached: its element is let go and taken again as it draws, after what it holds has laid out.
-    useEffect(() => { if (marking && pane.current !== null) setView(pane.current.clientHeight - PANEL_HEAD); }, [marking, pane]);
+    useEffect(() => { if (marking && pane.current !== null) setView(pane.current.clientHeight - PANEL_HEAD - under); }, [marking, pane, under]);
     const why = useLeftOut(board, holder.slot, marking ? ranks[0] : undefined);
     // Worked out as the fits answer, never as the pointer moves.
     const runs = useMemo(() => judged ? refusalRuns(rows.rows.map(row => row.type === "resource" ? fits.get(row.key) : undefined), holder.noun, holder.unit) : [], [judged, rows, fits, holder]);

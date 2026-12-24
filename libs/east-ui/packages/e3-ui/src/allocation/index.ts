@@ -64,6 +64,7 @@ import {
     ALLOCATION_PERIODS, AllocationPanelType, allocationOpenOf, allocationPanelsFor, allocationPanelsOf, allocationSlotsOf, allocationStockCheck,
     type AllocationPanel, type AllocationPeriod, type AllocationPlace,
 } from "./panels.js";
+import { overBytes } from "./over-bytes.js";
 import { allocationCourse, allocationFigures, allocationOpening, allocationStockAnswer, allocationStockReadings, allocationStockRule } from "./stock.js";
 import * as T from "./types.js";
 
@@ -392,7 +393,8 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
      * The board's panels, left to right: each of its `resources` slots, once — `[{ of: "bays", every: variant("minutes", 30),
      * hours: { from: 6, to: 15 } }, { of: "shelves", every: { day: variant("hours", 4) } }]`. A panel whose slot a kind books
      * into runs down, a lane a resource; one whose slot its allocations are on runs across, a row a resource; and a kind's
-     * two stand beside each other, joined by its links. Omitted, a panel for each slot: a kind's lanes, then the resources its
+     * two stand beside each other, joined by its links. Each may have a `summary` over its rows, a bar for each of its columns
+     * that a function of the app's works out (#2113). Omitted, a panel for each slot: a kind's lanes, then the resources its
      * allocations are on, kind by kind, each with its own defaults, and the lanes' bins `every`'s.
      */
     panels?: readonly AllocationPanel[];
@@ -696,29 +698,6 @@ export function allocationBands(bands: readonly { from: number; label?: string }
 }
 
 /**
- * An app's function over a request of the booking row type, checked, then wrapped
- * so the request crosses as bytes.
- *
- * @param fn - The app's function
- * @param asks - The request type over the booking row type
- * @param answers - What it answers
- * @param refusal - What a function of another type is refused with, naming the prop
- * @returns The function over bytes
- * @throws {Error} With `refusal` when the function asks or answers another type
- */
-function overBytes<O extends EastType>(fn: unknown, asks: EastType, answers: O, refusal: string): ExprType<FunctionType<[BlobType], O>> {
-    const author = East.value(fn as SubtypeExprOrValue<FunctionType>) as ExprType<FunctionType>;
-    const type = Expr.type(author as unknown as Expr) as EastType;
-    if (type.type !== "Function" || type.inputs.length !== 1 || !isTypeEqual(type.inputs[0]!, asks) || !isTypeEqual(type.output, answers)) {
-        throw new Error(refusal);
-    }
-    return East.function([BlobType], answers as EastType, ($, bytes) => {
-        const call = $.const(author as unknown as ExprType<FunctionType<[EastType], EastType>>);
-        return call(bytes.decodeBeast(asks, "v2"));
-    }) as unknown as ExprType<FunctionType<[BlobType], O>>;
-}
-
-/**
  * The fit's binding, checked (east-workspace#1624): `Func.bind` of an `e3.function` from `Allocation.Types.FitRequest()` to
  * `Allocation.Types.FitResult()` — each made over the bookings' key type (east-workspace#1709), which names a booking by its own key
  * — which lists in its `drafts` each record it reads that the board edits: the optimiser's check (`utils/optimise.ts`), in
@@ -1001,7 +980,8 @@ export function createAllocationPayload<E extends AllocationKinds>(props: Alloca
  *   board's slots, once each, or whose kind's two are not neighbours; an arrangement that is not drawn yet; resources that need `stock` and give
  *   none; a `view.open` naming no panel, a `viewPeriods` that leaves out `view.period`, and either on a board no panel of which draws a
  *   period; a `horizon` where every resource keeps stock; what is each kind's own given bare to several;
- *   a `request.of`, a `labels.kinds` or a library tab naming no slot there is; two slots of one name; and a `reference` source beside stock
+ *   a `request.of`, a `labels.kinds` or a library tab naming no slot there is; two slots of one name; a `reference` source beside stock; and a
+ *   panel's `summary` with no title, or whose function is over other booking kinds than the panel's (#2113)
  * @internal
  */
 export function createAllocationPayload<R extends EastType, P extends EastType = never>(props: AllocationProps<R, P>): ExprType<typeof AllocationPayloadType>;
@@ -1431,6 +1411,16 @@ export interface AllocationNamespace {
         StockReading: typeof T.AllocationStockReadingType;
         /** `StockCheckContext(R)`: what the `check` of a kind whose resources keep stock is given. */
         StockCheckContext: typeof T.AllocationStockCheckContextTypeFor;
+        /** One column of a panel, a bin or a lane: what its summary has a bar for. */
+        SummaryColumn: typeof T.AllocationSummaryColumnType;
+        /** `SummaryContext({ <slot>: R })`: what a panel's `summary` is worked out from, over each booking kind on it. */
+        SummaryContext: typeof T.AllocationSummaryContextTypeFor;
+        /** One column's bar: its parts by stage, what it is held to, its label and its tone. */
+        SummaryBar: typeof T.AllocationSummaryBarType;
+        /** The few words that sum a summary up. */
+        SummaryNote: typeof T.AllocationSummaryNoteType;
+        /** What a panel's `summary` answers: a bar for each column, and its note. */
+        Summary: typeof T.AllocationSummaryType;
     };
 }
 
@@ -1480,6 +1470,8 @@ export const Allocation: AllocationNamespace = Object.assign(
             StockFitRequest: T.AllocationStockFitRequestTypeFor, StockFitResult: T.AllocationStockFitResultType,
             StockFitContext: T.AllocationStockFitContextType, StockReading: T.AllocationStockReadingType,
             StockCheckContext: T.AllocationStockCheckContextTypeFor,
+            SummaryColumn: T.AllocationSummaryColumnType, SummaryContext: T.AllocationSummaryContextTypeFor, SummaryBar: T.AllocationSummaryBarType,
+            SummaryNote: T.AllocationSummaryNoteType, Summary: T.AllocationSummaryType,
         },
     },
 );

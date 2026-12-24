@@ -836,6 +836,113 @@ export function AllocationStockCheckContextTypeFor<R extends EastType>(row: R): 
     }) as unknown as AllocationStockCheckContextType<R>;
 }
 
+// ============================================================================
+// A panel's summary, which the app works out (#2113)
+// ============================================================================
+
+/**
+ * One column of a panel: what its summary has a bar for.
+ *
+ * @property lane - The lane it is, by its key, of a panel that runs down; `none` for a bin of one that runs across
+ * @property from - Its start: the bin's, or the first hour the panel draws of the plan day
+ * @property to - Its end
+ */
+export const AllocationSummaryColumnType = StructType({ lane: OptionType(StringType), from: DateTimeType, to: DateTimeType });
+
+/** Type representing {@link AllocationSummaryColumnType}. */
+export type AllocationSummaryColumnType = typeof AllocationSummaryColumnType;
+
+/** The booking kinds on a panel: each one's row type by its `events` slot. */
+export type AllocationSummaryRows = Readonly<Record<string, EastType>>;
+
+/** What a panel's summary is worked out from, over its booking kinds' row types `E` — what {@link AllocationSummaryContextTypeFor} constructs. */
+export type AllocationSummaryContextType<E extends AllocationSummaryRows = AllocationSummaryRows> = StructType<{
+    day: DateTimeType; columns: ArrayType<AllocationSummaryColumnType>;
+    bookings: StructType<{ [S in keyof E & string]: DictType<StringType, AllocationBookingType<E[S]>> }>;
+    resources: DictType<StringType, AllocationResourceType>; figures: DictType<StringType, ArrayType<FloatType>>;
+    courses: DictType<StringType, AllocationCourseType>; unit: StringType;
+}>;
+
+/**
+ * What a panel's `summary` is worked out from: the panel's columns, and the board as drafted — the unsaved edits in place.
+ *
+ * @remarks
+ * What a bar counts and how it is rolled up are the app's. `figures` is what most summaries need: a figure for each resource
+ * in each column, in the columns' order, a bin's the most in it. Added up over an aisle's shelves it is the aisle's stock
+ * through the day, or what a bay takes for that aisle. A summary that rolls a bin up another way — what is left as it
+ * closes, its mean, what lands in it — reads `courses`, each move by itself, or `bookings`, each with its own row.
+ *
+ * @typeParam E - The booking kinds' row types by slot
+ * @param events - Each booking kind on the panel, its row type by its `events` slot: `{ deliveries: Delivery, runs: Run }`.
+ *   A panel a kind books into has that kind; one that holds has every kind with allocations on it
+ * @returns `StructType({ day, columns, bookings, resources, figures, courses, unit })`, the slots of `bookings` in name order
+ * @throws {Error} Naming a slot given no East type, or when given no slot
+ *
+ * @property day - The plan day
+ * @property columns - The panel's columns, in order: its lanes, or the bins of the time it shows
+ * @property bookings - Each kind's bookings in the time the panel shows, by key: each booking its roles and its own row
+ * @property resources - The resources the bookings are allocated to, by key: every one, whatever the narrowing hides
+ * @property figures - A figure for each column, by resource. Of a bin: the most the resource has in it, where it keeps stock;
+ *   what is on it while it is held, where it keeps none; the amounts in it, of a kind with an amount in each bin. Of a lane:
+ *   what the lane's bookings put on the resource, or draw from it
+ * @property courses - The stock of each resource that keeps it, through the time the panel shows, by key: what it opens with, and
+ *   each move with what is there before and after it; empty for resources that keep none
+ * @property unit - The quantity's unit, or empty
+ */
+export function AllocationSummaryContextTypeFor<const E extends AllocationSummaryRows>(events: E): AllocationSummaryContextType<E> {
+    const slots = Object.keys(events).sort();
+    const bare = slots.find((slot) => typeof (events[slot] as { readonly type?: unknown } | undefined)?.type !== "string");
+    if (slots.length === 0 || bare !== undefined) {
+        throw new Error("Allocation.Types.SummaryContext takes each booking kind on the panel, its row type by its `events` slot — { deliveries: Delivery }" +
+            (bare === undefined ? "" : ` — and "${bare}" is given no East type`));
+    }
+    return StructType({
+        day: DateTimeType, columns: ArrayType(AllocationSummaryColumnType),
+        // A list, in name order: an object would list a slot named like an integer first (#1574)
+        bookings: StructType(slots.map((slot): readonly [string, EastType] => [slot, DictType(StringType, AllocationBookingTypeFor(events[slot]!))])),
+        resources: DictType(StringType, AllocationResourceType), figures: DictType(StringType, ArrayType(FloatType)),
+        courses: DictType(StringType, AllocationCourseType), unit: StringType,
+    }) as unknown as AllocationSummaryContextType<E>;
+}
+
+/**
+ * One column's bar: its parts, stacked, against what the column is held to.
+ *
+ * @property values - How much of it each stage is, by the stage's key
+ * @property max - What the bar's whole height is, its column's capacity; `none`, the most any column of the panel comes to
+ * @property label - What is printed on it; `none`, its share of `max` in percent, or its total where it has none
+ * @property tone - Its ring: `danger` for a column that is over, `warning` for one that is near it, any other for none. `none`,
+ *   ringed only where its total passes its `max` — which a total can hide, one shelf over while the rest have room
+ */
+export const AllocationSummaryBarType = StructType({
+    values: DictType(StringType, FloatType), max: OptionType(FloatType), label: OptionType(StringType), tone: OptionType(StatusTokenType),
+});
+
+/** Type representing {@link AllocationSummaryBarType}. */
+export type AllocationSummaryBarType = typeof AllocationSummaryBarType;
+
+/**
+ * The few words that sum a summary up: beside its title while it is folded, and on its panel's rail.
+ *
+ * @property text - The words (`Peak 177 of 720 pal`)
+ * @property tone - Their tone; `none` for plain text
+ */
+export const AllocationSummaryNoteType = StructType({ text: StringType, tone: OptionType(StatusTokenType) });
+
+/** Type representing {@link AllocationSummaryNoteType}. */
+export type AllocationSummaryNoteType = typeof AllocationSummaryNoteType;
+
+/**
+ * A panel's summary, as the app works it out.
+ *
+ * @property columns - A bar for each column it was given, in their order; a column with none draws none
+ * @property note - The few words that sum it up; `none` for none
+ */
+export const AllocationSummaryType = StructType({ columns: ArrayType(AllocationSummaryBarType), note: OptionType(AllocationSummaryNoteType) });
+
+/** Type representing {@link AllocationSummaryType}. */
+export type AllocationSummaryType = typeof AllocationSummaryType;
+
 /**
  * A slot's state.
  *

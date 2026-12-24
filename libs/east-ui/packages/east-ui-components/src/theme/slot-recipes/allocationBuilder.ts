@@ -77,6 +77,10 @@
  *   (`data-panel-table`: `in`, `out`, or `holds`); a ledger's sub rows, `ledgerRow`, `ledgerName`, `ledgerTree`, its
  *   `ledgerMeter`, and a cell that says when an allocation lands, `tableLands`. What shares the selection's allocation wears a
  *   ring (`data-linked`): 2px a link away, 1px through a resource.
+ * - A panel's summary (#2113): the band its rows scroll under, `summary`, as tall as the panel gives it (`--allocation-summary`):
+ *   its title at the head of the row labels or of the times (`data-beside`), `summaryHead`, the button that folds it, `summaryTitle`,
+ *   its caret, `summaryCaret`, and its words, `summaryText`, `summaryName`, `summaryNote`; and `summaryPlot`, whose bars are the
+ *   shared stacked bars (`stackedBars`). In the Table, one line, `summaryLine`.
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
@@ -122,6 +126,8 @@ const warnWash = "color-mix(in oklch, {colors.status.warn} 6%, {colors.bg.surfac
 const LANE = "var(--allocation-lane, 96px)", LANES = `var(--allocation-lanes) * ${LANE}`, HOURS = "var(--allocation-hours, 48px)";
 /** A resource's label column. */
 const LABELS = "152px";
+/** What is pinned over a panel's rows: its head, and its summary, as tall as the panel gives it. */
+const PINNED = "calc(48px + var(--allocation-summary, 0px))";
 /** The ring of what shares the selection's allocation (#2094): 2px of ink a link away, 1px through a resource. */
 const linked = {
     "&[data-linked=direct]": { outline: "2px solid", outlineColor: "fg", outlineOffset: "1px" },
@@ -241,6 +247,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         "binValue", "landingBin", "rowCaret", "rowStem", "subRow", "subRowLabel", "binTick", "cut", "cutAmount", "overLinks",
         "acrossRow", "rowBins", "overBin", "rowCard", "rowAmounts", "rowAmount", "rowCut", "rowCutPart", "rowEdge", "rowTyping", "rowReach",
         "panelTable", "ledgerRow", "ledgerName", "ledgerCaret", "ledgerTree", "ledgerMeter", "tableLands",
+        "summary", "summaryHead", "summaryTitle", "summaryCaret", "summaryText", "summaryName", "summaryNote", "summaryPlot", "summaryLine",
     ],
     base: {
         ...nowBase,
@@ -287,8 +294,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             position: "relative", flex: "none", height: "100%", overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain",
             // Its scrollbar on the left, so the cards' right edge meets the link channel.
             direction: "rtl", scrollbarGutter: "stable", scrollSnapType: "y mandatory",
-            // Rows snap under the pane's sticky head, never behind it.
-            scrollPaddingTop: "48px",
+            // Rows snap under the pane's sticky head and its summary, never behind them.
+            scrollPaddingTop: PINNED,
             borderRightWidth: "1px", borderColor: "border.subtle",
             // To the right of the panel its allocations are on (#2093), the mirror of one to its left: its hours and its scrollbar at its
             // right, and the channel at its left. In a panel its rule is the panel's own.
@@ -420,7 +427,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "& > span:last-of-type": { ...headLower, justifyContent: "center", color: "fg.subtle", "& svg": fontAwesomeSize("10px") },
         },
         resourcePane: {
-            position: "relative", flex: 1, minWidth: 0, height: "100%", overflow: "auto", overscrollBehavior: "contain", scrollSnapType: "y mandatory", scrollPaddingTop: "48px",
+            position: "relative", flex: 1, minWidth: 0, height: "100%", overflow: "auto", overscrollBehavior: "contain", scrollSnapType: "y mandatory", scrollPaddingTop: PINNED,
             // A scroll the board makes to a row lands on it before the rows there are mounted: no snap until they are.
             "&[data-snap-suspended]": { scrollSnapType: "none" },
         },
@@ -955,6 +962,57 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
                 "&[data-panel-table=across]": { ...panelTracks(PANEL_TRACKS.across.narrow), [PANEL_WIDE]: panelTracks(PANEL_TRACKS.across.wide) },
                 "&[data-panel-table=holds]": { ...panelTracks(PANEL_TRACKS.holds.narrow), [PANEL_WIDE]: panelTracks(PANEL_TRACKS.holds.wide) },
             },
+        },
+        // ── A panel's summary (#2113) ── the band under its head, which its rows scroll under, over a card risen over the links as the
+        // head is; its title's column, or the times' at either side, then the bars, a column each.
+        summary: {
+            position: "sticky", top: "48px", zIndex: 7, display: "flex", height: "var(--allocation-summary)", boxSizing: "border-box",
+            borderBottomWidth: "1px", borderColor: "border.strong", background: "bg.surface",
+            "&[data-beside=timesAfter]": { flexDirection: "row-reverse" },
+        },
+        // It stays as the panel scrolls across, over its bars, as the row labels do.
+        summaryHead: {
+            position: "sticky", left: 0, zIndex: 3, flex: "none", width: LABELS, boxSizing: "border-box", background: "bg.surface", borderRightWidth: "1px", borderColor: "border.subtle",
+            "[data-beside=times] > &": { position: "relative", width: "48px", borderRightWidth: 0 },
+            "[data-beside=timesAfter] > &": { position: "relative", width: "48px", borderRightWidth: 0, borderLeftWidth: "1px" },
+        },
+        // Its words are a row's: as tall as one, its name and its line where a row's are, whatever the band's own height. Folded, the
+        // one line is at the band's middle. Beside times, at the times' own edge.
+        summaryTitle: {
+            position: "relative", display: "flex", alignItems: "center", width: "100%", height: "35px", boxSizing: "border-box", padding: "0 12px 0 20px",
+            background: "transparent", textAlign: "left", cursor: "pointer",
+            "[data-allocation-summary]:not([data-open]) &": { height: "27px" },
+            "[data-beside=times] &": { padding: "0 12px 0 0", textAlign: "right" },
+            "[data-beside=timesAfter] &": { padding: "0 0 0 8px" },
+            ...planElementFocus,
+        },
+        // On its name's line, where a row's caret is; beside times, on their outer side.
+        summaryCaret: {
+            position: "absolute", left: "3px", top: "3.5px", width: "14px", height: "14px", display: "grid", placeItems: "center", color: "fg.muted", "& svg": fontAwesomeSize("9px"),
+            "[data-allocation-summary]:not([data-open]) &": { top: "6.5px" },
+            "[data-beside=times] &": { left: "-2px" }, "[data-beside=timesAfter] &": { left: "auto", right: "2px" },
+            "button:hover > &": { color: "fg" },
+        },
+        // Beside times it has a name alone, on a row's first line. Folded beside labels, its name and its words are on one line, and
+        // short of room for both the words stand alone: the name wraps under the line, out of sight.
+        summaryText: {
+            flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "2px", minHeight: "28px",
+            "[data-allocation-summary]:not([data-open]) &": {
+                flexFlow: "row-reverse wrap", justifyContent: "flex-end", alignItems: "baseline", gap: "14px 6px", minHeight: 0, height: "14px", overflow: "hidden",
+            },
+        },
+        summaryName: {
+            maxWidth: "100%",
+            "[data-beside=times] &, [data-beside=timesAfter] &": { fontSize: "label.xs" },
+            "[data-beside=times]:not([data-open]) &": { flex: "1 1 100%" },
+        },
+        summaryNote: { maxWidth: "100%", "[data-allocation-summary]:not([data-open]) &": { order: -1 } },
+        // The bars' column is a stacking context: a bar stays under the title as the panel scrolls across.
+        summaryPlot: { position: "relative", flex: 1, minWidth: 0, isolation: "isolate" },
+        // In the Table its title and its words are one line over the heads, from the first head's own edge.
+        summaryLine: {
+            flex: "none", display: "flex", alignItems: "baseline", gap: "8px", height: "28px", boxSizing: "border-box", padding: "7px 16px 0", minWidth: 0, overflow: "hidden",
+            borderBottomWidth: "1px", borderColor: "border.subtle", background: "bg.surface", "& > :first-of-type": { flex: "none" },
         },
         // A ledger's sub row, on the well: what was there, then each move; the selected booking's own on the selected fill.
         ledgerRow: { background: SUB_ROW_WELL, "&:hover": { background: SUB_ROW_WELL_HOVER }, "&[data-selected]": { background: "bg.subtle" } },
