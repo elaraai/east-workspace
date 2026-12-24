@@ -15,11 +15,17 @@
  *      "projection alias" error instead of serving a wrong-shaped value,
  *      and the same segment decodes whole;
  *   5. the sequential reader's projection; find_sorted refuses under an
- *      open-time projection.
+ *      open-time projection;
+ *   6. a skipped field of a recursive type that branches: the plan is built
+ *      at once, where looking down both branches of every level took for ever
+ *      (#2081), and refuses one that holds a function at any depth;
+ *   7. a skipped field nested deeply, on a thread of a small stack: skipped
+ *      or refused, where it overflowed the stack (#2106).
  *
  * Run under ASan/LSan (run_leak_check.sh's build-asan configuration): the
  * skip walker and the narrow struct construction are new allocation paths.
  */
+#include <east/compat.h>
 #include <east/east.h>
 #include <east/type_of_type.h>
 
@@ -559,9 +565,170 @@ static void test_reader_projection(void)
     free(data);
 }
 
+/* {id: Integer, extra: `extra`}, and the plan that keeps `id` alone. */
+static EastType *row_with(EastType *extra)
+{
+    const char *names[] = {"extra", "id"};
+    EastType *types[] = {extra, &east_integer_type};
+    return east_struct_type(names, types, 2);
+}
+
+static Beast2Projection *plan_of_id(EastType *row_t)
+{
+    const char *names[] = {"id"};
+    EastType *types[] = {&east_integer_type};
+    return east_beast2_projection_new(east_array_type(row_t),
+                                      east_array_type(east_struct_type(names, types, 1)));
+}
+
+/* Tree = Recursive(self => Variant{leaf: `leaf`, node: {l: self, r: self}}) */
+static EastType *tree_type(EastType *leaf)
+{
+    EastType *self = east_recursive_type_new();
+    const char *side_names[] = {"l", "r"};
+    EastType *side_types[] = {self, self};
+    const char *case_names[] = {"leaf", "node"};
+    EastType *case_types[] = {leaf, east_struct_type(side_names, side_types, 2)};
+    east_recursive_type_set(self, east_variant_type(case_names, case_types, 2));
+    return east_recursive_type_intern(self);
+}
+
+static void test_skipped_branching_field(void)
+{
+    EastType *tree_t = tree_type(&east_null_type);
+    EastType *cases_t = tree_t->data.recursive.node;
+    EastType *sides_t = cases_t->data.variant.cases[1].type;
+    EastType *row_t = row_with(tree_t);
+
+    /* One row, its tree a node of two leaves. */
+    EastValue *leaf = east_variant_new("leaf", east_null(), cases_t);
+    const char *side_names[] = {"l", "r"};
+    EastValue *sides[] = {leaf, leaf};
+    EastValue *both = east_struct_new(side_names, sides, 2, sides_t);
+    east_value_release(leaf);
+    const char *names[] = {"extra", "id"};
+    EastValue *values[] = {east_variant_new("node", both, cases_t), east_integer(7)};
+    east_value_release(both);
+    EastValue *rows = east_array_new(row_t);
+    EastValue *row = east_struct_new_owned(names, values, 2, row_t);
+    east_array_push(rows, row);
+    east_value_release(row);
+    ByteBuffer *buf =
+        east_beast2_encode_paged(rows, east_array_type(row_t), EAST_BEAST2_CODEC_NONE);
+    east_value_release(rows);
+    CHECK(buf != NULL, "branching field: encode failed");
+    if (!buf) return;
+
+    Beast2Projection *pr = plan_of_id(row_t);
+    CHECK(pr != NULL, "branching field: no plan");
+    Beast2Pages *pages = east_beast2_pages_new(buf->data, buf->len, east_array_type(row_t));
+    EastValue *seg = pr && pages ? east_beast2_pages_segment_projected(pages, 0, pr) : NULL;
+    CHECK(seg && east_array_len(seg) == 1, "branching field: the segment does not decode");
+    if (seg) {
+        EastValue *id = east_struct_get_field(east_array_get(seg, 0), "id");
+        CHECK(id && id->data.integer == 7, "branching field: the field after it");
+    }
+    east_value_release(seg);
+    east_beast2_pages_free(pages);
+    east_beast2_projection_free(pr);
+    byte_buffer_free(buf);
+
+    /* A type value, whose type branches widest, is skipped the same way. */
+    pr = plan_of_id(row_with(east_type_type));
+    CHECK(pr != NULL, "a skipped type value: no plan");
+    east_beast2_projection_free(pr);
+
+    /* A function at the leaves is still found, and refused. */
+    pr = plan_of_id(row_with(tree_type(east_function_type(NULL, 0, &east_integer_type))));
+    CHECK(pr == NULL, "skipping a tree of functions must refuse");
+    char *err = take_error();
+    CHECK(strstr(err, "cannot project away function-typed field 'extra'") != NULL,
+          "tree of functions: %s", err);
+    free(err);
+}
+
+/* Levels a skipped field nests, near the most beast2 holds, and the stack of
+ * the thread that skips it, which does not hold as many. */
+#define DEEP_LEVELS 4000
+#define SMALL_STACK_KIB 512
+
+static EastType *deep_row_t;
+static ByteBuffer *deep_bytes;
+
+static void *skip_the_deep_field(void *arg)
+{
+    (void)arg;
+    Beast2Projection *pr = plan_of_id(deep_row_t);
+    Beast2Pages *pages =
+        east_beast2_pages_new(deep_bytes->data, deep_bytes->len, east_array_type(deep_row_t));
+    CHECK(pr && pages, "deep field: no plan, or no pages");
+    if (pr && pages) {
+        EastValue *seg = east_beast2_pages_segment_projected(pages, 0, pr);
+        if (seg) {
+            EastValue *id = east_struct_get_field(east_array_get(seg, 0), "id");
+            CHECK(id && id->data.integer == 7, "deep field: the field after it");
+        } else {
+            char *err = take_error();
+            CHECK(strstr(err, "nested too deeply") != NULL, "deep field: refused with %s", err);
+            free(err);
+        }
+        east_value_release(seg);
+    }
+    east_beast2_pages_free(pages);
+    east_beast2_projection_free(pr);
+    return NULL;
+}
+
+static void test_skipped_deep_field(void)
+{
+    /* Nested = Recursive(self => Array<self>) */
+    EastType *self = east_recursive_type_new();
+    east_recursive_type_set(self, east_array_type(self));
+    EastType *nested_t = east_recursive_type_intern(self);
+    deep_row_t = row_with(nested_t);
+
+    EastValue *deep = east_array_new(nested_t);
+    for (int i = 1; i < DEEP_LEVELS; i++) {
+        EastValue *outer = east_array_new(nested_t);
+        east_array_push(outer, deep);
+        east_value_release(deep);
+        deep = outer;
+    }
+    const char *names[] = {"extra", "id"};
+    EastValue *values[] = {deep, east_integer(7)};
+    EastValue *rows = east_array_new(deep_row_t);
+    EastValue *row = east_struct_new_owned(names, values, 2, deep_row_t);
+    east_array_push(rows, row);
+    east_value_release(row);
+    deep_bytes =
+        east_beast2_encode_paged(rows, east_array_type(deep_row_t), EAST_BEAST2_CODEC_NONE);
+    east_value_release(rows);
+    char *err = deep_bytes ? NULL : take_error();
+    /* A sanitizer's frames are larger: its stack may not hold the encode. */
+    CHECK(deep_bytes || strstr(err, "nested too deeply"), "deep field: encode: %s", err);
+    free(err);
+    if (!deep_bytes) return;
+
+    skip_the_deep_field(NULL);
+#ifndef _WIN32
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)SMALL_STACK_KIB * 1024);
+    pthread_t t;
+    if (pthread_create(&t, &attr, skip_the_deep_field, NULL) != 0)
+        CHECK(false, "cannot start a thread with a %d KiB stack", SMALL_STACK_KIB);
+    else
+        pthread_join(t, NULL);
+    pthread_attr_destroy(&attr);
+#endif
+    byte_buffer_free(deep_bytes);
+}
+
 int main(void)
 {
     east_type_of_type_init();
+    test_skipped_deep_field();
+    test_skipped_branching_field();
     test_validation();
     test_array_projection();
     test_dict_projection();

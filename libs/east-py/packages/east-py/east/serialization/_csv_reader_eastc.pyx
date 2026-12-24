@@ -15,7 +15,7 @@ from libc.stdint cimport uint8_t
 from libc.stdlib cimport free
 
 from east cimport _eastc
-from east._eastc_bridge cimport c_value_to_py, py_type_to_c, py_value_to_c
+from east._eastc_bridge cimport c_value_to_py, py_type_to_c, py_value_to_c, take_message
 
 import mmap as _mmap
 
@@ -52,12 +52,7 @@ class CsvReadError(Exception):
 
 
 cdef _raise_from(char* error_msg, str fallback):
-    try:
-        msg = error_msg.decode("utf-8", "replace") if error_msg != NULL else fallback
-    finally:
-        if error_msg != NULL:
-            free(error_msg)
-    raise CsvReadError(msg)
+    raise CsvReadError(take_message(error_msg, fallback))
 
 
 cdef class CsvReader:

@@ -11,14 +11,20 @@
 void *east_alloc_array(size_t count, size_t elem_size)
 {
     size_t bytes;
-    if (!east_size_mul(count, elem_size, &bytes)) return NULL;
+    if (!east_size_mul(count, elem_size, &bytes)) {
+        east_memory_refuse();
+        return NULL;
+    }
     return east_alloc(bytes ? bytes : 1);
 }
 
 void *east_calloc_array(size_t count, size_t elem_size)
 {
     size_t bytes;
-    if (!east_size_mul(count, elem_size, &bytes)) return NULL;
+    if (!east_size_mul(count, elem_size, &bytes)) {
+        east_memory_refuse();
+        return NULL;
+    }
     return bytes ? east_calloc(count, elem_size) : east_calloc(1, 1);
 }
 
@@ -38,7 +44,10 @@ bool east_grow(void **block, size_t *cap, size_t need, size_t elem_size)
     size_t bytes;
     if (!east_size_mul(new_cap, elem_size, &bytes)) {
         /* Doubling past what fits: ask for exactly what is needed. */
-        if (new_cap == need || !east_size_mul(need, elem_size, &bytes)) return false;
+        if (new_cap == need || !east_size_mul(need, elem_size, &bytes)) {
+            east_memory_refuse();
+            return false;
+        }
         new_cap = need;
     }
     size_t old_bytes = old_cap * elem_size; /* held already, so it fits */

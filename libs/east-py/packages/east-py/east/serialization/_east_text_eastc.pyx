@@ -10,7 +10,7 @@
 from libc.stdlib cimport free
 
 from east cimport _eastc
-from east._eastc_bridge cimport py_type_to_c, c_value_to_py, py_value_to_c
+from east._eastc_bridge cimport py_type_to_c, c_value_to_py, py_value_to_c, take_message
 
 
 # ─── East-c runtime initialization ────────────────────────────────────────
@@ -52,7 +52,7 @@ cpdef str _print_value(object py_type, object value):
 
     if c_str == NULL:
         _eastc.east_type_release(c_type)
-        raise RuntimeError("east-c east_print_value returned NULL")
+        raise RuntimeError(take_message(NULL, "east-c east_print_value returned NULL"))
 
     cdef str result = c_str[:length].decode("utf-8")
     free(c_str)
@@ -69,7 +69,7 @@ cpdef str _print_type(object py_type):
     _eastc.east_type_release(c_type)
 
     if c_str == NULL:
-        raise RuntimeError("east-c east_print_type returned NULL")
+        raise RuntimeError(take_message(NULL, "east-c east_print_type returned NULL"))
 
     cdef str result = c_str.decode("utf-8")
     free(c_str)
@@ -96,9 +96,7 @@ cpdef object _parse_value(object py_type, str text):
 
     if c_val == NULL:
         _eastc.east_type_release(c_type)
-        message = error.decode("utf-8", "replace") if error != NULL else f"east-c parse failed for: {text[:100]}"
-        free(error)
-        raise ValueError(message)
+        raise ValueError(take_message(error, f"east-c parse failed for: {text[:100]}"))
 
     try:
         result = c_value_to_py(c_val, c_type)

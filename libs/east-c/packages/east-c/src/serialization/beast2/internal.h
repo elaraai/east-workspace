@@ -71,6 +71,14 @@ extern const uint8_t BEAST2_FOOTER_MAGIC_V5[8];
  * spent. A Struct that holds itself nests at no cost in bytes. */
 #define BEAST2_TOO_DEEP_MSG "beast2: the value is nested too deeply to decode"
 
+/* An encoder refuses a value where the decoders would, so whatever is written
+ * can be read (#2106), and where the thread's stack is spent. It counts its
+ * levels as they do, but may be handed an element of a collection on its own,
+ * which is read back a level or two further in, under its root: its bound is
+ * that much nearer. */
+#define BEAST2_MAX_ENCODE_DEPTH (BEAST2_MAX_DEPTH - 8)
+#define BEAST2_TOO_DEEP_TO_ENCODE_MSG "beast2: the value is nested too deeply to encode"
+
 /* ================================================================== */
 /*  Version-specific container entry points                             */
 /*  (public east_beast2_* names dispatch on the magic in full.c)        */
@@ -411,8 +419,11 @@ typedef struct {
     Beast2PtrSlot *map;
     int map_mask;
     int map_count;
-    /* Memory could not be had for an entry or the map: the table is short,
-     * and the encode that built it fails. */
+    /* The stack the walk that builds the table may use (stack_guard.h). */
+    EastStackRoom stack;
+    /* Memory could not be had for an entry or the map, or a value nests past
+     * the stack (which is posted): the table is short, and the encode that
+     * built it fails. */
     bool failed;
 } Beast2ValueTable;
 
@@ -459,6 +470,11 @@ typedef struct {
     Beast2ValueTable *value_table;
     /* v4 source map discovered from function value during encode (NULL initially) */
     EastSourceMap *source_map;
+    /* How deep the encode is in the value, and the stack it may use: held to
+     * BEAST2_MAX_ENCODE_DEPTH and to stack_guard.h's room. */
+    int depth;
+    EastStackRoom stack;
+    bool failed; /* an error has been posted: nothing more is written */
 } Beast2EncodeCtx;
 
 /* Write value table section (needs Beast2EncodeCtx). Marks `vt` failed, and

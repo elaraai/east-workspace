@@ -15,8 +15,11 @@
  *   - east_json_decode accepts exactly what east_json_decode_with_error does:
  *     integers and blobs in their written form, every struct field, a
  *     variant's value before or after its type.
- *   - A string's \u escapes are four hex digits, and its raw bytes are read as
- *     TypeScript's TextDecoder reads them.
+ *   - A text is one JSON document, as JSON.parse takes it, or it is refused,
+ *     saying what is wrong and where: numbers and strings in JSON's grammar,
+ *     in what is passed over too, and nothing after it (#2107).
+ *   - A string's \u escapes are four hex digits, half a surrogate pair reads as
+ *     U+FFFD, and its raw bytes are read as TypeScript's TextDecoder reads them.
  *   - The encoder writes a value as the kind its type says, a variant under
  *     its case's name in that type, a container held twice — or by itself —
  *     as TypeScript's {"$ref"}, and nothing deeper than the decoders read.
@@ -29,6 +32,7 @@
 #include <east/types.h>
 #include <east/values.h>
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -194,6 +198,29 @@ static const unsigned char VECTOR_OF_SETS[] = {
     0x2c, 0x2c, 0x2c, 0x2c, 0x30,
 };
 
+/* `len` bytes are refused as no JSON, in the words `why`, at that place; and
+ * without a message too. */
+static void expect_not_json(const char *json, size_t len, EastType *type, const char *why,
+                            size_t line, size_t column)
+{
+    char *error = NULL;
+    EastValue *v = east_json_decode_len(json, len, type, &error);
+    CHECK(v == NULL, "refused: %.80s", json);
+    release_if(v);
+    char *printed = east_print_type(type);
+    char *want = east_strfmt("Error occurred because %s (line %zu, col %zu) while parsing value of "
+                             "type \"%s\"",
+                             why, line, column, printed ? printed : "?");
+    CHECK(error && want && strcmp(error, want) == 0, "message for %.80s\n  got  %s\n  want %s",
+          json, error ? error : "(none)", want ? want : "(none)");
+    free(printed);
+    free(want);
+    free(error);
+    v = east_json_decode_len(json, len, type, NULL);
+    CHECK(v == NULL, "refused with no message wanted: %.80s", json);
+    release_if(v);
+}
+
 static void test_found_inputs(void)
 {
     char *error = NULL;
@@ -221,17 +248,117 @@ static void test_found_inputs(void)
 
     /* Its type line names a Vector of Sets, which the type parser refuses, as
      * TypeScript's VectorType does: the type is built here, so what is read is
-     * the decoder's own refusal of the document after the line. */
+     * the decoder's own refusal of the document after the line. That is no
+     * JSON — its numbers have leading zeros — and one that is, is refused for
+     * its type. */
     const unsigned char *line_end = memchr(VECTOR_OF_SETS, '\n', sizeof VECTOR_OF_SETS);
     size_t at = line_end ? (size_t)(line_end + 1 - VECTOR_OF_SETS) : sizeof VECTOR_OF_SETS;
-    char *json =
-        east_strfmt("%.*s", (int)(sizeof VECTOR_OF_SETS - at), (const char *)VECTOR_OF_SETS + at);
     EastType *vector_of_sets = east_vector_type(east_set_type(&east_float_type));
-    CHECK(json && vector_of_sets, "a Vector of Sets and its document");
-    if (json && vector_of_sets)
-        expect_refused(json, vector_of_sets,
+    CHECK(vector_of_sets != NULL, "a Vector of Sets");
+    if (vector_of_sets) {
+        expect_not_json((const char *)VECTOR_OF_SETS + at, sizeof VECTOR_OF_SETS - at,
+                        vector_of_sets, "expected \",\" or \"]\" in array", 1, 9);
+        expect_refused("[[2005,1,201],[7]]", vector_of_sets,
                        "a Vector or Matrix element must be Float, Integer or Boolean", "");
-    free(json);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  JSON's grammar                                                     */
+/* ------------------------------------------------------------------ */
+
+static void test_grammar(void)
+{
+    static const struct {
+        const char *text;
+        const char *why;
+        size_t line, column;
+    } bad[] = {
+        {"", "unexpected end of document", 1, 1},
+        {" \n ", "unexpected end of document", 2, 2},
+        {"[1,2]]", "unexpected text after the document", 1, 6},
+        {"[1]\n[2]", "unexpected text after the document", 2, 1},
+        {"[1] <html>", "unexpected text after the document", 1, 5},
+        {"[1,000]", "expected \",\" or \"]\" in array", 1, 5},
+        {"[1,]", "unexpected character", 1, 4},
+        {"[1", "unexpected end of document", 1, 3},
+        {"[1}", "expected \",\" or \"]\" in array", 1, 3},
+        {"[-]", "expected a digit after \"-\"", 1, 3},
+        {"[1.]", "expected a digit after the decimal point", 1, 4},
+        {"[1e+]", "expected a digit in the exponent", 1, 5},
+        {"[+1]", "unexpected character", 1, 2},
+        {"[NaN]", "unexpected character", 1, 2},
+        {"[\"\xF0\x9F\x98\x80\", x]", "unexpected character", 1, 8}, /* an emoji is two columns */
+        {"{\"a\":1,}", "expected a field name", 1, 8},
+        {"{\"a\" 1}", "expected \":\" after a field name", 1, 6},
+        {"{\"a\":1]", "expected \",\" or \"}\" in object", 1, 7},
+        {"[\"C:\\dir\"]", "invalid escape in string", 1, 5},
+        {"[\"\\u12\"]", "invalid \\u escape in string", 1, 3},
+        {"[\"a\tb\"]", "unescaped control character in string", 1, 4},
+        {"[\"a", "unexpected end of document", 1, 4},
+        {"\xEF\xBB\xBF[1]", "unexpected character", 1, 1}, /* a byte-order mark is no space */
+    };
+    EastType *floats = east_array_type(&east_float_type);
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        expect_not_json(bad[i].text, strlen(bad[i].text), floats, bad[i].why, bad[i].line,
+                        bad[i].column);
+
+    /* Read at its length: a NUL is a character, not the end. */
+    expect_not_json("[1]\0", 4, floats, "unexpected text after the document", 1, 4);
+    EastValue *v = east_json_decode_len("[1][2]", 3, floats, NULL);
+    CHECK(v && east_array_len(v) == 1, "three of the six bytes are a document");
+    release_if(v);
+
+    /* Numbers of any length are read in full. */
+    char *zeros = repeat('0', 300);
+    char *text =
+        zeros ? east_strfmt("[1%.200s,0.%s1,1%se-300,1e400,-0]", zeros, zeros, zeros) : NULL;
+    v = text ? expect_decoded(text, floats) : NULL;
+    CHECK(v && east_array_len(v) == 5, "five numbers");
+    if (v && east_array_len(v) == 5) {
+        double want[5] = {1e200, 1e-301, 1.0, INFINITY, -0.0};
+        for (size_t i = 0; i < 5; i++) {
+            EastValue *number = east_float(want[i]);
+            EastValue *got = east_array_get(v, i);
+            CHECK(number && east_value_equal(got, number), "number %zu reads as %.17g", i,
+                  got->data.float64);
+            release_if(number);
+        }
+    }
+    release_if(v);
+    free(text);
+    free(zeros);
+
+    /* Any nesting is JSON, past what the check keeps in place; how much of it
+     * is read is the decoder's bound. */
+    char *open = repeat('[', 100000);
+    char *close = repeat(']', 100000);
+    text = open && close ? east_strfmt("%s%s", open, close) : NULL;
+    if (text) {
+        char *why = NULL;
+        v = east_json_decode_len(text, 200000, floats, &why);
+        CHECK(!v && why && strstr(why, "representing special float value"),
+              "100,000 levels are JSON, of another type: %.120s", why ? why : "(no message)");
+        release_if(v);
+        free(why);
+        v = east_json_decode_len(text, 199999, floats, &why);
+        CHECK(!v && why && strstr(why, "unexpected end of document (line 1, col 200000)"),
+              "and one bracket fewer are not: %.120s", why ? why : "(no message)");
+        release_if(v);
+        free(why);
+    }
+    free(text);
+    free(open);
+    free(close);
+
+    /* What a Variant passes over is held to it too. */
+    const char *case_names[] = {"no", "yes"};
+    EastType *case_types[] = {&east_null_type, &east_integer_type};
+    EastType *choice = east_variant_type(case_names, case_types, 2);
+    v = expect_decoded("{\"x\":[1,{\"y\":[]}],\"type\":\"yes\",\"value\":\"1\"}", choice);
+    release_if(v);
+    const char *skipped = "{\"x\":[01],\"type\":\"yes\",\"value\":\"1\"}";
+    expect_not_json(skipped, strlen(skipped), choice, "expected \",\" or \"]\" in array", 1, 8);
 }
 
 /* ------------------------------------------------------------------ */
@@ -605,7 +732,11 @@ static void test_strings(void)
     }
     expect_string("\"\\u00e9\"", "\xC3\xA9", 2);
     expect_string("\"\\ud83d\\ude00\"", "\xF0\x9F\x98\x80", 4); /* a pair is one code point */
-    expect_string("\"\\ud800x\"", "\xED\xA0\x80x", 4);          /* a lone half as JS holds it */
+    /* Half a pair is no character: U+FFFD, so the String is valid UTF-8. */
+    expect_string("\"\\ud800x\"", "\xEF\xBF\xBDx", 4);
+    expect_string("\"\\ude00\"", "\xEF\xBF\xBD", 3);
+    expect_string("\"\\ud83d\\ud83d\\ude00\"", "\xEF\xBF\xBD\xF0\x9F\x98\x80", 7);
+    expect_string("\"\\ud800\\u0041\"", "\xEF\xBF\xBD\x41", 4);
 }
 
 /* Raw bytes that are not UTF-8, read as TextDecoder reads them: each maximal
@@ -1001,6 +1132,7 @@ static void test_self_wrapper(void)
 int main(void)
 {
     test_found_inputs();
+    test_grammar();
     test_long_messages();
     test_matrices();
     test_references();

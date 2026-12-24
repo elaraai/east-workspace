@@ -1,5 +1,7 @@
 #include "internal.h"
 
+#include "east/arena.h"
+
 /*  BEAST2 public entry points — magic dispatch across container versions.
  *
  *  The 8th magic byte is the container version: 0x04 = the globally-sectioned
@@ -57,11 +59,14 @@ static bool type_reads_as(EastType *wire, EastType *asked, ReadsAsWalk *walk, bo
         }
         if (walk->depth == walk->cap) {
             size_t cap = walk->cap ? walk->cap * 2 : 8;
-            EastType **w = realloc(walk->wire, cap * sizeof(EastType *));
+            size_t held = walk->cap;
+            EastType **w =
+                east_realloc(walk->wire, held * sizeof(EastType *), cap * sizeof(EastType *));
             if (w) walk->wire = w;
-            EastType **a = realloc(walk->asked, cap * sizeof(EastType *));
+            EastType **a =
+                east_realloc(walk->asked, held * sizeof(EastType *), cap * sizeof(EastType *));
             if (a) walk->asked = a;
-            bool *e = realloc(walk->exact, cap * sizeof(bool));
+            bool *e = east_realloc(walk->exact, held * sizeof(bool), cap * sizeof(bool));
             if (e) walk->exact = e;
             if (!w || !a || !e) return false;
             walk->cap = cap;
@@ -142,6 +147,10 @@ bool b2_decode_type_matches(EastType *wire, EastType *asked)
     free(walk.asked);
     free(walk.exact);
     if (reads) return true;
+    if (east_memory_take_refusal()) {
+        east_builtin_error("beast2: out of memory comparing a blob's type");
+        return false;
+    }
     char *got = east_print_type(wire);
     char *want = east_print_type(asked);
     size_t cap = (got ? strlen(got) : 0) + (want ? strlen(want) : 0) + 64;
@@ -244,6 +253,21 @@ const char *east_beast2_magic_problem(const uint8_t *data, size_t len, char *buf
         return buf;
     }
     return NULL;
+}
+
+void east_beast2_explain_failure(const uint8_t *data, size_t len)
+{
+    char *why = east_builtin_get_error();
+    if (why) {
+        east_builtin_error(why);
+        free(why);
+        return;
+    }
+    char buf[128];
+    const char *magic = east_beast2_magic_problem(data, len, buf, sizeof buf);
+    if (east_memory_take_refusal()) magic = "beast2: out of memory reading the data";
+    east_builtin_error(
+        magic ? magic : "beast2: the data is cut short or corrupt, or memory ran out reading it");
 }
 
 EastType *east_beast2_extract_type(const uint8_t *data, size_t len)

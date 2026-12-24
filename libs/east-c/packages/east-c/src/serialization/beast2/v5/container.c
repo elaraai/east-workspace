@@ -6,6 +6,8 @@
 
 #include "internal_v5.h"
 
+#include "east/arena.h"
+
 /* ================================================================== */
 /*  Frames                                                             */
 /* ================================================================== */
@@ -18,8 +20,14 @@ void b2v5_write_frame(ByteBuffer *buf, const uint8_t *logical, size_t logical_le
     if (codec_id == EAST_BEAST2_CODEC_DEFLATE && logical_len >= B2V5_COMPRESSION_THRESHOLD) {
         uint8_t *compressed = NULL;
         size_t compressed_len = 0;
-        if (b2v5_deflate_raw(logical, logical_len, &compressed, &compressed_len) &&
-            compressed_len < logical_len) {
+        if (!b2v5_deflate_raw(logical, logical_len, &compressed, &compressed_len)) {
+            /* Out of memory. Stored as it is, the frame would hold the same
+             * value in other bytes, and a value has one encoding: its bytes
+             * are what e3 names it by. */
+            byte_buffer_fail(buf);
+            return;
+        }
+        if (compressed_len < logical_len) {
             write_varint(buf, EAST_BEAST2_CODEC_DEFLATE);
             write_varint(buf, (uint64_t)logical_len);
             write_varint(buf, (uint64_t)compressed_len);
@@ -94,7 +102,7 @@ bool b2v5_frames_next(B2V5Frames *f)
         f->chunk = f->data + offset;
         f->chunk_len = (size_t)payload_len;
     } else {
-        uint8_t *out = malloc(uncompressed_len ? (size_t)uncompressed_len : 1);
+        uint8_t *out = east_alloc(uncompressed_len ? (size_t)uncompressed_len : 1);
         if (!out) return false;
         if (!b2v5_inflate_raw(f->data + offset, (size_t)payload_len, out,
                               (size_t)uncompressed_len)) {
@@ -179,7 +187,13 @@ bool b2v5_write_type_section(ByteBuffer *buf, EastType *type)
     if (!structural) return false;
     for (size_t i = 0; i < B2V5_WELL_KNOWN_COUNT; i++) {
         B2V5WellKnown *e = b2v5_well_known_entry(i);
-        if (!e || e->bytes->len != structural->len ||
+        if (!e) {
+            /* Whether the type is this one cannot be told, and spelled out it
+             * would be the same type in other bytes. */
+            byte_buffer_free(structural);
+            return false;
+        }
+        if (e->bytes->len != structural->len ||
             memcmp(e->bytes->data, structural->data, structural->len) != 0)
             continue;
         write_varint(buf, B2V5_TYPE_SECTION_WELL_KNOWN);

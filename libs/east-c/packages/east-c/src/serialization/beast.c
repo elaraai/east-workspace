@@ -33,6 +33,7 @@
  * or case list ends in 0x00, and the value is the whole of the data.
  */
 
+#include "east/arena.h"
 #include "east/builtins.h"
 #include "east/checked.h"
 #include "east/serialization.h"
@@ -40,11 +41,13 @@
 #include "east/values.h"
 #include "beast2/internal.h" /* BEAST2_MAX_DEPTH */
 #include "binary_utils.h"
+#include "../cold_path.h"
 #include "value_kind.h"
 
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <math.h>
 
 /* ================================================================== */
 /*  Magic header                                                       */
@@ -105,6 +108,25 @@ static bool beast_unsupported(EastTypeKind kind)
         break;
     }
     return false;
+}
+
+/* Posts why data does not decode, as TypeScript words it: `what` that ends
+ * before it is whole, read from `at`. NULL. */
+static EAST_COLD_PATH EastValue *beast_underflow(const char *what, size_t at)
+{
+    char msg[128];
+    snprintf(msg, sizeof msg, "Buffer underflow reading %s at offset %zu", what, at);
+    east_builtin_error(msg);
+    return NULL;
+}
+
+/* The same of a byte that is not one `what` may be. */
+static EAST_COLD_PATH EastValue *beast_invalid(const char *what, uint8_t byte, size_t at)
+{
+    char msg[128];
+    snprintf(msg, sizeof msg, "Invalid %s %u at offset %zu", what, (unsigned)byte, at);
+    east_builtin_error(msg);
+    return NULL;
 }
 
 /* The type's schema; false for a type beast v1 has no form for. The type is
@@ -570,13 +592,18 @@ static bool beast_encode_value(ByteBuffer *buf, EastValue *value, EastType *type
 /* ================================================================== */
 
 /* The continuation byte before a collection's next element: 1 for another,
- * 0 at its end, as TypeScript reads one; -1 for the end of the data or any
- * other byte. */
-static int beast_next(const uint8_t *data, size_t len, size_t *offset)
+ * 0 at its end, as TypeScript reads one; -1, with the reason posted, for the
+ * end of the data — `what` names the byte then — or any other byte. */
+static int beast_next(const uint8_t *data, size_t len, size_t *offset, const char *what)
 {
-    if (*offset >= len) return -1;
+    if (*offset >= len) {
+        beast_underflow(what, *offset);
+        return -1;
+    }
     uint8_t byte = data[(*offset)++];
-    return byte == 0x01 ? 1 : byte == 0x00 ? 0 : -1;
+    if (byte <= 0x01) return byte;
+    beast_invalid("continuation byte", byte, *offset - 1);
+    return -1;
 }
 
 /* The value at data[*offset] of `type`, the caller's: its depth is the
@@ -593,19 +620,19 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
         return east_null();
 
     case EAST_TYPE_BOOLEAN: {
-        if (*offset >= len) return NULL;
+        if (*offset >= len) return beast_underflow("boolean", *offset);
         bool val = data[(*offset)++] != 0;
         return east_boolean(val);
     }
 
     case EAST_TYPE_INTEGER: {
-        if (len - *offset < 8) return NULL;
+        if (len - *offset < 8) return beast_underflow("int64", *offset);
         int64_t val = read_twiddled_int64(data, offset);
         return east_integer(val);
     }
 
     case EAST_TYPE_FLOAT: {
-        if (len - *offset < 8) return NULL;
+        if (len - *offset < 8) return beast_underflow("float64", *offset);
         double val = read_twiddled_float64(data, offset);
         return east_float(val);
     }
@@ -614,23 +641,28 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
         /* Read UTF-8 bytes until null terminator */
         const uint8_t *start = data + *offset;
         const uint8_t *end = *offset < len ? memchr(start, 0x00, len - *offset) : NULL;
-        if (!end) return NULL; /* no null terminator found */
+        if (!end) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "No null terminator found for string at offset %zu", *offset);
+            east_builtin_error(msg);
+            return NULL;
+        }
         size_t slen = (size_t)(end - start);
         *offset += slen + 1; /* and the null terminator */
-        return east_string_len((const char *)start, slen);
+        return east_string_decode_utf8((const char *)start, slen);
     }
 
     case EAST_TYPE_DATETIME: {
-        if (len - *offset < 8) return NULL;
+        if (len - *offset < 8) return beast_underflow("int64", *offset);
         int64_t millis = read_twiddled_int64(data, offset);
         return east_datetime(millis);
     }
 
     case EAST_TYPE_BLOB: {
-        if (len - *offset < 8) return NULL;
+        if (len - *offset < 8) return beast_underflow("blob length", *offset);
         uint64_t blen = read_be_uint64(data, offset);
         /* Against what is left, never a sum that could wrap */
-        if (blen > len - *offset) return NULL;
+        if (blen > len - *offset) return beast_underflow("blob data", *offset);
         EastValue *val = east_blob(data + *offset, (size_t)blen);
         *offset += (size_t)blen;
         return val;
@@ -642,7 +674,7 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
         EastValue *arr = east_array_new(elem_type);
         if (!arr) return NULL;
         int more;
-        while ((more = beast_next(data, len, offset)) == 1) {
+        while ((more = beast_next(data, len, offset, "array continuation byte")) == 1) {
             EastValue *elem = beast_decode_value(data, len, offset, elem_type);
             size_t before = arr->data.array.len;
             if (elem) east_array_push(arr, elem);
@@ -662,7 +694,7 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
         EastValue *set = east_set_new(elem_type);
         if (!set) return NULL;
         int more;
-        while ((more = beast_next(data, len, offset)) == 1) {
+        while ((more = beast_next(data, len, offset, "set continuation byte")) == 1) {
             EastValue *elem = beast_decode_value(data, len, offset, elem_type);
             if (!elem) break;
             bool kept = east_codec_set_insert(set, elem);
@@ -683,7 +715,7 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
         EastValue *dict = east_dict_new(key_type, val_type);
         if (!dict) return NULL;
         int more;
-        while ((more = beast_next(data, len, offset)) == 1) {
+        while ((more = beast_next(data, len, offset, "dict continuation byte")) == 1) {
             EastValue *k = beast_decode_value(data, len, offset, key_type);
             EastValue *v = k ? beast_decode_value(data, len, offset, val_type) : NULL;
             bool kept = v && east_codec_dict_set(dict, k, v);
@@ -725,9 +757,10 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
 
     case EAST_TYPE_VARIANT: {
         /* 1 byte: case index, then case value */
-        if (*offset >= len) return NULL;
+        if (*offset >= len) return beast_underflow("variant tag", *offset);
         uint8_t case_idx = data[(*offset)++];
-        if (case_idx >= type->data.variant.num_cases) return NULL;
+        if (case_idx >= type->data.variant.num_cases)
+            return beast_invalid("variant tag", case_idx, *offset - 1);
 
         /* case_idx already numeric from the byte */
         EastType *case_type = type->data.variant.cases[case_idx].type;
@@ -778,20 +811,44 @@ ByteBuffer *east_beast_encode(EastValue *value, EastType *type)
     return buf;
 }
 
+/* Posts `msg`, which it takes, or the want of memory when it is NULL; NULL. */
+static EastValue *beast_refuse(char *msg)
+{
+    east_builtin_error(msg ? msg : "out of memory");
+    east_free(msg);
+    return NULL;
+}
+
 EastValue *east_beast_decode(const uint8_t *data, size_t len, EastType *type)
 {
-    if (!data || !type) return NULL;
-    if (len < 8) return NULL;
+    if (!type) return NULL;
+    if (!data || len < 8)
+        return beast_refuse(east_strfmt("Data too short for Beast format: %zu bytes", len));
 
     /* 1. Verify magic header */
-    if (memcmp(data, BEAST_MAGIC, 8) != 0) return NULL;
+    for (size_t i = 0; i < 8; i++)
+        if (data[i] != BEAST_MAGIC[i])
+            return beast_refuse(
+                east_strfmt("Invalid Beast magic bytes at offset %zu: expected 0x%x, got 0x%x", i,
+                            (unsigned)BEAST_MAGIC[i], (unsigned)data[i]));
 
     size_t offset = 8;
 
     /* 2. Decode type schema and verify it matches the expected type */
     EastType *decoded_type = beast_decode_type(data, len, &offset, 0);
-    if (!decoded_type) return NULL;
+    if (!decoded_type)
+        return beast_refuse(east_strfmt("The type at the start of the data is cut short or no "
+                                        "type, at offset %zu",
+                                        offset));
     bool types_match = east_type_equal(decoded_type, type);
+    if (!types_match) {
+        char *want = east_print_type(type);
+        char *got = east_print_type(decoded_type);
+        beast_refuse(
+            east_strfmt("Type mismatch: expected %s, got %s", want ? want : "?", got ? got : "?"));
+        free(want);
+        free(got);
+    }
     east_type_release(decoded_type);
     if (!types_match) return NULL;
 
@@ -800,7 +857,9 @@ EastValue *east_beast_decode(const uint8_t *data, size_t len, EastType *type)
     EastValue *value = beast_decode_value(data, len, &offset, type);
     if (value && offset != len) {
         east_value_release(value);
-        return NULL;
+        return beast_refuse(east_strfmt("Unexpected data after Beast value at offset %zu (%zu "
+                                        "bytes remaining)",
+                                        offset, len - offset));
     }
     return value;
 }

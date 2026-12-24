@@ -34,6 +34,11 @@
 static int g_tests_run = 0;
 static int g_tests_passed = 0;
 static int g_tests_failed = 0;
+/* What the first testFail of the test under way said, or NULL. A test in which
+ * testFail was called has failed, whatever caught the error it raised:
+ * assert.throws raises it where its own `catch` waits for an error, so on this
+ * harness it never failed. */
+static char *g_test_failure = NULL;
 
 /* ------------------------------------------------------------------ */
 /*  Test platform functions                                            */
@@ -55,6 +60,7 @@ static EvalResult plat_test_fail(EastValue **args, size_t num_args, EastType **i
     if (num_args > 0 && args[0] && args[0]->kind == EAST_VAL_STRING) {
         message = args[0]->data.string.data;
     }
+    if (!g_test_failure) g_test_failure = strdup(message);
     return eval_error(message);
 }
 
@@ -144,6 +150,8 @@ static EvalResult plat_test(EastValue **args, size_t num_args, EastType **input_
     const char *err_msg = NULL;
     const char *err_file = NULL;
     long err_line = 0, err_col = 0;
+    free(g_test_failure);
+    g_test_failure = NULL;
 
     if (num_args > 1 && args[1] && args[1]->kind == EAST_VAL_FUNCTION) {
         EastCompiledFn *body = args[1]->data.function.compiled;
@@ -159,6 +167,12 @@ static EvalResult plat_test(EastValue **args, size_t num_args, EastType **input_
         }
         if (r.value) east_value_release(r.value);
         eval_result_free(&r);
+    }
+
+    if (!failed && g_test_failure) {
+        failed = 1;
+        err_msg = g_test_failure;
+        g_test_failure = NULL;
     }
 
     clock_gettime(CLOCK_MONOTONIC, &tt1);
@@ -339,7 +353,9 @@ static int run_suite(void *arg)
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double exec_ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
 
-    if (result.status == EVAL_ERROR) {
+    /* Tests after it were never run, so it fails the file. */
+    int fatal = result.status == EVAL_ERROR;
+    if (fatal) {
         fprintf(stderr, "\nFATAL ERROR: %s\n",
                 result.error_message ? result.error_message : "unknown");
         if (result.locations && result.num_locations > 0) {
@@ -351,9 +367,8 @@ static int run_suite(void *arg)
 
     printf("[i] tests %d\n", g_tests_run);
     printf("\nResults: %d/%d passed", g_tests_passed, g_tests_run);
-    if (g_tests_failed > 0) {
-        printf(" (%d failed)", g_tests_failed);
-    }
+    if (g_tests_failed > 0 || fatal)
+        printf(" (%d failed%s)", g_tests_failed, fatal ? ", FATAL" : "");
     printf("\nExecute: %.1f ms\n", exec_ms);
 
     /* Cleanup */
@@ -364,7 +379,7 @@ static int run_suite(void *arg)
     platform_registry_free(platform);
     builtin_registry_free(builtins);
 
-    return g_tests_failed > 0 ? 1 : 0;
+    return g_tests_failed > 0 || fatal ? 1 : 0;
 }
 
 int main(int argc, char **argv)

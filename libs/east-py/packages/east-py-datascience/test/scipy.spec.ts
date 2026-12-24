@@ -862,8 +862,7 @@ describeEast("Scipy platform functions", (test) => {
 
         // Closure failure propagates out of optimizeMinimize
         const boomObj = East.function([VectorType(FloatType)], FloatType, ($, _x) => {
-            $(Assert.fail("scipy_min_boom"));
-            return $.return(0.0);
+            $.error("scipy_min_boom");
         });
         $(Assert.throws(Scipy.optimizeMinimize(boomObj, new Float64Array([1.0]), {
             method: some(variant("l_bfgs_b", null)),
@@ -909,8 +908,7 @@ describeEast("Scipy platform functions", (test) => {
 
         // Custom curve_fit closure failure propagates
         const boomCurve = East.function([FloatType, VectorType(FloatType), VectorType(FloatType)], FloatType, ($, _xv, _p, _f) => {
-            $(Assert.fail("scipy_curve_boom"));
-            return $.return(0.0);
+            $.error("scipy_curve_boom");
         });
         $(Assert.throws(Scipy.curveFit(
             variant("custom", {

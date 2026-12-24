@@ -8,6 +8,7 @@
 #include "binary_utils.h"
 
 #include "../cold_path.h"
+#include "east/arena.h"
 #include "east/checked.h"
 
 #include <stdlib.h>
@@ -26,12 +27,12 @@
 
 ByteBuffer *byte_buffer_new(size_t initial_cap)
 {
-    ByteBuffer *buf = malloc(sizeof(ByteBuffer));
+    ByteBuffer *buf = east_alloc(sizeof(ByteBuffer));
     if (!buf) return NULL;
 
     if (initial_cap == 0) initial_cap = 256;
 
-    buf->data = malloc(initial_cap);
+    buf->data = east_alloc(initial_cap);
     if (!buf->data) {
         free(buf);
         return NULL;
@@ -79,7 +80,7 @@ static bool byte_buffer_grow(ByteBuffer *buf, size_t needed)
         new_cap = max_growth;
     }
 
-    uint8_t *new_data = realloc(buf->data, new_cap);
+    uint8_t *new_data = east_realloc(buf->data, buf->cap, new_cap);
     if (!new_data) goto failed;
     buf->data = new_data;
     buf->cap = new_cap;

@@ -65,6 +65,18 @@ static EastValue *ints_of(int64_t a, int64_t b)
     return arr;
 }
 
+/* A decode, held to saying why when it refuses — and only then */
+static EastValue *decoded(const uint8_t *data, size_t len, EastType *type)
+{
+    free(east_builtin_get_error());
+    EastValue *got = east_beast_decode(data, len, type);
+    char *why = east_builtin_get_error();
+    CHECK((got == NULL) == (why != NULL && why[0] != '\0'), "a decode %s",
+          got ? "says a reason for a value it gave" : "is refused with no reason");
+    free(why);
+    return got;
+}
+
 /* A decode, run where its stack is chosen */
 typedef struct {
     const uint8_t *data;
@@ -76,7 +88,7 @@ typedef struct {
 static void *run_decode(void *arg)
 {
     Decode *d = arg;
-    d->got = east_beast_decode(d->data, d->len, d->type);
+    d->got = decoded(d->data, d->len, d->type);
     return NULL;
 }
 
@@ -109,7 +121,7 @@ static void test_type_depth(void)
     if (!data) return;
     memcpy(data, MAGIC, 8);
     EastType *ints = east_array_type(&east_integer_type);
-    EastValue *v = east_beast_decode(data, 8 + n + 8, ints);
+    EastValue *v = decoded(data, 8 + n + 8, ints);
     CHECK(v == NULL, "a schema a million levels deep is refused");
     if (v) east_value_release(v);
 
@@ -129,29 +141,44 @@ static void test_format(void)
     uint8_t *bytes = encoded(arr, ints, &len);
     CHECK(bytes != NULL, "an array encodes");
     if (bytes) {
-        EastValue *back = east_beast_decode(bytes, len, ints);
+        EastValue *back = decoded(bytes, len, ints);
         CHECK(back && east_value_equal(back, arr), "and decodes back");
         if (back) east_value_release(back);
 
         /* A byte after the value */
         bytes[len] = 0x00;
-        back = east_beast_decode(bytes, len + 1, ints);
+        back = decoded(bytes, len + 1, ints);
         CHECK(back == NULL, "data after the value is refused");
         if (back) east_value_release(back);
 
         /* A continuation byte that is neither 0x01 nor 0x00 */
         bytes[len - 1] = 0x02;
-        back = east_beast_decode(bytes, len, ints);
+        back = decoded(bytes, len, ints);
         CHECK(back == NULL, "a continuation byte of 0x02 is refused");
         if (back) east_value_release(back);
 
         /* No end to the collection */
-        back = east_beast_decode(bytes, len - 1, ints);
+        back = decoded(bytes, len - 1, ints);
         CHECK(back == NULL, "a collection the data ends in is refused");
         if (back) east_value_release(back);
         free(bytes);
     }
     east_value_release(arr);
+
+    /* Nothing, too little for a header, and another format's */
+    const uint8_t other[9] = {0x89, 0x45, 0x61, 0x73, 0x74, 0x0D, 0x0A, 0x05, 0x00};
+    CHECK(!decoded(NULL, 0, ints) && !decoded(MAGIC, 7, ints) && !decoded(MAGIC, 8, ints) &&
+              !decoded(other, sizeof other, ints),
+          "no data, a cut header, no schema and another magic are refused");
+
+    /* A String whose bytes are no UTF-8 reads as TextDecoder reads them */
+    const uint8_t text[8 + 1 + 4] = {0x45, 0x61, 0x73, 0x74, 0x00, 0xEA, 0x57,
+                                     0xFF, 10,   'a',  0xFF, 'b',  0x00};
+    EastValue *said = decoded(text, sizeof text, &east_string_type);
+    CHECK(said && strcmp(said->data.string.data, "a\xEF\xBF\xBD"
+                                                 "b") == 0,
+          "a byte that is no UTF-8 reads as U+FFFD");
+    if (said) east_value_release(said);
 
     /* A struct's field list with no 0x00 after it: the value's first byte
      * once ended it */
@@ -163,7 +190,7 @@ static void test_format(void)
     const uint8_t schema[5] = {11, 0x01, 'a', 0x00, 6};
     memcpy(unended + 8, schema, 5);
     memset(unended + 13, 0x80, 8);
-    EastValue *s = east_beast_decode(unended, sizeof unended, st);
+    EastValue *s = decoded(unended, sizeof unended, st);
     CHECK(s == NULL, "a field list with no end is refused");
     if (s) east_value_release(s);
     east_type_release(st);
@@ -175,7 +202,7 @@ static void test_format(void)
     const uint8_t huge[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF8};
     memcpy(blob + 9, huge, 8);
     memset(blob + 17, 0xAB, 4);
-    EastValue *b = east_beast_decode(blob, sizeof blob, &east_blob_type);
+    EastValue *b = decoded(blob, sizeof blob, &east_blob_type);
     CHECK(b == NULL, "a blob longer than the data is refused");
     if (b) east_value_release(b);
 }
@@ -197,7 +224,7 @@ static void test_encoder_reads(void)
     uint8_t *bytes = encoded(v, wide, &len);
     CHECK(bytes != NULL, "a narrower variant encodes as the wider type");
     if (bytes) {
-        EastValue *back = east_beast_decode(bytes, len, wide);
+        EastValue *back = decoded(bytes, len, wide);
         CHECK(back && strcmp(east_variant_case_name(back), "b") == 0 &&
                   back->data.variant.value->data.integer == 5,
               "and decodes as its own case");

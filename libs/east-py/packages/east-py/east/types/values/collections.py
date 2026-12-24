@@ -635,8 +635,8 @@ class EastArray(MutableSequence, Generic[T]):
         """New array holding the half-open sub-range ``[start, end)`` (east-c ArraySlice).
 
         Args:
-            start: Inclusive start index.
-            end: Exclusive end index.
+            start: Inclusive start index; a negative one counts back from the end.
+            end: Exclusive end index, read the same way.
 
         Returns:
             A new array of the elements in the range.

@@ -313,6 +313,10 @@ typedef struct {
     size_t blob_map_start;
     size_t blob_map_end;
     size_t blob_map_written;
+    /* How deep the encode is in the value, and the stack it may use: held to
+     * BEAST2_MAX_ENCODE_DEPTH and to stack_guard.h's room. */
+    int depth;
+    EastStackRoom stack;
     bool failed; /* an error has been posted */
 } B2V5EncodeCtx;
 
@@ -343,7 +347,8 @@ void b2v5_enc_ctx_begin_element(B2V5EncodeCtx *ctx);
  * of a segmented stream — its NEW tag is framed separately). */
 void b2v5_enc_ctx_register(B2V5EncodeCtx *ctx, EastValue *value);
 
-/* Encode one value (logical bytes) — containers emit NEW/REF + segments. */
+/* Encode one value (logical bytes) — containers emit NEW/REF + segments. One
+ * nested deeper than a decode goes is refused: posted, ctx->failed set. */
 void b2v5_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, B2V5EncodeCtx *ctx);
 
 /* ---------------------------------------------------------------- */

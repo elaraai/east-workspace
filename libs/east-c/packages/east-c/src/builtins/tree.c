@@ -4,12 +4,12 @@
  * libs/east/src/compile/builtins/tree.ts.
  */
 #include "tree.h"
+#include "errors.h"
 #include "east/arena.h"
 #include "east/builtins.h"
 #include "east/checked.h"
 #include "east/serialization.h"
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -163,18 +163,9 @@ ptrdiff_t east_tree_sorted_index(EastValue *collection, EastValue *key)
 
 void east_tree_key_error(const char *what, EastValue *key, EastType *key_type)
 {
-    char *printed = east_print_value(key, key_type);
-    const char *shown = printed ? printed : "?";
-    size_t len = strlen("toTree: ") + strlen(what) + 1 + strlen(shown) + 1;
-    char *msg = malloc(len);
-    if (msg) {
-        snprintf(msg, len, "toTree: %s %s", what, shown);
-        east_builtin_error(msg);
-        free(msg);
-    } else {
-        east_builtin_error("out of memory");
-    }
-    free(printed);
+    char *said = east_strfmt("toTree: %s", what);
+    east_builtin_error_value(said ? said : what, key, key_type);
+    east_free(said);
 }
 
 /* One node still to list, with its path of steps: both owned. */

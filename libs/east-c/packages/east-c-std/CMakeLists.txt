@@ -10,6 +10,7 @@ add_library(east-c-std
     src/tzfile.c
     src/random.c
     src/fetch.c
+    src/http_message.c
     src/test.c
     src/std_support.c
     src/register_all.c
@@ -17,7 +18,10 @@ add_library(east-c-std
 
 target_include_directories(east-c-std PUBLIC include)
 find_package(Threads REQUIRED)
-target_link_libraries(east-c-std PUBLIC east-c PRIVATE Threads::Threads)
+# miniz (east-c's own, see its CMakeLists) unpacks a response sent in gzip or
+# deflate, on every platform alike: libcurl's own unpacking depends on what each
+# build of it was given.
+target_link_libraries(east-c-std PUBLIC east-c PRIVATE Threads::Threads miniz)
 # No fused multiply-add: the normal draw's logarithm (src/random.c) must round
 # as the other runtimes round, one operation at a time; see east-c's own flag.
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -91,6 +95,12 @@ add_test(NAME std_csv_reader COMMAND test_csv_reader)
 add_executable(test_std_signatures tests/test_std_signatures.c)
 target_link_libraries(test_std_signatures east-c-std)
 add_test(NAME std_signatures COMMAND test_std_signatures)
+
+# Suite gate: test and describe run what they are given, and a failing suite
+# ends with an error.
+add_executable(test_std_suite tests/test_std_suite.c)
+target_link_libraries(test_std_suite east-c-std)
+add_test(NAME std_suite COMMAND test_std_suite)
 
 # Platform functions gate: text from outside decoded as Node decodes UTF-8,
 # fs failures reported, crypto and random refusals, zone names refused before

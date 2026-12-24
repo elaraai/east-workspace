@@ -26,6 +26,8 @@ passed = 0
 failed = 0
 _depth = 0
 _out = sys.stderr
+# What the first testFail of the test under way said, or None
+_failure: str | None = None
 
 
 def reset_counters(out=None):
@@ -51,6 +53,9 @@ def test_pass() -> None:
 def test_fail(message: str) -> None:
     """Signal that a test assertion failed by raising an AssertionError.
 
+    The test under way has failed from then on, even where the program catches
+    the error: an assertion that something throws catches errors itself.
+
     Args:
         message: ``String`` (``str``) - failure description surfaced in the
             test output.
@@ -61,6 +66,9 @@ def test_fail(message: str) -> None:
     Raises:
         AssertionError: unconditionally, carrying ``message``.
     """
+    global _failure
+    if _failure is None:
+        _failure = message
     raise AssertionError(message)
 
 
@@ -79,14 +87,16 @@ def test_impl_fn(name: str, body: Any) -> None:
         name: display name for the test case.
         body: zero-argument callable; called when not ``None``.
     """
-    global passed, failed
+    global passed, failed, _failure
     t0 = time.perf_counter()
     ok = True
+    _failure = None
     try:
         if callable(body):
             body()
     except Exception:
         ok = False
+    ok = ok and _failure is None
     dur = (time.perf_counter() - t0) * 1000
     if _out:
         indent = "  " * _depth

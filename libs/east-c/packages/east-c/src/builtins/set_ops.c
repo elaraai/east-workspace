@@ -5,10 +5,10 @@
 #include "east/compiler.h"
 #include "east/serialization.h"
 #include "east/values.h"
+#include "errors.h"
 #include "key_range.h"
 #include "tree.h"
 #include "type_params.h"
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -117,11 +117,7 @@ static EastValue *set_insert_impl(EastValue **args, size_t n)
     FROZEN_GUARD(args[0]);
     ITER_GUARD_SET(args[0]);
     if (east_set_has(args[0], args[1])) {
-        char *printed = east_print_value(args[1], s_set_elem_type);
-        char msg[512];
-        snprintf(msg, sizeof(msg), "Set already contains key %s", printed ? printed : "?");
-        free(printed);
-        east_builtin_error(msg);
+        east_builtin_error_value("Set already contains key", args[1], s_set_elem_type);
         return NULL;
     }
     east_set_insert(args[0], args[1]);
@@ -146,11 +142,7 @@ static EastValue *set_delete_impl(EastValue **args, size_t n)
     EastValue *s = args[0];
     EastValue *val = args[1];
     if (east_set_delete(s, val)) return east_null();
-    char *printed = east_print_value(val, s_set_elem_type);
-    char msg[512];
-    snprintf(msg, sizeof(msg), "Set does not contain key %s", printed ? printed : "?");
-    free(printed);
-    east_builtin_error(msg);
+    east_builtin_error_value("Set does not contain key", val, s_set_elem_type);
     return NULL;
 }
 
@@ -242,16 +234,25 @@ static EastValue *set_sym_diff_impl(EastValue **args, size_t n)
     return result;
 }
 
+/* Whether each element of `a` is in `b`, or none is: settled by the first that
+ * says otherwise, and read no further. */
+static bool set_every(EastValue *a, EastValue *b, bool in)
+{
+    EastOrderWalk walk = {.of = a};
+    EastValue *elem;
+    bool every = true;
+    while (every && east_order_walk_next(&walk, &elem, NULL))
+        every = east_set_has(b, elem) == in;
+    east_order_walk_end(&walk);
+    return every;
+}
+
 static EastValue *set_is_subset_impl(EastValue **args, size_t n)
 {
     (void)n;
     EastValue *a = args[0];
     EastValue *b = args[1];
-    if (!set_ready(a)) return NULL;
-    for (size_t i = 0; i < a->data.set.len; i++) {
-        if (!east_set_has(b, east_set_at(a, i))) return east_boolean(false);
-    }
-    return east_boolean(true);
+    return east_boolean(set_every(a, b, true));
 }
 
 static EastValue *set_is_disjoint_impl(EastValue **args, size_t n)
@@ -259,11 +260,7 @@ static EastValue *set_is_disjoint_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *a = args[0];
     EastValue *b = args[1];
-    if (!set_ready(a)) return NULL;
-    for (size_t i = 0; i < a->data.set.len; i++) {
-        if (east_set_has(b, east_set_at(a, i))) return east_boolean(false);
-    }
-    return east_boolean(true);
+    return east_boolean(set_every(a, b, false));
 }
 
 static EastValue *set_copy_impl(EastValue **args, size_t n)
@@ -407,19 +404,23 @@ static EastValue *set_first_map_impl(EastValue **args, size_t n)
     /* The factory's type, read before any callback: one that runs another
      * Option builtin sets the shared one to that builtin's. */
     EastType *option_type = _option_ctx;
-    if (!set_walk_begin(s)) return NULL;
-    for (size_t i = 0; i < s->data.set.len; i++) {
-        EastValue *call_args[] = {east_set_at(s, i)};
-        EastValue *opt = call_fn(fn, call_args, 1);
-        if (!opt ||
-            (opt->kind == EAST_VAL_VARIANT && strcmp(east_variant_case_name(opt), "some") == 0)) {
-            set_walk_end(s);
-            return opt;
-        }
-        east_value_release(opt);
+    /* Held still as set_walk_begin holds it, and read no further than the
+     * answer. */
+    s->iter_lock++;
+    EastOrderWalk walk = {.of = s};
+    EastValue *elem;
+    EastValue *result = NULL;
+    bool settled = false;
+    while (!settled && east_order_walk_next(&walk, &elem, NULL)) {
+        EastValue *call_args[] = {elem};
+        result = call_fn(fn, call_args, 1);
+        settled = !result || (result->kind == EAST_VAL_VARIANT &&
+                              strcmp(east_variant_case_name(result), "some") == 0);
+        if (!settled) east_value_release(result);
     }
+    east_order_walk_end(&walk);
     set_walk_end(s);
-    return east_variant_new("none", east_null(), option_type);
+    return settled ? result : east_variant_new("none", east_null(), option_type);
 }
 
 static EastValue *set_map_reduce_impl(EastValue **args, size_t n)

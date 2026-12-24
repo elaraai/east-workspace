@@ -13,7 +13,12 @@
  *     the other headers; one to the same origin keeps them all;
  *   - a 303, or a 301 answering a POST, is followed with a GET, no body and
  *     no Content-Type; a 307 keeps the method and the body;
- *   - a body sent with no Content-Type goes as text/plain;charset=UTF-8.
+ *   - a body sent with no Content-Type goes as text/plain;charset=UTF-8, and
+ *     a request with no body names no type;
+ *   - gzip is asked for and unpacked;
+ *   - a Content-Length is held to the body, and the other headers that say
+ *     how a request is framed are refused;
+ *   - a server that takes a request and never answers is given up on.
  *
  * Built where east-c-std has libcurl, on POSIX. Run under ASan/LSan for what
  * each request allocates.
@@ -22,6 +27,8 @@
 #include <east/east.h>
 #include <east/type_of_type.h>
 #include <east_std/east_std.h>
+
+#include "../src/std_internal.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -133,6 +140,15 @@ static void serve(int fd)
     } else if (strcmp(path, "/bytes") == 0) {
         static const char bytes[] = "\x00\x01\xFE\xFF";
         respond(fd, "200 OK", "", bytes, 4);
+    } else if (strcmp(path, "/gzip") == 0) {
+        static const char packed[] = "\037\213\010\000\000\000\000\000\000\377\313H\315\311\311W"
+                                     "\310@\220\000\200\210\371\345\021\000\000\000";
+        bool asked = strcasestr(headers, "accept-encoding: gzip, deflate") != NULL;
+        respond(fd, asked ? "200 OK" : "406 Not Acceptable", "Content-Encoding: gzip\r\n", packed,
+                sizeof packed - 1);
+    } else if (strcmp(path, "/stall") == 0) {
+        char byte;
+        while (recv(fd, &byte, 1, 0) > 0) {} /* until the client gives up */
     } else if (strcmp(path, "/missing") == 0) {
         respond(fd, "404 Not Found", "", "nope", 4);
     } else if (strcmp(path, "/loop") == 0) {
@@ -432,6 +448,71 @@ static void test_redirect_methods(void)
     eval_result_free(&r);
 }
 
+static void test_codings(void)
+{
+    EvalResult r = call("fetch_get", (EastValue *[]){url("/gzip")}, 1);
+    CHECK(r.status == EVAL_OK && string_is(r.value, "hello hello hello", 17), "a gzip body: %s",
+          r.error_message ? r.error_message : "not unpacked");
+    if (r.status == EVAL_OK) east_value_release(r.value);
+    eval_result_free(&r);
+}
+
+/* What says how a request is framed: sent as the body has it, or refused
+ * before anything is sent. */
+static void test_framing(void)
+{
+    static const struct {
+        const char *name, *value, *body, *says;
+    } refused[] = {
+        {"Content-Length", "1", "long", "does not match content-length header"},
+        {"Content-Length", "9", "long", "does not match content-length header"},
+        {"Content-Length", "-1", "long", "invalid content-length header"},
+        {"Content-Length", "x", "long", "invalid content-length header"},
+        {"Content-Length", "", "long", "invalid content-length header"},
+        {"Transfer-Encoding", "chunked", "long", "invalid transfer-encoding header"},
+        {"Upgrade", "h2c", NULL, "invalid upgrade header"},
+        {"Keep-Alive", "5", NULL, "invalid keep-alive header"},
+        {"Connection", "x-a", NULL, "invalid connection header"},
+        {"Expect", "100-continue", "long", "expect header not supported"},
+    };
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        const char *const headers[] = {refused[i].name, refused[i].value, NULL};
+        CHECK(refused_with(call("fetch_request",
+                                (EastValue *[]){request("POST", "/echo", headers, refused[i].body)},
+                                1),
+                           refused[i].says),
+              "%s: %s", refused[i].name, refused[i].value);
+    }
+    static const char *const given[] = {"Content-Length", "04", NULL};
+    EvalResult r =
+        call("fetch_request", (EastValue *[]){request("POST", "/echo", given, "long")}, 1);
+    CHECK(r.status == EVAL_OK && strcmp(g_echo_body, "long") == 0 &&
+              echo_saw("content-length: 4") && !echo_saw("content-length: 04"),
+          "the body's own Content-Length: %s", r.error_message ? r.error_message : g_echo_headers);
+    if (r.status == EVAL_OK) east_value_release(r.value);
+    eval_result_free(&r);
+
+    static const char *const methods[] = {"POST", "PUT", "PATCH"};
+    for (size_t i = 0; i < 3; i++) {
+        r = call("fetch_request", (EastValue *[]){request(methods[i], "/echo", NULL, NULL)}, 1);
+        CHECK(r.status == EVAL_OK && echo_saw("content-length: 0") && !echo_saw("content-type"),
+              "a %s with no body: %s", methods[i],
+              r.error_message ? r.error_message : g_echo_headers);
+        if (r.status == EVAL_OK) east_value_release(r.value);
+        eval_result_free(&r);
+    }
+}
+
+static void test_a_silent_server(void)
+{
+    CHECK(east_std_fetch_idle_seconds == 300, "a request is given %ld seconds of silence",
+          east_std_fetch_idle_seconds);
+    east_std_fetch_idle_seconds = 1;
+    CHECK(refused_with(call("fetch_get", (EastValue *[]){url("/stall")}, 1), "Failed to fetch"),
+          "a server that never answers");
+    east_std_fetch_idle_seconds = 300;
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -448,6 +529,9 @@ int main(void)
     test_redirect_bounds();
     test_redirect_headers();
     test_redirect_methods();
+    test_codings();
+    test_framing();
+    test_a_silent_server();
 
     platform_registry_release(g_platform);
     stop_server(server);

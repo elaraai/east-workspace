@@ -410,8 +410,354 @@ static EastType *json_flat_option_payload(EastType *type)
 }
 
 /* ================================================================== */
+/*  JSON's grammar                                                     */
+/* ================================================================== */
+
+static inline bool json_is_digit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+/* Passes over the number at *pos, a '-' or a digit, held to JSON's grammar.
+ * NULL, or what is wrong with it, *pos where. */
+static const char *json_number_fault(const char *s, size_t len, size_t *pos)
+{
+    size_t p = *pos;
+    const char *why = NULL;
+    if (s[p] == '-') {
+        p++;
+        if (p >= len || !json_is_digit(s[p])) {
+            why = "expected a digit after \"-\"";
+            goto done;
+        }
+    }
+    if (s[p] == '0') {
+        p++; /* a leading zero stands alone */
+    } else {
+        while (p < len && json_is_digit(s[p]))
+            p++;
+    }
+    if (p < len && s[p] == '.') {
+        p++;
+        if (p >= len || !json_is_digit(s[p])) {
+            why = "expected a digit after the decimal point";
+            goto done;
+        }
+        while (p < len && json_is_digit(s[p]))
+            p++;
+    }
+    if (p < len && (s[p] == 'e' || s[p] == 'E')) {
+        p++;
+        if (p < len && (s[p] == '+' || s[p] == '-')) p++;
+        if (p >= len || !json_is_digit(s[p])) {
+            why = "expected a digit in the exponent";
+            goto done;
+        }
+        while (p < len && json_is_digit(s[p]))
+            p++;
+    }
+done:
+    *pos = p;
+    return why;
+}
+
+/* The value of the `n` characters of a number at `s`, however many. False when
+ * memory cannot be had. */
+static bool json_number_value(const char *s, size_t n, double *out)
+{
+    char held[64]; /* the conversion reads to a NUL, which the text has not */
+    char *text = n < sizeof held ? held : malloc(n + 1);
+    if (!text) return false;
+    memcpy(text, s, n);
+    text[n] = '\0';
+    *out = east_strtod_c(text, NULL);
+    if (text != held) free(text);
+    return true;
+}
+
+/* The four hex digits of a \u escape at s, as a code unit; false unless all
+ * four are hex digits, as JSON.parse requires. */
+static bool jp_hex4(const char *s, unsigned int *out)
+{
+    unsigned int value = 0;
+    for (int i = 0; i < 4; i++) {
+        int digit = east_hex_digit(s[i]);
+        if (digit < 0) return false;
+        value = value << 4 | (unsigned int)digit;
+    }
+    *out = value;
+    return true;
+}
+
+/* The code point of the \u escape whose four digits are at *pos, passed over
+ * with an escaped low surrogate that follows a high one: the two are ONE code
+ * point, as JSON.parse and python's json join them (#477). A surrogate with no
+ * partner is no character, and reads as U+FFFD, so a String always holds
+ * valid UTF-8 (#2107). False when they are not four hex digits. */
+static bool json_unicode_escape(const char *s, size_t len, size_t *pos, unsigned int *out)
+{
+    unsigned int cp, low;
+    size_t p = *pos;
+    if (len - p < 4 || !jp_hex4(s + p, &cp)) return false;
+    p += 4;
+    if (cp >= 0xD800 && cp <= 0xDBFF && len - p >= 6 && s[p] == '\\' && s[p + 1] == 'u' &&
+        jp_hex4(s + p + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
+        p += 6;
+        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+    } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+        cp = 0xFFFD;
+    }
+    *pos = p;
+    *out = cp;
+    return true;
+}
+
+/* What a one-letter escape stands for, or 0 when JSON has no such escape. */
+static char json_escaped(char c)
+{
+    switch (c) {
+    case '"':
+    case '\\':
+    case '/':
+        return c;
+    case 'b':
+        return '\b';
+    case 'f':
+        return '\f';
+    case 'n':
+        return '\n';
+    case 'r':
+        return '\r';
+    case 't':
+        return '\t';
+    default:
+        return 0;
+    }
+}
+
+/* Whether a byte of a string stands for itself and is one character: ASCII,
+ * but a control character, a quote or a backslash. */
+static inline bool json_is_plain(char c)
+{
+    return (signed char)c >= 0x20 && c != '"' && c != '\\';
+}
+
+/* Where the run of such bytes from `p` ends. Eight are looked at together: a
+ * byte below 0x20 or past 0x7F, a quote and a backslash each set the top bit
+ * of their own, and what stopped the eight is found a byte at a time. */
+static inline size_t json_plain_run(const char *s, size_t len, size_t p)
+{
+    const uint64_t each = UINT64_C(0x0101010101010101);
+    while (len - p >= 8) {
+        uint64_t w;
+        memcpy(&w, s + p, 8);
+        uint64_t quote = w ^ (each * '"');
+        uint64_t slash = w ^ (each * '\\');
+        uint64_t stop =
+            w | (w - each * 0x20) | ((quote - each) & ~quote) | ((slash - each) & ~slash);
+        if (stop & (each * 0x80)) break;
+        p += 8;
+    }
+    while (p < len && json_is_plain(s[p]))
+        p++;
+    return p;
+}
+
+/* Passes over the string whose opening quote is at *pos. NULL, or what is
+ * wrong with it, *pos where. Its bytes may be ill-formed UTF-8, which is read
+ * as U+FFFD (jp_parse_string), as TypeScript's TextDecoder reads them. */
+static const char *json_string_fault(const char *s, size_t len, size_t *pos)
+{
+    size_t p = *pos + 1;
+    const char *why = "unexpected end of document";
+    for (;;) {
+        p = json_plain_run(s, len, p);
+        if (p >= len) break;
+        char c = s[p];
+        if ((signed char)c < 0) {
+            p++;
+        } else if (c == '"') {
+            p++;
+            why = NULL;
+            break;
+        } else if (c != '\\') {
+            why = "unescaped control character in string";
+            break;
+        } else if (p + 1 < len && s[p + 1] == 'u') {
+            unsigned int cp;
+            if (len - p < 6 || !jp_hex4(s + p + 2, &cp)) {
+                why = "invalid \\u escape in string";
+                break;
+            }
+            p += 6;
+        } else if (p + 1 < len) {
+            if (!json_escaped(s[p + 1])) {
+                why = "invalid escape in string";
+                break;
+            }
+            p += 2;
+        } else {
+            p++;
+        }
+    }
+    *pos = p;
+    return why;
+}
+
+static inline size_t json_skip_space(const char *s, size_t len, size_t p)
+{
+    while (p < len && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r'))
+        p++;
+    return p;
+}
+
+/* Whether the text is one JSON document with nothing but white space round it,
+ * as JSON.parse says: NULL, or what is wrong with it, *at where. A document is
+ * held to this before it is read as a type, so what the decoder below passes
+ * over is held to it too, and the decoder never meets a text that is not JSON.
+ * Nothing recurses: what is open is kept a bit a level, on the heap past the
+ * first 512, so any nesting is JSON — how much of it is read is the
+ * decoder's bound. */
+static const char *json_text_fault(const char *s, size_t len, size_t *at)
+{
+    uint8_t held[64];
+    uint8_t *open = held; /* a bit a level: set for an object */
+    size_t cap = sizeof held;
+    size_t depth = 0;
+    const char *why = NULL;
+    size_t p = 0;
+    bool named = false; /* a member's name is due, not a value */
+
+    for (;;) {
+        p = json_skip_space(s, len, p);
+        if (p >= len) {
+            why = "unexpected end of document";
+            break;
+        }
+        char c = s[p];
+        if (named) {
+            if (c != '"') {
+                why = "expected a field name";
+                break;
+            }
+            why = json_string_fault(s, len, &p);
+            if (why) break;
+            p = json_skip_space(s, len, p);
+            if (p >= len || s[p] != ':') {
+                why = "expected \":\" after a field name";
+                break;
+            }
+            p++;
+            named = false;
+            continue;
+        }
+        if (c == '"') {
+            why = json_string_fault(s, len, &p);
+        } else if (c == '-' || json_is_digit(c)) {
+            why = json_number_fault(s, len, &p);
+        } else if (c == '[' || c == '{') {
+            size_t first = json_skip_space(s, len, p + 1);
+            if (first < len && s[first] == (c == '[' ? ']' : '}')) {
+                p = first + 1; /* empty: a complete value */
+            } else {
+                if (depth == cap * 8) {
+                    void *grown = open == held ? malloc(cap * 2) : open;
+                    if (grown && open == held) {
+                        memcpy(grown, held, cap);
+                        cap *= 2;
+                    } else if (grown && !east_grow(&grown, &cap, cap + 1, 1)) {
+                        grown = NULL;
+                    }
+                    if (!grown) {
+                        why = "out of memory";
+                        break;
+                    }
+                    open = grown;
+                }
+                uint8_t bit = (uint8_t)(1u << (depth % 8));
+                if (c == '{')
+                    open[depth / 8] |= bit;
+                else
+                    open[depth / 8] &= (uint8_t)~bit;
+                depth++;
+                named = c == '{';
+                p = first;
+                continue; /* its first element is due */
+            }
+        } else if (len - p >= 4 &&
+                   (memcmp(s + p, "true", 4) == 0 || memcmp(s + p, "null", 4) == 0)) {
+            p += 4;
+        } else if (len - p >= 5 && memcmp(s + p, "false", 5) == 0) {
+            p += 5;
+        } else {
+            why = "unexpected character";
+        }
+        if (why) break;
+
+        /* A value is complete: a separator follows, or what holds it ends, and
+         * so may what holds that. */
+        while (depth > 0) {
+            bool object = open[(depth - 1) / 8] >> ((depth - 1) % 8) & 1;
+            p = json_skip_space(s, len, p);
+            if (p >= len) {
+                why = "unexpected end of document";
+            } else if (s[p] == ',') {
+                p++;
+                named = object;
+                break;
+            } else if (s[p] == (object ? '}' : ']')) {
+                p++;
+                depth--;
+                continue;
+            } else {
+                why = object ? "expected \",\" or \"}\" in object"
+                             : "expected \",\" or \"]\" in array";
+            }
+            break;
+        }
+        if (why) break;
+        if (depth > 0) continue; /* the next element is due */
+        p = json_skip_space(s, len, p);
+        if (p < len) why = "unexpected text after the document";
+        break;
+    }
+    if (open != held) free(open);
+    *at = p;
+    return why;
+}
+
+/* Appends a code point as UTF-8. */
+static void strbuf_append_utf8(StrBuf *sb, unsigned int cp)
+{
+    char utf8[4];
+    size_t n;
+    if (cp < 0x80) {
+        utf8[0] = (char)cp;
+        n = 1;
+    } else if (cp < 0x800) {
+        utf8[0] = (char)(0xC0 | (cp >> 6));
+        utf8[1] = (char)(0x80 | (cp & 0x3F));
+        n = 2;
+    } else if (cp < 0x10000) {
+        utf8[0] = (char)(0xE0 | (cp >> 12));
+        utf8[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        utf8[2] = (char)(0x80 | (cp & 0x3F));
+        n = 3;
+    } else {
+        utf8[0] = (char)(0xF0 | (cp >> 18));
+        utf8[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        utf8[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        utf8[3] = (char)(0x80 | (cp & 0x3F));
+        n = 4;
+    }
+    strbuf_append(sb, utf8, n);
+}
+
+/* ================================================================== */
 /*  Minimal JSON Parser                                                */
 /* ================================================================== */
+
+/* Reads a text json_text_fault has found to be JSON. */
 
 /* Where each object and array a skip has passed over ends, by where it
  * starts: slots hold start + 1 (0 is empty) and the end, in pairs. */
@@ -679,27 +1025,12 @@ static void jp_skip_noting(JsonParser *p)
     free(open);
 }
 
-/* The four hex digits of a \u escape at s, as a code unit; false unless all
- * four are hex digits, as JSON.parse requires. */
-static bool jp_hex4(const char *s, unsigned int *out)
-{
-    unsigned int value = 0;
-    for (int i = 0; i < 4; i++) {
-        int digit = east_hex_digit(s[i]);
-        if (digit < 0) return false;
-        value = value << 4 | (unsigned int)digit;
-    }
-    *out = value;
-    return true;
-}
-
 /* Parse a JSON string, returning a newly allocated C string.
  * Sets *out_len to the string length (excluding null terminator).
  *
  * Its raw bytes are read as TypeScript reads a document's (TextDecoder, before
  * JSON.parse): well-formed UTF-8 is kept, and each maximal part of a sequence
- * that is not is replaced by U+FFFD, so a decoded string is always UTF-8 (or
- * the WTF-8 a lone escaped surrogate gives, as a JavaScript string holds it). */
+ * that is not is replaced by U+FFFD, so a decoded string is always UTF-8. */
 static char *jp_parse_string(JsonParser *p, size_t *out_len)
 {
     jp_skip_ws(p);
@@ -734,14 +1065,19 @@ static char *jp_parse_string(JsonParser *p, size_t *out_len)
             lo = 0x80;
             hi = 0xBF;
         }
-        char c = (char)b;
-        if (c == '"') {
-            p->pos++;
+        /* Most of a string stands for itself, and is copied in one append. */
+        size_t run = p->pos;
+        p->pos = json_plain_run(p->input, p->len, run);
+        if (p->pos > run) {
+            strbuf_append(&sb, p->input + run, p->pos - run);
+            continue;
+        }
+        p->pos++;
+        if (b == '"') {
             if (out_len) *out_len = sb.len;
             return strbuf_finish(&sb);
         }
         if (b >= 0x80) {
-            p->pos++;
             if (b >= 0xC2 && b <= 0xDF) {
                 need = 1;
             } else if (b >= 0xE0 && b <= 0xEF) {
@@ -757,124 +1093,68 @@ static char *jp_parse_string(JsonParser *p, size_t *out_len)
                 continue;
             }
             seq_start = sb.len;
-            strbuf_append_char(&sb, c);
+            strbuf_append_char(&sb, (char)b);
             continue;
         }
-        if (c == '\\') {
-            p->pos++;
-            if (p->pos >= p->len) {
-                free(sb.data);
-                return NULL;
-            }
-            char esc = p->input[p->pos++];
-            switch (esc) {
-            case '"':
-                strbuf_append_char(&sb, '"');
-                break;
-            case '\\':
-                strbuf_append_char(&sb, '\\');
-                break;
-            case '/':
-                strbuf_append_char(&sb, '/');
-                break;
-            case 'b':
-                strbuf_append_char(&sb, '\b');
-                break;
-            case 'f':
-                strbuf_append_char(&sb, '\f');
-                break;
-            case 'n':
-                strbuf_append_char(&sb, '\n');
-                break;
-            case 'r':
-                strbuf_append_char(&sb, '\r');
-                break;
-            case 't':
-                strbuf_append_char(&sb, '\t');
-                break;
-            case 'u': {
-                /* Exactly four hex digits, as JSON.parse requires: a sign, a
-                 * space or a short run of digits is no escape. */
-                unsigned int cp;
-                if (p->len - p->pos < 4 || !jp_hex4(p->input + p->pos, &cp)) {
-                    free(sb.data);
-                    return NULL;
-                }
-                p->pos += 4;
-                /* A high surrogate followed by an escaped low surrogate is ONE
-                 * astral codepoint — JSON.parse and python's json join the
-                 * pair, and decoding the halves separately produced CESU-8
-                 * that doubled lengths and broke matching (#477). An unpaired
-                 * surrogate keeps its 3-byte WTF-8 form, like JS strings. */
-                unsigned int low;
-                if (cp >= 0xD800 && cp <= 0xDBFF && p->len - p->pos >= 6 &&
-                    p->input[p->pos] == '\\' && p->input[p->pos + 1] == 'u' &&
-                    jp_hex4(p->input + p->pos + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
-                    p->pos += 6;
-                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
-                }
-                /* UTF-8 encode (1-4 bytes) */
-                if (cp < 0x80) {
-                    strbuf_append_char(&sb, (char)cp);
-                } else if (cp < 0x800) {
-                    strbuf_append_char(&sb, (char)(0xC0 | (cp >> 6)));
-                    strbuf_append_char(&sb, (char)(0x80 | (cp & 0x3F)));
-                } else if (cp < 0x10000) {
-                    strbuf_append_char(&sb, (char)(0xE0 | (cp >> 12)));
-                    strbuf_append_char(&sb, (char)(0x80 | ((cp >> 6) & 0x3F)));
-                    strbuf_append_char(&sb, (char)(0x80 | (cp & 0x3F)));
-                } else {
-                    strbuf_append_char(&sb, (char)(0xF0 | (cp >> 18)));
-                    strbuf_append_char(&sb, (char)(0x80 | ((cp >> 12) & 0x3F)));
-                    strbuf_append_char(&sb, (char)(0x80 | ((cp >> 6) & 0x3F)));
-                    strbuf_append_char(&sb, (char)(0x80 | (cp & 0x3F)));
-                }
-                break;
-            }
-            default:
-                strbuf_append_char(&sb, esc);
-                break;
-            }
-        } else {
-            strbuf_append_char(&sb, c);
-            p->pos++;
-        }
+        /* An escape: the grammar lets nothing else through. */
+        char esc = p->pos < p->len ? p->input[p->pos++] : '\0';
+        unsigned int cp;
+        if (esc == 'u' && json_unicode_escape(p->input, p->len, &p->pos, &cp))
+            strbuf_append_utf8(&sb, cp);
+        else if (json_escaped(esc))
+            strbuf_append_char(&sb, json_escaped(esc));
+        else
+            break;
     }
-    /* Unterminated string */
     free(sb.data);
     return NULL;
 }
 
-/* Parse a JSON number, returning it as a double.
- * Also stores the raw string in raw_buf if non-NULL. */
-static double jp_parse_number(JsonParser *p, char *raw_buf, size_t raw_cap)
+/* A string of the document: where it is written when every byte of it stands
+ * for itself, as in most, and else as jp_parse_string reads it. Not
+ * terminated: a quote or a NUL follows it. */
+typedef struct {
+    const char *s;
+    size_t len;
+    char *held; /* what jp_parse_string allocated, or NULL */
+} JText;
+
+/* The string at the cursor, passed over: false, nothing held, when there is
+ * none or memory for it cannot be had. */
+static bool jp_text(JsonParser *p, JText *out)
 {
+    *out = (JText){NULL, 0, NULL};
     jp_skip_ws(p);
+    if (p->pos >= p->len || p->input[p->pos] != '"') return false;
+    size_t start = p->pos + 1;
+    size_t end = json_plain_run(p->input, p->len, start);
+    if (end < p->len && p->input[end] == '"') {
+        p->pos = end + 1;
+        *out = (JText){p->input + start, end - start, NULL};
+        return true;
+    }
+    out->held = jp_parse_string(p, &out->len);
+    out->s = out->held;
+    return out->held != NULL;
+}
+
+/* A copy of it to print, terminated; NULL when memory cannot be had. */
+static char *jtext_copy(const JText *text)
+{
+    char *copy = malloc(text->len + 1);
+    if (!copy) return NULL;
+    memcpy(copy, text->s, text->len);
+    copy[text->len] = '\0';
+    return copy;
+}
+
+/* The number at the cursor, passed over; false when memory for a long one
+ * cannot be had. */
+static bool jp_parse_number(JsonParser *p, double *out)
+{
     size_t start = p->pos;
-    if (p->pos < p->len && p->input[p->pos] == '-') p->pos++;
-    while (p->pos < p->len && isdigit((unsigned char)p->input[p->pos]))
-        p->pos++;
-    if (p->pos < p->len && p->input[p->pos] == '.') {
-        p->pos++;
-        while (p->pos < p->len && isdigit((unsigned char)p->input[p->pos]))
-            p->pos++;
-    }
-    if (p->pos < p->len && (p->input[p->pos] == 'e' || p->input[p->pos] == 'E')) {
-        p->pos++;
-        if (p->pos < p->len && (p->input[p->pos] == '+' || p->input[p->pos] == '-')) p->pos++;
-        while (p->pos < p->len && isdigit((unsigned char)p->input[p->pos]))
-            p->pos++;
-    }
-    size_t numlen = p->pos - start;
-    if (raw_buf && numlen < raw_cap) {
-        memcpy(raw_buf, p->input + start, numlen);
-        raw_buf[numlen] = '\0';
-    }
-    char tmp[128];
-    if (numlen >= sizeof(tmp)) numlen = sizeof(tmp) - 1;
-    memcpy(tmp, p->input + start, numlen);
-    tmp[numlen] = '\0';
-    return east_strtod_c(tmp, NULL);
+    if (json_number_fault(p->input, p->len, &p->pos)) return false;
+    return json_number_value(p->input + start, p->pos - start, out);
 }
 
 /* ================================================================== */
@@ -1167,10 +1447,15 @@ static void json_tensor_store(void *buf, size_t i, EastTypeKind kind, const East
  */
 
 /* Why a decode fails: TypeScript's message, and the path to the value it is
- * about ("[1].value"), each level prefixing its step as the failure rises. */
+ * about ("[1].value"), each level prefixing its step as the failure rises; or,
+ * for a text that is no JSON, what is wrong and the line and column where. A
+ * value read as its type is said to be at line 1, column 1, as TypeScript
+ * says it. */
 typedef struct {
     char *message;
     char *path;
+    size_t line;
+    size_t column;
 } JDecodeErr;
 
 typedef struct {
@@ -1433,24 +1718,21 @@ static EastValue *jd_integer(JDecoder *d)
     jp_skip_ws(p);
     size_t save = p->pos;
     const char *reason = "expected string representing integer";
-    if (p->pos < p->len && p->input[p->pos] == '"') {
-        size_t slen;
-        char *s = jp_parse_string(p, &slen);
+    JText text;
+    if (jp_text(p, &text)) {
         /* A spelling the encoder never writes — "007", "+7", "-0", "0x10",
          * surrounding space — is malformed, not out of range: the form is
          * checked first so the two faults report as themselves. */
-        if (s && east_json_integer_form(s, slen)) {
-            errno = 0;
-            long long value = strtoll(s, NULL, 10);
-            bool fits = errno != ERANGE;
-            free(s);
-            if (fits) return east_integer((int64_t)value);
-            reason = "integer out of range (must be 64-bit signed)";
-        } else {
-            free(s);
-        }
-        p->pos = save;
+        bool formed = east_json_integer_form(text.s, text.len);
+        errno = 0;
+        /* It reads digits, to the quote or the NUL after them. */
+        long long value = formed ? strtoll(text.s, NULL, 10) : 0;
+        bool fits = errno != ERANGE;
+        free(text.held);
+        if (formed && fits) return east_integer((int64_t)value);
+        if (formed) reason = "integer out of range (must be 64-bit signed)";
     }
+    p->pos = save;
     jd_fail_got(d, reason);
     return NULL;
 }
@@ -1461,27 +1743,27 @@ static EastValue *jd_float(JDecoder *d)
     char c = jp_peek(p);
     if (c == '"') {
         size_t save = p->pos;
-        size_t slen;
-        char *s = jp_parse_string(p, &slen);
-        bool known = s != NULL;
+        JText text;
+        bool known = jp_text(p, &text);
         double value = 0.0;
         if (known) {
-            if (jp_name_is(s, slen, "NaN"))
+            if (jp_name_is(text.s, text.len, "NaN"))
                 value = NAN;
-            else if (jp_name_is(s, slen, "Infinity"))
+            else if (jp_name_is(text.s, text.len, "Infinity"))
                 value = INFINITY;
-            else if (jp_name_is(s, slen, "-Infinity"))
+            else if (jp_name_is(text.s, text.len, "-Infinity"))
                 value = -INFINITY;
-            else if (jp_name_is(s, slen, "-0.0"))
+            else if (jp_name_is(text.s, text.len, "-0.0"))
                 value = -0.0;
             else
                 known = false;
         }
-        free(s);
+        free(text.held);
         if (known) return east_float(value);
         p->pos = save;
     } else if (c == '-' || (c >= '0' && c <= '9')) {
-        return east_float(jp_parse_number(p, NULL, 0));
+        double value;
+        return jp_parse_number(p, &value) ? east_float(value) : NULL;
     }
     jd_fail_got(d, "expected number or string representing special float value");
     return NULL;
@@ -1492,14 +1774,10 @@ static EastValue *jd_string(JDecoder *d)
     JsonParser *p = &d->p;
     jp_skip_ws(p);
     if (p->pos < p->len && p->input[p->pos] == '"') {
-        size_t slen;
-        char *s = jp_parse_string(p, &slen);
-        if (!s) {
-            if (d->err) jd_say(d, strdup("expected string"));
-            return NULL;
-        }
-        EastValue *value = east_string_len(s, slen);
-        free(s);
+        JText text;
+        if (!jp_text(p, &text)) return NULL;
+        EastValue *value = east_string_len(text.s, text.len);
+        free(text.held);
         return value;
     }
     jd_fail_got(d, "expected string");
@@ -1513,16 +1791,15 @@ static EastValue *jd_datetime(JDecoder *d)
     size_t save = p->pos;
     const char *reason = "expected string for DateTime";
     if (p->pos < p->len && p->input[p->pos] == '"') {
-        size_t slen;
-        char *s = jp_parse_string(p, &slen);
-        if (s) {
+        JText text;
+        if (jp_text(p, &text)) {
             /* Any RFC 3339 date-time, through the parser the strict reader
              * shares — the words are the TypeScript decoder's. A day its month
              * does not have is refused rather than rolled forward, which the
              * civil-from-days arithmetic would otherwise do silently. */
             int64_t epoch_ms = 0;
-            int fault = json_parse_datetime(s, slen, &epoch_ms);
-            free(s);
+            int fault = json_parse_datetime(text.s, text.len, &epoch_ms);
+            free(text.held);
             if (fault == JSON_DATETIME_OK) return east_datetime(epoch_ms);
             reason = fault == JSON_DATETIME_SHAPE
                          ? "expected RFC 3339 date-time string (e.g. "
@@ -1545,12 +1822,11 @@ static EastValue *jd_blob(JDecoder *d)
     size_t save = p->pos;
     const char *reason = "expected hex string starting with 0x";
     if (p->pos < p->len && p->input[p->pos] == '"') {
-        size_t slen;
-        char *s = jp_parse_string(p, &slen);
-        if (s && slen >= 2 && s[0] == '0' && s[1] == 'x') {
+        JText text;
+        if (jp_text(p, &text) && text.len >= 2 && text.s[0] == '0' && text.s[1] == 'x') {
             /* An even count of hex digits, either case, as TypeScript reads. */
-            const char *hex = s + 2;
-            size_t hex_len = slen - 2;
+            const char *hex = text.s + 2;
+            size_t hex_len = text.len - 2;
             bool valid = hex_len % 2 == 0;
             for (size_t i = 0; valid && i < hex_len; i++)
                 valid = east_hex_digit(hex[i]) >= 0;
@@ -1565,12 +1841,12 @@ static EastValue *jd_blob(JDecoder *d)
                     value = east_blob(bytes, n);
                 }
                 free(bytes);
-                free(s);
+                free(text.held);
                 return value;
             }
             reason = "invalid hex string";
         }
-        free(s);
+        free(text.held);
         p->pos = save;
     }
     jd_fail_got(d, reason);
@@ -1676,33 +1952,32 @@ static bool jd_dict_entry(JDecoder *d, EastValue *dict, EastType *key_type, East
     p->pos++;
     EastValue *key = NULL;
     EastValue *val = NULL;
-    char *extra = NULL; /* the first field that is neither */
+    char *extra = NULL; /* the first field that is neither, for the message */
+    bool unexpected = false;
     bool ok = false;
     if (jp_peek(p) != '}') {
         for (;;) {
-            size_t flen;
-            char *fname = jp_parse_string(p, &flen);
-            if (!fname || !jp_match(p, ':')) {
-                free(fname);
+            JText name;
+            if (!jp_text(p, &name) || !jp_match(p, ':')) {
+                free(name.held);
                 goto done;
             }
-            if (jp_name_is(fname, flen, "key")) {
+            bool is_key = jp_name_is(name.s, name.len, "key");
+            bool is_value = !is_key && jp_name_is(name.s, name.len, "value");
+            if (!is_key && !is_value && !extra) extra = jtext_copy(&name);
+            free(name.held);
+            if (is_key) {
                 EastValue *k = jd_value(d, key_type, false);
                 if (!k) {
                     jd_prefix(d, "[%zu].key", i);
-                    free(fname);
                     goto done;
                 }
                 east_value_release(key); /* written twice: the last stands */
                 key = k;
-            } else if (jp_name_is(fname, flen, "value")) {
-                if (refs && !jpath_push(&d->refs, NULL, i)) {
-                    free(fname);
-                    goto done;
-                }
+            } else if (is_value) {
+                if (refs && !jpath_push(&d->refs, NULL, i)) goto done;
                 if (refs && !jpath_push(&d->refs, "value", 0)) {
                     jpath_pop(&d->refs);
-                    free(fname);
                     goto done;
                 }
                 EastValue *v = jd_value(d, val_type, refs);
@@ -1712,19 +1987,14 @@ static bool jd_dict_entry(JDecoder *d, EastValue *dict, EastType *key_type, East
                 }
                 if (!v) {
                     jd_prefix(d, "[%zu].value", i);
-                    free(fname);
                     goto done;
                 }
                 east_value_release(val);
                 val = v;
             } else {
-                if (!extra) {
-                    extra = fname;
-                    fname = NULL;
-                }
+                unexpected = true;
                 jp_skip_json_value(p);
             }
-            free(fname);
             if (!jp_match(p, ',')) break;
         }
     }
@@ -1735,8 +2005,9 @@ static bool jd_dict_entry(JDecoder *d, EastValue *dict, EastType *key_type, East
         jd_prefix(d, "[%zu]", i);
         goto done;
     }
-    if (extra) {
-        jd_fail_since(d, start, "unexpected field \"%s\" in Dict entry, got %s", extra);
+    if (unexpected) {
+        jd_fail_since(d, start, "unexpected field \"%s\" in Dict entry, got %s",
+                      extra ? extra : "");
         jd_prefix(d, "[%zu]", i);
         goto done;
     }
@@ -1796,50 +2067,45 @@ static EastValue *jd_struct(JDecoder *d, EastType *type, bool refs)
     const EastTypeField *fields = type->data.struct_.fields;
     EastValue **values = east_calloc_array(nf, sizeof(EastValue *));
     if (!values) return NULL;
-    char *extra = NULL; /* the first field the type lacks */
+    char *extra = NULL; /* the first field the type lacks, for the message */
+    bool unexpected = false;
+    size_t due = 0; /* the field after the last, which most often comes next */
     if (jp_peek(p) != '}') {
         for (;;) {
-            size_t flen;
-            char *fname = jp_parse_string(p, &flen);
-            if (!fname || !jp_match(p, ':')) {
-                free(fname);
+            JText name;
+            if (!jp_text(p, &name) || !jp_match(p, ':')) {
+                free(name.held);
                 goto fail;
             }
-            size_t at = nf;
-            for (size_t i = 0; i < nf; i++) {
-                if (jp_name_is(fname, flen, fields[i].name)) {
-                    at = i;
-                    break;
-                }
+            size_t at = due;
+            if (at >= nf || !jp_name_is(name.s, name.len, fields[at].name)) {
+                at = 0;
+                while (at < nf && !jp_name_is(name.s, name.len, fields[at].name))
+                    at++;
             }
+            due = at + 1;
+            if (at == nf && !extra) extra = jtext_copy(&name);
+            free(name.held);
             if (at < nf) {
-                if (refs && !jpath_push(&d->refs, fields[at].name, 0)) {
-                    free(fname);
-                    goto fail;
-                }
+                if (refs && !jpath_push(&d->refs, fields[at].name, 0)) goto fail;
                 EastValue *v = jd_value(d, fields[at].type, refs);
                 if (refs) jpath_pop(&d->refs);
                 if (!v) {
                     jd_prefix(d, ".%s", fields[at].name);
-                    free(fname);
                     goto fail;
                 }
                 east_value_release(values[at]);
                 values[at] = v;
             } else {
-                if (!extra) {
-                    extra = fname;
-                    fname = NULL;
-                }
+                unexpected = true;
                 jp_skip_json_value(p);
             }
-            free(fname);
             if (!jp_match(p, ',')) break;
         }
     }
     if (!jp_match(p, '}')) goto fail;
-    if (extra) {
-        jd_fail_since(d, start, "unexpected field \"%s\" in Struct, got %s", extra);
+    if (unexpected) {
+        jd_fail_since(d, start, "unexpected field \"%s\" in Struct, got %s", extra ? extra : "");
         goto fail;
     }
     for (size_t i = 0; i < nf; i++) {
@@ -1913,7 +2179,7 @@ static EastValue *jd_variant(JDecoder *d, EastType *type, bool refs)
     p->pos++;
     bool has_type = false;
     bool has_value = false;
-    char *tag = NULL;     /* the case named, when "type" is a string */
+    bool tagged = false;  /* whether "type" is a string */
     size_t tag_start = 0; /* where "type"'s value is written */
     size_t tag_end = 0;
     size_t ci = SIZE_MAX;    /* the case it names, when the type has it */
@@ -1922,31 +2188,36 @@ static EastValue *jd_variant(JDecoder *d, EastType *type, bool refs)
     EastValue *result = NULL;
     if (jp_peek(p) != '}') {
         for (;;) {
-            size_t flen;
-            char *fname = jp_parse_string(p, &flen);
-            if (!fname || !jp_match(p, ':')) {
-                free(fname);
+            JText name;
+            if (!jp_text(p, &name) || !jp_match(p, ':')) {
+                free(name.held);
                 goto done;
             }
-            if (jp_name_is(fname, flen, "type")) {
+            bool is_type = jp_name_is(name.s, name.len, "type");
+            bool is_value = !is_type && jp_name_is(name.s, name.len, "value");
+            free(name.held);
+            if (is_type) {
                 has_type = true;
-                free(tag);
-                tag = NULL;
                 jp_skip_ws(p);
                 tag_start = p->pos;
-                size_t tag_len = 0;
-                if (jp_peek(p) == '"') tag = jp_parse_string(p, &tag_len);
-                if (!tag) {
+                ci = SIZE_MAX;
+                JText tag;
+                tagged = jp_text(p, &tag);
+                for (size_t i = 0; tagged && i < type->data.variant.num_cases; i++) {
+                    if (!jp_name_is(tag.s, tag.len, type->data.variant.cases[i].name)) continue;
+                    ci = i;
+                    break;
+                }
+                free(tag.held);
+                if (!tagged) {
                     p->pos = tag_start;
                     jp_skip_json_value(p);
                 }
                 tag_end = p->pos;
-                ci = tag && strlen(tag) == tag_len ? east_variant_type_case_idx(type, tag)
-                                                   : SIZE_MAX;
                 /* A value read under an earlier "type" no longer stands. */
                 east_value_release(value);
                 value = NULL;
-            } else if (jp_name_is(fname, flen, "value")) {
+            } else if (is_value) {
                 has_value = true;
                 jp_skip_ws(p);
                 value_start = p->pos;
@@ -1954,17 +2225,13 @@ static EastValue *jd_variant(JDecoder *d, EastType *type, bool refs)
                 value = NULL;
                 if (ci != SIZE_MAX) {
                     value = jd_case(d, type, ci, refs);
-                    if (!value) {
-                        free(fname);
-                        goto done;
-                    }
+                    if (!value) goto done;
                 } else {
                     jp_skip_noting(p); /* its case is not known yet */
                 }
             } else {
                 jp_skip_json_value(p);
             }
-            free(fname);
             if (!jp_match(p, ',')) break;
         }
     }
@@ -1975,15 +2242,17 @@ static EastValue *jd_variant(JDecoder *d, EastType *type, bool refs)
     }
     if (ci == SIZE_MAX) {
         if (d->err) {
-            /* A tag that is no string is named as written, as TypeScript
-             * names the value it coerces. */
-            char *named = tag ? NULL : malloc(tag_end - tag_start + 1);
-            if (named) {
-                memcpy(named, p->input + tag_start, tag_end - tag_start);
-                named[tag_end - tag_start] = '\0';
-            }
-            if (tag || named)
-                jd_fail_since(d, start, "unknown variant type \"%s\", got %s", tag ? tag : named);
+            /* The case as read, or a tag that is no string as written, as
+             * TypeScript names the value it coerces. */
+            JsonParser at = d->p;
+            at.pos = tag_start;
+            size_t len;
+            char *named = NULL;
+            if (tagged)
+                named = jp_parse_string(&at, &len);
+            else
+                named = jtext_copy(&(JText){p->input + tag_start, tag_end - tag_start, NULL});
+            if (named) jd_fail_since(d, start, "unknown variant type \"%s\", got %s", named);
             free(named);
         }
         goto done;
@@ -1999,7 +2268,6 @@ static EastValue *jd_variant(JDecoder *d, EastType *type, bool refs)
     result = east_variant_new(type->data.variant.cases[ci].name, value, type);
 done:
     east_value_release(value);
-    free(tag);
     return result;
 }
 
@@ -2255,13 +2523,40 @@ static EastValue *jd_inner(JDecoder *d, EastType *type, bool refs)
     return NULL;
 }
 
-/* A whole document read as `type`, for both entry points. */
-static EastValue *json_decode_document(const char *json, EastType *type, JDecodeErr *err)
+/* The line and column of byte `at` of a text, counted as JavaScript counts a
+ * string: a column for each UTF-16 unit. */
+static void json_place(const char *s, size_t at, size_t *line, size_t *column)
 {
+    *line = 1;
+    *column = 1;
+    for (size_t i = 0; i < at; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if (b == '\n') {
+            (*line)++;
+            *column = 1;
+        } else if ((b & 0xC0) != 0x80) {
+            *column += b >= 0xF0 ? 2 : 1;
+        }
+    }
+}
+
+/* A whole document read as `type`, for every entry point. */
+static EastValue *json_decode_document(const char *json, size_t len, EastType *type,
+                                       JDecodeErr *err)
+{
+    size_t at;
+    const char *why = json_text_fault(json, len, &at);
+    if (why) {
+        if (err) {
+            err->message = strdup(why);
+            json_place(json, at, &err->line, &err->column);
+        }
+        return NULL;
+    }
     JDecoder d;
     memset(&d, 0, sizeof d);
     d.p.input = json;
-    d.p.len = strlen(json);
+    d.p.len = len;
     d.err = err;
     jpath_init(&d.refs, true);
     EastValue *result = jd_value(&d, type, true);
@@ -2270,35 +2565,43 @@ static EastValue *json_decode_document(const char *json, EastType *type, JDecode
     return result;
 }
 
-EastValue *east_json_decode(const char *json, EastType *type)
-{
-    if (!json || !type) return NULL;
-    return json_decode_document(json, type, NULL);
-}
-
-EastValue *east_json_decode_with_error(const char *json, EastType *type, char **error_out)
+EastValue *east_json_decode_len(const char *json, size_t len, EastType *type, char **error_out)
 {
     if (error_out) *error_out = NULL;
     if (!json || !type) return NULL;
 
-    JDecodeErr err = {NULL, NULL};
-    EastValue *result = json_decode_document(json, type, error_out ? &err : NULL);
+    JDecodeErr err = {NULL, NULL, 1, 1};
+    EastValue *result = json_decode_document(json, len, type, error_out ? &err : NULL);
     if (!result && error_out && err.message) {
         char *type_str = east_print_type(type);
-        const char *printed = type_str ? type_str : "?";
-        *error_out =
-            err.path && err.path[0]
-                ? east_strfmt("Error occurred because %s at %s (line 1, col 1) while parsing "
-                              "value of type \"%s\"",
-                              err.message, err.path, printed)
-                : east_strfmt("Error occurred because %s (line 1, col 1) while parsing value of "
-                              "type \"%s\"",
-                              err.message, printed);
+        bool placed = err.path && err.path[0];
+        *error_out = east_strfmt("Error occurred because %s%s%s (line %zu, col %zu) while parsing "
+                                 "value of type \"%s\"",
+                                 err.message, placed ? " at " : "", placed ? err.path : "",
+                                 err.line, err.column, type_str ? type_str : "?");
         free(type_str);
     }
     free(err.message);
     free(err.path);
     return result;
+}
+
+EastValue *east_json_decode_bytes(const uint8_t *data, size_t len, EastType *type, char **error_out)
+{
+    const char *json = (const char *)data;
+    size_t mark = len >= 3 && memcmp(json, "\xEF\xBB\xBF", 3) == 0 ? 3 : 0;
+    return east_json_decode_len(json + mark, len - mark, type, error_out);
+}
+
+EastValue *east_json_decode(const char *json, EastType *type)
+{
+    return json ? east_json_decode_len(json, strlen(json), type, NULL) : NULL;
+}
+
+EastValue *east_json_decode_with_error(const char *json, EastType *type, char **error_out)
+{
+    if (error_out) *error_out = NULL;
+    return json ? east_json_decode_len(json, strlen(json), type, error_out) : NULL;
 }
 
 /* ================================================================== */
@@ -2658,7 +2961,7 @@ static JE_INLINE bool je_scalar(StrBuf *sb, const EastValue *value, const EastTy
  * no count; e->depth is the level of the value being written, less one. */
 static inline bool je_descend(JsonEncoder *e)
 {
-    if (e->depth + 1 >= JSON_MAX_DEPTH) return false;
+    if (!east_text_may_nest((size_t)e->depth + 1)) return false;
     e->depth++;
     return true;
 }
@@ -3114,9 +3417,9 @@ IRNode *east_json_decode_ir(const char *json, EastValue **ir_value_out,
  * element at a time, so a caller mapping a file never puts the document on the
  * heap.
  *
- * It carries its own tokeniser and shares only jp_skip_ws / jp_peek / jp_match
- * with the lenient whole-document decoder above: every scalar form is CHECKED
- * rather than coerced, every string is validated as UTF-8, and a value that is
+ * It shares JSON's grammar of numbers and escapes with the whole-document
+ * decoder above, and is stricter than it: every scalar form is CHECKED rather
+ * than coerced, every string is validated as UTF-8, and a value that is
  * skipped past is held to the same grammar as one that is read. east-node's
  * json_reader.ts is the twin of this code — the messages, the pointer, the
  * depth accounting and the quoting rule are the same there, and the shared
@@ -3299,30 +3602,8 @@ static size_t jr_sequence_length(unsigned char lead)
     return 1;
 }
 
-/* Appends a code point as UTF-8 — or, for a lone surrogate, as the WTF-8 bytes
- * JavaScript's string would hold. */
-static void jr_append_utf8(StrBuf *sb, unsigned int cp)
-{
-    if (cp < 0x80) {
-        strbuf_append_char(sb, (char)cp);
-    } else if (cp < 0x800) {
-        strbuf_append_char(sb, (char)(0xC0 | (cp >> 6)));
-        strbuf_append_char(sb, (char)(0x80 | (cp & 0x3F)));
-    } else if (cp < 0x10000) {
-        strbuf_append_char(sb, (char)(0xE0 | (cp >> 12)));
-        strbuf_append_char(sb, (char)(0x80 | ((cp >> 6) & 0x3F)));
-        strbuf_append_char(sb, (char)(0x80 | (cp & 0x3F)));
-    } else {
-        strbuf_append_char(sb, (char)(0xF0 | (cp >> 18)));
-        strbuf_append_char(sb, (char)(0x80 | ((cp >> 12) & 0x3F)));
-        strbuf_append_char(sb, (char)(0x80 | ((cp >> 6) & 0x3F)));
-        strbuf_append_char(sb, (char)(0x80 | (cp & 0x3F)));
-    }
-}
-
-/* A value quoted for a message, as JSON.stringify spells it — JSON's escapes,
- * a lone surrogate as \uXXXX — clipped to JR_QUOTE_MAX code points with an
- * ellipsis. */
+/* A value quoted for a message, as JSON.stringify spells it, clipped to
+ * JR_QUOTE_MAX code points with an ellipsis. */
 static void jr_append_quoted(StrBuf *sb, const char *s, size_t len)
 {
     strbuf_append_char(sb, '"');
@@ -3336,16 +3617,6 @@ static void jr_append_quoted(StrBuf *sb, const char *s, size_t len)
                 strbuf_append_str(sb, "\xE2\x80\xA6");
                 break;
             }
-        }
-        if (c == 0xED && i + 2 < len && ((unsigned char)s[i + 1] & 0xE0) == 0xA0) {
-            unsigned int cp = ((unsigned int)(c & 0x0F) << 12) |
-                              ((unsigned int)((unsigned char)s[i + 1] & 0x3F) << 6) |
-                              (unsigned int)((unsigned char)s[i + 2] & 0x3F);
-            char esc[8];
-            snprintf(esc, sizeof esc, "\\u%04x", cp);
-            strbuf_append_str(sb, esc);
-            i += 3;
-            continue;
         }
         switch (c) {
         case '"':
@@ -3397,16 +3668,6 @@ static bool jr_lookahead(JsonParser *p, const char *word)
     return p->pos + n <= p->len && memcmp(p->input + p->pos, word, n) == 0;
 }
 
-static bool jr_isdigit(char c)
-{
-    return c >= '0' && c <= '9';
-}
-
-static bool jr_isxdigit(char c)
-{
-    return jr_isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-}
-
 /* What sits at the cursor, for a message: `a string`, `a number`, `an array`,
  * `an object`, `a boolean`, `null`, `end of document`, or the quoted character
  * when it starts no JSON value. Caller frees. */
@@ -3419,7 +3680,7 @@ static char *jr_describe(EastJsonReader *r)
     if (b == '"') return strdup("a string");
     if (b == '[') return strdup("an array");
     if (b == '{') return strdup("an object");
-    if (b == '-' || jr_isdigit((char)b)) return strdup("a number");
+    if (b == '-' || json_is_digit((char)b)) return strdup("a number");
     if (jr_lookahead(p, "true") || jr_lookahead(p, "false")) return strdup("a boolean");
     if (jr_lookahead(p, "null")) return strdup("null");
 
@@ -3493,70 +3754,20 @@ static bool jr_scan_string(EastJsonReader *r, StrBuf *sb, char **error_out)
             return false;
         }
         char esc = p->input[p->pos++];
-        switch (esc) {
-        case '"':
-            if (sb) strbuf_append_char(sb, '"');
-            break;
-        case '\\':
-            if (sb) strbuf_append_char(sb, '\\');
-            break;
-        case '/':
-            if (sb) strbuf_append_char(sb, '/');
-            break;
-        case 'b':
-            if (sb) strbuf_append_char(sb, '\b');
-            break;
-        case 'f':
-            if (sb) strbuf_append_char(sb, '\f');
-            break;
-        case 'n':
-            if (sb) strbuf_append_char(sb, '\n');
-            break;
-        case 'r':
-            if (sb) strbuf_append_char(sb, '\r');
-            break;
-        case 't':
-            if (sb) strbuf_append_char(sb, '\t');
-            break;
-        case 'u': {
-            if (p->pos + 4 > p->len) {
+        if (esc == 'u') {
+            unsigned int cp;
+            if (p->len - p->pos < 4) {
                 jr_fail(r, error_out, "unexpected end of document");
                 return false;
             }
-            char hex[5];
-            memcpy(hex, p->input + p->pos, 4);
-            hex[4] = '\0';
-            for (int hi = 0; hi < 4; hi++) {
-                if (!jr_isxdigit(hex[hi])) {
-                    jr_fail(r, error_out, "invalid \\u escape \"\\u%s\"", hex);
-                    return false;
-                }
+            if (!json_unicode_escape(p->input, p->len, &p->pos, &cp)) {
+                jr_fail(r, error_out, "invalid \\u escape \"\\u%.4s\"", p->input + p->pos);
+                return false;
             }
-            p->pos += 4;
-            unsigned int cp = (unsigned int)strtoul(hex, NULL, 16);
-            /* A high surrogate followed by an escaped low surrogate is ONE
-             * astral code point, as it is when JavaScript concatenates the
-             * two code units; an unpaired one keeps its WTF-8 form. */
-            if (cp >= 0xD800 && cp <= 0xDBFF && p->pos + 6 <= p->len && p->input[p->pos] == '\\' &&
-                p->input[p->pos + 1] == 'u') {
-                char lo_hex[5];
-                memcpy(lo_hex, p->input + p->pos + 2, 4);
-                lo_hex[4] = '\0';
-                bool well_formed = true;
-                for (int hi = 0; hi < 4 && well_formed; hi++)
-                    well_formed = jr_isxdigit(lo_hex[hi]);
-                if (well_formed) {
-                    unsigned int lo = (unsigned int)strtoul(lo_hex, NULL, 16);
-                    if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                        p->pos += 6;
-                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                    }
-                }
-            }
-            if (sb) jr_append_utf8(sb, cp);
-            break;
-        }
-        default:
+            if (sb) strbuf_append_utf8(sb, cp);
+        } else if (json_escaped(esc)) {
+            if (sb) strbuf_append_char(sb, json_escaped(esc));
+        } else {
             jr_fail(r, error_out, "invalid escape \"\\%c\"", esc);
             return false;
         }
@@ -3610,64 +3821,17 @@ static bool jr_expect_colon(EastJsonReader *r, const char *what, char **error_ou
     return true;
 }
 
-/* The number at the cursor, held to JSON's grammar. When text_out is non-NULL
- * the token's text is returned in a caller-freed, NUL-terminated buffer. */
-static bool jr_scan_number(EastJsonReader *r, char **text_out, char **error_out)
+/* The number at the cursor, a '-' or a digit, held to JSON's grammar; its
+ * value in *value_out when that is not NULL. */
+static bool jr_scan_number(EastJsonReader *r, double *value_out, char **error_out)
 {
     JsonParser *p = &r->p;
     size_t start = p->pos;
-    if (p->pos < p->len && p->input[p->pos] == '-') {
-        p->pos++;
-        if (p->pos >= p->len || !jr_isdigit(p->input[p->pos])) {
-            jr_fail(r, error_out, "expected a digit after \"-\"");
-            return false;
-        }
-    }
-    if (p->pos < p->len && p->input[p->pos] == '0') {
-        p->pos++; /* a leading zero stands alone */
-    } else if (p->pos < p->len && jr_isdigit(p->input[p->pos])) {
-        while (p->pos < p->len && jr_isdigit(p->input[p->pos]))
-            p->pos++;
-    } else {
-        char *got = jr_describe(r);
-        jr_fail(r, error_out, "expected a number, got %s", jr_text(got));
-        free(got);
-        return false;
-    }
-    if (p->pos < p->len && p->input[p->pos] == '.') {
-        p->pos++;
-        if (p->pos >= p->len || !jr_isdigit(p->input[p->pos])) {
-            jr_fail(r, error_out, "expected a digit after the decimal point");
-            return false;
-        }
-        while (p->pos < p->len && jr_isdigit(p->input[p->pos]))
-            p->pos++;
-    }
-    if (p->pos < p->len && (p->input[p->pos] == 'e' || p->input[p->pos] == 'E')) {
-        p->pos++;
-        if (p->pos < p->len && (p->input[p->pos] == '+' || p->input[p->pos] == '-')) p->pos++;
-        if (p->pos >= p->len || !jr_isdigit(p->input[p->pos])) {
-            jr_fail(r, error_out, "expected a digit in the exponent");
-            return false;
-        }
-        while (p->pos < p->len && jr_isdigit(p->input[p->pos]))
-            p->pos++;
-    }
-    if (text_out) {
-        /* The mapping is not NUL-terminated, so the conversion needs an exact
-         * copy — of the whole token, however long, which is what keeps the
-         * value identical to east-node's Number(). */
-        size_t n = p->pos - start;
-        char *text = malloc(n + 1);
-        if (!text) {
-            jr_fail(r, error_out, "out of memory");
-            return false;
-        }
-        memcpy(text, p->input + start, n);
-        text[n] = '\0';
-        *text_out = text;
-    }
-    return true;
+    const char *why = json_number_fault(p->input, p->len, &p->pos);
+    if (!why && value_out && !json_number_value(p->input + start, p->pos - start, value_out))
+        why = "out of memory";
+    if (why) jr_fail(r, error_out, "%s", why);
+    return !why;
 }
 
 static bool jr_scan_literal(EastJsonReader *r, const char *word, char **error_out)
@@ -3710,7 +3874,7 @@ static bool jr_skip_value(EastJsonReader *r, char **error_out)
         char b = p->input[p->pos];
         if (b == '"') {
             if (!jr_scan_string(r, NULL, error_out)) return false;
-        } else if (b == '-' || jr_isdigit(b)) {
+        } else if (b == '-' || json_is_digit(b)) {
             if (!jr_scan_number(r, NULL, error_out)) return false;
         } else if (b == 't') {
             if (!jr_scan_literal(r, "true", error_out)) return false;
@@ -4325,12 +4489,9 @@ static EastValue *jr_read_value(EastJsonReader *r, EastType *type, char **error_
             }
             free(s);
             result = east_float(v);
-        } else if (c == '-' || jr_isdigit(c)) {
-            char *text = NULL;
-            if (jr_scan_number(r, &text, error_out)) {
-                result = east_float(east_strtod_c(text, NULL));
-                free(text);
-            }
+        } else if (c == '-' || json_is_digit(c)) {
+            double value;
+            if (jr_scan_number(r, &value, error_out)) result = east_float(value);
         } else {
             jr_fail_expected(r, error_out, "a Float");
         }
@@ -4624,7 +4785,7 @@ static bool jr_enter_index(EastJsonReader *r, const char *segment, char **error_
     size_t seg_len = strlen(segment);
     bool well_formed = seg_len > 0 && (segment[0] != '0' || seg_len == 1);
     for (size_t i = 0; well_formed && i < seg_len; i++) {
-        if (!jr_isdigit(segment[i])) well_formed = false;
+        if (!json_is_digit(segment[i])) well_formed = false;
     }
     if (!well_formed) {
         char *q = jr_quote(segment, seg_len);

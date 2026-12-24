@@ -451,25 +451,25 @@ export const Assert = {
      */
     throws(fn: Expr, pattern?: RegExp) {
         const location = get_location();
-        return Expr.tryCatch(
-            Expr.block($ => {
+        // Told outside the `try`: inside it, the `catch` would take testFail's own
+        // error for the one expected, on east-c and east-py, and never fail.
+        return Expr.block($ => {
+            const failure = $.let("");
+            $.try($ => {
                 const result = $.let(fn);
-                $(testFail(str`Expected error, got ${result} (${printLocations(location)})`));
-                return null;
-            }),
-            ($, message, stack) => {
+                $.assign(failure, str`Expected error, got ${result} (${printLocations(location)})`);
+            }).catch(($, message, stack) => {
                 if (pattern) {
-                    // Validate error message matches the pattern
-                    return message.contains(pattern).ifElse(
-                        _$ => testPass(),
-                        _$ => testFail(str`Expected error message to match ${East.value(pattern.source)}, but got: ${East.String.printError(message, stack)}`)
-                    );
-                } else {
-                    // Just verify it threw
-                    return testPass();
+                    $.if(message.contains(pattern).not(), $ => {
+                        $.assign(failure, str`Expected error message to match ${East.value(pattern.source)}, but got: ${East.String.printError(message, stack)}`);
+                    });
                 }
-            }
-        );
+            });
+            return East.equal(failure, "").ifElse(
+                _$ => testPass(),
+                _$ => testFail(failure)
+            );
+        });
     },
 
     /**

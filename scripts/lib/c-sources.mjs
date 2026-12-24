@@ -58,7 +58,6 @@ export const C_RULES = [
     why: 'changes the locale of the whole process, and with it how every thread reads and writes text',
     instead: 'east_strtod_c and east_fmt_double (east/values.h), which read and write a float the same under any locale',
     only: [
-      'east-c/src/builtins/string.c',
       'east-c/tests/test_east_text.c',
       'east-c-std/tests/test_csv_reader.c',
       'east-c-std/tests/test_json_reader.c',
@@ -74,6 +73,7 @@ export const C_RULES = [
       'east-c/include/east/values.h',
       'east-c/src/values.c',
       'east-c/tests/test_key_range.c',
+      'east-c/tests/test_order_walk.c',
       'east-c/tests/test_small_collections.c',
     ],
   },
@@ -82,7 +82,7 @@ export const C_RULES = [
     pattern: /(?:->|\.)\s*(?:gc_next|gc_prev|gc_refs|gc_tracked|gc_gen|iter_lock)\b/g,
     what: 'reads a value\'s collector header',
     why: 'the fields after `data` exist only on the kinds the collector tracks: on any other they are past the end of the value',
-    instead: 'east_value_is_tracked and east_value_iter_locked (east/values.h)',
+    instead: 'east_value_is_tracked, east_value_iter_locked, east_value_iter_lock and east_value_iter_unlock (east/values.h)',
     only: ['east-c/include/east/', 'east-c/src/'],
   },
   {

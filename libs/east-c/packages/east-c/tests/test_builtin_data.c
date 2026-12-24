@@ -285,7 +285,8 @@ static void test_prints(void)
     if (!v) return;
     EastType *tp[] = {rec};
     EastValue *r = run_tp("StringPrintJSON", tp, 1, (EastValue *[]){v}, 1, &err);
-    bool refused = r == NULL && err && strcmp(err, "Failed to print JSON") == 0;
+    bool refused = r == NULL && err &&
+                   strcmp(err, "Failed to print JSON: the value is nested too deeply") == 0;
     bool written =
         r && r->kind == EAST_VAL_STRING && r->data.string.len > 0 && r->data.string.data[0] == '[';
     CHECK(refused || written, "printJSON: a deep value is written or refused, never \"null\" (%s)",
@@ -293,7 +294,8 @@ static void test_prints(void)
     east_value_release(r);
     free(err);
     r = run_tp("Print", tp, 1, (EastValue *[]){v}, 1, &err);
-    refused = r == NULL && err && strcmp(err, "Failed to print value") == 0;
+    refused = r == NULL && err &&
+              strcmp(err, "Failed to print value: the value is nested too deeply") == 0;
     written = r && r->kind == EAST_VAL_STRING && r->data.string.len > 0;
     CHECK(refused || written, "print: a deep value is written or refused, never empty");
     east_value_release(r);

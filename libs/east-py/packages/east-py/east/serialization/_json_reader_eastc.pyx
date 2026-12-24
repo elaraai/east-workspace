@@ -18,11 +18,10 @@ same arrangement east-c-std makes and is why a multi-gigabyte document never
 lands on the heap.
 """
 
-from libc.stdlib cimport free
 from libc.stdint cimport uint8_t
 
 from east cimport _eastc
-from east._eastc_bridge cimport py_type_to_c, c_value_to_py
+from east._eastc_bridge cimport py_type_to_c, c_value_to_py, take_message
 
 import mmap as _mmap
 
@@ -54,10 +53,7 @@ class JsonReadError(Exception):
 
 cdef _raise_from(char* error_msg, str fallback):
     """Turn east-c's `error_out` into JsonReadError, freeing it."""
-    msg = fallback
-    if error_msg != NULL:
-        msg = error_msg.decode("utf-8", "replace")
-        free(error_msg)
+    msg = take_message(error_msg, fallback)
     # east-c writes "<pointer>: <message>" when it has a pointer, so the
     # pointer is recovered rather than tracked a second time in python.
     pointer = ""

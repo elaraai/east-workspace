@@ -214,7 +214,11 @@ class EastBlob(bytes):
             raise TypeError("decode_csv() takes a config value OR keyword options, not both")
         if config is None and options:
             config = csv_parse_config(**options)
-        return decode_csv_for(ArrayType(element_type), config)(bytes(self))
+        try:
+            return decode_csv_for(ArrayType(element_type), config)(bytes(self))
+        except ValueError as e:
+            # In the words a compiled program gives for the same bytes
+            raise ValueError(f"Failed to decode CSV data: {e}") from e
 
     def decode_beast(self, typ: EastType, version: str = "v1") -> Any:
         """Decode East's binary format as a value of ``typ`` (east-c

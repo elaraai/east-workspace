@@ -14,7 +14,7 @@ from libc.stdlib cimport free
 from libc.stddef cimport size_t
 
 from east cimport _eastc
-from east._eastc_bridge cimport py_type_to_c, c_value_to_py, py_value_to_c
+from east._eastc_bridge cimport py_type_to_c, c_value_to_py, py_value_to_c, take_message
 
 
 # ─── East-c runtime initialization ────────────────────────────────────────
@@ -80,7 +80,8 @@ cpdef bytes _encode_csv(object py_type, object value, object config):
             c_val, c_type, c_config, &out_len, &error_msg
         )
         if c_str == NULL:
-            msg = error_msg.decode("utf-8", "replace") if error_msg != NULL else "CSV encode failed"
+            msg = take_message(error_msg, "CSV encode failed")
+            error_msg = NULL
             raise ValueError(msg)
         return (<const char*>c_str)[:out_len]
     finally:
@@ -115,7 +116,8 @@ cpdef object _decode_csv(object py_type, bytes data, object config):
             data_ptr, data_len, c_type, c_config, &error_msg
         )
         if c_val == NULL:
-            msg = error_msg.decode("utf-8", "replace") if error_msg != NULL else "CSV decode failed"
+            msg = take_message(error_msg, "CSV decode failed")
+            error_msg = NULL
             raise ValueError(msg)
         return c_value_to_py(c_val, c_type)
     finally:

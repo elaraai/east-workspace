@@ -568,6 +568,45 @@ EvalResult eval_error(const char *msg)
     };
 }
 
+char *east_error_message(const char *text, size_t len)
+{
+    size_t nuls = 0;
+    for (size_t i = 0; i < len; i++)
+        nuls += text[i] == '\0';
+    size_t size;
+    if (!east_size_add(len, nuls, &size) || !east_size_add(size, 1, &size)) return NULL;
+    char *message = malloc(size);
+    if (!message) return NULL;
+    char *out = message;
+    for (size_t i = 0; i < len; i++) {
+        if (text[i] != '\0') {
+            *out++ = text[i];
+            continue;
+        }
+        *out++ = '\xC0';
+        *out++ = '\x80';
+    }
+    *out = '\0';
+    return message;
+}
+
+EastValue *east_error_string(const char *message)
+{
+    size_t len = strlen(message);
+    size_t nuls = 0;
+    for (const char *p = message; (p = strstr(p, "\xC0\x80")) != NULL; p += 2)
+        nuls++;
+    EastValue *text = east_string_len(nuls > 0 ? NULL : message, len - nuls);
+    if (!text || nuls == 0) return text;
+    char *out = text->data.string.data;
+    for (const char *p = message; *p;) {
+        bool nul = p[0] == '\xC0' && p[1] == '\x80';
+        *out++ = nul ? '\0' : *p;
+        p += nul ? 2 : 1;
+    }
+    return text;
+}
+
 /* Resolve loc_id and append to an EvalResult's location stack */
 static void eval_result_add_loc_id(EvalResult *r, int64_t loc_id)
 {
@@ -620,6 +659,23 @@ static EvalResult eval_error_at_owned(char *msg, IRNode *node)
     };
     if (node) eval_result_add_loc_id(&r, node->loc_id);
     return r;
+}
+
+static EvalResult eval_error_at(IRNode *node, const char *msg);
+
+/* What an evaluation that cannot get memory for a frame or a value fails
+ * with. */
+#define EVAL_NO_MEMORY "out of memory"
+
+/* `r`, or the failure in its place when memory was refused on the way to it:
+ * a value made then may be short of what could not be held (arena.h). An error
+ * stands as it is, and takes the refusal with it. */
+static EvalResult held_whole(EvalResult r, IRNode *node)
+{
+    if (!east_memory_take_refusal() || r.status == EVAL_ERROR) return r;
+    east_value_release(r.value);
+    eval_result_free(&r);
+    return eval_error_at(node, EVAL_NO_MEMORY);
 }
 
 /* Convenience wrapper for callers with a const char* message and an IRNode in
@@ -1052,10 +1108,6 @@ static inline bool loop_frame(Environment **frame, Environment *parent, IRScope 
     return *frame != NULL;
 }
 
-/* What an evaluation that cannot get memory for a frame or a value fails
- * with. */
-#define EVAL_NO_MEMORY "out of memory"
-
 /* Bind a loop/case/catch variable into the frame: its cell when the frame is
  * scoped, its name otherwise. */
 static inline void bind_var(Environment *frame, size_t slot, const char *name, EastValue *value)
@@ -1174,37 +1226,45 @@ static EvalResult paged_error(IRNode *node)
 /*  Paged for-loops: segment-fed iteration at O(segment) decoded memory */
 /* ------------------------------------------------------------------ */
 
-/* One iteration step's loop-control disposition. */
-typedef enum { PAGED_LOOP_NEXT, PAGED_LOOP_STOP, PAGED_LOOP_RETURN } PagedLoopStep;
+/* The end of a pass of a loop, however it ends — off the end of its body or by
+ * `continue` (#2106): the loop's safe point, and the profiler's. */
+static inline void loop_back_edge(void)
+{
+    east_gc_maybe_collect_young();
+    prof_tick();
+}
 
-/* Applies the eager loops' break/continue/label/error rules to one body
- * result. On PAGED_LOOP_RETURN the caller propagates *out. */
-static PagedLoopStep paged_loop_step(EvalResult *body_res, const char *loop_label, EvalResult *out)
+/* One iteration step's loop-control disposition. */
+typedef enum { LOOP_NEXT, LOOP_STOP, LOOP_RETURN } LoopStep;
+
+/* Applies a loop's break, continue, label and error rules to one body result.
+ * On LOOP_RETURN the caller propagates *out, which the others leave alone. */
+static LoopStep loop_step(EvalResult *body_res, const char *loop_label, EvalResult *out)
 {
     if (body_res->status == EVAL_BREAK) {
         if (labels_match(body_res->label, loop_label)) {
             eval_result_free(body_res);
-            return PAGED_LOOP_STOP;
+            return LOOP_STOP;
         }
         *out = *body_res;
-        return PAGED_LOOP_RETURN;
+        return LOOP_RETURN;
     }
     if (body_res->status == EVAL_CONTINUE) {
         if (labels_match(body_res->label, loop_label)) {
             eval_result_free(body_res);
-            return PAGED_LOOP_NEXT;
+            loop_back_edge();
+            return LOOP_NEXT;
         }
         *out = *body_res;
-        return PAGED_LOOP_RETURN;
+        return LOOP_RETURN;
     }
     if (body_res->status != EVAL_OK) {
         *out = *body_res;
-        return PAGED_LOOP_RETURN;
+        return LOOP_RETURN;
     }
     east_value_release(body_res->value);
-    east_gc_maybe_collect_young(); /* safe point: loop back-edge */
-    prof_tick();
-    return PAGED_LOOP_NEXT;
+    loop_back_edge();
+    return LOOP_NEXT;
 }
 
 /* Shared driver for the three paged for-loops: walks segments in stream
@@ -1306,9 +1366,9 @@ static EvalResult eval_for_paged(IRNode *node, Environment *env, PlatformRegistr
             EvalResult body_res = eval_ir(body, iter_env, platform, builtins);
 
             EvalResult out;
-            PagedLoopStep step = paged_loop_step(&body_res, loop_label, &out);
-            if (step == PAGED_LOOP_RETURN) return paged_loop_end(out, iter_env, seg, proj, subject);
-            if (step == PAGED_LOOP_STOP)
+            LoopStep step = loop_step(&body_res, loop_label, &out);
+            if (step == LOOP_RETURN) return paged_loop_end(out, iter_env, seg, proj, subject);
+            if (step == LOOP_STOP)
                 return paged_loop_end(eval_ok(east_null()), iter_env, seg, proj, subject);
         }
         base += seg_len;
@@ -1353,6 +1413,42 @@ static bool paged_loop_serves(EastValue *v, EastTypeKind root)
            east_beast2_pages_type(v->data.paged.pages)->kind == root;
 }
 
+/* A loop over a Set or a Dict in memory. It reads the collection as it goes
+ * (EastOrderWalk), so one left at its first entry never reads the rest. Owns
+ * and releases `of`. */
+static EvalResult eval_for_ordered(IRNode *node, Environment *env, PlatformRegistry *platform,
+                                   BuiltinRegistry *builtins, EastValue *of)
+{
+    bool dict = node->kind == IR_FOR_DICT;
+    IRNode *body = dict ? node->data.for_dict.body : node->data.for_set.body;
+    IRScope *scope = dict ? node->data.for_dict.scope : node->data.for_set.scope;
+    const char *loop_label = dict ? node->data.for_dict.label.name : node->data.for_set.label.name;
+    const char *key_name = dict ? node->data.for_dict.key.name : node->data.for_set.var.name;
+
+    of->iter_lock++;
+    EastOrderWalk walk = {.of = of};
+    Environment *iter_env = NULL;
+    EvalResult result = eval_ok(east_null());
+    EastValue *key, *val;
+    while (east_order_walk_next(&walk, &key, &val)) {
+        if (!loop_frame(&iter_env, env, scope)) {
+            result = eval_error_at(node, EVAL_NO_MEMORY);
+            break;
+        }
+        /* the frame retains internally, no extra retain needed */
+        bind_var(iter_env, 0, key_name, key);
+        if (dict) bind_var(iter_env, 1, node->data.for_dict.val.name, val);
+
+        EvalResult body_res = eval_ir(body, iter_env, platform, builtins);
+        if (loop_step(&body_res, loop_label, &result) != LOOP_NEXT) break;
+    }
+    if (iter_env) frame_release(iter_env);
+    east_order_walk_end(&walk);
+    of->iter_lock--;
+    east_value_release(of);
+    return result;
+}
+
 /* The location stack of a caught error, as the catch's stack variable holds
  * it: an array of {column, filename, line}. NULL when memory cannot be had. */
 static EastValue *catch_stack_value(const EvalResult *caught)
@@ -1389,7 +1485,7 @@ static bool bind_catch_vars(IRNode *node, Environment *catch_env, const EvalResu
 {
     /* Bind the error message as a string value */
     if (node->data.try_catch.message_var.name && node->data.try_catch.message_var.name[0]) {
-        EastValue *err_val = east_string(caught->error_message ? caught->error_message : "");
+        EastValue *err_val = east_error_string(caught->error_message ? caught->error_message : "");
         if (!err_val) return false;
         bind_var(catch_env, node->data.try_catch.message_slot,
                  node->data.try_catch.message_var.name, err_val);
@@ -1405,6 +1501,22 @@ static bool bind_catch_vars(IRNode *node, Environment *catch_env, const EvalResu
         east_value_release(stack_arr);
     }
     return true;
+}
+
+/* A `break` or a `continue`, on its way to the loop of its label. One that
+ * cannot carry its label fails: without it, it would be taken by the first
+ * loop that has none. */
+static EvalResult loop_control(IRNode *node, EvalStatus status)
+{
+    const char *label = node->data.loop_ctrl.label.name;
+    char *copy = label ? strdup(label) : NULL;
+    if (label && !copy) return eval_error_at(node, EVAL_NO_MEMORY);
+    return (EvalResult){
+        .status = status,
+        .value = NULL,
+        .label = copy,
+        .error_message = NULL,
+    };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1439,6 +1551,8 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         }
         EastValue *v = env_get(env, node->data.variable.name);
         if (!v) {
+            /* A name that could not be bound is not one the program lacks. */
+            if (east_memory_take_refusal()) return eval_error_at(node, EVAL_NO_MEMORY);
             char buf[256];
             snprintf(buf, sizeof(buf), "Undefined variable: %s", node->data.variable.name);
             return eval_error_at(node, buf);
@@ -1598,6 +1712,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             if (body_res.status == EVAL_CONTINUE) {
                 if (labels_match(body_res.label, loop_label)) {
                     eval_result_free(&body_res);
+                    loop_back_edge();
                     continue;
                 }
                 return body_res;
@@ -1606,8 +1721,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
                 return body_res;
             }
             east_value_release(body_res.value);
-            east_gc_maybe_collect_young(); /* safe point: loop back-edge */
-            prof_tick();
+            loop_back_edge();
         }
 
         return eval_ok(east_null());
@@ -1671,6 +1785,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             if (body_res.status == EVAL_CONTINUE) {
                 if (labels_match(body_res.label, loop_label)) {
                     eval_result_free(&body_res);
+                    loop_back_edge();
                     continue;
                 }
                 frame_release(iter_env);
@@ -1685,8 +1800,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
                 return body_res;
             }
             east_value_release(body_res.value);
-            east_gc_maybe_collect_young(); /* safe point: loop back-edge */
-            prof_tick();
+            loop_back_edge();
         }
         if (iter_env) frame_release(iter_env);
         arr->iter_lock--;
@@ -1715,68 +1829,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             return eval_error_at(node, "for-set: expression is not a set");
         }
 
-        size_t len = east_set_len(set);
-        const char *loop_label = node->data.for_set.label.name;
-        bool should_break = false;
-
-        /* The set is read in order: its cache is had once, here, and the
-         * lock below keeps it in step for the whole loop. */
-        if (!east_set_sync(set)) {
-            east_value_release(set);
-            return eval_error_at(node, EVAL_NO_MEMORY);
-        }
-        set->iter_lock++;
-        Environment *iter_env = NULL;
-        for (size_t i = 0; i < len; i++) {
-            if (!loop_frame(&iter_env, env, node->data.for_set.scope)) {
-                set->iter_lock--;
-                east_value_release(set);
-                return eval_error_at(node, EVAL_NO_MEMORY);
-            }
-
-            EastValue *elem = east_set_at(set, i);
-            /* the frame retains internally, no extra retain needed */
-            bind_var(iter_env, 0, node->data.for_set.var.name, elem);
-
-            EvalResult body_res = eval_ir(node->data.for_set.body, iter_env, platform, builtins);
-
-            if (body_res.status == EVAL_BREAK) {
-                if (labels_match(body_res.label, loop_label)) {
-                    eval_result_free(&body_res);
-                    should_break = true;
-                    break;
-                }
-                frame_release(iter_env);
-                set->iter_lock--;
-                east_value_release(set);
-                return body_res;
-            }
-            if (body_res.status == EVAL_CONTINUE) {
-                if (labels_match(body_res.label, loop_label)) {
-                    eval_result_free(&body_res);
-                    continue;
-                }
-                frame_release(iter_env);
-                set->iter_lock--;
-                east_value_release(set);
-                return body_res;
-            }
-            if (body_res.status != EVAL_OK) {
-                frame_release(iter_env);
-                set->iter_lock--;
-                east_value_release(set);
-                return body_res;
-            }
-            east_value_release(body_res.value);
-            east_gc_maybe_collect_young(); /* safe point: loop back-edge */
-            prof_tick();
-        }
-        if (iter_env) frame_release(iter_env);
-        set->iter_lock--;
-
-        east_value_release(set);
-        (void)should_break;
-        return eval_ok(east_null());
+        return eval_for_ordered(node, env, platform, builtins, set);
     }
 
     /* ----- IR_FOR_DICT --------------------------------------------- */
@@ -1798,69 +1851,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             return eval_error_at(node, "for-dict: expression is not a dict");
         }
 
-        size_t len = east_dict_len(dict);
-        const char *loop_label = node->data.for_dict.label.name;
-        bool should_break = false;
-
-        /* As for a set: the caches are had once, and the lock keeps them. */
-        if (!east_dict_sync(dict)) {
-            east_value_release(dict);
-            return eval_error_at(node, EVAL_NO_MEMORY);
-        }
-        dict->iter_lock++;
-        Environment *iter_env = NULL;
-        for (size_t i = 0; i < len; i++) {
-            if (!loop_frame(&iter_env, env, node->data.for_dict.scope)) {
-                dict->iter_lock--;
-                east_value_release(dict);
-                return eval_error_at(node, EVAL_NO_MEMORY);
-            }
-
-            EastValue *key = east_dict_key_at(dict, i);
-            EastValue *val = east_dict_val_at(dict, i);
-            /* the frame retains internally, no extra retain needed */
-            bind_var(iter_env, 0, node->data.for_dict.key.name, key);
-            bind_var(iter_env, 1, node->data.for_dict.val.name, val);
-
-            EvalResult body_res = eval_ir(node->data.for_dict.body, iter_env, platform, builtins);
-
-            if (body_res.status == EVAL_BREAK) {
-                if (labels_match(body_res.label, loop_label)) {
-                    eval_result_free(&body_res);
-                    should_break = true;
-                    break;
-                }
-                frame_release(iter_env);
-                dict->iter_lock--;
-                east_value_release(dict);
-                return body_res;
-            }
-            if (body_res.status == EVAL_CONTINUE) {
-                if (labels_match(body_res.label, loop_label)) {
-                    eval_result_free(&body_res);
-                    continue;
-                }
-                frame_release(iter_env);
-                dict->iter_lock--;
-                east_value_release(dict);
-                return body_res;
-            }
-            if (body_res.status != EVAL_OK) {
-                frame_release(iter_env);
-                dict->iter_lock--;
-                east_value_release(dict);
-                return body_res;
-            }
-            east_value_release(body_res.value);
-            east_gc_maybe_collect_young(); /* safe point: loop back-edge */
-            prof_tick();
-        }
-        if (iter_env) frame_release(iter_env);
-        dict->iter_lock--;
-
-        east_value_release(dict);
-        (void)should_break;
-        return eval_ok(east_null());
+        return eval_for_ordered(node, env, platform, builtins, dict);
     }
 
     /* ----- IR_FUNCTION / IR_ASYNC_FUNCTION ------------------------- */
@@ -2065,7 +2056,11 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
                     }
                 }
             }
-            EvalResult body_res = cfn->invoke(cfn, args, nargs);
+            /* A host is handed no argument that may be short of what could
+             * not be held, as a platform function is not. */
+            EvalResult body_res = east_memory_take_refusal()
+                                      ? eval_error_at(node, EVAL_NO_MEMORY)
+                                      : held_whole(cfn->invoke(cfn, args, nargs), node);
             for (size_t i = 0; i < nargs; i++)
                 east_value_release(args[i]);
             if (heap_args) free(args);
@@ -2229,6 +2224,15 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             }
         }
 
+        /* What a platform function does cannot be taken back, so it is never
+         * handed an argument that may be short of what could not be held. */
+        if (east_memory_take_refusal()) {
+            for (size_t i = 0; i < nargs; i++)
+                east_value_release(args[i]);
+            if (heap_args) free(args);
+            return eval_error_at(node, EVAL_NO_MEMORY);
+        }
+
         /* Collect input types from the arg IR nodes */
         EastType **input_types = NULL;
         if (nargs > 0) {
@@ -2257,7 +2261,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         g_platform_type_params = node->data.platform.type_params;
         g_platform_num_type_params = node->data.platform.num_type_params;
         if (g_prof_on) prof_enter_platform(node);
-        EvalResult result = pfn(args, nargs, input_types, nargs, node->type);
+        EvalResult result = held_whole(pfn(args, nargs, input_types, nargs, node->type), NULL);
         prof_exit();
         g_platform_type_params = prev_tp;
         g_platform_num_type_params = prev_ntp;
@@ -2335,7 +2339,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         }
 
         int64_t outer_read = paged_read ? prof_read_at(node) : 0;
-        EastValue *result = bfn(args, nargs);
+        EastValue *result = east_builtin_invoke(bfn, args, nargs);
         if (paged_read) g_prof_read_loc = outer_read;
 
         for (size_t i = 0; i < nargs; i++)
@@ -2371,26 +2375,12 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
     }
 
     /* ----- IR_BREAK ------------------------------------------------ */
-    case IR_BREAK: {
-        return (EvalResult){
-            .status = EVAL_BREAK,
-            .value = NULL,
-            .label =
-                node->data.loop_ctrl.label.name ? strdup(node->data.loop_ctrl.label.name) : NULL,
-            .error_message = NULL,
-        };
-    }
+    case IR_BREAK:
+        return loop_control(node, EVAL_BREAK);
 
     /* ----- IR_CONTINUE --------------------------------------------- */
-    case IR_CONTINUE: {
-        return (EvalResult){
-            .status = EVAL_CONTINUE,
-            .value = NULL,
-            .label =
-                node->data.loop_ctrl.label.name ? strdup(node->data.loop_ctrl.label.name) : NULL,
-            .error_message = NULL,
-        };
-    }
+    case IR_CONTINUE:
+        return loop_control(node, EVAL_CONTINUE);
 
     /* ----- IR_ERROR ------------------------------------------------ */
     case IR_ERROR: {
@@ -2399,20 +2389,24 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
 
         char *msg = NULL;
         if (msg_res.value && msg_res.value->kind == EAST_VAL_STRING) {
-            msg = strdup(msg_res.value->data.string.data);
+            msg =
+                east_error_message(msg_res.value->data.string.data, msg_res.value->data.string.len);
         } else {
             msg = strdup("unknown error");
         }
         east_value_release(msg_res.value);
 
-        return eval_error_at_owned(msg, node);
+        return eval_error_at_owned(msg ? msg : strdup(EVAL_NO_MEMORY), node);
     }
 
     /* ----- IR_TRY_CATCH -------------------------------------------- */
     case IR_TRY_CATCH: {
         EvalResult result;
 
-        EvalResult try_res = eval_ir(node->data.try_catch.try_body, env, platform, builtins);
+        /* Memory refused to the body is the body's failure, which its catch
+         * catches; neither the catch nor the finally then fails for it. */
+        EvalResult try_res =
+            held_whole(eval_ir(node->data.try_catch.try_body, env, platform, builtins), node);
         if (try_res.status == EVAL_ERROR) {
             Environment *catch_env = frame_for(env, node->data.try_catch.scope);
             bool bound = catch_env && bind_catch_vars(node, catch_env, &try_res);
@@ -2420,6 +2414,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             /* A catch that cannot be entered fails with what it lacked. */
             result = bound ? eval_ir(node->data.try_catch.catch_body, catch_env, platform, builtins)
                            : eval_error_at(node, EVAL_NO_MEMORY);
+            result = held_whole(result, node);
             if (catch_env) frame_release(catch_env);
         } else {
             result = try_res;
@@ -2432,15 +2427,15 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             if (!is_noop) {
                 EvalResult fin_res =
                     eval_ir(node->data.try_catch.finally_body, env, platform, builtins);
-                if (fin_res.status == EVAL_ERROR) {
-                    /* Finally error overrides the result */
+                /* What finally ends with, when it is more than its last
+                 * statement's value, replaces what came before it: an error,
+                 * a return, a break or a continue. */
+                if (fin_res.status != EVAL_OK) {
                     if (result.value) east_value_release(result.value);
                     eval_result_free(&result);
                     return fin_res;
                 }
-                /* Otherwise discard finally's value, keep original result */
                 if (fin_res.value) east_value_release(fin_res.value);
-                eval_result_free(&fin_res);
             }
         }
 
@@ -2476,7 +2471,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             east_value_release(item_res.value);
         }
 
-        return eval_ok(arr);
+        return held_whole(eval_ok(arr), node);
     }
 
     /* ----- IR_NEW_SET ---------------------------------------------- */
@@ -2506,7 +2501,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             east_value_release(item_res.value);
         }
 
-        return eval_ok(set);
+        return held_whole(eval_ok(set), node);
     }
 
     /* ----- IR_NEW_DICT --------------------------------------------- */
@@ -2545,7 +2540,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             east_value_release(v_res.value);
         }
 
-        return eval_ok(dict);
+        return held_whole(eval_ok(dict), node);
     }
 
     /* ----- IR_NEW_REF ---------------------------------------------- */
@@ -2559,7 +2554,7 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         }
         EastValue *ref = east_ref_new(val_res.value);
         east_value_release(val_res.value);
-        return eval_ok(ref);
+        return held_whole(eval_ok(ref), node);
     }
 
     /* ----- IR_NEW_VECTOR ------------------------------------------- */
@@ -3205,9 +3200,25 @@ const EastSourceMap *east_get_source_map(void)
     return g_current_source_map;
 }
 
+/* A call's safe point, once it has returned. The outermost runs the scheduled
+ * collection: young, or full when the old generation has grown past the pacing
+ * thresholds (gc.h). A call inside another — a builtin's callback, which may be
+ * made a million times before the builtin returns — runs a young one, as a
+ * loop's back-edge does (#2106). */
+static inline void collect_after_call(void)
+{
+    if (!east_gc_should_collect()) return;
+    if (east_call_depth == 0)
+        east_gc_collect();
+    else
+        east_gc_collect_young();
+}
+
 EvalResult east_call(EastCompiledFn *fn, EastValue **args, size_t num_args)
 {
     if (!fn) return eval_error("null function");
+    /* Its arguments may be short of what could not be held (arena.h). */
+    if (east_memory_take_refusal()) return eval_error(EVAL_NO_MEMORY);
     /* A builtin's callback, a host's call: the same guard as an IR call. */
     if (east_stack_exhausted()) return eval_error(EAST_CALL_DEPTH_MSG);
 
@@ -3223,11 +3234,9 @@ EvalResult east_call(EastCompiledFn *fn, EastValue **args, size_t num_args)
         current_builtins = fn->builtins;
         if (fn->source_map) g_current_source_map = fn->source_map;
         east_call_depth++;
-        EvalResult r = fn->invoke(fn, args, num_args);
+        EvalResult r = held_whole(fn->invoke(fn, args, num_args), NULL);
         east_call_depth--;
-        if (east_call_depth == 0 && east_gc_should_collect()) {
-            east_gc_collect();
-        }
+        collect_after_call();
         current_platform = saved_platform;
         current_builtins = saved_builtins;
         g_current_source_map = saved_source_map;
@@ -3237,7 +3246,7 @@ EvalResult east_call(EastCompiledFn *fn, EastValue **args, size_t num_args)
     /* Lazy IR conversion: beast2-decoded functions defer convert_ir to first call */
     if (!fn->ir && fn->source_ir) {
         char *why = east_compile_lazy(fn);
-        if (why) return eval_error_at_owned(why, NULL);
+        if (why) return held_whole(eval_error_at_owned(why, NULL), NULL);
     }
     if (!fn->ir) return eval_error("function has no IR body");
 
@@ -3267,6 +3276,7 @@ EvalResult east_call(EastCompiledFn *fn, EastValue **args, size_t num_args)
     } else {
         result = eval_error(EVAL_NO_MEMORY);
     }
+    result = held_whole(result, NULL);
 
     /* If body returned via IR_RETURN, unwrap to EVAL_OK */
     if (result.status == EVAL_RETURN) {
@@ -3275,13 +3285,8 @@ EvalResult east_call(EastCompiledFn *fn, EastValue **args, size_t num_args)
         result = eval_ok(ret_val);
     }
 
-    /* Run scheduled collection (young, or full when the old generation has
-     * grown past the pacing thresholds — see gc.h) at outermost call return.
-     * Young-only safe points also fire at loop back-edges within eval_ir. */
     east_call_depth--;
-    if (east_call_depth == 0 && east_gc_should_collect()) {
-        east_gc_collect();
-    }
+    collect_after_call();
 
     /* Restore saved platform/builtins/source_map */
     current_platform = saved_platform;

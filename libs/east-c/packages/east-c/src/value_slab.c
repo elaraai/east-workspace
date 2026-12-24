@@ -1,4 +1,5 @@
 #include "east/value_slab.h"
+#include "east/arena.h"
 #include "east/values.h"
 
 #include <stdint.h>
@@ -180,7 +181,10 @@ void *east_value_slab_alloc(size_t size)
         g_free[c] = slot->next;
     } else {
         if (!g_bump || SLAB_PAGE_SIZE - g_bump->used < size) {
-            if (!slab_grow()) return NULL; /* OOM */
+            if (!slab_grow()) {
+                east_memory_refuse();
+                return NULL;
+            }
         }
         slot = (FreeSlot *)((uint8_t *)g_bump + g_bump->used);
         g_bump->used += (uint32_t)size;

@@ -4,8 +4,9 @@
  * Provides HTTP request operations for East programs running in C, as the
  * Node platform's fetch makes them:
  *
- *   - a URL is fetched over http or https only: another scheme is refused
- *     before any request is made;
+ *   - a URL is read and written out as Node's URL does it (http_message.h),
+ *     and fetched over http or https only: another scheme, or one with a user
+ *     or a password in it, is refused before any request is made;
  *   - a redirect (301, 302, 303, 307, 308) is followed here, never by
  *     libcurl, at most 20 times and only to an http or https URL; a 303, or
  *     a 301 or 302 answering a POST, is followed with a GET and no body; and
@@ -14,6 +15,12 @@
  *   - header values are sent as Latin-1, refusing a name that is no HTTP token
  *     and a value holding NUL, CR, LF or a character past U+00FF, and read
  *     back as Latin-1; the response's own headers are the last response's;
+ *   - the headers that say how a request is framed are not the program's to
+ *     set: a Content-Length is held to the body and never sent as given, and
+ *     Transfer-Encoding, Upgrade, Keep-Alive and Expect are refused;
+ *   - gzip and deflate are asked for and unpacked;
+ *   - an answer may take as long as it does, but 300 seconds without a byte
+ *     either way end the request;
  *   - a body is decoded as response.text() decodes it (a leading byte order
  *     mark dropped, ill-formed UTF-8 read as U+FFFD);
  *   - a failure is an error worded as Node words it ("Failed to fetch <url>:
@@ -25,6 +32,7 @@
 
 #include "east_std/east_std.h"
 #include "std_internal.h"
+#include "http_message.h"
 #include <east/arena.h>
 #include <east/checked.h>
 #include <east/values.h>
@@ -41,41 +49,6 @@
 #endif
 
 /* ========================================================================
- * Growable bytes
- * ======================================================================== */
-
-typedef struct {
-    char *data;
-    size_t len;
-    size_t cap;
-} FetchBuf;
-
-#ifdef EAST_HAS_CURL
-/* Appends n bytes; false, the buffer as it was, when memory cannot be had. */
-static bool fetch_buf_append(FetchBuf *b, const void *p, size_t n)
-{
-    if (n == 0) return true;
-    size_t need;
-    if (!east_size_add(b->len, n, &need)) return false;
-    void *block = b->data;
-    size_t cap = b->cap;
-    if (!east_grow(&block, &cap, need, 1)) return false;
-    b->data = block;
-    b->cap = cap;
-    memcpy(b->data + b->len, p, n);
-    b->len = need;
-    return true;
-}
-#endif
-
-static void fetch_buf_free(FetchBuf *b)
-{
-    east_free(b->data);
-    b->data = NULL;
-    b->len = b->cap = 0;
-}
-
-/* ========================================================================
  * What a request is
  * ======================================================================== */
 
@@ -88,7 +61,7 @@ typedef struct {
 } FetchHeader;
 
 typedef struct {
-    const char *url;    /* the URL asked for, which every message names */
+    char *url;          /* the URL asked for, as every message names it; owned */
     const char *action; /* "Failed to fetch" or "Failed to post to" */
     char *current_url;  /* where the next request goes; owned */
     char method[16];
@@ -102,7 +75,7 @@ typedef struct {
     long status;
     EastValue *status_text;
     EastValue *headers; /* Dict<String, String> */
-    FetchBuf body;
+    HttpBuf body;
 } FetchResponse;
 
 static void fetch_request_free(FetchRequest *rq)
@@ -111,55 +84,21 @@ static void fetch_request_free(FetchRequest *rq)
         east_free(rq->headers[i].value);
     east_free(rq->headers);
     east_free(rq->current_url);
+    free(rq->url);
 }
 
 static void fetch_response_free(FetchResponse *rs)
 {
     if (rs->status_text) east_value_release(rs->status_text);
     if (rs->headers) east_value_release(rs->headers);
-    fetch_buf_free(&rs->body);
+    http_buf_free(&rs->body);
     rs->status_text = rs->headers = NULL;
 }
 
 /* A failure of the request, worded as Node words it. */
 static EvalResult fetch_failed(const FetchRequest *rq, const char *detail)
 {
-    return east_std_errorf("%s %s: %s", rq->action, rq->url, detail);
-}
-
-static bool ascii_equal_ignore_case(const char *a, size_t a_len, const char *b)
-{
-    size_t b_len = strlen(b);
-    if (a_len != b_len) return false;
-    for (size_t i = 0; i < a_len; i++) {
-        char x = a[i], y = b[i];
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return false;
-    }
-    return true;
-}
-
-/* Whether `url` names http or https. *refusal is the reason it does not, or
- * NULL. Node's URL parser refuses a URL with no scheme; its fetch refuses
- * any scheme but http and https. */
-static bool http_scheme(const char *url, char *refusal, size_t refusal_cap)
-{
-    size_t n = 0;
-    if ((url[0] >= 'a' && url[0] <= 'z') || (url[0] >= 'A' && url[0] <= 'Z')) {
-        n = 1;
-        while ((url[n] >= 'a' && url[n] <= 'z') || (url[n] >= 'A' && url[n] <= 'Z') ||
-               (url[n] >= '0' && url[n] <= '9') || url[n] == '+' || url[n] == '-' || url[n] == '.')
-            n++;
-    }
-    if (n == 0 || url[n] != ':') {
-        snprintf(refusal, refusal_cap, "Failed to parse URL from %s", url);
-        return false;
-    }
-    if (ascii_equal_ignore_case(url, n, "http") || ascii_equal_ignore_case(url, n, "https"))
-        return true;
-    snprintf(refusal, refusal_cap, "only http and https URLs are fetched, not %.*s", (int)n, url);
-    return false;
+    return east_std_errorf("%s %s: %s", rq->action, rq->url ? rq->url : "", detail);
 }
 
 /* An HTTP token character (RFC 9110): what a header name is made of. */
@@ -172,6 +111,64 @@ static bool token_char(unsigned char c)
 static bool http_whitespace(char c)
 {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+/* The number a Content-Length header gives, as JavaScript's parseInt reads
+ * it — digits after any white space and a sign, up to the first thing that is
+ * none — or -1 when it gives none. */
+static int64_t given_length(const char *v, size_t len)
+{
+    size_t i = 0;
+    while (i < len && http_whitespace(v[i]))
+        i++;
+    if (i < len && v[i] == '+') i++;
+    if (i == len || v[i] < '0' || v[i] > '9') return -1;
+    int64_t n = 0;
+    for (; i < len && v[i] >= '0' && v[i] <= '9'; i++) {
+        if (n > (INT64_MAX - 9) / 10) return INT64_MAX;
+        n = n * 10 + (v[i] - '0');
+    }
+    return n;
+}
+
+/* Why the request cannot carry the header `h`, one of those that say how it
+ * is framed, or NULL when it can. */
+static const char *framing_refusal(const FetchHeader *h)
+{
+    static const struct {
+        const char *name, *refusal;
+    } never[] = {
+        {"transfer-encoding", "invalid transfer-encoding header"},
+        {"upgrade", "invalid upgrade header"},
+        {"keep-alive", "invalid keep-alive header"},
+        {"expect", "expect header not supported"},
+    };
+    for (size_t i = 0; i < sizeof never / sizeof never[0]; i++)
+        if (http_same_text(h->name, h->name_len, never[i].name)) return never[i].refusal;
+    if (http_same_text(h->name, h->name_len, "connection") &&
+        !http_same_text(h->value, h->value_len, "close") &&
+        !http_same_text(h->value, h->value_len, "keep-alive"))
+        return "invalid connection header";
+    return NULL;
+}
+
+/* Holds the request's framing to its body, as Node's fetch does, before
+ * anything is sent: the reason it is refused, or NULL. A Content-Length that
+ * is the body's own is left to libcurl, which sends that. */
+static const char *check_framing(FetchRequest *rq)
+{
+    for (size_t i = 0; i < rq->num_headers; i++) {
+        FetchHeader *h = &rq->headers[i];
+        const char *refusal = framing_refusal(h);
+        if (refusal) return refusal;
+        if (!http_same_text(h->name, h->name_len, "content-length")) continue;
+        int64_t length = given_length(h->value, h->value_len);
+        if (length < 0) return "invalid content-length header";
+        if (rq->body && (uint64_t)length != rq->body_len)
+            return "Request body length does not match content-length header";
+        h->dropped = true;
+    }
+    return NULL;
 }
 
 /* Adds header `name: value` (UTF-8, `n_len` and `value_len` bytes) to the
@@ -239,6 +236,8 @@ static bool add_header(FetchRequest *rq, size_t *cap, const char *n, size_t n_le
     return true;
 }
 
+long east_std_fetch_idle_seconds = 300;
+
 #ifdef EAST_HAS_CURL
 
 /* ========================================================================
@@ -250,7 +249,7 @@ static bool has_header(const FetchRequest *rq, const char *name)
 {
     for (size_t i = 0; i < rq->num_headers; i++)
         if (!rq->headers[i].dropped &&
-            ascii_equal_ignore_case(rq->headers[i].name, rq->headers[i].name_len, name))
+            http_same_text(rq->headers[i].name, rq->headers[i].name_len, name))
             return true;
     return false;
 }
@@ -258,9 +257,12 @@ static bool has_header(const FetchRequest *rq, const char *name)
 static void drop_header(FetchRequest *rq, const char *name)
 {
     for (size_t i = 0; i < rq->num_headers; i++)
-        if (ascii_equal_ignore_case(rq->headers[i].name, rq->headers[i].name_len, name))
+        if (http_same_text(rq->headers[i].name, rq->headers[i].name_len, name))
             rq->headers[i].dropped = true;
 }
+
+/* What Node's fetch asks for over http; http_unpack knows both. */
+#define ACCEPTED_CODINGS "Accept-Encoding: gzip, deflate"
 
 /* Node's fetch follows at most this many redirects (undici: "redirect count
  * exceeded"). */
@@ -363,35 +365,38 @@ static size_t fetch_header_cb(char *buffer, size_t size, size_t nitems, void *us
 
 static size_t fetch_body_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
-    FetchBuf *body = userdata;
+    HttpBuf *body = userdata;
     size_t total = size * nmemb;
-    return fetch_buf_append(body, ptr, total) ? total : 0;
+    return http_buf_append(body, ptr, total) ? total : 0;
+}
+
+/* `line` added to `lines`; NULL, `lines` freed, when memory cannot be had. */
+static struct curl_slist *add_line(struct curl_slist *lines, const char *line)
+{
+    struct curl_slist *more = lines && line ? curl_slist_append(lines, line) : NULL;
+    if (!more) curl_slist_free_all(lines);
+    return more;
 }
 
 /* The request's header lines, as libcurl takes them: an empty value as
- * `name;`, and no Expect: 100-continue, which Node's fetch never sends. NULL
+ * `name;`, and no Expect: 100-continue, which Node's fetch never sends. A body
+ * with no Content-Type of its own goes as Node's Request sends a string, and a
+ * request with no body names none, where libcurl would call it a form. NULL
  * when memory cannot be had. */
-static struct curl_slist *fetch_header_lines(const FetchRequest *rq, bool text_plain)
+static struct curl_slist *fetch_header_lines(const FetchRequest *rq)
 {
     struct curl_slist *lines = curl_slist_append(NULL, "Expect:");
+    if (!has_header(rq, "accept-encoding")) lines = add_line(lines, ACCEPTED_CODINGS);
+    if (!has_header(rq, "content-type"))
+        lines =
+            add_line(lines, rq->body ? "Content-Type: text/plain;charset=UTF-8" : "Content-Type:");
     for (size_t i = 0; lines && i < rq->num_headers; i++) {
         const FetchHeader *h = &rq->headers[i];
         if (h->dropped) continue;
         char *line = h->value_len ? east_strfmt("%.*s: %s", (int)h->name_len, h->name, h->value)
                                   : east_strfmt("%.*s;", (int)h->name_len, h->name);
-        struct curl_slist *more = line ? curl_slist_append(lines, line) : NULL;
+        lines = add_line(lines, line);
         east_free(line);
-        if (!more) {
-            curl_slist_free_all(lines);
-            return NULL;
-        }
-        lines = more;
-    }
-    if (lines && text_plain) {
-        struct curl_slist *more =
-            curl_slist_append(lines, "Content-Type: text/plain;charset=UTF-8");
-        if (!more) curl_slist_free_all(lines);
-        lines = more;
     }
     return lines;
 }
@@ -410,8 +415,7 @@ static bool same_origin(const char *a, const char *b)
             char *pa = NULL, *pb = NULL;
             CURLUcode ca = curl_url_get(ua, parts[i], &pa, CURLU_DEFAULT_PORT);
             CURLUcode cb = curl_url_get(ub, parts[i], &pb, CURLU_DEFAULT_PORT);
-            same =
-                ca == CURLUE_OK && cb == CURLUE_OK && ascii_equal_ignore_case(pa, strlen(pa), pb);
+            same = ca == CURLUE_OK && cb == CURLUE_OK && http_same_text(pa, strlen(pa), pb);
             curl_free(pa);
             curl_free(pb);
         }
@@ -436,10 +440,8 @@ static CURLcode fetch_once(const FetchRequest *rq, FetchResponse *rs, char *errb
         *no_memory = true;
         return CURLE_OUT_OF_MEMORY;
     }
-    /* A body with no Content-Type of its own goes as Node's Request sends
-     * a string: text/plain;charset=UTF-8. */
     bool has_body = rq->body != NULL;
-    struct curl_slist *lines = fetch_header_lines(rq, has_body && !has_header(rq, "content-type"));
+    struct curl_slist *lines = fetch_header_lines(rq);
     if (!lines) {
         curl_easy_cleanup(curl);
         *no_memory = true;
@@ -449,7 +451,11 @@ static CURLcode fetch_once(const FetchRequest *rq, FetchResponse *rs, char *errb
     errbuf[0] = '\0';
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
     curl_easy_setopt(curl, CURLOPT_URL, rq->current_url);
+    curl_easy_setopt(curl, CURLOPT_PATH_AS_IS, 1L); /* http_url resolved it */
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    /* Less than a byte a second for this long: nothing comes or goes. */
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, east_std_fetch_idle_seconds);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 #if LIBCURL_VERSION_NUM >= 0x075500
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
@@ -471,8 +477,9 @@ static CURLcode fetch_once(const FetchRequest *rq, FetchResponse *rs, char *errb
             curl_easy_setopt(curl, CURLOPT_POST, 1L);
         else
             curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, rq->method);
-        /* A POST or PUT with no body still says Content-Length: 0. */
-        if (has_body || post || strcmp(rq->method, "PUT") == 0) {
+        /* A POST, PUT or PATCH with no body still says Content-Length: 0. */
+        if (has_body || post || strcmp(rq->method, "PUT") == 0 ||
+            strcmp(rq->method, "PATCH") == 0) {
             curl_easy_setopt(curl, CURLOPT_POSTFIELDS, has_body ? rq->body : "");
             curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE,
                              (curl_off_t)(has_body ? rq->body_len : 0));
@@ -513,6 +520,22 @@ static bool is_redirect(long status)
     return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
 
+/* The answer's body unpacked from the codings it was sent in. */
+static EvalResult unpack_body(const FetchRequest *rq, FetchResponse *rs)
+{
+    EastValue *name = east_string("content-encoding");
+    if (!name) return fetch_failed(rq, "out of memory");
+    EastValue *codings = east_dict_get(rs->headers, name); /* borrowed */
+    east_value_release(name);
+    char *refusal = NULL;
+    if (!codings ||
+        http_unpack(&rs->body, codings->data.string.data, codings->data.string.len, &refusal))
+        return eval_ok(east_null());
+    EvalResult r = fetch_failed(rq, refusal ? refusal : "out of memory");
+    east_free(refusal);
+    return r;
+}
+
 /* Makes the request, following its redirects as Node's fetch follows them,
  * the last answer in *rs. An error result when it cannot be answered. */
 static EvalResult fetch_perform(FetchRequest *rq, FetchResponse *rs)
@@ -531,17 +554,22 @@ static EvalResult fetch_perform(FetchRequest *rq, FetchResponse *rs)
         if (res != CURLE_OK) return fetch_failed(rq, errbuf[0] ? errbuf : curl_easy_strerror(res));
         if (!is_redirect(rs->status) || !location) {
             east_free(next);
-            return eval_ok(east_null());
+            return unpack_body(rq, rs);
         }
         if (!next) return fetch_failed(rq, "the redirect's location cannot be read as a URL");
 
-        char refusal[256];
-        if (!http_scheme(next, refusal, sizeof refusal)) {
-            EvalResult r = east_std_errorf("%s %s: redirected to %s, and %s", rq->action, rq->url,
-                                           next, refusal);
+        char *refusal = NULL;
+        char *target = http_url(next, strlen(next), next, &refusal);
+        if (!target) {
+            EvalResult r = refusal ? east_std_errorf("%s %s: redirected to %s, and %s", rq->action,
+                                                     rq->url, next, refusal)
+                                   : fetch_failed(rq, "out of memory");
+            east_free(refusal);
             east_free(next);
             return r;
         }
+        east_free(next);
+        next = target;
         if (redirects == FETCH_MAX_REDIRECTS) {
             east_free(next);
             return fetch_failed(rq, "redirect count exceeded");
@@ -585,27 +613,23 @@ static EvalResult fetch_perform(FetchRequest *rq, FetchResponse *rs)
  * The platform functions
  * ======================================================================== */
 
-/* Starts a request for `url` as `action` words its failures: NULL, or the
+/* Starts a request for `url` as `action` words its failures; false with the
  * error when the URL is refused before any request. */
 static bool fetch_begin(FetchRequest *rq, const char *action, EastValue *url, const char *method,
                         EvalResult *refused)
 {
     memset(rq, 0, sizeof *rq);
-    rq->url = url->data.string.data;
+    const char *text = url->data.string.data;
+    size_t len = url->data.string.len;
+    rq->url = east_error_message(text, len);
     rq->action = action;
     snprintf(rq->method, sizeof rq->method, "%s", method);
-    char refusal[256];
-    if (!http_scheme(rq->url, refusal, sizeof refusal)) {
-        *refused = fetch_failed(rq, refusal);
-        return false;
-    }
-    rq->current_url = east_alloc(url->data.string.len + 1);
-    if (!rq->current_url) {
-        *refused = fetch_failed(rq, "out of memory");
-        return false;
-    }
-    memcpy(rq->current_url, url->data.string.data, url->data.string.len + 1);
-    return true;
+    char *refusal = NULL;
+    if (rq->url) rq->current_url = http_url(text, len, rq->url, &refusal);
+    if (rq->current_url) return true;
+    *refused = fetch_failed(rq, refusal ? refusal : "out of memory");
+    east_free(refusal);
+    return false;
 }
 
 /* A response fetch_get and fetch_post accept: a 2xx; anything else is the
@@ -637,8 +661,9 @@ static EvalResult fetch_simple(EastValue *url, const char *action, const char *m
         bool added = add_header(&rq, &cap, "Content-Type", 12, "text/plain", 10, &refusal);
         east_free(refusal);
         if (!added) {
+            r = fetch_failed(&rq, "out of memory");
             fetch_request_free(&rq);
-            return fetch_failed(&rq, "out of memory");
+            return r;
         }
     }
     FetchResponse rs = {0};
@@ -695,8 +720,9 @@ static EvalResult fetch_request(EastValue **args, size_t num_args, EastType **in
     size_t cap = 0;
     size_t count = east_dict_len(headers_val);
     if (count > 0 && !east_dict_sync(headers_val)) {
+        r = fetch_failed(&rq, "out of memory");
         fetch_request_free(&rq);
-        return fetch_failed(&rq, "out of memory");
+        return r;
     }
     for (size_t i = 0; i < count; i++) {
         /* The names are the config's own strings, alive for the whole call. */
@@ -720,6 +746,12 @@ static EvalResult fetch_request(EastValue **args, size_t num_args, EastType **in
         }
         rq.body = body->data.string.data;
         rq.body_len = body->data.string.len;
+    }
+    const char *framing = check_framing(&rq);
+    if (framing) {
+        r = fetch_failed(&rq, framing);
+        fetch_request_free(&rq);
+        return r;
     }
 
     FetchResponse rs = {0};

@@ -1,12 +1,30 @@
 #include "../internal.h"
+#include "../../../cold_path.h"
 
 /*  BEAST2 Encoder                                                     */
 /* ================================================================== */
 
 
+static EAST_COLD_PATH void encode_too_deep(Beast2EncodeCtx *ctx)
+{
+    east_builtin_error(BEAST2_TOO_DEEP_TO_ENCODE_MSG);
+    ctx->failed = true;
+}
+
 void beast2_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, Beast2EncodeCtx *ctx)
 {
-    if (!type) return;
+    if (!type || ctx->failed) return;
+
+    /* A type past the scalars' is a level of the value. Every way out below
+     * but a failure's is through the end, where the level is left again. */
+    int depth = ctx->depth;
+    if (type->kind >= EAST_TYPE_ARRAY) {
+        if (depth >= BEAST2_MAX_ENCODE_DEPTH || !east_stack_room_left(&ctx->stack)) {
+            encode_too_deep(ctx);
+            return;
+        }
+        ctx->depth = depth + 1;
+    }
 
     switch (type->kind) {
     case EAST_TYPE_NEVER:
@@ -67,6 +85,7 @@ void beast2_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, Beas
             east_builtin_error("beast2 headerless encode does not support mutable containers "
                                "(Array/Set/Dict/Ref); use the with-header format "
                                "(east_beast2_encode_full)");
+            ctx->failed = true;
             return;
         }
         break;
@@ -115,6 +134,7 @@ void beast2_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, Beas
                      value->data.variant.case_idx, tag ? tag : "(null)",
                      type->data.variant.num_cases);
             east_builtin_error(msg);
+            ctx->failed = true;
             return;
         }
         write_varint(buf, (uint64_t)ci);
@@ -133,6 +153,7 @@ void beast2_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, Beas
             east_builtin_error("beast2 headerless encode does not support mutable containers "
                                "(Array/Set/Dict/Ref); use the with-header format "
                                "(east_beast2_encode_full)");
+            ctx->failed = true;
             return;
         }
         break;
@@ -201,7 +222,10 @@ void beast2_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, Beas
             ir_ctx.string_table = ctx->string_table;
             ir_ctx.flat_type_table = ctx->flat_type_table;
             ir_ctx.value_table = ctx->value_table;
+            ir_ctx.depth = ctx->depth;
+            ir_ctx.stack = ctx->stack;
             beast2_encode_value(buf, fn->source_ir, east_ir_type, &ir_ctx);
+            if (ir_ctx.failed) ctx->failed = true;
             beast2_enc_ctx_free(&ir_ctx);
         } else {
             beast2_encode_value(buf, fn->source_ir, east_ir_type, ctx);
@@ -235,6 +259,7 @@ void beast2_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, Beas
         break;
     }
     }
+    ctx->depth = depth;
 }
 
 ByteBuffer *east_beast2_encode(EastValue *value, EastType *type)

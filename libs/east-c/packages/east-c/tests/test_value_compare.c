@@ -15,9 +15,17 @@
  *     rank in the documented order when they differ.
  *
  * It also pins east_dict_find, the single search behind the keyed reads
- * that used to ask `has` and then `get`.
+ * that used to ask `has` and then `get`, and the order of Vectors and
+ * Matrices (#2109): element by element, as numbers, and a Vector then by its
+ * length, a Matrix first by its rows and columns. They were ordered by length
+ * and then by the bytes of their elements, so a Set of them held an order no
+ * other runtime reads, and Less, which had the rule of its own, disagreed
+ * with a sort.
  */
+#include <east/builtins.h>
 #include <east/east.h>
+
+#include <math.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,10 +156,128 @@ static void test_dict_find(void)
     east_value_release(two);
 }
 
+static EastValue *integers(size_t n, const int64_t *of)
+{
+    EastValue *v = east_vector_new(&east_integer_type, n);
+    if (n > 0) memcpy(v->data.vector.data, of, n * sizeof *of);
+    return v;
+}
+
+static EastValue *floats(size_t n, const double *of)
+{
+    EastValue *v = east_vector_new(&east_float_type, n);
+    if (n > 0) memcpy(v->data.vector.data, of, n * sizeof *of);
+    return v;
+}
+
+static EastValue *matrix(size_t rows, size_t cols, const double *of)
+{
+    EastValue *m = east_matrix_new(&east_float_type, rows, cols);
+    if (rows * cols > 0) memcpy(m->data.matrix.data, of, rows * cols * sizeof *of);
+    return m;
+}
+
+/* The answer of a builtin over two values of `type`. */
+static bool ask(BuiltinRegistry *reg, const char *name, EastType *type, EastValue *a, EastValue *b)
+{
+    EastValue *args[2] = {a, b};
+    EastValue *r = builtin_registry_get(reg, name, &type, 1)(args, 2);
+    bool yes = r && r->kind == EAST_VAL_BOOLEAN && r->data.boolean;
+    east_value_release(r);
+    return yes;
+}
+
+/* `n` values of `type`, each to come before the next: by east_value_compare,
+ * by Less and Equal, and, given to a set the other way round, in it. */
+static void check_ascending(BuiltinRegistry *reg, const char *what, EastType *type,
+                            EastValue **order, size_t n)
+{
+    EastValue *set = east_set_new(type);
+    for (size_t x = n; x-- > 0;)
+        east_set_insert(set, order[x]);
+    CHECK(east_set_len(set) == n, "%s: a set of %zu holds %zu", what, n, east_set_len(set));
+    for (size_t x = 0; x < n; x++) {
+        CHECK(east_set_len(set) == n && east_set_at(set, x) == order[x],
+              "%s: a set holds another at %zu", what, x);
+        for (size_t y = 0; y < n; y++) {
+            int c = sign(east_value_compare(order[x], order[y]));
+            int want = x < y ? -1 : x > y ? 1 : 0;
+            CHECK(c == want, "%s: %zu against %zu gave %d, expected %d", what, x, y, c, want);
+            CHECK(ask(reg, "Less", type, order[x], order[y]) == (want < 0),
+                  "%s: Less of %zu and %zu", what, x, y);
+            CHECK(ask(reg, "Equal", type, order[x], order[y]) == (want == 0) &&
+                      east_value_equal(order[x], order[y]) == (want == 0),
+                  "%s: Equal of %zu and %zu", what, x, y);
+        }
+    }
+    east_value_release(set);
+    for (size_t x = 0; x < n; x++)
+        east_value_release(order[x]);
+}
+
+static void test_vectors_and_matrices(void)
+{
+    BuiltinRegistry *reg = builtin_registry_new();
+    east_register_all_builtins(reg);
+
+    EastValue *of_integers[] = {
+        integers(0, NULL),
+        integers(1, (int64_t[]){INT64_MIN}),
+        integers(1, (int64_t[]){-1}),
+        integers(1, (int64_t[]){1}),
+        integers(2, (int64_t[]){1, 5}),
+        integers(2, (int64_t[]){2, 0}),
+        integers(1, (int64_t[]){256}),
+    };
+    check_ascending(reg, "vectors of integers", east_vector_type(&east_integer_type), of_integers,
+                    sizeof of_integers / sizeof of_integers[0]);
+
+    EastValue *of_floats[] = {
+        floats(0, NULL),
+        floats(1, (double[]){-INFINITY}),
+        floats(1, (double[]){-2.0}),
+        floats(1, (double[]){-0.0}),
+        floats(1, (double[]){0.0}),
+        floats(2, (double[]){0.1, 9.0}),
+        floats(1, (double[]){1.5}),
+        floats(1, (double[]){3.0}),
+        floats(2, (double[]){3.0, NAN}),
+        floats(1, (double[]){NAN}),
+    };
+    check_ascending(reg, "vectors of floats", east_vector_type(&east_float_type), of_floats,
+                    sizeof of_floats / sizeof of_floats[0]);
+
+    EastValue *of_rows[] = {
+        matrix(0, 3, NULL),
+        matrix(1, 1, (double[]){256.0}),
+        matrix(1, 2, (double[]){-1.0, 0.0}),
+        matrix(1, 2, (double[]){1.0, 0.5}),
+        matrix(1, 2, (double[]){1.0, 3.0}),
+        matrix(2, 1, (double[]){-7.0, 0.0}),
+    };
+    check_ascending(reg, "matrices", east_matrix_type(&east_float_type), of_rows,
+                    sizeof of_rows / sizeof of_rows[0]);
+
+    /* Every NaN is one NaN, whatever bits a computation leaves it. */
+    EastValue *quiet = floats(2, (double[]){NAN, 1.0});
+    EastValue *signed_nan = floats(2, (double[]){-NAN, 1.0});
+    EastType *type = east_vector_type(&east_float_type);
+    CHECK(memcmp(quiet->data.vector.data, signed_nan->data.vector.data, sizeof(double)) != 0,
+          "the two NaNs have bits of their own");
+    CHECK(east_value_equal(quiet, signed_nan) && east_value_compare(quiet, signed_nan) == 0,
+          "vectors of two NaNs are equal, and level");
+    CHECK(ask(reg, "Equal", type, quiet, signed_nan) && !ask(reg, "Less", type, quiet, signed_nan),
+          "and to Equal and Less");
+    east_value_release(quiet);
+    east_value_release(signed_nan);
+    builtin_registry_free(reg);
+}
+
 int main(void)
 {
     test_struct_names();
     test_kind_rank();
+    test_vectors_and_matrices();
     test_dict_find();
     east_type_registry_clear();
 

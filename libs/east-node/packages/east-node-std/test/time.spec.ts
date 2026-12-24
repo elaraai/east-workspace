@@ -139,4 +139,39 @@ describeEast("Time platform functions", (test) => {
         $(Assert.equal(offset, 0n));
     });
 
+    test("getTimezoneOffset keeps daylight saving in every year to come", $ => {
+        // Past 2037 a zone goes by the rule at the end of its file, not by a listed change
+        const winter = $.let(new Date("2045-01-15T00:00:00Z"));
+        const summer = $.let(new Date("2045-07-15T00:00:00Z"));
+        $(Assert.equal(Time.getTimezoneOffset(winter, "America/New_York"), -300n));
+        $(Assert.equal(Time.getTimezoneOffset(summer, "America/New_York"), -240n));
+        $(Assert.equal(Time.getTimezoneOffset(winter, "Australia/Sydney"), 660n));
+        $(Assert.equal(Time.getTimezoneOffset(summer, "Australia/Sydney"), 600n));
+        $(Assert.equal(Time.getTimezoneOffset(summer, "Asia/Tokyo"), 540n));
+    });
+
+    test("getTimezoneOffset takes a zone's name in letters of any case, and its older names", $ => {
+        const date = $.let(new Date("2025-07-15T00:00:00Z"));
+        $(Assert.equal(Time.getTimezoneOffset(date, "australia/sydney"), 600n));
+        $(Assert.equal(Time.getTimezoneOffset(date, "AMERICA/NEW_YORK"), -240n));
+        $(Assert.equal(Time.getTimezoneOffset(date, "utc"), 0n));
+        $(Assert.equal(Time.getTimezoneOffset(date, "US/Eastern"), -240n));
+        $(Assert.equal(Time.getTimezoneOffset(date, "Asia/Calcutta"), 330n));
+    });
+
+    test("getTimezoneOffset takes an offset for a zone", $ => {
+        const date = $.let(new Date("2025-07-15T00:00:00Z"));
+        $(Assert.equal(Time.getTimezoneOffset(date, "+10:00"), 600n));
+        $(Assert.equal(Time.getTimezoneOffset(date, "-0530"), -330n));
+        $(Assert.equal(Time.getTimezoneOffset(date, "+10"), 600n));
+        $(Assert.equal(Time.getTimezoneOffset(date, "-00:00"), 0n));
+    });
+
+    test("getTimezoneOffset refuses what is neither a zone nor an offset", $ => {
+        const date = $.let(new Date("2025-07-15T00:00:00Z"));
+        for (const zone of ["", "Nowhere/At_All", "+24:00", "+10:60", "+1", "+10:0", "+10:00:00", "10:00", "posix/UTC", "../UTC", "Asia/Tokyo/"]) {
+            $(Assert.throws(Time.getTimezoneOffset(date, zone), /Invalid IANA timezone/));
+        }
+    });
+
 }, { platformFns: NodePlatform });

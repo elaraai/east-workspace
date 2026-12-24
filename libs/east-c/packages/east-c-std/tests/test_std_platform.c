@@ -10,15 +10,20 @@
  *     POSIX they come in the order Node's readdirSync gives (libuv's, by
  *     their bytes); on POSIX a file a write creates has mode 0644 under any
  *     umask;
- *   - crypto and random: a negative length, a geometric p outside (0, 1), a
- *     Poisson rate that is not positive and draws no Integer holds are
- *     refused; a range as wide as the Integers stays inside it;
+ *   - a path that holds a NUL is refused by every function that takes one,
+ *     never cut there, and a file is read to its end whatever size the system
+ *     gives for it;
+ *   - crypto and random: a negative length, an argument no distribution has
+ *     and draws no Integer holds are refused; a range as wide as the Integers
+ *     stays inside it;
  *   - time: zone names no IANA zone has are refused before any lookup, a
- *     name the tz database has no zone for is refused as Node refuses it, and
- *     the TZif reader reads no further than a file's bytes, whatever counts
- *     its header gives;
+ *     name the tz database has no zone for is refused as Node refuses it, a
+ *     zone goes by its file's rule after the last change it lists, and the
+ *     TZif reader reads no further than a file's bytes, whatever counts its
+ *     header gives;
  *   - fetch: another scheme than http or https, a header that cannot be sent
- *     and a GET with a body are refused before any request.
+ *     and a GET with a body are refused before any request; a URL is written
+ *     out as Node's URL writes it, and a body unpacked from gzip and deflate.
  *
  * Functions are called through their registrations, with the arguments their
  * signatures declare. Run under ASan/LSan for what the decoders, the TZif
@@ -27,8 +32,11 @@
 #include <east/east.h>
 #include <east/compat.h>
 #include <east/type_of_type.h>
+#include <east/arena.h>
+#include <east/checked.h>
 #include <east_std/east_std.h>
 
+#include "../src/http_message.h"
 #include "../src/std_internal.h"
 #include "../src/tzfile.h"
 
@@ -286,6 +294,279 @@ static void test_fs_modes(void)
 }
 #endif
 
+/* Every function that takes a path, given one that holds a NUL after the name
+ * of a file that is there: refused, the file as it was. */
+static void test_paths_with_a_nul(void)
+{
+    static const char path[] = "std_platform_kept\0.tmp";
+    const size_t len = sizeof path - 1;
+    CHECK(write_bytes("std_platform_kept", "kept", 4), "write failed");
+    static const struct {
+        const char *name;
+        int second; /* 0: none; 1: a String; 2: a Blob */
+        const char *says;
+    } takers[] = {
+        {"fs_read_file", 0, "Failed to read file std_platform_kept\xC0\x80.tmp: the path holds"},
+        {"fs_read_file_bytes", 0, "Failed to read file bytes std_platform_kept\xC0\x80.tmp: the"},
+        {"fs_write_file", 1, "the path holds a NUL"},
+        {"fs_append_file", 1, "the path holds a NUL"},
+        {"fs_write_file_bytes", 2, "the path holds a NUL"},
+        {"fs_delete_file", 0, "the path holds a NUL"},
+        {"fs_create_directory", 0, "the path holds a NUL"},
+        {"fs_read_directory", 0, "the path holds a NUL"},
+        {"json_open", 1, "json_open: the path holds a NUL"},
+    };
+    for (size_t i = 0; i < sizeof takers / sizeof takers[0]; i++) {
+        EastValue *args[2] = {east_string_len(path, len), NULL};
+        if (takers[i].second == 1) args[1] = east_string("");
+        if (takers[i].second == 2) args[1] = east_blob((const uint8_t *)"x", 1);
+        CHECK(refused_with(call(takers[i].name, args, args[1] ? 2 : 1), takers[i].says), "%s",
+              takers[i].name);
+    }
+    static const char *const askers[] = {"fs_exists", "fs_is_file", "fs_is_directory"};
+    for (size_t i = 0; i < 3; i++) {
+        EvalResult r = call(askers[i], (EastValue *[]){east_string_len(path, len)}, 1);
+        CHECK(r.status == EVAL_OK && !r.value->data.boolean, "%s finds it", askers[i]);
+        if (r.status == EVAL_OK) east_value_release(r.value);
+        eval_result_free(&r);
+    }
+    EvalResult r = call("fs_read_file", (EastValue *[]){east_string("std_platform_kept")}, 1);
+    CHECK(r.status == EVAL_OK && string_is(r.value, "kept", 4), "the file is not as it was");
+    if (r.status == EVAL_OK) east_value_release(r.value);
+    eval_result_free(&r);
+    remove("std_platform_kept");
+
+    CHECK(refused_with(
+              call("json_open_text",
+                   (EastValue *[]){east_string("{\"a\":[1]}"), east_string_len("/a\0b", 4)}, 2),
+              "a JSON Pointer cannot hold a NUL"),
+          "a pointer that holds a NUL");
+}
+
+/* A file is read to its end: one whose size the system gives as 0, and one of
+ * every length about the size the first read is made with. */
+static void test_whole_files(void)
+{
+#ifdef __linux__
+    EvalResult p = call("fs_read_file", (EastValue *[]){east_string("/proc/sys/kernel/ostype")}, 1);
+    CHECK(p.status == EVAL_OK && string_is(p.value, "Linux\n", 6), "a file under /proc: %s",
+          p.error_message ? p.error_message : "read otherwise");
+    if (p.status == EVAL_OK) east_value_release(p.value);
+    eval_result_free(&p);
+#endif
+    static char bytes[70000];
+    for (size_t i = 0; i < sizeof bytes; i++)
+        bytes[i] = (char)('a' + i % 26);
+    static const size_t sizes[] = {0, 1, 4095, 4096, 4097, 65536, 70000};
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        CHECK(write_bytes("std_platform_whole", bytes, sizes[i]), "write failed");
+        EvalResult r = call("fs_read_file", (EastValue *[]){east_string("std_platform_whole")}, 1);
+        CHECK(r.status == EVAL_OK && string_is(r.value, bytes, sizes[i]), "%zu bytes as text",
+              sizes[i]);
+        if (r.status == EVAL_OK) east_value_release(r.value);
+        eval_result_free(&r);
+        r = call("fs_read_file_bytes", (EastValue *[]){east_string("std_platform_whole")}, 1);
+        CHECK(r.status == EVAL_OK && r.value->data.blob.len == sizes[i] &&
+                  (sizes[i] == 0 || memcmp(r.value->data.blob.data, bytes, sizes[i]) == 0),
+              "%zu bytes", sizes[i]);
+        if (r.status == EVAL_OK) east_value_release(r.value);
+        eval_result_free(&r);
+    }
+    remove("std_platform_whole");
+    CHECK(refused_with(call("fs_read_file", (EastValue *[]){east_string(".")}, 1),
+                       "Failed to read file .: "),
+          "reading a directory as a file");
+}
+
+/* URLs as Node's `new URL` writes them, and those its fetch refuses. */
+static void test_urls(void)
+{
+    static const struct {
+        const char *url;
+        size_t len;
+        const char *written;
+    } cases[] = {
+        {"http://h/a b", 12, "http://h/a%20b"},
+        {"http://h/a\011b\012c", 14, "http://h/abc"},
+        {"http://h/\303\251\?\303\251=\303\274#\303\251", 20, "http://h/%C3%A9\?%C3%A9=%C3%BC"},
+        {"http://h/a\"<>`{}^|\\b\?a\"<>'`{}^|\\b", 33,
+         "http://h/a%22%3C%3E%60%7B%7D^|/b\?a%22%3C%3E%27`{}^|\\b"},
+        {"http://h/%zz%", 13, "http://h/%zz%"},
+        {"http://h/a/./b/../c", 19, "http://h/a/c"},
+        {"http://h/a/%2e/b/%2E%2e/c", 25, "http://h/a/c"},
+        {"http://h/..", 11, "http://h/"},
+        {"http://h/a/..", 13, "http://h/"},
+        {"http://h/a/.", 12, "http://h/a/"},
+        {"http://h/a//b/../", 17, "http://h/a//"},
+        {"http://h/a/.../b", 16, "http://h/a/.../b"},
+        {"http://h/a;b=c,d", 16, "http://h/a;b=c,d"},
+        {"http://h/a\000b", 12, "http://h/a%00b"},
+        {"http://h/\177\001", 11, "http://h/%7F"},
+        {"http://h\?q", 10, "http://h/\?q"},
+        {"http://h#f", 10, "http://h/"},
+        {"http://h\?", 9, "http://h/"},
+        {"http://h/\?b\?c", 13, "http://h/\?b\?c"},
+        {"http://h/it's\?it's", 18, "http://h/it's\?it%27s"},
+        {" \012 http://h/lead \011", 18, "http://h/lead"},
+        {"http:/h/one", 11, "http://h/one"},
+        {"http:h/none", 11, "http://h/none"},
+        {"http:////h/many", 15, "http://h/many"},
+        {"http:\\\\h\\back", 13, "http://h/back"},
+        {"ht\012tp://h/x", 11, "http://h/x"},
+        {"HTTPS://HOST.Example/Up", 23, "https://host.example/Up"},
+        {"http://@h/u", 11, "http://h/u"},
+        {"http://:@h/u", 12, "http://h/u"},
+        {"http://h\?q@x", 12, "http://h/\?q@x"},
+        {"http://h/p@x", 12, "http://h/p@x"},
+        {"http://h:8080/x", 15, "http://h:8080/x"},
+        {"http://h/a%20b", 14, "http://h/a%20b"},
+        {"http://h/..a/.b", 15, "http://h/..a/.b"},
+        {"http://h/a/b/../../../c", 23, "http://h/c"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char *refusal = NULL;
+        char *url = http_url(cases[i].url, cases[i].len, "it", &refusal);
+        CHECK(url && strcmp(url, cases[i].written) == 0, "URL %zu is written %s, not %s: %s", i,
+              url ? url : "nothing", cases[i].written, refusal ? refusal : "");
+        east_free(url);
+        east_free(refusal);
+    }
+    static const struct {
+        const char *url;
+        size_t len;
+        const char *says;
+    } refused[] = {
+        {"ftp://h/", 8, "only http and https URLs are fetched, not ftp"},
+        {"", 0, "Failed to parse URL from "},
+        {"nope", 4, "Failed to parse URL from nope"},
+        {"//x/y", 5, "Failed to parse URL"},
+        {"http://", 7, "Failed to parse URL"},
+        {"http:///", 8, "Failed to parse URL"},
+        {"http://\?q", 9, "Failed to parse URL"},
+        {"http://a b/", 11, "Failed to parse URL"},
+        {"http://a\000b/", 11, "Failed to parse URL"},
+        {"http://user@h/", 14, "includes credentials"},
+        {"http://user:pw@h/", 17, "includes credentials"},
+        {"http://:pw@h/", 13, "includes credentials"},
+        {"1http://h/", 10, "Failed to parse URL"},
+    };
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        char *refusal = NULL;
+        char *url = http_url(refused[i].url, refused[i].len, refused[i].url, &refusal);
+        CHECK(!url && refusal && strstr(refusal, refused[i].says), "URL %zu: %s", i,
+              url       ? url
+              : refusal ? refusal
+                        : "no reason");
+        east_free(url);
+        east_free(refusal);
+    }
+}
+
+/* Bodies as zlib makes them, unpacked; and those that are damaged, cut short
+ * or in a coding not known here, refused with a reason. */
+static void test_content_codings(void)
+{
+    static const struct {
+        const char *codings;
+        const char *body;
+        size_t len;
+        const char *text;
+        size_t text_len;
+    } cases[] = {
+        {"gzip",
+         "\037\213\010\000\000\000\000\000\000\377\313H\315\311\311W\310@"
+         "\220\000\200\210\371\345\021\000\000\000",
+         28, "hello hello hello", 17},
+        {"X-GZIP",
+         "\037\213\010\000\000\000\000\000\000\377\313H\315\311\311W\310@"
+         "\220\000\200\210\371\345\021\000\000\000",
+         28, "hello hello hello", 17},
+        {" gzip ",
+         "\037\213\010\000\000\000\000\000\000\377\313H\315\311\311W\310@"
+         "\220\000\200\210\371\345\021\000\000\000",
+         28, "hello hello hello", 17},
+        {"gzip",
+         "\037\213\010\036\000\000\000\000\000\377\002\000xyname\000note\000\000\000\313H\315\311"
+         "\311W\310@\220\000\200\210\371\345\021\000\000\000",
+         44, "hello hello hello", 17},
+        {"gzip",
+         "\037\213\010\000\000\000\000\000\000\377KL\002\000mH\203\236\002\000\000\000\037\213\010"
+         "\000\000\000\000\000\000\377KN\001\000\332\217\326E\002\000\000\000",
+         44, "abcd", 4},
+        {"gzip",
+         "\037\213\010\000\000\000\000\000\000\377\313H\315\311\311W\310@"
+         "\220\000\200\210\371\345\021\000\000\000tail",
+         32, "hello hello hello", 17},
+        {"gzip", "\037\213\010\000\000\000\000\000\000\377\003\000\000\000\000\000\000\000\000\000",
+         20, "", 0},
+        {"deflate", "x\234\313H\315\311\311W\310@\220\000:.\006}", 16, "hello hello hello", 17},
+        {"deflate", "\313H\315\311\311W\310@\220\000", 10, "hello hello hello", 17},
+        {"deflate, gzip",
+         "\037\213\010\000\000\000\000\000\000\377\253\230s\332\343\354\311\223\341'\034&"
+         "0X\351\261\325\002\000d\344Q\306\020\000\000\000",
+         37, "hello hello hello", 17},
+        {"gzip,gzip",
+         "\037\213\010\000\000\000\000\000\000\377\223\357\346`\000\203\377\247=\316\236<\031~"
+         "\302a\002CC\307\317\247\202@!\000\366&\200\331\034\000\000\000",
+         44, "hello hello hello", 17},
+        {"", "hello hello hello", 17, "hello hello hello", 17},
+        {"identity", "hello hello hello", 17, "hello hello hello", 17},
+        {"aws-chunked", "hello hello hello", 17, "hello hello hello", 17},
+        {"gzip, aws-chunked",
+         "\037\213\010\000\000\000\000\000\000\377\313H\315\311\311W\310@"
+         "\220\000\200\210\371\345\021\000\000\000",
+         28,
+         "\037\213\010\000\000\000\000\000\000\377\313H\315\311\311W\310@"
+         "\220\000\200\210\371\345\021\000\000\000",
+         28},
+        {"gzip", "", 0, "", 0},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        HttpBuf body = {0};
+        char *refusal = NULL;
+        CHECK(http_buf_append(&body, cases[i].body, cases[i].len), "out of memory");
+        bool ok = http_unpack(&body, cases[i].codings, strlen(cases[i].codings), &refusal);
+        CHECK(ok && body.len == cases[i].text_len &&
+                  (body.len == 0 || memcmp(body.data, cases[i].text, body.len) == 0),
+              "body %zu (%s) is unpacked otherwise: %s", i, cases[i].codings,
+              refusal ? refusal : "");
+        east_free(refusal);
+        http_buf_free(&body);
+    }
+    static const struct {
+        const char *codings;
+        const char *body;
+        size_t len;
+    } refused[] = {
+        {"gzip",
+         "\037\213\010\000\000\000\000\000\000\377\313H\315\311\311W\310@"
+         "\220\000\200\210\371\345\021\000\000",
+         27},
+        {"gzip", "\037\213\010\000\000\000\000\000\000\377\313H", 12},
+        {"gzip",
+         "\037\213\010\000\000\000\000\000\000\377\313H\315\311\311W\310@"
+         "\220\000\000\000\000\000\000\000\000\000",
+         28},
+        {"gzip", "hello hello hello", 17},
+        {"gzip", "\037\213", 2},
+        {"deflate", "x\234\313H\315\311\311W\310@\220\000:.\006", 15},
+        {"deflate", "x\234\313H\315\311\311W\310@\220\000\000\000\000\000", 16},
+        {"br", "hello hello hello", 17},
+        {"gzip, br", "hello hello hello", 17},
+        {"zstd", "hello hello hello", 17},
+    };
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        HttpBuf body = {0};
+        char *refusal = NULL;
+        CHECK(http_buf_append(&body, refused[i].body, refused[i].len), "out of memory");
+        CHECK(!http_unpack(&body, refused[i].codings, strlen(refused[i].codings), &refusal) &&
+                  refusal,
+              "damaged body %zu (%s) is taken", i, refused[i].codings);
+        east_free(refusal);
+        http_buf_free(&body);
+    }
+}
+
 static void test_env(void)
 {
 #ifndef _WIN32
@@ -341,6 +622,50 @@ static void test_random(void)
                        "Invalid range: min (5) > max (1)"),
           "an empty range");
 
+    /* The arguments no distribution has, in Node's words; and those at the
+     * edge of what one has. */
+    static const struct {
+        const char *name;
+        bool whole; /* takes an Integer */
+        double x;
+        const char *says;
+    } refusals[] = {
+        {"random_exponential", false, 0.0, "Expected lambda to be positive"},
+        {"random_weibull", false, 0.0, "Expected shape to be positive"},
+        {"random_pareto", false, -1.0, "Expected alpha to be non-negative"},
+        {"random_bernoulli", false, 1.5, "Expected p to be in [0, 1]"},
+        {"random_bernoulli", false, NAN, "Expected p to be in [0, 1]"},
+        {"random_irwin_hall", true, -1.0, "Expected n to be a non-negative integer, got -1"},
+        {"random_bates", true, 0.0, "Expected n to be a positive integer, got 0"},
+    };
+    for (size_t i = 0; i < sizeof refusals / sizeof refusals[0]; i++) {
+        EastValue *x =
+            refusals[i].whole ? east_integer((int64_t)refusals[i].x) : east_float(refusals[i].x);
+        CHECK(refused_with(call(refusals[i].name, (EastValue *[]){x}, 1), refusals[i].says), "%s",
+              refusals[i].name);
+    }
+    CHECK(
+        refused_with(call("random_binomial", (EastValue *[]){east_integer(-1), east_float(0.3)}, 2),
+                     "Expected n to be a non-negative integer, got -1"),
+        "a binomial of -1 trials");
+    CHECK(
+        refused_with(call("random_binomial", (EastValue *[]){east_integer(5), east_float(-0.1)}, 2),
+                     "Expected p to be in [0, 1]"),
+        "a binomial with p -0.1");
+    for (int i = 0; i < 1000; i++) {
+        static const double certain[2] = {0.0, 1.0};
+        for (int k = 0; k < 2; k++) {
+            r = call("random_bernoulli", (EastValue *[]){east_float(certain[k])}, 1);
+            CHECK(r.status == EVAL_OK && r.value->data.integer == k, "a trial with p %d", k);
+            if (r.status == EVAL_OK) east_value_release(r.value);
+            eval_result_free(&r);
+        }
+    }
+    r = call("random_binomial", (EastValue *[]){east_integer(0), east_float(0.3)}, 2);
+    CHECK(r.status == EVAL_OK && r.value->data.integer == 0, "a binomial of no trials");
+    if (r.status == EVAL_OK) east_value_release(r.value);
+    eval_result_free(&r);
+
     static const double bad_p[] = {0.0, 1.0, -0.5, 2.0, NAN};
     for (size_t i = 0; i < sizeof bad_p / sizeof bad_p[0]; i++)
         CHECK(refused_with(call("random_geometric", (EastValue *[]){east_float(bad_p[i])}, 1),
@@ -380,6 +705,9 @@ static void test_zone_names(void)
         {"Europe/../UTC", 13},
         {"", 0},
         {"UTC\0/x", 6},
+        {"posix/UTC", 9},
+        {"RIGHT/UTC", 9},
+        {"Factory", 7},
     };
     for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
         CHECK(!east_tzfile_name_ok(refused[i].name, refused[i].len), "zone name %zu passes", i);
@@ -471,6 +799,63 @@ static void test_tzif_reader(void)
                             (EastValue *[]){east_datetime(0), east_string("Short")}, 2),
                        "Invalid IANA timezone: \"Short\""),
           "a zone name with no file");
+
+    /* A zone's older name, on a system that ships none of those. */
+    snprintf(path, sizeof path, "%s/Australia", dir);
+    CHECK(mkdir(path, 0755) == 0, "mkdir failed");
+    snprintf(path, sizeof path, "%s/Australia/Sydney", dir);
+    CHECK(write_bytes(path, (const char *)good, n), "write failed");
+    static const char *const sydney[] = {"Australia/Sydney", "AUSTRALIA/sydney", "Australia/NSW",
+                                         "australia/act"};
+    for (size_t i = 0; i < sizeof sydney / sizeof sydney[0]; i++) {
+        minutes = 0;
+        CHECK(east_tzfile_offset_minutes(sydney[i], 0, &minutes) == 0 && minutes == 60,
+              "%s is not found", sydney[i]);
+    }
+    CHECK(east_tzfile_offset_minutes("US/Eastern", 0, &minutes) == -1,
+          "an older name of a zone that is not there");
+    remove(path);
+    snprintf(path, sizeof path, "%s/Australia", dir);
+    rmdir(path);
+
+    /* The rule after a file's last change: one the listed changes stop short
+     * of, by either half of the globe, by day of the year, and all year. */
+    static const struct {
+        const char *rule;
+        int64_t at; /* seconds since 1970 */
+        int64_t minutes;
+    } rules[] = {
+        {"EST5EDT,M3.2.0,M11.1.0", 2367964800, -300}, /* 2045-01-14 */
+        {"EST5EDT,M3.2.0,M11.1.0", 2383689600, -240}, /* 2045-07-15 */
+        {"EST5EDT,M3.2.0,M11.1.0", 2372914799, -300}, /* the second before 2045's change */
+        {"EST5EDT,M3.2.0,M11.1.0", 2372914800, -240}, /* and the change */
+        {"AEST-10AEDT,M10.1.0,M4.1.0/3", 2367964800, 660},
+        {"AEST-10AEDT,M10.1.0,M4.1.0/3", 2383689600, 600},
+        {"<+0330>-3:30<+0430>,J79/24,J263/24", 2383689600, 270},
+        {"<+00>0<+01>,0/0,J365/25", 2366841600, 60},
+        {"<+00>0<+01>,0/0,J365/25", 2383689600, 60},
+        {"JST-9", 2383689600, 540},
+        {"nonsense", 2383689600, 60}, /* none: the last type listed */
+        {"EST5EDT,M13.2.0,M11.1.0", 2383689600, 60},
+        {"EST5EDT", 2383689600, 60},
+    };
+    for (size_t i = 0; i < sizeof rules / sizeof rules[0]; i++) {
+        unsigned char ruled[256];
+        size_t m = tzif_header(ruled, '2', (const uint32_t[6]){0, 0, 0, 0, 0, 0});
+        m += tzif_header(ruled + m, '2', (const uint32_t[6]){0, 0, 0, 0, 1, 4});
+        m += put_u32(ruled + m, 3600);
+        memcpy(ruled + m, "\0\0ABC", 6);
+        m += 6;
+        east_buf_appendf((char *)ruled, sizeof ruled, &m, "\n%s\n", rules[i].rule);
+        snprintf(path, sizeof path, "%s/Ruled", dir);
+        CHECK(write_bytes(path, (const char *)ruled, m), "write failed");
+        minutes = 99999;
+        CHECK(east_tzfile_offset_minutes("rULED", rules[i].at, &minutes) == 0 &&
+                  minutes == rules[i].minutes,
+              "rule %zu, %s: %lld minutes, not %lld", i, rules[i].rule, (long long)minutes,
+              (long long)rules[i].minutes);
+        remove(path);
+    }
 
     /* Counts far past the file's bytes, in the v1 block and in the v2 block
      * the v1 one is skipped for: refused without a read outside the file. */
@@ -613,6 +998,10 @@ int main(void)
 #ifndef _WIN32
     test_fs_modes();
 #endif
+    test_paths_with_a_nul();
+    test_whole_files();
+    test_urls();
+    test_content_codings();
     test_env();
     test_crypto();
     test_random();

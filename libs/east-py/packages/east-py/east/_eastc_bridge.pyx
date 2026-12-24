@@ -78,6 +78,59 @@ EAST_CAPTURES_ATTR = "_east_captures"
 EAST_C_HANDLE_ATTR = "_east_c_handle"
 
 
+# ─── Text ─────────────────────────────────────────────────────────────────
+
+cdef str well_formed(str text):
+    """``text`` as an East String holds it, which is UTF-8: the two halves of a
+    surrogate pair joined, and a lone half U+FFFD, as TypeScript writes one."""
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+cdef str message_text(const char *message):
+    """What an east-c message says: C text, in which the bytes C0 80 stand for
+    a NUL (``east/eval_result.h``)."""
+    return (<bytes>message).replace(b"\xc0\x80", b"\0").decode("utf-8", "replace")
+
+
+cdef str take_message(char *message, str otherwise):
+    """What ``message`` says, freeing it; ``otherwise`` when there is none.
+    "out of memory", whatever it says, when memory was refused on the way to
+    it: the failure is told, and the next call is not failed by it."""
+    if _eastc.east_memory_take_refusal():
+        free(message)
+        return "out of memory"
+    if message == NULL:
+        return otherwise
+    try:
+        return message_text(message)
+    finally:
+        free(message)
+
+
+# ─── Memory ───────────────────────────────────────────────────────────────
+#
+# What adds to a C collection returns nothing: refused memory, it leaves out
+# what it could not hold, and notes the refusal (``east/arena.h``). So a value
+# is asked about where it crosses, either way, and wherever python fills a
+# collection itself — or one short of its elements would be taken for whole.
+
+cdef int check_memory() except -1:
+    """Raises MemoryError when east-c was refused memory since it was last
+    asked."""
+    if _eastc.east_memory_take_refusal():
+        raise MemoryError("out of memory")
+    return 0
+
+
+cdef inline _eastc.EastValue* _made(_eastc.EastValue* value) except NULL:
+    """``value``, which east-c has just made, or MemoryError where it could
+    not."""
+    if value == NULL:
+        _eastc.east_memory_take_refusal()
+        raise MemoryError("out of memory")
+    return value
+
+
 # ─── Type cache ───────────────────────────────────────────────────────────
 # Keyed by id(py_type). Each entry is (py_type_ref, EastType* as uintptr_t).
 # The py_type_ref is stored to validate identity on lookup — id() values are
@@ -466,8 +519,12 @@ cdef object c_value_to_py(_eastc.EastValue *val, _eastc.EastType *c_type):
 
     Does NOT consume the C value — caller still owns it.
     Uses a pointer→object dict to preserve backreference aliasing.
+    Raises MemoryError for a value east-c had no memory to make whole; NULL is
+    one it could not read out of a collection.
     """
     global _decode_entries
+    _made(val)
+    check_memory()
     _decode_entries += 1
     cdef dict alias_map = {}
     return _c_value_to_py_impl(val, c_type, alias_map)
@@ -483,14 +540,13 @@ cdef Py_ssize_t _STR_INTERN_MAX_SIZE = 1 << 16
 
 
 cdef inline object _box_string(_eastc.EastValue *val):
-    # East strings are WTF-8: TS/east-c carry lone surrogates (e.g. from JS
-    # strings or DecodeUTF16), encoded as their 3-byte sequences. strict
-    # UTF-8 decoding raised on them; surrogatepass round-trips them and is
-    # identical to strict for valid UTF-8 (#477).
+    # An East String is UTF-8. "replace" is strict decoding for that, and for
+    # bytes a platform function's C code made a String of that are not, it reads
+    # U+FFFD, as every decoder does, where strict would raise.
     s = PyUnicode_DecodeUTF8(
         val.data.string.data,
         <Py_ssize_t>val.data.string.len,
-        b"surrogatepass",
+        b"replace",
     )
     if <Py_ssize_t>val.data.string.len <= _STR_INTERN_MAX_LEN:
         cached = _str_intern.get(s)
@@ -1046,14 +1102,33 @@ cdef void _check_proxy_type(uintptr_t got_ptr, _eastc.EastType *want, str what) 
         )
 
 
+cdef int64_t _epoch_millis(object when) except? -1:
+    """``when`` in milliseconds since the epoch, exactly: ``timestamp()`` is a
+    float of seconds, and a thousand of it may fall just short of the
+    millisecond it stands for. A naive datetime is local time, as there."""
+    delta = (when if when.tzinfo is not None else when.astimezone(UTC)) - _EPOCH_UTC
+    return (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
+
+
 cdef _eastc.EastValue* py_value_to_c(object val, _eastc.EastType *c_type) except NULL:
     """Convert a Python value to a C EastValue*.
 
     Returns a retained pointer. Caller must call east_value_release().
     Tracks Python id() for mutable types to preserve identity (backreferences).
+    Raises MemoryError when east-c had no memory for the whole of it.
     """
     cdef dict identity_map = {}
-    return _py_value_to_c_impl(val, c_type, identity_map)
+    cdef _eastc.EastValue* result
+    try:
+        result = _py_value_to_c_impl(val, c_type, identity_map)
+    except:
+        # Told by what is raised.
+        _eastc.east_memory_take_refusal()
+        raise
+    if _eastc.east_memory_take_refusal():
+        _eastc.east_value_release(result)
+        raise MemoryError("out of memory")
+    return result
 
 
 cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, dict identity_map) except NULL:
@@ -1061,7 +1136,6 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
     cdef _eastc.EastValue* result
     cdef const char* str_data
     cdef Py_ssize_t str_len
-    cdef int64_t millis
     cdef object py_id
     cdef uintptr_t cached_ptr
 
@@ -1126,36 +1200,34 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
         return _eastc.east_null()
 
     elif kind == _eastc.EAST_TYPE_BOOLEAN:
-        return _eastc.east_boolean(<bint>val)
+        return _made(_eastc.east_boolean(<bint>val))
 
     elif kind == _eastc.EAST_TYPE_INTEGER:
-        return _eastc.east_integer(<int64_t>val)
+        return _made(_eastc.east_integer(<int64_t>val))
 
     elif kind == _eastc.EAST_TYPE_FLOAT:
-        return _eastc.east_float(<double>val)
+        return _made(_eastc.east_float(<double>val))
 
     elif kind == _eastc.EAST_TYPE_STRING:
         # The cached strict-UTF-8 fast path covers real text; a python str
-        # holding lone surrogates (WTF-8 round-trips, UTF-16 artifacts) is
-        # rejected by it, so re-encode those with surrogatepass — the same
-        # 3-byte sequences TS/east-c store (#477).
+        # holding surrogates — a file's name that is not UTF-8, a UTF-16
+        # artifact — is rejected by it, and crosses well formed.
         try:
             str_data = PyUnicode_AsUTF8AndSize(val, &str_len)
         except UnicodeEncodeError:
-            wtf8 = (<str>val).encode("utf-8", "surrogatepass")
-            return _eastc.east_string_len(
-                PyBytes_AS_STRING(<bytes>wtf8), <size_t>PyBytes_GET_SIZE(<bytes>wtf8))
-        return _eastc.east_string_len(str_data, <size_t>str_len)
+            text = well_formed(val).encode("utf-8")
+            return _made(_eastc.east_string_len(
+                PyBytes_AS_STRING(<bytes>text), <size_t>PyBytes_GET_SIZE(<bytes>text)))
+        return _made(_eastc.east_string_len(str_data, <size_t>str_len))
 
     elif kind == _eastc.EAST_TYPE_DATETIME:
-        millis = <int64_t>(val.timestamp() * 1000)
-        return _eastc.east_datetime(millis)
+        return _made(_eastc.east_datetime(_epoch_millis(val)))
 
     elif kind == _eastc.EAST_TYPE_BLOB:
-        return _eastc.east_blob(
+        return _made(_eastc.east_blob(
             <const uint8_t*>PyBytes_AS_STRING(<bytes>val),
             <size_t>PyBytes_GET_SIZE(<bytes>val),
-        )
+        ))
 
     elif kind == _eastc.EAST_TYPE_ARRAY:
         result = _py_array_to_c(val, c_type, identity_map)
@@ -1201,7 +1273,7 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
 
 cdef _eastc.EastValue* _py_array_to_c(object val, _eastc.EastType *c_type, dict identity_map) except NULL:
     cdef _eastc.EastType *elem_c = c_type.data.element
-    cdef _eastc.EastValue* arr = _eastc.east_array_new(elem_c)
+    cdef _eastc.EastValue* arr = _made(_eastc.east_array_new(elem_c))
     cdef _eastc.EastValue* item_c
     cdef size_t i, n = len(val)
 
@@ -1218,7 +1290,7 @@ cdef _eastc.EastValue* _py_array_to_c(object val, _eastc.EastType *c_type, dict 
 
 cdef _eastc.EastValue* _py_set_to_c(object val, _eastc.EastType *c_type, dict identity_map) except NULL:
     cdef _eastc.EastType *elem_c = c_type.data.element
-    cdef _eastc.EastValue* s = _eastc.east_set_new(elem_c)
+    cdef _eastc.EastValue* s = _made(_eastc.east_set_new(elem_c))
     cdef _eastc.EastValue* item_c
 
     try:
@@ -1235,7 +1307,7 @@ cdef _eastc.EastValue* _py_set_to_c(object val, _eastc.EastType *c_type, dict id
 cdef _eastc.EastValue* _py_dict_to_c(object val, _eastc.EastType *c_type, dict identity_map) except NULL:
     cdef _eastc.EastType *key_c = c_type.data.dict.key
     cdef _eastc.EastType *val_c = c_type.data.dict.value
-    cdef _eastc.EastValue* d = _eastc.east_dict_new(key_c, val_c)
+    cdef _eastc.EastValue* d = _made(_eastc.east_dict_new(key_c, val_c))
     cdef _eastc.EastValue* k_c
     cdef _eastc.EastValue* v_c
 
@@ -1260,6 +1332,7 @@ cdef _eastc.EastValue* _py_struct_to_c(object val, _eastc.EastType *c_type, dict
     cdef size_t n = c_type.data.struct_.num_fields
     cdef const char** c_names = <const char**>malloc(n * sizeof(const char*))
     cdef _eastc.EastValue** c_values = <_eastc.EastValue**>malloc(n * sizeof(_eastc.EastValue*))
+    cdef _eastc.EastValue* result
     cdef size_t i
     cdef list name_bytes_list = []
 
@@ -1280,8 +1353,6 @@ cdef _eastc.EastValue* _py_struct_to_c(object val, _eastc.EastType *c_type, dict
 
         for i in range(n):
             _eastc.east_value_release(c_values[i])
-
-        return result
     except:
         for j in range(i):
             _eastc.east_value_release(c_values[j])
@@ -1289,6 +1360,7 @@ cdef _eastc.EastValue* _py_struct_to_c(object val, _eastc.EastType *c_type, dict
     finally:
         free(c_names)
         free(c_values)
+    return _made(result)
 
 
 cdef _eastc.EastValue* _py_variant_to_c(object val, _eastc.EastType *c_type, dict identity_map) except NULL:
@@ -1319,7 +1391,7 @@ cdef _eastc.EastValue* _py_variant_to_c(object val, _eastc.EastType *c_type, dic
         <const char*>PyBytes_AS_STRING(case_name_bytes), val_c, c_type
     )
     _eastc.east_value_release(val_c)
-    return result
+    return _made(result)
 
 
 cdef _eastc.EastValue* _py_ref_to_c(object val, _eastc.EastType *c_type, dict identity_map) except NULL:
@@ -1327,7 +1399,7 @@ cdef _eastc.EastValue* _py_ref_to_c(object val, _eastc.EastType *c_type, dict id
     cdef _eastc.EastValue* inner_val = _py_value_to_c_impl(val.value, inner_c, identity_map)
     cdef _eastc.EastValue* result = _eastc.east_ref_new(inner_val)
     _eastc.east_value_release(inner_val)
-    return result
+    return _made(result)
 
 
 cdef _eastc.EastValue* _py_function_to_c(object val, _eastc.EastType *c_type, dict identity_map) except NULL:
@@ -1410,10 +1482,14 @@ cdef _eastc.EastValue* _py_function_to_c(object val, _eastc.EastType *c_type, di
 
     # Parse the IR value into an IRNode for the compiled fn
     cdef _eastc.IRNode* ir_node = _eastc.east_ir_from_value(ir_c_val)
+    if ir_node == NULL:
+        _eastc.east_value_release(ir_c_val)
+        raise RuntimeError(take_message(NULL, "Cannot serialize function: its IR is not valid"))
 
     # Build a minimal EastCompiledFn
     cdef _eastc.EastCompiledFn* fn = <_eastc.EastCompiledFn*>calloc(1, sizeof(_eastc.EastCompiledFn))
     if fn == NULL:
+        _eastc.ir_node_release(ir_node)
         _eastc.east_value_release(ir_c_val)
         raise MemoryError()
 
@@ -1437,11 +1513,13 @@ cdef _eastc.EastValue* _py_function_to_c(object val, _eastc.EastType *c_type, di
         captures_list = fn_payload["captures"] if "captures" in fn_payload else []
         if len(captures_list) > 0 and len(capture_values) > 0:
             _populate_fn_captures(fn, captures_list, capture_values, identity_map)
+        # Evaluated with a capture lost, the closure would be another one.
+        check_memory()
     except:
         _eastc.east_compiled_fn_free(fn)
         raise
 
-    cdef _eastc.EastValue* result = _eastc.east_function_value(fn)
+    cdef _eastc.EastValue* result = _made(_eastc.east_function_value(fn))
     if py_ir.type not in ("Function", "AsyncFunction"):
         return result
 
@@ -1471,9 +1549,14 @@ cdef _eastc.EastValue* _py_function_to_c(object val, _eastc.EastType *c_type, di
                 _eastc.platform_registry_retain(cur_p)
         _eastc.east_value_release(result)
         return unwrapped.value
+    cdef bint refused = unwrapped.error_message != NULL \
+        and strcmp(unwrapped.error_message, b"out of memory") == 0
     if unwrapped.value != NULL:
         _eastc.east_value_release(unwrapped.value)
     _eastc.eval_result_free(&unwrapped)
+    if refused:
+        _eastc.east_value_release(result)
+        raise MemoryError("out of memory")
     return result
 
 
@@ -1526,10 +1609,7 @@ cdef inline bint _live_paged(_eastc.EastValue *v) noexcept:
 
 cdef int _raise_paged_error() except -1:
     """Raise the pager's posted message as an EastError (loud, never silent)."""
-    cdef char *err = _eastc.east_builtin_get_error()
-    msg = err.decode("utf-8") if err != NULL else "beast2 v5: paged read failed"
-    if err != NULL:
-        free(err)
+    msg = take_message(_eastc.east_builtin_get_error(), "beast2 v5: paged read failed")
     from east.runtime.errors import EastError
     raise EastError(msg, [])
 
@@ -1710,6 +1790,7 @@ cpdef void _proxy_array_push(uintptr_t ptr, uintptr_t elem_type_ptr, object valu
     cdef _eastc.EastValue *c_val = py_value_to_c(value, <_eastc.EastType*>elem_type_ptr)
     _eastc.east_array_push(arr, c_val)
     _eastc.east_value_release(c_val)
+    check_memory()
 
 cpdef void _proxy_array_clear(uintptr_t ptr):
     _guard_mutation(ptr, "Array")
@@ -1764,6 +1845,7 @@ cpdef void _proxy_set_add(uintptr_t ptr, uintptr_t elem_type_ptr, object value):
     cdef _eastc.EastValue *c_val = py_value_to_c(value, <_eastc.EastType*>elem_type_ptr)
     _eastc.east_set_insert(s, c_val)
     _eastc.east_value_release(c_val)
+    check_memory()
 
 cpdef bint _proxy_set_contains(uintptr_t ptr, uintptr_t elem_type_ptr, object value):
     global _bridge_crossings
@@ -1815,13 +1897,17 @@ cpdef Py_ssize_t _proxy_dict_len(uintptr_t ptr) except -1:
     return <Py_ssize_t>_eastc.east_dict_len(<_eastc.EastValue*>ptr)
 
 cdef object _missing_key_error(str container, _eastc.EastValue *c_key, _eastc.EastType *key_type):
-    """A KeyError carrying east-c's message, with the key East-printed."""
-    cdef char *printed = _eastc.east_print_value(c_key, key_type)
+    """A KeyError carrying east-c's message, with the key East-printed; a
+    MemoryError when it is memory that was missing."""
+    cdef size_t length = 0
+    cdef char *printed = _eastc.east_print_value_len(c_key, key_type, &length)
     if printed == NULL:
         msg = "?"
     else:
-        msg = (<bytes>printed).decode("utf-8", "replace")
+        msg = (<bytes>printed[:length]).decode("utf-8", "replace")
         free(printed)
+    if _eastc.east_memory_take_refusal():
+        return MemoryError("out of memory")
     return KeyError(f"{container} does not contain key {msg}")
 
 cpdef object _proxy_dict_get(uintptr_t ptr, uintptr_t key_type_ptr, uintptr_t val_type_ptr, object key):
@@ -1868,6 +1954,7 @@ cpdef void _proxy_dict_set(uintptr_t ptr, uintptr_t key_type_ptr, uintptr_t val_
     _eastc.east_dict_set(d, c_key, c_val)
     _eastc.east_value_release(c_key)
     _eastc.east_value_release(c_val)
+    check_memory()
 
 cpdef bint _proxy_dict_contains(uintptr_t ptr, uintptr_t key_type_ptr, object key):
     global _bridge_crossings
@@ -2120,7 +2207,7 @@ class EastArrayProxy(EastArray):
             arr = py_value_to_c(list(items), arr_t)
             _eastc.east_type_release(arr_t)
         else:
-            arr = _eastc.east_array_new(elem_c)
+            arr = _made(_eastc.east_array_new(elem_c))
         self._c_ptr = <uintptr_t>arr
         self._c_elem_type_ptr = <uintptr_t>elem_c
 
@@ -2252,7 +2339,7 @@ class EastSetProxy(EastSet):
         object.__setattr__(self, "element_type", element_type)
         object.__setattr__(self, "_iteration_lock", 0)
         elem_c = py_type_to_c(element_type)
-        s = _eastc.east_set_new(elem_c)
+        s = _made(_eastc.east_set_new(elem_c))
         self._c_ptr = <uintptr_t>s
         self._c_elem_type_ptr = <uintptr_t>elem_c
         if items is not None:
@@ -2350,7 +2437,7 @@ class EastDictProxy(EastDict):
         object.__setattr__(self, "_iteration_lock", 0)
         key_c = py_type_to_c(key_type)
         val_c = py_type_to_c(value_type)
-        d = _eastc.east_dict_new(key_c, val_c)
+        d = _made(_eastc.east_dict_new(key_c, val_c))
         self._c_ptr = <uintptr_t>d
         self._c_key_type_ptr = <uintptr_t>key_c
         self._c_val_type_ptr = <uintptr_t>val_c
@@ -2712,41 +2799,39 @@ def _array_from_columns(object element_type, dict columns):
         if rows < 0:
             rows = 0
 
-        arr = _eastc.east_array_new(et)
-        if arr == NULL:
-            raise MemoryError()
+        arr = _made(_eastc.east_array_new(et))
 
         for i in range(rows):
             built = 0
             try:
                 for f in range(nf):
                     if tags[f] == 1:
-                        values[f] = _eastc.east_float((<double*>dptr[f])[i])
+                        values[f] = _made(_eastc.east_float((<double*>dptr[f])[i]))
                     elif tags[f] == 2:
-                        values[f] = _eastc.east_integer((<int64_t*>dptr[f])[i])
+                        values[f] = _made(_eastc.east_integer((<int64_t*>dptr[f])[i]))
                     elif tags[f] == 3:
-                        values[f] = _eastc.east_boolean((<uint8_t*>dptr[f])[i] != 0)
+                        values[f] = _made(_eastc.east_boolean((<uint8_t*>dptr[f])[i] != 0))
                     elif tags[f] == 4:
                         dv = (<double*>dptr[f])[i]
                         ftype = et.data.struct_.fields[f].type
                         if isnan(dv):
-                            values[f] = _eastc.east_variant_new(b"none", _eastc.east_null(), ftype)
+                            values[f] = _made(_eastc.east_variant_new(b"none", _eastc.east_null(), ftype))
                         else:
-                            inner = _eastc.east_float(dv)
+                            inner = _made(_eastc.east_float(dv))
                             values[f] = _eastc.east_variant_new(b"some", inner, ftype)
                             _eastc.east_value_release(inner)
+                            _made(values[f])
                     else:
                         values[f] = py_value_to_c(py_cols[f][i], et.data.struct_.fields[f].type)
                     built += 1
-                sv = _eastc.east_struct_new(names, values, nf, et)
-                if sv == NULL:
-                    raise MemoryError()
+                sv = _made(_eastc.east_struct_new(names, values, nf, et))
                 _eastc.east_array_push(arr, sv)
                 _eastc.east_value_release(sv)
             finally:
                 for f in range(built):
                     _eastc.east_value_release(values[f])
 
+        check_memory()
         proxy = EastArrayProxy._wrap(element_type, <uintptr_t>arr, <uintptr_t>et)
         # _wrap retained its own value/type references; drop our value ref
         _eastc.east_value_release(arr)
@@ -2771,7 +2856,8 @@ def _array_extend_bulk(uintptr_t ptr, uintptr_t elem_type_ptr, object items,
     Fast paths: another C-backed array of the SAME element type (caller
     asserts via allow_c_copy) is copied C-to-C with no boxing;
     float64/int64/bool numpy arrays convert through raw buffers. Anything
-    else marshals per item inside this single call.
+    else marshals per item inside this single call. Raises MemoryError, with
+    the array holding a first part of them, when memory runs out.
     """
     _guard_mutation(ptr, "Array")
     cdef _eastc.EastValue *arr = _paged_resolve(<_eastc.EastValue*>ptr)
@@ -2792,6 +2878,7 @@ def _array_extend_bulk(uintptr_t ptr, uintptr_t elem_type_ptr, object items,
             n = <Py_ssize_t>src.data.array.len
             for i in range(n):
                 _eastc.east_array_push(arr, src.data.array.items[i])
+            check_memory()
             return
 
     # No item list is a numpy array before numpy is imported.
@@ -2802,31 +2889,35 @@ def _array_extend_bulk(uintptr_t ptr, uintptr_t elem_type_ptr, object items,
             dp = <const double*><uintptr_t>_tensors().array_data(a)
             n = len(a)
             for i in range(n):
-                c_val = _eastc.east_float(dp[i])
+                c_val = _made(_eastc.east_float(dp[i]))
                 _eastc.east_array_push(arr, c_val)
                 _eastc.east_value_release(c_val)
+            check_memory()
             return
         if a.dtype == np.int64 and a.flags["C_CONTIGUOUS"] and elem_t.kind == _eastc.EAST_TYPE_INTEGER:
             ip = <const int64_t*><uintptr_t>_tensors().array_data(a)
             n = len(a)
             for i in range(n):
-                c_val = _eastc.east_integer(ip[i])
+                c_val = _made(_eastc.east_integer(ip[i]))
                 _eastc.east_array_push(arr, c_val)
                 _eastc.east_value_release(c_val)
+            check_memory()
             return
         if a.dtype == np.bool_ and a.flags["C_CONTIGUOUS"] and elem_t.kind == _eastc.EAST_TYPE_BOOLEAN:
             bp = <const uint8_t*><uintptr_t>_tensors().array_data(a)
             n = len(a)
             for i in range(n):
-                c_val = _eastc.east_boolean(bp[i] != 0)
+                c_val = _made(_eastc.east_boolean(bp[i] != 0))
                 _eastc.east_array_push(arr, c_val)
                 _eastc.east_value_release(c_val)
+            check_memory()
             return
 
     for item in items:
         c_val = py_value_to_c(item, elem_t)
         _eastc.east_array_push(arr, c_val)
         _eastc.east_value_release(c_val)
+        check_memory()
 
 
 def _dict_update_many(uintptr_t ptr, uintptr_t key_type_ptr, uintptr_t val_type_ptr,
@@ -2908,7 +2999,7 @@ def _dict_update_many(uintptr_t ptr, uintptr_t key_type_ptr, uintptr_t val_type_
                     if r.status != _eastc.EVAL_OK and r.status != _eastc.EVAL_RETURN:
                         msg = "update_many combine failed"
                         if r.error_message != NULL:
-                            msg = r.error_message.decode("utf-8")
+                            msg = message_text(r.error_message)
                         if r.value != NULL:
                             _eastc.east_value_release(r.value)
                         _eastc.eval_result_free(&r)
@@ -2928,6 +3019,7 @@ def _dict_update_many(uintptr_t ptr, uintptr_t key_type_ptr, uintptr_t val_type_
                     _eastc.east_value_release(combined)
             else:
                 _eastc.east_dict_set(d, c_key, c_val)
+            check_memory()
         finally:
             _eastc.east_value_release(c_val)
             _eastc.east_value_release(c_key)

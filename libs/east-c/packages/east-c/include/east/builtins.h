@@ -12,9 +12,16 @@ typedef EastValue *(*BuiltinImpl)(EastValue **args, size_t num_args);
 
 // Set a builtin error message. The caller should then return NULL.
 void east_builtin_error(const char *msg);
-// Get and clear the last builtin error. Returns NULL if no error.
+// Get and clear the last builtin error. Returns NULL if no error. When memory
+// was refused on the way to it, that is the reason given (arena.h).
 // Caller takes ownership of the returned string (must free).
 char *east_builtin_get_error(void);
+
+// Runs a builtin's implementation, as everyone who runs one does: NULL, with
+// the reason posted, when it failed — and when memory was refused it or what
+// made its arguments, whose result may be short of what could not be held
+// (arena.h). "out of memory" is then the reason, whatever it posted.
+EastValue *east_builtin_invoke(BuiltinImpl impl, EastValue **args, size_t num_args);
 
 // A builtin factory takes type parameters and returns an implementation
 typedef BuiltinImpl (*BuiltinFactory)(EastType **type_params, size_t num_type_params);
@@ -53,9 +60,9 @@ size_t east_diff_array_compares(void);
 // a float by Object.is, every function equal to every function, a variant by
 // its case's name, a paged collection as the collection it pages. It keeps the
 // pairs of containers it has compared, so two values that hold themselves
-// compare as their TypeScript twins do, in time linear in their containers,
-// where east_value_equal, which keeps none, recurses until the stack runs out.
-// A NULL type compares by east_value_equal.
+// compare as their TypeScript twins do, in time linear in their containers.
+// However deep the two nest, it never recurses. A NULL type compares by
+// east_value_equal.
 bool east_value_equal_for(EastType *type, EastValue *a, EastValue *b);
 
 // The measure a distance between two values is taken by: the cases of
@@ -69,16 +76,17 @@ typedef enum {
 
 // How far apart two values of a type are, as the `Distance` builtin computes
 // it and TypeScript's `distanceFor` does, to the same float: never negative,
-// never NaN, 0 for two values east_value_equal_for finds equal (and for 0.0
-// and -0.0), and the same from a to b as from b to a. An array is aligned by
-// the normalized measure and compared by position by the others; alignments
+// 0 for two values east_value_equal_for finds equal (and for 0.0 and -0.0),
+// and the same from a to b as from b to a. An array is aligned by the
+// normalized measure and compared by position by the others; alignments
 // nested in one another compare at most 2^20 pairs of elements or of code
 // points, and one that would take more than its share is compared by position.
 // A pair of arrays, dicts or refs met again counts what it came to the first
 // time, and one met inside itself counts 0. A paged collection is compared as
 // the collection it pages. A NULL type has no distance: two values
 // east_value_equal finds equal are at 0, and any other two are 1 apart
-// (normalized, max) or infinitely (l1, l2).
+// (normalized, max) or infinitely (l1, l2). NaN, with the error posted, for two values
+// nested too deeply for the thread's stack, or that memory ran out comparing.
 double east_value_distance_for(EastType *type, EastValue *a, EastValue *b,
                                EastDistanceMeasure measure);
 
@@ -113,6 +121,7 @@ void east_register_integer_builtins(BuiltinRegistry *reg);
 void east_register_float_builtins(BuiltinRegistry *reg);
 void east_register_boolean_builtins(BuiltinRegistry *reg);
 void east_register_string_builtins(BuiltinRegistry *reg);
+void east_register_regex_builtins(BuiltinRegistry *reg);
 void east_register_comparison_builtins(BuiltinRegistry *reg);
 void east_register_datetime_builtins(BuiltinRegistry *reg);
 void east_register_blob_builtins(BuiltinRegistry *reg);

@@ -668,6 +668,7 @@ cdef extern from "east/serialization.h":
     char *east_json_encode(EastValue *value, EastType *type)
     EastValue *east_json_decode(const char *json, EastType *type)
     EastValue *east_json_decode_with_error(const char *json, EastType *type, char **error_out)
+    EastValue *east_json_decode_bytes(const uint8_t *data, size_t len, EastType *type, char **error_out)
     # JSON IR wrapper decode (mirrors east_beast2_decode_ir for JSON)
     IRNode *east_json_decode_ir(const char *json, EastValue **ir_value_out, EastSourceMap **source_map_out)
 
@@ -732,6 +733,17 @@ cdef extern from "east/builtins.h":
     void east_builtin_error(const char *msg)
     char *east_builtin_get_error()
     bint east_builtin_serves_paged(const char *name)
+    # Runs a builtin's implementation: NULL, with "out of memory" posted, when
+    # memory was refused it or what made its arguments.
+    EastValue *east_builtin_invoke(BuiltinImpl impl, EastValue **args, size_t num_args)
+
+
+# ─── arena.h ─────────────────────────────────────────────────────────────
+
+cdef extern from "east/arena.h":
+    # Whether memory was refused since this was last asked: what adds to a
+    # collection returns nothing, and leaves out what it could not hold.
+    cbool east_memory_take_refusal()
 
 
 # ─── eval_result.h ───────────────────────────────────────────────────────
@@ -755,6 +767,10 @@ cdef extern from "east/eval_result.h":
     EvalResult eval_ok(EastValue *value)
     EvalResult eval_error(const char *msg)
     void eval_result_free(EvalResult *result)
+    # An error's message is C text, a NUL inside one written as C0 80: made of
+    # a text's bytes here (free with free()), read by _eastc_bridge's
+    # message_text and take_message.
+    char *east_error_message(const char *text, size_t len)
 
 
 # ─── platform.h ──────────────────────────────────────────────────────────

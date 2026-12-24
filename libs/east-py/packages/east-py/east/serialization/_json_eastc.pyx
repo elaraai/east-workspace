@@ -12,9 +12,10 @@ All JSON serialization goes through east-c. No Python fallback.
 
 from libc.stdlib cimport free
 from libc.stddef cimport size_t
+from libc.stdint cimport uint8_t
 
 from east cimport _eastc
-from east._eastc_bridge cimport py_type_to_c, c_value_to_py, py_value_to_c
+from east._eastc_bridge cimport py_type_to_c, c_value_to_py, py_value_to_c, take_message
 
 import json as _json
 
@@ -57,7 +58,7 @@ cpdef bytes _encode_json(object py_type, object value):
 
     if c_str == NULL:
         _eastc.east_type_release(c_type)
-        raise RuntimeError("east-c JSON encode returned NULL")
+        raise RuntimeError(take_message(NULL, "east-c JSON encode returned NULL"))
 
     cdef bytes result = c_str
     free(c_str)
@@ -71,14 +72,11 @@ cpdef object _decode_json(object py_type, bytes data):
     cdef _eastc.EastType* c_type = py_type_to_c(py_type)
     cdef char* error_msg = NULL
 
-    cdef _eastc.EastValue* c_val = _eastc.east_json_decode_with_error(
-        <const char*>data, c_type, &error_msg)
+    cdef _eastc.EastValue* c_val = _eastc.east_json_decode_bytes(
+        <const uint8_t*><const char*>data, len(data), c_type, &error_msg)
 
     if c_val == NULL:
-        msg = "JSON decode failed"
-        if error_msg != NULL:
-            msg = error_msg.decode("utf-8")
-            free(error_msg)
+        msg = take_message(error_msg, "JSON decode failed")
         _eastc.east_type_release(c_type)
         raise ValueError(msg)
 

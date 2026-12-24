@@ -81,19 +81,6 @@ static inline void array_unlock(EastValue *arr)
     arr->iter_lock--;
 }
 
-/* Room in `arr` for `need` elements, grown as east_array_push grows it; false,
- * with the array as it was, when the size cannot be represented or memory
- * cannot be had. */
-static bool array_reserve(EastValue *arr, size_t need)
-{
-    void *items = arr->data.array.items;
-    size_t cap = arr->data.array.cap;
-    if (!east_grow(&items, &cap, need, sizeof(EastValue *))) return false;
-    arr->data.array.items = items;
-    arr->data.array.cap = cap;
-    return true;
-}
-
 /* east_array_push, which loses the value when the array cannot grow; false
  * then, the array as it was. */
 static bool array_push(EastValue *arr, EastValue *val)
@@ -259,15 +246,9 @@ static EastValue *array_push_first_impl(EastValue **args, size_t n)
     EastValue *arr = args[0];
     FROZEN_GUARD(arr);
     ITER_GUARD_ARRAY(arr);
-    EastValue *val = args[1];
-    size_t len = arr->data.array.len;
-    /* Room first: nothing is shifted unless the array could grow. */
-    if (!array_reserve(arr, len + 1)) return out_of_memory();
-    EastValue **items = arr->data.array.items;
-    memmove(items + 1, items, len * sizeof(EastValue *));
-    east_value_retain(val);
-    items[0] = val;
-    arr->data.array.len = len + 1;
+    if (!east_array_open_front(arr, 1)) return out_of_memory();
+    east_value_retain(args[1]);
+    arr->data.array.items[0] = args[1];
     return east_null();
 }
 
@@ -280,40 +261,38 @@ static EastValue *array_pop_first_impl(EastValue **args, size_t n)
     EastValue *arr = args[0];
     FROZEN_GUARD(arr);
     ITER_GUARD_ARRAY(arr);
-    size_t len = east_array_len(arr);
-    if (len == 0) {
+    if (east_array_len(arr) == 0) {
         east_builtin_error("Cannot pop from empty Array");
         return NULL;
     }
-    /* Transfer ownership from array to caller (no extra retain needed) */
-    EastValue *val = arr->data.array.items[0];
-    for (size_t i = 0; i + 1 < len; i++) {
-        arr->data.array.items[i] = arr->data.array.items[i + 1];
-    }
-    arr->data.array.items[len - 1] = NULL;
-    arr->data.array.len--;
-    return val;
+    return east_array_pop_first(arr); /* with the reference the array held */
 }
 
 /* ================================================================== */
 /* ArraySlice                                                         */
 /* ================================================================== */
+/* Where a slice's `at` stands in an array of `len`, as JavaScript's slice reads
+ * it: a negative one counts back from the end, and one past either end stops
+ * there. */
+static size_t slice_position(int64_t at, size_t len)
+{
+    if (at >= 0) return (uint64_t)at < len ? (size_t)at : len;
+    uint64_t back = -(uint64_t)at; /* INT64_MIN has no negation of its own type */
+    return back < len ? len - (size_t)back : 0;
+}
+
 static EastValue *array_slice_impl(EastValue **args, size_t n)
 {
     (void)n;
     EastValue *arr = args[0];
-    int64_t start = args[1]->data.integer;
-    int64_t end = args[2]->data.integer;
     size_t len = east_array_len(arr);
-    if (start < 0) start = 0;
-    if ((size_t)end > len) end = (int64_t)len;
-    if (start >= end) {
-        return east_array_new(arr->data.array.elem_type);
-    }
-    EastValue *result = east_array_new(arr->data.array.elem_type);
-    for (int64_t i = start; i < end; i++) {
-        east_array_push(result, east_array_get(arr, (size_t)i));
-    }
+    size_t start = slice_position(args[1]->data.integer, len);
+    size_t end = slice_position(args[2]->data.integer, len);
+    size_t count = end > start ? end - start : 0;
+    EastValue *result = east_array_new_with_capacity(arr->data.array.elem_type, count);
+    if (!result) return out_of_memory();
+    for (size_t i = 0; i < count; i++)
+        east_array_push(result, east_array_get(arr, start + i));
     return result;
 }
 
@@ -401,6 +380,16 @@ static EastValue *array_reverse_in_place_impl(EastValue **args, size_t n)
     return east_null();
 }
 
+/* An empty array with room for `count` elements; NULL when no memory holds
+ * them. */
+static EastValue *array_of_room(EastType *elem_type, uint64_t count)
+{
+#if SIZE_MAX < UINT64_MAX
+    if (count > SIZE_MAX) return NULL;
+#endif
+    return east_array_new_with_capacity(elem_type, (size_t)count);
+}
+
 /* ================================================================== */
 /* ArrayRange (start, end, step)                                      */
 /* ================================================================== */
@@ -410,21 +399,24 @@ static EastValue *array_range_impl(EastValue **args, size_t n)
     int64_t start = args[0]->data.integer;
     int64_t end = args[1]->data.integer;
     int64_t step = args[2]->data.integer;
-    EastValue *result = east_array_new(&east_integer_type);
+    /* How many it holds, counted in unsigned words: the distance between two
+     * Integers, and the size of the least step, fit no Integer. */
+    uint64_t count = 0;
+    if (step > 0 && start < end)
+        count = ((uint64_t)end - (uint64_t)start - 1) / (uint64_t)step + 1;
+    else if (step < 0 && start > end)
+        count = ((uint64_t)start - (uint64_t)end - 1) / -(uint64_t)step + 1;
+    /* Room for all of them first, so a range no memory holds is refused before
+     * it has taken what there is. */
+    EastValue *result = array_of_room(&east_integer_type, count);
     if (!result) return out_of_memory();
-    /* TypeScript counts in BigInt, so its loop ends where the next step
-     * passes `end`; here a step that would pass the Integer range passes
-     * `end` too, and ends the loop before it can wrap. */
-    for (int64_t i = start; step > 0 ? i < end : step < 0 && i > end;) {
-        EastValue *v = east_integer(i);
-        bool pushed = v && array_push(result, v);
-        east_value_release(v);
-        if (!pushed) {
+    for (uint64_t i = 0; i < count; i++) {
+        EastValue *v = east_integer((int64_t)((uint64_t)start + i * (uint64_t)step));
+        if (!v) {
             east_value_release(result);
             return out_of_memory();
         }
-        if (step > 0 ? i > INT64_MAX - step : i < INT64_MIN - step) break;
-        i += step;
+        result->data.array.items[result->data.array.len++] = v;
     }
     return result;
 }
@@ -438,18 +430,17 @@ static EastValue *array_linspace_impl(EastValue **args, size_t n_args)
     double start = args[0]->data.float64;
     double end = args[1]->data.float64;
     int64_t count = args[2]->data.integer;
-    EastValue *result = east_array_new(&east_float_type);
+    /* All its room first, as a range's. */
+    EastValue *result = array_of_room(&east_float_type, count > 0 ? (uint64_t)count : 0);
     if (!result) return out_of_memory();
-    if (count <= 0) return result;
     double step = count == 1 ? 0.0 : (end - start) / (double)(count - 1);
     for (int64_t i = 0; i < count; i++) {
         EastValue *v = east_float(count == 1 ? start : start + (double)i * step);
-        bool pushed = v && array_push(result, v);
-        east_value_release(v);
-        if (!pushed) {
+        if (!v) {
             east_value_release(result);
             return out_of_memory();
         }
+        result->data.array.items[result->data.array.len++] = v;
     }
     return result;
 }
@@ -1209,7 +1200,7 @@ static EastValue *array_append_impl(EastValue **args, size_t n)
      * room is made once, so no push below can be lost. */
     size_t other_len = east_array_len(other);
     size_t need;
-    if (!east_size_add(arr->data.array.len, other_len, &need) || !array_reserve(arr, need))
+    if (!east_size_add(arr->data.array.len, other_len, &need) || !east_array_reserve(arr, need))
         return out_of_memory();
     for (size_t i = 0; i < other_len; i++)
         east_array_push(arr, east_array_get(other, i));
@@ -1228,21 +1219,17 @@ static EastValue *array_prepend_impl(EastValue **args, size_t n)
     EastValue *other = args[1];
     size_t other_len = east_array_len(other);
     if (other_len == 0) return east_null();
-    /* Room first, so nothing is shifted unless the array could grow; then
-     * one shift, and `other`'s elements into the gap. TypeScript spreads
-     * `other` before the unshift, so an array prepended to itself gets its
-     * own elements, which the shift has moved past the gap. */
-    size_t len = arr->data.array.len;
-    size_t need;
-    if (!east_size_add(len, other_len, &need) || !array_reserve(arr, need)) return out_of_memory();
+    /* The gap first, so nothing changes unless the array could grow; then
+     * `other`'s elements into it. TypeScript spreads `other` before the
+     * unshift, so an array prepended to itself gets its own elements, which
+     * are now past the gap. */
+    if (!east_array_open_front(arr, other_len)) return out_of_memory();
     EastValue **items = arr->data.array.items;
-    memmove(items + other_len, items, len * sizeof(EastValue *));
     for (size_t i = 0; i < other_len; i++) {
         EastValue *val = other == arr ? items[other_len + i] : east_array_get(other, i);
         east_value_retain(val);
         items[i] = val;
     }
-    arr->data.array.len = need;
     return east_null();
 }
 
