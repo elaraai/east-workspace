@@ -928,7 +928,13 @@ await describe("DateTime", (test) => {
             $(assert.equal(after(0n, ms), "DateTime out of range"));
         }
         for (const year of [275761n, -271821n, 9223372036854775807n, -9223372036854775808n]) $(assert.equal(inYear(year), "DateTime out of range"));
-        // From one end to the other, to the millisecond
+    });
+
+    test("a DateTime moves from one end of its range to the other, to the millisecond", $ => {
+        const last = 8640000000000000n;
+        const after = East.function([IntegerType, IntegerType], StringType, ($, ms, by) => {
+            $.try($ => { $.return(East.print(East.DateTime.fromEpochMilliseconds(ms).addMilliseconds(by))); }).catch(($, m) => { $.return(m); });
+        });
         $(assert.equal(after(-last, 2n * last), "+275760-09-13T00:00:00.000"));
         $(assert.equal(after(-last, 9007199254740993n), "+013606-01-30T08:59:00.993"));
         $(assert.equal(after(last, 1n), "DateTime out of range"));
@@ -936,14 +942,21 @@ await describe("DateTime", (test) => {
 
     test("the first hundred years are themselves", $ => {
         const text = (year: bigint, month: bigint, day: bigint) => East.print(East.DateTime.fromComponents(year, month, day));
-        $(assert.equal(text(0n, 2n, 29n), "0000-02-29T00:00:00.000"));
         $(assert.equal(text(4n, 2n, 29n), "0004-02-29T00:00:00.000"));
         $(assert.equal(text(99n, 13n, 1n), "0100-01-01T00:00:00.000"));
-        $(assert.equal(text(0n, 0n, 31n), "-000001-12-31T00:00:00.000"));
-        for (const day of ["0000-01-01", "0000-02-29", "0050-06-30", "0099-12-31", "0100-01-01"]) {
+        for (const day of ["0001-01-01", "0050-06-30", "0099-12-31", "0100-01-01"]) {
             $(assert.equal(East.print(East.DateTime.parseFormatted(`${day} 13:05`, "YYYY-MM-DD HH:mm")), `${day}T13:05:00.000`));
         }
         $(assert.throws(East.DateTime.parseFormatted("0099-02-29", "YYYY-MM-DD"), /Invalid date: 99-02-29/));
+    });
+
+    test("year 0 is a leap year, and the year before it is -1", $ => {
+        const text = (year: bigint, month: bigint, day: bigint) => East.print(East.DateTime.fromComponents(year, month, day));
+        $(assert.equal(text(0n, 2n, 29n), "0000-02-29T00:00:00.000"));
+        $(assert.equal(text(0n, 0n, 31n), "-000001-12-31T00:00:00.000"));
+        for (const day of ["0000-01-01", "0000-02-29"]) {
+            $(assert.equal(East.print(East.DateTime.parseFormatted(`${day} 13:05`, "YYYY-MM-DD HH:mm")), `${day}T13:05:00.000`));
+        }
     });
 
     test("a component a format gives twice is the same twice", $ => {

@@ -70,9 +70,7 @@ await describe("East text grammar", (test) => {
 
     test("a year is four digits, or a sign and six", $ => {
         for (const [ms, text] of [
-            [-62167219200000n, "0000-01-01T00:00:00.000"], [-62167219200001n, "-000001-12-31T23:59:59.999"],
-            [253402300799999n, "9999-12-31T23:59:59.999"], [253402300800000n, "+010000-01-01T00:00:00.000"],
-            [8640000000000000n, "+275760-09-13T00:00:00.000"], [-8640000000000000n, "-271821-04-20T00:00:00.000"],
+            [-62135596800000n, "0001-01-01T00:00:00.000"], [253402300799999n, "9999-12-31T23:59:59.999"],
         ] as [bigint, string][]) {
             $(assert.equal(East.print(East.DateTime.fromEpochMilliseconds(ms)), text));
             $(assert.equal(East.value(text).parse(DateTimeType).toEpochMilliseconds(), ms));
@@ -83,6 +81,17 @@ await describe("East text grammar", (test) => {
             "+2024-01-01T00:00:00.000", "002024-01-01T00:00:00.000", "+0002024-01-01T00:00:00.000", "10000-01-01T00:00:00.000",
         ]) {
             $(assert.throws(East.value(text).parse(DateTimeType)));
+        }
+    });
+
+    test("a year outside 0 to 9999 prints with its sign and six digits, and reads back", $ => {
+        for (const [ms, text] of [
+            [-62167219200000n, "0000-01-01T00:00:00.000"], [-62167219200001n, "-000001-12-31T23:59:59.999"],
+            [253402300800000n, "+010000-01-01T00:00:00.000"], [8640000000000000n, "+275760-09-13T00:00:00.000"],
+            [-8640000000000000n, "-271821-04-20T00:00:00.000"],
+        ] as [bigint, string][]) {
+            $(assert.equal(East.print(East.DateTime.fromEpochMilliseconds(ms)), text));
+            $(assert.equal(East.value(text).parse(DateTimeType).toEpochMilliseconds(), ms));
         }
     });
 
