@@ -1107,3 +1107,4 @@ export * from "./allocation/functions.js";
 export * from "./allocation/adapters.js";
 export * from "./allocation/panels.js";
 export * from "./allocation/stock.js";
+export * from "./allocation/optimise-runs.js";

@@ -213,6 +213,14 @@ board's own stage of the shared landing): each open panel says where its changes
 are from its own rows (`useRunPlace`), drawn or not, and scrolls to them, what the
 run added unseen meanwhile; then the bookings come in, their links draw, and what
 a resource holds fills as a link reaches it.
+An optimiser of several decisions is a run each (`optimise-runs.ts`): what the
+eye's menu calls it and the panels and links it is about, read from the kinds'
+slots, and `runDecides`, by which an answer that changes what its run does not
+decide is refused whole. What the menu is on, or a run out is about, is marked on
+the panels' heads, rails and channels (`data-optimise-aim`), never on a booking or
+a bar; and a panel the run is about opens before its answer lands (`showPanels`),
+the frame's side panes folding where a pair has no room (`BuilderFrame`'s
+`panesRef.close`).
 A command asks the period of the booking's own day, not the plan day's. Nothing
 here knows what an app's slots hold: `test/allocation-general.spec.ts` fails on
 a word of an example's.

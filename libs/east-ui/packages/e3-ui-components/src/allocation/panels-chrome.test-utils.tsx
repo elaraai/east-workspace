@@ -115,7 +115,7 @@ export function payloadOf(options: BoardOptions = {}): AllocationPayload {
         }]]),
         panels: [...(kinds.includes("ins") ? [panel("docks", "Docks", "vertical", variant("minutes", 30))] : []), panel("racks", "Racks", "horizontal", variant("hours", 4)),
             ...(kinds.includes("outs") ? [panel("gates", "Gates", "vertical", HOURS)] : [])],
-        periods: none, optimise: none, reference: none, rules: { under: true }, toolbarItems: [], inspector: true, slice: none, id: none, table: { bands: [] },
+        periods: none, optimise: [], reference: none, rules: { under: true }, toolbarItems: [], inspector: true, slice: none, id: none, table: { bands: [] },
         library: options.library ?? [...(kinds.includes("ins") ? [variant("requests", "loads")] : []), ...(kinds.includes("outs") ? [variant("requests", "pulls")] : []), variant("resources", null)],
         labels: { ...DEFAULT_NOUNS, resource: noun("Rack") }, stock: { name: "Stock", before: "On hand", in: "Lands", out: "Drawn", left: "Left" },
         settings: {

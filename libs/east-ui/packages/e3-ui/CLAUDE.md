@@ -128,7 +128,11 @@ never from a Save handed in a record's place: a Sheet and a Record over a
 rail take `record` beside `slice`, and a Sheet over `data` takes no
 optimiser. Never add a row, or anything the page read or worked out, to a
 request: the function reads it on e3, with the page's unsaved edits laid over
-the records as drafts.
+the records as drafts. The Allocation's may be several (`src/allocation/optimise-runs.ts`):
+a run by name for each decision, each its function, held to the same contract, and
+what it may change of each booking kind; one function may take several, asked an
+`Allocation.Types.OptimiseDecisionRequest`, which the tag tells from its type, as the
+Roster's tells `edges`. The example is `allocationPanelsDecisions`.
 
 A source's narrowing is read where its rows are read, never where the builder
 is built (#1354). The bind reads no state and returns one handle per binding,

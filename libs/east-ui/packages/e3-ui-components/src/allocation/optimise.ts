@@ -33,7 +33,7 @@
  */
 
 import { DictType, StringType, equalFor, type EastType, type ValueTypeOf, type option } from "@elaraai/east";
-import { AllocationOptimiseRequestType, AllocationOptimiseResultTypeFor, scheduleOptimiseRecords } from "@elaraai/e3-ui/internal";
+import { AllocationOptimiseDecisionRequestType, AllocationOptimiseRequestType, AllocationOptimiseResultTypeFor, scheduleOptimiseRecords } from "@elaraai/e3-ui/internal";
 import { optimiseMessages } from "@elaraai/east-ui-components";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import {
@@ -46,13 +46,14 @@ import type { AllocationCommands } from "./actions.js";
 import type { AllocationEditing } from "./editing.js";
 import { bookingCode } from "./inspector-model.js";
 import type { AllocationMessages } from "./messages.js";
+import { runDecides, type AllocationRun } from "./optimise-runs.js";
 import { compareDate, compareFloat, allocationsOf, type AllocationDomain, type AllocationValue, type Booking, type Context, type Day } from "./model.js";
 
 /** A lane's key and a request's, as East compares them. */
 const sameKey = equalFor(StringType);
 
-/** The run's request: the day, the run's number and the rail's narrowing. */
-export type AllocationOptimiseRequest = ValueTypeOf<typeof AllocationOptimiseRequestType>;
+/** The run's request: the day, the run's number and the rail's narrowing; and the decision picked, for a function that is told it. */
+export type AllocationOptimiseRequest = ValueTypeOf<typeof AllocationOptimiseRequestType> | ValueTypeOf<typeof AllocationOptimiseDecisionRequestType>;
 
 /** The run's answer: the patch of the bookings' record. */
 export interface AllocationOptimiseResult {
@@ -176,10 +177,11 @@ export function allocationOptimiseTypes(keyType: EastType, rowType: EastType): A
  * @param day - The plan day
  * @param slice - Each rail source's narrowing now
  * @param run - The run's number
+ * @param decision - The decision picked, for a function that is told it; left out, one that is not
  * @returns The request
  */
-export function allocationOptimiseRequest(day: Date, slice: OptimiseSlice, run: number): AllocationOptimiseRequest {
-    return { day, run: BigInt(run), slice };
+export function allocationOptimiseRequest(day: Date, slice: OptimiseSlice, run: number, decision?: string): AllocationOptimiseRequest {
+    return { day, run: BigInt(run), slice, ...(decision === undefined ? {} : { decision }) };
 }
 
 /**
@@ -216,6 +218,8 @@ interface LandingArgs {
     readonly unit: "day" | "week";
     /** The board's words: a refusal's. */
     readonly m: Pick<AllocationMessages, "optimiseClosed">;
+    /** The run that answered: what it may change, and what it is called; left out, one that may change everything. */
+    readonly decides?: Pick<AllocationRun, "changes" | "label"> | undefined;
 }
 
 // ── An answer over every booking kind ──
@@ -350,7 +354,7 @@ function landAnswer(args: AnswerLanding): OptimiseLanded<PanelsOptimised> | Opti
  * Why a kind's part of an answer is refused, naming the booking as the board names one — its load's code, or a reservation —
  * as the day holds it, else as its own row reads; `undefined` where nothing refuses it.
  */
-function refusalOf({ slot, value, domain, plan, context }: AnswerKind, diff: OptimiseDiff<unknown>, { editing, standing, period, unit, m }: AnswerLanding): string | undefined {
+function refusalOf({ slot, value, domain, plan, context }: AnswerKind, diff: OptimiseDiff<unknown>, { editing, standing, period, unit, m, decides }: AnswerLanding): string | undefined {
     const bookingOf = (row: unknown): Booking => ({ ...value.booking.read(domain.encodeRow(row)), row }) as Booking;
     for (const op of diff.ops.values()) {
         const was = "previous" in op ? bookingOf(op.previous) : undefined;
@@ -360,6 +364,8 @@ function refusalOf({ slot, value, domain, plan, context }: AnswerKind, diff: Opt
         if (editing.schedule.externalLock(slot, op.id) !== undefined) return optimiseMessages.refusedLocked({ row: named() });
         // Locked existing booking (user `locked` rule or external source): refuse change or removal fail-closed.
         if ("previous" in op && editing.schedule.locked(slot, op.id, domain.encodeRow(op.previous)) !== undefined) return optimiseMessages.refusedLocked({ row: named() });
+        // What its run does not decide: another kind's booking, or the other part of its own.
+        if (decides !== undefined && !runDecides(decides.changes, { slot, lanes: value.booking.lanes, allocations: value.booking.allocations }, was, now)) return optimiseMessages.refusedOutside({ row: named(), period: decides.label });
         // Where a booking stood, and where the answer puts it (rule 11) — a booking an instant, at its time.
         const stands = [was, now].flatMap(booking => booking === undefined ? [] : [standing(booking.at)]);
         if (stands.includes("outside")) return optimiseMessages.refusedOutside({ row: named(), period });

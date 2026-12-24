@@ -20,7 +20,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, PatchType, SortedMap, StringType, StructType, VariantType, compareFor, diffFor,
+    DateTimeType, DictType, East, FloatType, IntegerType, NullType, PatchType, SortedMap, StringType, StructType, VariantType, compareFor, diffFor,
     equalFor, isTypeEqual, printFor, printType, some, variant, type EastIR, type EastType, type ValueTypeOf,
 } from "@elaraai/east";
 import { Assert, TestImpl, describeEast } from "@elaraai/east-node-std";
@@ -107,8 +107,8 @@ describe("the types (#1622)", () => {
         });
     });
 
-    test("the payload carries the optimiser's binding, or none", () => {
-        assert.ok(isTypeEqual(AllocationPayloadType.fields.optimise, OptionType(FuncBindingType)));
+    test("the payload carries the optimiser's runs, each its binding, or none", () => {
+        assert.ok(isTypeEqual(AllocationPayloadType.fields.optimise.value.fields.run, FuncBindingType));
     });
 });
 

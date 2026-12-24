@@ -23,7 +23,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrayType, SortedMap, StringType, equalFor, fromEastTypeValue, none, type EastType, type ValueTypeOf, type option } from "@elaraai/east";
 import { Box, Button, useSlotRecipe } from "@chakra-ui/react";
-import { AllocationIssueType, SCHEDULE_REFERENCE } from "@elaraai/e3-ui/internal";
+import { AllocationIssueType, AllocationOptimiseDecisionRequestType, SCHEDULE_REFERENCE } from "@elaraai/e3-ui/internal";
 import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
 import {
     BannerView, BuilderFrame, SessionBanners, historyShortcut, optimiseMessages, takeKey, typedInto, useContainerBelow, useContainerWidth, useDataStable, useFormatters, useLanding,
@@ -73,6 +73,7 @@ import {
     allocationOptimiseRequest, landPanelsOptimise, lockAllocationCommands, panelsMarksUnder, panelsOptimiseTypes,
     type AllocationOptimiseRequest, type AllocationOptimiseResult, type PanelsOptimiseResult, type PanelsOptimised,
 } from "./optimise.js";
+import { allocationRuns } from "./optimise-runs.js";
 import { useKindFit, type KindFit } from "./panel-fit.js";
 import { usePanelsInspector } from "./panel-inspector.js";
 import { usePanelsLibrary } from "./panel-library.js";
@@ -84,7 +85,7 @@ import { usePanelsDrag, type PanelCardGrip } from "./panels-drag.js";
 import { PanelsFooter } from "./panels-footer.js";
 import { focusesOf, inView, linkedOf, selectionPanel, type BookingsByKind, type PanelSelection } from "./panels-model.js";
 import { usePanelsToolbar } from "./panels-toolbar.js";
-import { openPanel, panelsAcross, shownPanels, togglePanel, type PanelsRoom, type PanelsView as PanelsViewState } from "./panels.js";
+import { openPanel, panelsAcross, showPanels, shownPanels, togglePanel, PANEL_RAIL, type PanelsRoom, type PanelsView as PanelsViewState } from "./panels.js";
 import { PanelsView, panelLeast, useScrollGutter } from "./panels-view.js";
 import { RunPlaces, bringRunIntoView, stageRun, type LandedLink } from "./run-landing.js";
 import { movesByResource, movesOf, stockViews, type StockMove, type StockViews } from "./stock.js";
@@ -97,6 +98,10 @@ import { periodRange } from "../shared/schedule/window.js";
 const keyEqual = equalFor(StringType);
 const sameIssues = equalFor(ArrayType(AllocationIssueType));
 const readTab = keptRead.record<{ tab: string }>({ tab: keptRead.string });
+/** How long the panels take to open and slide to rest, before a run lands in them (ms). */
+const PANELS_OPEN_MS = 340;
+/** How long the side panes have to make room for them (ms). */
+const PANELS_GIVE_UP_MS = 1500;
 const NO_DATES: readonly Date[] = [];
 const NO_STORED: ReadonlyMap<string, StoredBooking> = new Map();
 const NO_MOVES: readonly StockMove[] = [];
@@ -409,22 +414,34 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     // How a run lands here (`run-landing.ts`): each open panel at its changes, then the bookings, their links and what they come to.
     const [runPlaces] = useState(() => new RunPlaces());
     const landAfter = useRef<(run: number) => void>(() => undefined), holdSummaries = useRef<() => void>(() => undefined);
-    const latestRun = useRef({ read, editing, optimised, current, periods: reads.periods, editableAt });
-    latestRun.current = { read, editing, optimised, current, periods: reads.periods, editableAt };
+    const latestRun = useRef({ read, editing, optimised, current, periods: reads.periods, editableAt, opening: false });
     const unit = byWeek(payload) ? "week" : "day", planDayOpen = editableStatus(heldPeriod.status) && editableStatus(period.status);
+    // One run at a time, over the function of the decision asked for: the one that may change everything until another is picked.
+    const runs = useMemo(() => allocationRuns(payload, read.map(kind => kind.value)), [payload, read]);
+    const [askedRun, setAskedRun] = useState<{ readonly key: string; readonly n: number }>(), [aimed, setAimed] = useState<string>();
+    const picked = runs.find(({ key: name }) => askedRun !== undefined && keyEqual(name, askedRun.key)) ?? runs.find(({ whole }) => whole) ?? runs[0];
+    // The panels a run is about are shown first: its answer waits while they open.
+    const [showing, setShowing] = useState<readonly string[]>(), showRun = useRef<(slots: readonly string[]) => boolean>(() => false), opening = showing !== undefined;
+    const pickRun = useCallback((name: string) => {
+        const aim = runs.find(({ key: of }) => keyEqual(of, name))?.aim, slots = aim === undefined ? [] : [...new Set([...aim.panels, ...aim.links.flat()])];
+        if (showRun.current(slots)) setShowing(slots);
+        setAskedRun(was => ({ key: name, n: (was?.n ?? 0) + 1 }));
+    }, [runs]);
+    latestRun.current = { read, editing, optimised, current, periods: reads.periods, editableAt, opening };
     const run = useOptimise<AllocationOptimiseRequest, AllocationOptimiseResult | PanelsOptimiseResult>({
-        name: payload.optimise.type === "some" ? payload.optimise.value.name : null, binding: payload.optimise.type === "some" ? payload.optimise.value : PLAIN_FUNC_BINDING,
+        name: picked?.run.name ?? null, binding: picked?.run ?? PLAIN_FUNC_BINDING,
         // The time in view's read moves it too: an answer waits for the bookings, and their periods, as the board holds them.
-        sessions, settleKey: `${editing?.schedule.version ?? 0}\u0000${current ? "read" : "reading"}`, rowsByKey: editing?.schedule.rowsByKey ?? NO_OPTIMISE_ROWS,
-        requestType: optimiseTypes.request, resultType: optimiseTypes.result, scope: `${dayKey(day)}\u0000${view.period}`, storageKey: key,
+        sessions, settleKey: `${editing?.schedule.version ?? 0}\u0000${current ? "read" : "reading"}\u0000${opening ? "opening" : ""}`, rowsByKey: editing?.schedule.rowsByKey ?? NO_OPTIMISE_ROWS,
+        // A function that serves several decisions is told which was picked; the types' request is any other's.
+        requestType: picked?.told === true ? AllocationOptimiseDecisionRequestType : optimiseTypes.request, resultType: optimiseTypes.result, scope: `${dayKey(day)}\u0000${view.period}`, storageKey: key,
         onLanded: (result, _request, n, byKey) => {
             const now = latestRun.current;
             if (now.editing === undefined) return undefined;
-            if (!now.current) return { waiting: true };
+            if (!now.current || now.opening) return { waiting: true };
             const runText = words.number(n), { schedule } = now.editing;
             const landed = landPanelsOptimise({
                 kinds: now.read, types: optimiseTypes, result, editing: now.editing, held: (kind, id) => schedule.row(kind, id) ?? byKey(kind, id), label: optimiseMessages.step({ run: runText }), runText,
-                period: periodWords(words, view.period, day, range), before: now.optimised, periods: now.periods, editableAt: now.editableAt, unit, m: words.m,
+                period: periodWords(words, view.period, day, range), before: now.optimised, periods: now.periods, editableAt: now.editableAt, unit, m: words.m, decides: picked!,
             });
             return optimiseLandedCounts(landed, left => { keepOptimised(left); holdSummaries.current(); landAfter.current(n); });
         },
@@ -434,13 +451,22 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     const drawnPlans = useDataStable(read.map(kind => kind.plan.bookings), sameEach);
     const optimiseParts = useOptimiseParts<AllocationOptimiseRequest>({
         run, landing, period: dayWords, readOnly: settings.readOnly || editing === undefined || (current && !planDayOpen), busy: publishing,
-        request: n => allocationOptimiseRequest(day, optimiseSlice(payload.slice.type === "some" ? payload.slice.value : undefined), n), landKey: drawnPlans,
+        request: n => allocationOptimiseRequest(day, optimiseSlice(payload.slice.type === "some" ? payload.slice.value : undefined), n, picked?.told === true ? picked.key : undefined), landKey: drawnPlans,
+        menu: useMemo(() => runs.length < 2 && runs[0]?.whole !== false ? undefined : {
+            choices: runs, onPick: pickRun, onAim: setAimed,
+            asked: askedRun === undefined || picked === undefined ? undefined : { n: askedRun.n, period: picked.whole ? dayWords : `${picked.label} · ${dayWords}` },
+        }, [runs, pickRun, askedRun, picked, dayWords]),
         staged: useMemo(() => ({
             before: ready => bringRunIntoView(runPlaces, root.current, ready),
             stage: () => stageRun(main.current, latestRun.current.read.flatMap((kind): LandedLink[] => [...latestRun.current.optimised?.get(kind.slot)?.links ?? []]
                 .flatMap(([booking, resources]) => [...resources].map(resource => ({ kind: kind.slot, booking, slot: kind.holder, resource, lands: kind.flow === "in" }))))),
         }), [runPlaces]),
     });
+    // What the menu's entry would change, or what the run out is changing: marked on the panels' heads, never on what they hold.
+    const aim = useMemo(() => {
+        const at = locked ? picked : runs.find(({ key: name }) => aimed !== undefined && keyEqual(name, aimed));
+        return runs.length < 2 || at === undefined ? undefined : { ...at.aim, running: locked };
+    }, [locked, picked, runs, aimed]);
     landAfter.current = optimiseParts.landAfter;
     // What the runs left goes with the drafts (R17), but for the step an Undo left to redo.
     const pendingSteps = editing?.history.pending ?? 0;
@@ -544,6 +570,36 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
         setPanels(was => openPanel(was, slot, panelsRoom));
         setFollow(before => ({ nonce: before.nonce + 1, soft: false, thing: { slot, key: thing } }));
     }, [setPanels, panelsRoom]);
+    // What a run is about, shown before it lands: its panels open, and where the two of a link have no room side by side the
+    // side panes fold, one after the other — a pane the frame had no room for opens in the room another leaves.
+    showRun.current = slots => {
+        const next = showPanels(view.panels, slots, panelsRoom);
+        if (Object.is(next, view.panels)) return false;
+        setPanels(() => next);
+        return true;
+    };
+    // Until they show: a pane opens, folds and gives its room up over some frames, so what is open is looked at until it is right —
+    // then for as long as a panel slides. A board with no room for the pair even so shows what it can.
+    const openNow = useRef({ open, narrow });
+    openNow.current = { open, narrow };
+    const every = payload.panels.length;
+    useEffect(() => {
+        if (showing === undefined) return undefined;
+        const began = performance.now();
+        let there: number | undefined;
+        const timer = setInterval(() => {
+            const now = performance.now(), shown = openNow.current.narrow || showing.length === every || showing.every(slot => openNow.current.open.includes(slot));
+            if (!shown && now - began < PANELS_GIVE_UP_MS) {
+                there = undefined;
+                const side = (["end", "start"] as const).find(at => (root.current?.querySelector<HTMLElement>(`[data-frame-slot="${at}"]`)?.offsetWidth ?? 0) > PANEL_RAIL + 1);
+                if (side !== undefined) panes.current?.close(side);
+                return;
+            }
+            there ??= now;
+            if (now - there >= PANELS_OPEN_MS) setShowing(undefined);
+        }, 40);
+        return () => clearInterval(timer);
+    }, [showing, every]);
     const [openRows, setOpenRows] = useState<ReadonlySet<string>>(new Set());
     const rowId = (slot: string, resource: string) => `${slot}\u0000${resource}`;
     const toggleRow = useCallback((slot: string, resource: string) => setOpenRows(was => {
@@ -692,7 +748,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
         </>} footer={<PanelsFooter board={board} line={line} optimise={{ line: optimiseParts.line, legend: optimiseParts.legend }} bars={bars} />}>
             <Box ref={main} css={styles.main} data-allocation-main="" tabIndex={-1} data-allocation-layout={layout} data-allocation-day={dayEpoch} data-allocation-period={view.period}
                 aria-disabled={retained && state.state !== "failed" ? true : undefined} data-allocation-stale={stale ? "" : undefined} data-allocation-narrow={narrow ? "" : undefined}>
-                <PanelsView board={board} room={panelsRoom} open={open} toggle={toggle} sessions={sessions} />
+                <PanelsView board={board} room={panelsRoom} open={open} toggle={toggle} sessions={sessions} aim={aim} />
             </Box>
         </BuilderFrame>
         </LoadingReveal>

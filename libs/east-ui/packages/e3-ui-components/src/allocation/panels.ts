@@ -160,6 +160,24 @@ export function openPanel(view: PanelsView, id: string, at: PanelsRoom): PanelsV
 }
 
 /**
+ * Opens the panels something is about to change, before it does: those named, and of the others open as many as still fit.
+ *
+ * @param view - What the viewer opened
+ * @param ids - The panels to show, left to right
+ * @param at - The room they are laid out in
+ * @returns What is open now; `view` itself where they show already
+ */
+export function showPanels(view: PanelsView, ids: readonly string[], at: PanelsRoom): PanelsView {
+    const shown = shownPanels(view, at), known = at.panels.map(p => p.id).filter(id => ids.includes(id));
+    if (known.length === 0 || known.every(id => shown.includes(id))) return view;
+    // The whole board opens what fits beside what is open already; a panel or a pair comes before what was.
+    const all = known.length === at.panels.length && known.length > 1;
+    let open: readonly string[] = all ? shown : known;
+    for (const id of all ? known : shown) if (!open.includes(id) && panelsLeast(at.panels, [...open, id], at.layout, at.gutter) <= at.room) open = [...open, id];
+    return { ...view, [at.layout]: open, last: all ? view.last : known[0]! };
+}
+
+/**
  * Takes the view to another layout: its own panels, the one opened last among them.
  *
  * @param view - What the viewer opened

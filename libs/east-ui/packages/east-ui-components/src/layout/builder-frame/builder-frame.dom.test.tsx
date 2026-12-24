@@ -476,6 +476,28 @@ describe("BuilderFrame — auto, overlay and the scrim (#1125 F1)", () => {
         expect([paneOf("start"), document.activeElement]).toEqual([["pinned", false], inMain]);
     });
 
+    test("a pane its host closes from code (`panesRef`) — the Library and the Inspector folded for the panels a run is about — closes as its own collapse does, kept where it persists: the focus goes to its rail where it was in the pane, and stays where it is anywhere else; one closed already is left", async () => {
+        const panes = createRef<BuilderFramePanes>();
+        mount({ start: library({ persist: "local" }), end: properties(), panesRef: panes, children: <button type="button">IN MAIN</button> });
+        frameAt(1440);
+        const inMain = screen.getByRole("button", { name: "IN MAIN" });
+        act(() => { inMain.focus(); });
+        await act(async () => { panes.current!.close("start"); });
+        await told();
+        expect([paneOf("start"), paneOf("end"), document.activeElement, localStorage.getItem(keptName("frame-test.start.dock.collapsed"))]).toEqual([["pinned", true], ["pinned", false], inMain, "true"]);
+        await act(async () => { panes.current!.close("start"); });
+        await told();
+        expect([paneOf("start"), document.activeElement]).toEqual([["pinned", true], inMain]);
+        // The focus in the pane it closes.
+        act(() => { screen.getByRole("button", { name: "Collapse Properties" }).focus(); });
+        await act(async () => { panes.current!.close("end"); });
+        await told();
+        expect([paneOf("end"), document.activeElement]).toEqual([["pinned", true], screen.getByRole("button", { name: "Expand Properties" })]);
+        // Closed from code, it opens from its rail as ever.
+        await press("Expand Library");
+        expect(paneOf("start")).toEqual(["pinned", false]);
+    });
+
     test("what of main the panes leave in view, as their host asks (`panesRef`): main's box, less the overlay pane open over it at either side — a closed one takes nothing (#1585)", async () => {
         const panes = createRef<BuilderFramePanes>();
         mount({ start: library({ mode: "overlay", defaultCollapsed: true }), end: properties({ mode: "overlay", defaultCollapsed: true }), panesRef: panes });
