@@ -6,7 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    BooleanType, DateTimeType, IntegerType, OptionType, SetType, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isFrozenValue,
+    BooleanType, DateTimeType, FloatType, IntegerType, OptionType, SetType, StringType, StructType, VectorType, compareFor, decodeBeast2For, encodeBeast2For,
+    equalFor, isFrozenValue,
     none, parseFor, printFor, some, toEastTypeValue, variant,
     type EastType, type ValueTypeOf,
 } from "@elaraai/east";
@@ -1138,11 +1139,12 @@ const SCOPED_SEARCHES: { readonly name: string; readonly keyType: EastType; read
         misses: [{ lot: "L0", rework: true }, { lot: "L1\u0000", rework: true }],
     },
     {
-        name: "DateTime keys, the last instant East writes among them, an instant past it after",
+        name: "DateTime keys, the years past 9999 and the last instant among them",
         keyType: DateTimeType,
         jobs: [
             { press: "P-1", key: dateTime("2024-01-01T00:00:00.000") }, { press: "P-1", key: dateTime("9999-12-31T23:59:59.999") },
-            { press: "P-1", key: new Date(Date.UTC(10000, 0, 1)) }, { press: "P-2", key: dateTime("9999-12-31T23:59:59.998") },
+            { press: "P-1", key: dateTime("+010000-01-01T00:00:00.000") }, { press: "P-1", key: dateTime("+275760-09-13T00:00:00.000") },
+            { press: "P-2", key: dateTime("9999-12-31T23:59:59.998") },
         ],
         scope: ["P-1"],
         misses: [dateTime("2024-01-01T00:00:00.001")],
@@ -1151,9 +1153,7 @@ const SCOPED_SEARCHES: { readonly name: string; readonly keyType: EastType; read
 
 test("a key search of a scoped page finds, among each of the scope's values' rows in their keys' order, what a search of those rows alone finds: a block a value holding a match, after the rows of the values before it; and with no scope, what a search of every row finds (#1621)", () => {
     for (const { name, keyType, jobs, scope, misses } of SCOPED_SEARCHES) {
-        // The keys no literal writes are among the rows, never the probes.
-        const printable = jobs.map(job => job.key).filter(key => parseFor(toEastTypeValue(keyType))(printFor(toEastTypeValue(keyType))(key as never)).success);
-        const queries = queriesOf(keyType, [...printable, ...misses]);
+        const queries = queriesOf(keyType, [...jobs.map(job => job.key), ...misses]);
         for (const page of [scope, []]) {
             const { controller, asked } = scopedJobs(keyType, jobs, page);
             for (const query of queries) {
@@ -1172,12 +1172,13 @@ test("a key search of a scoped page finds, among each of the scope's values' row
 });
 
 test("a key search of a scoped page East writes no end for is refused, naming the part; one no key matches finds nothing and asks nothing (#1621)", () => {
-    const Timed = StructType({ when: DateTimeType, id: StringType });
-    const { controller, asked } = scopedJobs(Timed, [{ press: "P-1", key: { when: dateTime("9999-12-31T23:59:59.999"), id: "a" } }], ["P-1"]);
-    assert.throws(() => controller.keySearch({ fields: ["9999-12-31T23:59:59.999"] }), /'when' \(DateTime\).*from\.\.to/);
+    // A Vector has no next value to write.
+    const Weighed = StructType({ weights: VectorType(FloatType), id: StringType });
+    const { controller, asked } = scopedJobs(Weighed, [{ press: "P-1", key: { weights: new Float64Array([1]), id: "a" } }], ["P-1"]);
+    assert.throws(() => controller.keySearch({ fields: ["vec[1.0]"] }), /'weights' \(Vector\).*from\.\.to/);
     const before = asked.length;
     assert.deepEqual(controller.keySearch({ key: "not a key" }), some([]));
-    assert.deepEqual(controller.keySearch({ fields: ["9999-12-31T23:59:59.999", "\"a\"", "1"] }), some([]));
+    assert.deepEqual(controller.keySearch({ fields: ["vec[1.0]", "\"a\"", "1"] }), some([]));
     assert.equal(asked.length, before, "nothing more is asked of the record");
 });
 
