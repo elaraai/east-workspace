@@ -82,12 +82,11 @@ const E3_HEAP_MB = 256;
  *  row it is done with: what a program writes sorts in runs, and every collection
  *  is read and written a segment at a time. Two things grow with a Save until
  *  each is full: a merge holds a decoded segment of each run it reads, 32 at
- *  most, and each summary and each totals folds in a table of 65,536 keys at
- *  most. Every row replaced took 94 MiB in a record of 10,000 rows, 138 in one of
- *  200,000, 143 in one of 400,000 and 189 in one of 1,000,000, whose tables are
- *  not full. With them full, in a record of eight times the presses, it took 216
- *  MiB at 300,000 rows and 230 at 600,000: more than this, which holds the sizes
- *  the nightly job sets. */
+ *  most, and the totals a write moves are summed in a table of 16,384 at most.
+ *  Every row replaced took 93 MiB in a record of 10,000 rows, 139 in one of
+ *  200,000 and 149 in one of 1,000,000. In a record of eight times the presses,
+ *  whose table is full, it took 136 MiB at 300,000 rows and 154 at 600,000. No
+ *  load of 2,000,000 rows took more than 117. */
 const RUNNER_PEAK_MB = 192;
 
 // =============================================================================
