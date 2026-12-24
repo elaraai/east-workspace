@@ -160,21 +160,34 @@ describe('a mutation\'s program and its apply in one launch', {
     return storage.objects.write(repo, await encodeDatasetBlob(type, held, (objects) => storage.objects.writeMany(repo, objects)));
   }
 
-  const eastNode = `node ${JSON.stringify(join(dirname(fileURLToPath(import.meta.resolve('@elaraai/east-node-cli'))), '..', 'bin', 'east-node.mjs'))}`;
-  // With no east-c on this machine its script runs east-node, so every case of
-  // which runner is tried runs here all the same
-  const eastC = stockRuntimesOnPath().includes('east-c') ? JSON.stringify(execFileSync('sh', ['-c', 'command -v east-c'], { encoding: 'utf8' }).trim()) : eastNode;
+  const eastNode = [process.execPath, join(dirname(fileURLToPath(import.meta.resolve('@elaraai/east-node-cli'))), '..', 'bin', 'east-node.mjs')].map((path) => JSON.stringify(path)).join(' ');
+  // With no east-c on this machine its script runs east-node, and so with
+  // east-py's, so every case of which runner is tried runs here all the same
+  const runtime = (name: 'east-c' | 'east-py'): string =>
+    stockRuntimesOnPath().includes(name) ? JSON.stringify(execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim()) : eastNode;
+  const eastC = runtime('east-c');
+  const runs = { 'east-c': eastC, 'east-node': eastNode, 'east-py': runtime('east-py') };
 
   /** Puts a runner in the project: it notes that it was run, does `first` when
    *  given it, and then is the real runner. */
-  function runnerScript(name: 'east-c' | 'east-node', first = ''): void {
+  function runnerScript(name: keyof typeof runs, first = ''): void {
     writeFileSync(join(project, 'node_modules', '.bin', name), [
       '#!/bin/sh',
       `echo "${name}" >> ${JSON.stringify(join(project, 'calls'))}`,
       first,
-      `exec ${name === 'east-c' ? eastC : eastNode} "$@"`,
+      `exec ${runs[name]} "$@"`,
       '',
     ].join('\n'), { mode: 0o755 });
+  }
+
+  /** A runner in a project of only some of the runners, on a machine with no
+   *  other. */
+  function runnerOfOnly(...names: (keyof typeof runs)[]): LocalTaskRunner {
+    const bin = join(project, 'node_modules', '.bin');
+    rmSync(bin, { recursive: true });
+    mkdirSync(bin);
+    for (const name of names) runnerScript(name);
+    return new LocalTaskRunner(repo, undefined, { env: { ...process.env, PATH: '/usr/bin:/bin' } });
   }
 
   /** The runners that were run since it was last asked, a process each. */
@@ -326,6 +339,33 @@ describe('a mutation\'s program and its apply in one launch', {
     await assertApplied(killed, delta);
     assert.match(killed.log, /^e3: east-c was ended by SIGKILL without recording a result for the unit, so it runs on east-node$/m);
     assert.deepEqual(calls(), ['east-c', 'east-node']);
+  });
+
+  it('runs on east-py in a project whose one runner it is, a delta the cache answers for too, and looks for the others once', async () => {
+    const unfound = (name: string, next: string): string => `e3: ${name} did not start \\(.*ENOENT.*\\) without recording a result for the unit, so it runs on ${next}\n`;
+    const runner = runnerOfOnly('east-py');
+    const delta = await deltaOf(edited);
+    const first = await launch(runner, delta);
+    await assertApplied(first, delta);
+    assert.match(first.log, new RegExp(`^${unfound('east-c', 'east-node')}${unfound('east-node', 'east-py')}e3: its program took `));
+    const second = await launch(runner, delta);
+    await assertApplied(second, delta);
+    assert.match(second.log, /^e3: its program took /);
+    assert.deepEqual(calls(), ['east-py', 'east-py']);
+
+    // The program's execution is served from the cache, to a process that has not applied its delta, whose launch relays it
+    const spec = { taskHash: emits, inputHashes: [delta], targets };
+    const relayed = await executeLaunch(new LocalStorage(dirname(repo)), runnerOfOnly('east-py'), repo, spec, { anyRuntime: true });
+    assert.equal(relayed.execution.cached, true);
+    assert.deepEqual(relayed.apply, await modelApplied(storage, repo, targets, delta));
+    assert.deepEqual(calls(), ['east-py']);
+  });
+
+  it('fails where no runner is installed, its log naming each', async () => {
+    const none = await launch(runnerOfOnly(), await deltaOf(edited));
+    assert.equal(none.execution.state, 'failed');
+    assert.deepEqual(none.apply, { kind: 'left', why: 'its program did not succeed' });
+    assert.match(none.log, /^e3: east-c did not start .*\ne3: east-node did not start .*\ne3: east-py did not start \(.*ENOENT.*\)\n/);
   });
 
   it('fails where no runner runs the unit, its log saying what the launch ran over', async () => {

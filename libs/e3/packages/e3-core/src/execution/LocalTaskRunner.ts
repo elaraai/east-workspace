@@ -40,7 +40,7 @@ import { executionScratchDir } from './scratch.js';
 import { unitThreads, type Budget, type Grant, type GrantKind } from './budget.js';
 import { unitCap, unitCgroups } from './cgroups.js';
 import {
-  clearUnitOutput, readUnitResult, runnerEnded, stageMergeUnit, stageRunUnit, storeUnitOutput, unitArgv,
+  clearUnitOutput, readUnitResult, runnerCommand, runnerEnded, stageMergeUnit, stageRunUnit, storeUnitOutput, unitArgv,
   type StagedUnit, type StockRunner, type TaskUnit,
 } from './units.js';
 import { stepsSaid } from './unit-forms.js';
@@ -212,16 +212,16 @@ declare module './cache.js' {
      *  probe missed. Runtime-only; no grant is held unless it calls local. */
     body?: TaskBodyExecutor;
     /** Whether any stock runtime may run the execution in place of the one
-     *  its task names: a record's program, which runs on east-node where its
-     *  east-c cannot run (`TaskExecuteOptions.anyRuntime`, #1573).
-     *  Runtime-only, and never hashed. */
+     *  its task names: a record's program, which another runs where its east-c
+     *  cannot run (`TaskExecuteOptions.anyRuntime`, #1573). Runtime-only, and
+     *  never hashed. */
     anyRuntime?: boolean;
-    /** Where the runner the execution runs under could not run an east-c
-     *  ({@link runnerSearchKey}): a unit {@link anyRuntime} lets run anywhere
-     *  runs on east-node at once from there, and the unit that finds one adds
-     *  where. Kept by the runner, so a runner that searches elsewhere tries its
-     *  east-c again. Runtime-only. */
-    eastCUnusable?: Set<string>;
+    /** What stands in for an east-c, by where the runner the execution runs
+     *  under searched for one it could not run ({@link runnerSearchKey}): a unit
+     *  {@link anyRuntime} lets run anywhere runs on it at once from there, and
+     *  the unit that finds one adds it. Kept by the runner, so a runner that
+     *  searches elsewhere tries its east-c again. Runtime-only. */
+    standIns?: Map<string, StandIn>;
     /** What the delta the task emits is applied to in the same launch
      *  ({@link LocalTaskRunner.executeMutation}), and who is told how that
      *  ended. Runtime-only, and never hashed. */
@@ -284,9 +284,10 @@ export class LocalTaskRunner implements TaskRunner {
    *  why: not tried again by this runner. */
   private readonly intakeUnusable = new Map<string, string>();
 
-  /** Where this runner could not run an east-c for a unit any runtime may run
-   *  (`ExecuteOptions.eastCUnusable`): not tried again from there. */
-  private readonly eastCUnusable = new Set<string>();
+  /** What stands in for an east-c this runner could not run for a unit any
+   *  runtime may run, by where it searched (`ExecuteOptions.standIns`): that
+   *  east-c is not tried again from there. */
+  private readonly standIns = new Map<string, StandIn>();
 
   /** A local runner takes in whole any delivery its machine holds. */
   readonly wholeIntakeLimit = null;
@@ -352,7 +353,7 @@ export class LocalTaskRunner implements TaskRunner {
       extraEnv: options?.extraEnv,
       anyRuntime: options?.anyRuntime,
       width: options?.width,
-      eastCUnusable: this.eastCUnusable,
+      standIns: this.standIns,
       ...this.settings,
     };
   }
@@ -379,7 +380,7 @@ export class LocalTaskRunner implements TaskRunner {
       extraEnv: options?.extraEnv,
       anyRuntime: options?.anyRuntime,
       splitScope: options?.splitScope,
-      eastCUnusable: this.eastCUnusable,
+      standIns: this.standIns,
       ...this.settings,
     }));
   }
@@ -789,27 +790,31 @@ function runnerSearchKey(repo: string, options: ExecuteOptions): string {
   return [path.dirname(repo), process.cwd(), pathOf(options.env ?? process.env) ?? ''].join('\n');
 }
 
+/** What may run a unit in place of an east-c that cannot. */
+type StandIn = 'east_node' | 'east_py';
+
 /**
- * Whether a unit may run on east-node where its east-c cannot run: its caller
+ * Whether a unit may run on another runner where its own cannot run: its caller
  * lets any runtime run it — a record's program (#1573) — and its runner is
  * east-c naming no platform, so its program calls none and every runtime runs
  * it alike, and its task names no environment, whose own bins are where it
  * would find its runner.
  */
-function eastNodeMayStandIn(runner: StockRunner, task: TaskObject, options: ExecuteOptions): boolean {
+function mayStandIn(runner: StockRunner, task: TaskObject, options: ExecuteOptions): boolean {
   return options.anyRuntime === true && runner.type === 'east_c' && runner.value.platforms.length === 0 && task.environment.type === 'none';
 }
 
-/** East-node, reading a unit's inputs as its east-c runner was to. */
-function eastNodeFor(runner: StockRunner): StockRunner {
-  return variant('east_node', { platforms: [], decode: runner.value.decode });
+/** A runner standing in for a unit's own, reading its inputs as that one was to. */
+function standingIn(name: StandIn, runner: StockRunner): StockRunner {
+  return variant(name, { platforms: [], decode: runner.value.decode });
 }
 
-/** The runner a unit runs on here: east-node in place of an east-c its runner
- *  could not run from where it searches ({@link ExecuteOptions.eastCUnusable}),
- *  else its own. */
+/** The runner a unit runs on here: what stands in for an east-c its runner
+ *  could not run from where it searches ({@link ExecuteOptions.standIns}), else
+ *  its own. */
 function unitRunnerHere(runner: StockRunner, task: TaskObject, repo: string, options: ExecuteOptions): StockRunner {
-  return eastNodeMayStandIn(runner, task, options) && options.eastCUnusable?.has(runnerSearchKey(repo, options)) === true ? eastNodeFor(runner) : runner;
+  const name = mayStandIn(runner, task, options) ? options.standIns?.get(runnerSearchKey(repo, options)) : undefined;
+  return name === undefined ? runner : standingIn(name, runner);
 }
 
 /** One attempt at an execution's runners: its hold on the budget, the cgroup
@@ -860,9 +865,10 @@ interface Requeue {
  *  whose launcher finds no native binary, or that crashes records no result
  *  for the unit, so the unit runs again on east-node in the same attempt, its
  *  log saying why, and every later such unit its runner searches for a runner
- *  from the same place runs on east-node at once. An attempt e3 stopped, or
- *  its cap killed, is no east-c that could not run; neither is a run that
- *  recorded its failure.
+ *  from the same place runs on east-node at once. Where no east-node starts
+ *  either, as in a project whose one runner is east-py, it runs on east-py in
+ *  the same way. An attempt e3 stopped, or its cap killed, is no east-c that
+ *  could not run; neither is a run that recorded its failure.
  *
  *  Given a `mutation` (#1990), the unit's output is a delta, and a `patch` after
  *  the program applies it to the record, in the same process
@@ -939,7 +945,7 @@ export async function taskExecuteBody(
     if (fetching) fetcher.start();
 
     // Step 6: What the runner runs, by the body: a unit, on the runner it runs
-    // on — its own, or east-node in place of an east-c that could not run it
+    // on — its own, or what stands in for an east-c that could not run it
     // (#1573) — whose argv is built at each spawn; or a command's argv.
     const outputPath = path.join(scratchDir, 'output.beast2');
     let toRun: { unit: TaskUnit; runner: StockRunner } | null = null;
@@ -1081,10 +1087,13 @@ export async function taskExecuteBody(
       return null;
     };
 
+    /** Whether a runner's process never started: none was found, say. */
+    const unstarted = (result: RunnerEnd): boolean => result.exitCode === null && result.signal === null;
+
     /** What a runner that could not run its unit said of it, beside how it
      *  ended: why it did not start, when it did not. */
-    const unrunSaid = (result: RunnerEnd): string =>
-      `${runnerEnded(result)}${result.exitCode === null && result.signal === null && result.error !== null ? ` (${result.error})` : ''}`;
+    const unrunSaid = (runner: StockRunner, result: RunnerEnd): string =>
+      `${runnerCommand(runner)} ${runnerEnded(result)}${unstarted(result) && result.error !== null ? ` (${result.error})` : ''}`;
 
     /** Spawns one attempt's runner, and resolves with the execution's record
      *  when it did not end well — `null` when it did, and what to run again
@@ -1117,14 +1126,22 @@ export async function taskExecuteBody(
       // stopped nothing: a unit any runtime may run runs on east-node, in the
       // same attempt, and so does every later one its runner runs from here, as
       // an intake falls back (#1573). Its log says why, after what east-c said.
-      if (toRun !== null && recorded === null && !result.stoppedByE3 && eastNodeMayStandIn(toRun.runner, task, options)) {
-        options.eastCUnusable?.add(runnerSearchKey(repo, options));
-        toRun.runner = eastNodeFor(toRun.runner);
-        await attempt.note(`east-c ${unrunSaid(result)} without recording a result for the unit, so it runs on east-node`);
-        // What a crash wrote goes first: a runner writes its output only where
-        // nothing is.
-        await clearUnitOutput(toRun.unit);
-        return spawnRunner(unitArgv(toRun.runner, toRun.unit, options.verbose), toRun.unit, held);
+      // Where no east-node starts in its place, it goes on to east-py; one that
+      // did start has had its try
+      if (toRun !== null && recorded === null && !result.stoppedByE3 && mayStandIn(toRun.unit.runner, task, options)) {
+        const tried = toRun.runner;
+        const next: StandIn | null = tried.type === 'east_c' ? 'east_node' : tried.type === 'east_node' && unstarted(result) ? 'east_py' : null;
+        if (next !== null) {
+          options.standIns?.set(runnerSearchKey(repo, options), next);
+          toRun.runner = standingIn(next, toRun.unit.runner);
+          await attempt.note(`${unrunSaid(tried, result)} without recording a result for the unit, so it runs on ${runnerCommand(toRun.runner)}`);
+          // What a crash wrote goes first: a runner writes its output only where
+          // nothing is.
+          await clearUnitOutput(toRun.unit);
+          return spawnRunner(unitArgv(toRun.runner, toRun.unit, options.verbose), toRun.unit, held);
+        }
+        // None of them is here: the log has named the others
+        if (unstarted(result)) await attempt.note(unrunSaid(tried, result));
       }
       // What a mutation's launch ran over, where its patch was what failed or
       // nothing says what did: its objects are in the store, so its log has all
@@ -1205,8 +1222,8 @@ export async function taskExecuteBody(
           cgroup = await cgroups.create(`unit-${executionId.replaceAll('-', '')}-${attempts}`, cap).catch(() => null);
         }
         const held: Attempt = { grant, cgroup, cap: cgroup === null ? null : cap, reservation };
-        // A unit runs on the runner it has come to: east-node, once its east-c
-        // could not run
+        // A unit runs on the runner it has come to: what stands in for its
+        // east-c, once that could not run
         ended = await spawnRunner(toRun === null ? args : unitArgv(toRun.runner, toRun.unit, options.verbose), toRun?.unit ?? null, held);
       } finally {
         grant?.release();
