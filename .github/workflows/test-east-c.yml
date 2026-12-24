@@ -872,7 +872,7 @@ jobs:
           uv sync --all-extras --all-packages --no-build-isolation \
             --reinstall-package elaraai-east-py --refresh-package elaraai-east-py
           cd packages/east-py-llm
-          uv run --package elaraai-east-py-llm pytest tests/test_llm_interchange.py -v --no-cov
+          uv run --package elaraai-east-py-llm pytest tests/test_llm_interchange.py -v
 
   # The published shape, as package-east-c-datascience above: built on the
   # runner's glibc floor, staged as the npm package ships it

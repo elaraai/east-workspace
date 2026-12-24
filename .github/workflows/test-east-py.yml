@@ -611,4 +611,4 @@ jobs:
 
       - name: Run east-py-llm unit tests (pytest)
         working-directory: libs/east-py/packages/east-py-llm
-        run: uv run --no-sync --package elaraai-east-py-llm pytest tests -v --no-cov
+        run: uv run --no-sync --package elaraai-east-py-llm pytest tests -v

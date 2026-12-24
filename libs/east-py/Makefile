@@ -138,7 +138,7 @@ EAST_LLM_FIXTURES = $(REPO_ROOT)/libs/east-llm/packages/east-llm/test/fixtures
 test-east-py-llm:
 	@$(MAKE) --no-print-directory -C ../east-llm test-export
 	EAST_LLM_MODEL_DIR=$(EAST_LLM_FIXTURES) uv run --package elaraai-east-py-llm --all-extras python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_LLM_IR_DIR) -p east_py_llm $(QUIET_FLAG)
-	cd packages/east-py-llm && uv run pytest tests -q --no-cov
+	cd packages/east-py-llm && uv run pytest tests -q
 
 ## Run all tests
 test:
