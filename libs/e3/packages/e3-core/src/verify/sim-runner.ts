@@ -34,7 +34,6 @@ import {
   executeUnit,
   readBeast2Manifest,
   spliceBeast2,
-  type Unit,
 } from '@elaraai/east';
 import { randomStream, type PlatformFunction } from '@elaraai/east/internal';
 import {
@@ -106,14 +105,9 @@ import { applyInMemory } from '../execution/mutation-memory.js';
 import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
-  UNIT_OUTPUT_DIR,
   callUnitOf,
-  emitsRuns,
-  emittedCollectionType,
   intakeUnitOf,
   mergeUnitOf,
-  outputMergeUnitOf,
-  outputRunsOf,
   runUnitOf,
   unitOutputOf,
   type UnitForm,
@@ -1051,17 +1045,6 @@ export interface InProcessUnitRunnerOptions {
   readonly beforeUnit?: (taskHash: string, inputHashes: readonly string[]) => Promise<void> | void;
 }
 
-function namesInDir(files: ReadonlyMap<string, Uint8Array>, dir: string): string[] {
-  const names = new Set<string>();
-  const prefix = `${dir}/`;
-  for (const path of files.keys()) {
-    if (path.startsWith(prefix)) {
-      names.add(path.slice(prefix.length).split('/')[0]!);
-    }
-  }
-  return [...names];
-}
-
 function segmentFileOf(files: ReadonlyMap<string, Uint8Array>, manifest: string, hash: string): Uint8Array {
   const seg = files.get(`${manifest}.segments/${hash}.beast2`);
   if (seg === undefined) throw new Error(`InProcessUnitRunner: missing segment ${hash} of ${manifest}`);
@@ -1365,9 +1348,7 @@ export class InProcessUnitRunner implements TaskRunner {
     }
 
     const files = new Map<string, Uint8Array>();
-    const staged = new Map<string, string>();
     const stage = async (name: string, hash: string): Promise<void> => {
-      staged.set(name, hash);
       files.set(name, await storage.objects.read(this.repo, hash));
     };
 
@@ -1388,56 +1369,32 @@ export class InProcessUnitRunner implements TaskRunner {
     const startedAt = new Date(this.now());
     await attempt.recordOwner(this.owner, startedAt);
 
+    /** A unit failed: its message is the end of the execution's stderr, as a runner's is. */
+    const recordFailed = async (msg: string): Promise<ExecutionResult> => {
+      const stderrLine = `Error: ${msg}\n`;
+      options.onStderr?.(stderrLine);
+      const stderrLog = attempt.log('stderr');
+      void stderrLog.push(stderrLine);
+      await stderrLog.idle();
+      return attempt.recordFailed(1, `Exit code: 1\nstderr:\nError: ${msg}`);
+    };
+
     // Every failure from `recordRunning` on MUST settle the execution record (never leaving a zombie 'running' entry!):
     // its own write may land and report that it failed
     try {
       await attempt.recordRunning(this.owner, startedAt);
       this.executedUnits++;
       const io = new InMemoryUnitIO([...files.entries()]);
-      let unitResult = await executeUnit(form.unit, io, { platforms: (name) => this.resolvePlatforms(name) });
+      const unitResult = await executeUnit(form.unit, io, { platforms: (name) => this.resolvePlatforms(name) });
       if (options.signal?.aborted) {
         return await attempt.recordStopped('cancelled', 'cancelled: aborted during unit execution');
       }
 
-      let runs: string[] = [];
-      let outputFiles: ReadonlyMap<string, Uint8Array> = io.files;
-
-      if (unitResult.outcome.type === 'ok' && emitsRuns(form.unit)) {
-        runs = outputRunsOf(namesInDir(io.files, UNIT_OUTPUT_DIR));
-        const merging = outputMergeUnitOf(form.unit, runs);
-        if (merging !== null) {
-          const mergeEntries: Array<[string, Uint8Array]> = [...io.files.entries()]
-            .filter(([path]) => path.startsWith(`${UNIT_OUTPUT_DIR}/`));
-          const outKind = form.unit.work.type === 'run' ? form.unit.work.value.output : null;
-          if (outKind?.type === 'dict' && outKind.value.merge.type === 'some') {
-            const name = outKind.value.merge.value;
-            mergeEntries.push([name, await storage.objects.read(this.repo, staged.get(name)!)]);
-          }
-          const mergeIo = new InMemoryUnitIO(mergeEntries);
-          unitResult = await executeUnit(merging, mergeIo, { platforms: (name) => this.resolvePlatforms(name) });
-          const combined = new Map<string, Uint8Array>(io.files);
-          for (const [k, v] of mergeIo.files) combined.set(k, v);
-          outputFiles = combined;
-        }
-      }
-
-      if (options.signal?.aborted) {
-        return await attempt.recordStopped('cancelled', 'cancelled: aborted before storing output');
-      }
-
-      if (unitResult.outcome.type === 'failed') {
-        const msg = unitResult.outcome.value.message;
-        const stderrLine = `Error: ${msg}\n`;
-        options.onStderr?.(stderrLine);
-        const stderrLog = attempt.log('stderr');
-        void stderrLog.push(stderrLine);
-        await stderrLog.idle();
-        return await attempt.recordFailed(1, `Exit code: 1\nstderr:\nError: ${msg}`);
-      }
+      if (unitResult.outcome.type === 'failed') return await recordFailed(unitResult.outcome.value.message);
 
       let launched: Extract<LaunchedPatch<'aborted'>, { store: unknown }> | null = null;
       if (mutation !== null) {
-        const patched = await applyInMemory<'aborted'>(storage, this.repo, { unit: form.unit, runs, files: outputFiles }, mutation.targets, {
+        const patched = await applyInMemory<'aborted'>(storage, this.repo, { unit: form.unit, files: io.files }, mutation.targets, {
           run: async (unit, patchFiles) => {
             const patchIo = new InMemoryUnitIO(patchFiles);
             const { outcome } = await executeUnit(unit, patchIo, { platforms: (name) => this.resolvePlatforms(name) });
@@ -1446,10 +1403,11 @@ export class InProcessUnitRunner implements TaskRunner {
           note: (line) => attempt.note(line),
         });
         if ('ended' in patched) return await attempt.recordStopped('cancelled', 'cancelled: aborted during the patch unit');
+        if ('failed' in patched) return await (patched.ran ? recordFailed(patched.failed) : attempt.recordError(patched.failed));
         launched = patched;
       }
 
-      const { outputHash, applied } = await storedBeside(this.storeUnitOutput(storage, form.unit, runs, outputFiles, staged), launched);
+      const { outputHash, applied } = await storedBeside(storeUnitWritten(storage, this.repo, io.files, unitOutputOf(form.unit)), launched);
       const succeeded = await attempt.recordSuccess(outputHash);
       if (applied !== undefined) mutation!.answered(ids.executionId, applied);
       return succeeded;
@@ -1459,20 +1417,6 @@ export class InProcessUnitRunner implements TaskRunner {
       }
       return attempt.recordError(err instanceof Error ? err.message : String(err));
     }
-  }
-
-  private async storeUnitOutput(
-    storage: StorageBackend,
-    unit: Unit,
-    runs: readonly string[],
-    files: ReadonlyMap<string, Uint8Array>,
-    staged: ReadonlyMap<string, string>,
-  ): Promise<string> {
-    const place = unitOutputOf(unit, runs);
-    if ('file' in place) return storeUnitWritten(storage, this.repo, files, place.file);
-    const program = staged.get(place.program);
-    if (program === undefined) throw new Error(`InProcessUnitRunner: program ${place.program} not staged`);
-    return storeCollection(storage, this.repo, emittedCollectionType(await storage.objects.read(this.repo, program), place.empty), []);
   }
 
   private async stageDatasets(storage: StorageBackend, hashes: readonly string[], files: Map<string, Uint8Array>): Promise<string[]> {

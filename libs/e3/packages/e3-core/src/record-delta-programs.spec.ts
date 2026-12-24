@@ -4,10 +4,10 @@
  */
 
 /**
- * The programs a load is applied with (`record-delta-programs.ts`), each run as
- * a task named for east-c, as a load runs it: on east-node where a machine has no
- * east-c. What a delta's merge makes of two changes of one key, and what its
- * route to a collection gives a `patch` unit.
+ * The programs a stored change is applied with (`record-delta-programs.ts`),
+ * each run as a task named for east-c, as e3 runs it: on east-node where a
+ * machine has no east-c. What a delta's merge makes of two changes of one key,
+ * and what each program that reads a change gives the patch it is for.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -22,7 +22,7 @@ import {
   RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, mutationDeltaType, patchOpsType, type DeltaTarget,
 } from '@elaraai/e3-types';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
-import { deltaMerge, deltaRoute, type DeltaArm } from './record-delta-programs.js';
+import { deltaMerge, deltaRoute, storedRelay, summaryNet, totalsMoved, type DeltaArm } from './record-delta-programs.js';
 import { LocalStorage } from './storage/local/index.js';
 import { createTestRepo, removeTestRepo } from './test-helpers.js';
 import { datasetRead, datasetWrite } from './trees.js';
@@ -51,8 +51,9 @@ const row = (press: string, hours: bigint): ValueTypeOf<typeof JobType> => ({ pr
 
 const LARGEST = (1n << 63n) - 1n;
 const encodeTask = encodeBeast2For(TaskObjectType);
+const total = (ik: string, count: bigint, ms: bigint): [ValueTypeOf<typeof TotalKey>, Totals] => [{ ik, k: null }, { count, ms }];
 
-describe("a load's delta programs, as a load runs them", () => {
+describe('the programs of a stored change, as e3 runs them', () => {
   let repo: string;
   let storage: LocalStorage;
   let runner: LocalTaskRunner;
@@ -81,6 +82,91 @@ describe("a load's delta programs, as a load runs them", () => {
     if (result.state === 'success') return { output: (await datasetRead(storage, repo, result.outputHash!)).value };
     return { refused: `${stderr}${result.error ?? ''}` };
   }
+
+  /** Stores a delta of these changes. */
+  const store = async (changes: readonly Change[]): Promise<string> => datasetWrite(storage, repo, new SortedMap(
+    changes.map(([name, key, op]) => [variant(name, key), variant(name, op)] as const), compareFor(DeltaType.key) as (a: unknown, b: unknown) => -1 | 0 | 1), DeltaType);
+  /** Asserts a program gave a Dict of these entries and no others. */
+  const holds = (type: EastType, answer: Awaited<ReturnType<typeof run>>, expected: ReadonlyArray<readonly [unknown, unknown]>): void => {
+    assert.ok('output' in answer, 'refused' in answer ? answer.refused : '');
+    const { key } = type as DictType<EastType, EastType>;
+    const wanted = new SortedMap(expected.map(([at, op]): [unknown, unknown] => [at, op]), compareFor(key) as (a: unknown, b: unknown) => -1 | 0 | 1);
+    assert.ok((equalFor(type) as (a: unknown, b: unknown) => boolean)(answer.output, wanted), (printFor(type) as (value: unknown) => string)(answer.output));
+  };
+
+  describe('the relay', () => {
+    it('emits each change of a delta as it is, whatever it changes', async () => {
+      const own = variant('own', 'z');
+      const changes: Change[] = [
+        ['$external', "cannot mutate external source 'erp'", null], ['$conflict', 'P1 is not held', null],
+        ['primary', own, variant('update', variant('patch', { press: variant('replace', { before: 'P1', after: 'P2' }), hours: variant('unchanged', null) }))],
+        ['primary', variant('erp', 'a'), variant('delete', row('P1', 3n))], ['by_press', { ik: 'P1', k: own }, variant('insert', 3n)],
+        ['load', { ik: 'P1', k: 'own' }, add(0n, 0n)], ['week', { ik: 'P1', k: 'own' }, add(-LARGEST, LARGEST)],
+      ];
+      holds(DeltaType, await run(storedRelay(DELTA), [await store(changes)], null), changes.map(([name, key, op]) => [variant(name, key), variant(name, op)]));
+      holds(DeltaType, await run(storedRelay(DELTA), [await store([])], null), []);
+    });
+
+    it('is one program for a type, of a Dict and nothing else', () => {
+      assert.deepEqual(storedRelay(DELTA), storedRelay(toEastTypeValue(DeltaType)));
+      assert.throws(() => storedRelay(toEastTypeValue(ArrayType(StringType))), /a launch applies a Dict of changes, not \.Array/);
+    });
+  });
+
+  describe("a summary's net", () => {
+    const net = async (name: string, changes: readonly Change[]): ReturnType<typeof run> => run(summaryNet(DELTA, name), [await store(changes)], null);
+    const of = (ik: string, k: string): ValueTypeOf<typeof ChangeKey> => ({ ik, k });
+
+    it("adds up the sources' changes of each total, under the key it is held by, and gives no other collection's", async () => {
+      const changes: Change[] = [
+        ['primary', variant('own', 'a'), variant('insert', row('P1', 3n))], ['by_press', { ik: 'P1', k: variant('own', 'a') }, variant('insert', 3n)],
+        ['load', of('P1', 'erp'), add(2n, 20n)], ['load', of('P1', 'own'), add(-1n, 5n)], ['load', of('P2', 'own'), add(4n, 0n)],
+        ['week', of('P1', 'erp'), add(7n, 70n)],
+      ];
+      holds(TotalsType, await net('load', changes), [total('P1', 1n, 25n), total('P2', 4n, 0n)]);
+      holds(TotalsType, await net('week', changes), [total('P1', 7n, 70n)]);
+      holds(TotalsType, await net('week', changes.slice(0, 5)), []);
+    });
+
+    it('leaves out a total whose changes come to nothing, and not one whose rows or time alone do', async () => {
+      holds(TotalsType, await net('load', [
+        ['load', of('P1', 'erp'), add(2n, 20n)], ['load', of('P1', 'own'), add(-2n, -20n)],
+        ['load', of('P2', 'erp'), add(2n, 20n)], ['load', of('P2', 'own'), add(-2n, 1n)],
+        ['load', of('P3', 'erp'), add(2n, 20n)], ['load', of('P3', 'own'), add(1n, -20n)],
+      ]), [total('P2', 0n, 21n), total('P3', 3n, 0n)]);
+    });
+
+    it('refuses a sum past an Integer', async () => {
+      const answer = await net('load', [['load', of('P1', 'erp'), add(LARGEST, 0n)], ['load', of('P1', 'own'), add(1n, 0n)]]);
+      assert.ok('refused' in answer);
+      assert.match(answer.refused, /summary totals delta overflows 64-bit Integer/);
+    });
+
+    it("is of a summary the delta names, and of no index's entries nor its rows", () => {
+      assert.notDeepEqual(summaryNet(DELTA, 'load'), summaryNet(DELTA, 'week'));
+      for (const name of ['by_crew', 'by_press', 'primary']) assert.throws(() => summaryNet(DELTA, name), new RegExp(`the delta names no summary '${name}': it has `));
+    });
+  });
+
+  describe("what one source's totals moved by", () => {
+    const totalsOf = async (entries: [ValueTypeOf<typeof TotalKey>, Totals][]): Promise<string> =>
+      datasetWrite(storage, repo, new SortedMap(entries, compareFor(TotalKey)), TotalsType);
+    const TOTALS = toEastTypeValue(TotalsType);
+
+    it('gives each total that differs what it changed by, one that came or went whole, and none that is as it was', async () => {
+      const before = await totalsOf([total('gone', 2n, 20n), total('less', 5n, 50n), total('more', 1n, 10n), total('same', 3n, 30n), total('time', 4n, 40n)]);
+      const after = await totalsOf([total('come', 6n, 60n), total('less', 2n, 50n), total('more', 9n, 11n), total('same', 3n, 30n), total('time', 4n, 0n)]);
+      holds(TotalsType, await run(totalsMoved(TOTALS), [before, after], null),
+        [total('come', 6n, 60n), total('gone', -2n, -20n), total('less', -3n, 0n), total('more', 8n, 1n), total('time', 0n, -40n)]);
+      holds(TotalsType, await run(totalsMoved(TOTALS), [before, before], null), []);
+    });
+
+    it('is of totals and nothing else', () => {
+      for (const type of [EntriesType, ArrayType(RecordSummaryTotalsType)]) {
+        assert.throws(() => totalsMoved(toEastTypeValue(type)), /a summary's totals are a Dict of what each comes to, not /);
+      }
+    });
+  });
 
   describe('the merge', () => {
     const ChangesType = ArrayType(StructType({ at: DeltaType.key, op: DeltaType.value }));
@@ -145,18 +231,10 @@ describe("a load's delta programs, as a load runs them", () => {
   });
 
   describe('a route', () => {
-    const store = async (changes: readonly Change[]): Promise<string> => datasetWrite(storage, repo, new SortedMap(
-      changes.map(([name, key, op]) => [variant(name, key), variant(name, op)] as const), compareFor(DeltaType.key) as (a: unknown, b: unknown) => -1 | 0 | 1), DeltaType);
     /** What a collection's route gives of a delta, between two keys. */
     const routed = async (arm: DeltaArm, changes: readonly Change[], from: option<unknown> = none, to: option<unknown> = none) => {
       const route = deltaRoute(DELTA, arm);
       return run(route.ir, [await store(changes), await storage.objects.write(repo, route.encodeBounds({ base: 'b'.repeat(64), from, to }))], null);
-    };
-    const holds = (type: EastType, answer: Awaited<ReturnType<typeof run>>, expected: ReadonlyArray<readonly [unknown, unknown]>): void => {
-      assert.ok('output' in answer, 'refused' in answer ? answer.refused : '');
-      const { key } = type as DictType<EastType, EastType>;
-      const wanted = new SortedMap(expected.map(([at, op]): [unknown, unknown] => [at, op]), compareFor(key) as (a: unknown, b: unknown) => -1 | 0 | 1);
-      assert.ok((equalFor(type) as (a: unknown, b: unknown) => boolean)(answer.output, wanted), (printFor(type) as (value: unknown) => string)(answer.output));
     };
 
     const rows = ['a', 'b', 'c', 'd'].map((id, i) => [variant('erp', id), variant('insert', row('P1', BigInt(i)))] as const);
@@ -185,8 +263,7 @@ describe("a load's delta programs, as a load runs them", () => {
     });
 
     it("gives a summary's changes under the key it holds, without those that add nothing", async () => {
-      const total = (ik: string, value: Totals) => [{ ik, k: null }, value] as const;
-      holds(OPS.totals, await routed({ name: 'load', holds: 'totals', source: 'erp' }, delta), [total('P1', { count: 4n, ms: 6n }), total('P3', { count: 0n, ms: 7n })]);
+      holds(OPS.totals, await routed({ name: 'load', holds: 'totals', source: 'erp' }, delta), [total('P1', 4n, 6n), total('P3', 0n, 7n)]);
     });
 
     it("refuses a change of another source than the load's, in a row, an entry or a total", async () => {

@@ -58,16 +58,22 @@ it('admits of a mutation\'s launch its program\'s objects and, whole, the collec
   };
   const input = await collection();
   const program = await taskClosure(storage, repo, taskHash, task, [input.hash]);
-  const admits = async (targets: Parameters<typeof mutationClosure>[3]['targets'], of: ReadonlyArray<Awaited<ReturnType<typeof collection>>>): Promise<void> => {
+  const admits = async (
+    targets: Parameters<typeof mutationClosure>[3]['targets'], of: ReadonlyArray<Awaited<ReturnType<typeof collection>>>, indexes: readonly string[] = [],
+  ): Promise<void> => {
     const parts = new Set<string>();
     assert.deepEqual(await mutationClosure(storage, repo, task, { taskHash, inputHashes: [input.hash], targets }, parts),
-      [...new Set([...program, ...of.flatMap(({ objects }) => objects)])].sort());
+      [...new Set([...program, ...indexes, ...of.flatMap(({ objects }) => objects)])].sort());
     assert.deepEqual([...parts].sort(), [input, ...of].flatMap(({ segments }) => segments).sort(), 'its parts are every segment it may read');
   };
 
   const primary = await collection();
   const index = await collection();
-  await admits({ kind: 'plain', targets: new Map([['primary', primary.hash], ['by_press', index.hash]]) }, [primary, index]);
+  await admits({
+    kind: 'plain',
+    targets: new Map([['primary', primary.hash], ['by_press', index.hash]]),
+    indexes: new Map([['by_press', 'a'.repeat(64)]]),
+  }, [primary, index], ['a'.repeat(64)]);
 
   // The external source's collections are no write's to change: none is admitted
   const external = await collection();
@@ -83,7 +89,7 @@ it('admits of a mutation\'s launch its program\'s objects and, whole, the collec
       ]),
     },
     allowed: new Set(['own']),
-  }, [primary, index, merged]);
+  }, [primary, index, merged], ['a'.repeat(64), 'b'.repeat(64)]);
 
   // A launch of one collection reads it alone
   await admits({ kind: 'collection', target: 'by_press', base: index.hash, summary: false }, [index]);

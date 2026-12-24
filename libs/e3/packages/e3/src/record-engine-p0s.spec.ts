@@ -510,7 +510,7 @@ describe('record index engine P0s', () => {
       assert.equal(byPatch.size, 3); // update a, delete b, insert d
     });
 
-    it('emits only DELTA_CONFLICT and skips dead index maintenance after conflict', () => {
+    it('ends a write at its first stale row: its conflict, nothing of that row or a later one, and no index\'s maintenance of either', () => {
       const Row = StructType({ status: StringType, explode: BooleanType });
       const rec = record('r', DictType(StringType, Row), {
         initial: new Map(),
@@ -540,9 +540,9 @@ describe('record index engine P0s', () => {
       const patchProg = buildMutationProgram(rec, rec.mutations.patch).compile([]) as (
         s: unknown, p: unknown, emit: (k: unknown, v: unknown) => null,
       ) => unknown;
-      const runPatch = (patchVal: unknown): string[] => {
+      const runPatch = (patchVal: unknown, held = state): string[] => {
         const out: string[] = [];
-        patchProg(state, patchVal, (k) => { out.push((k as { type: string }).type); return null; });
+        patchProg(held, patchVal, (k) => { out.push((k as { type: string }).type); return null; });
         return out;
       };
       // (a) stale row update
@@ -594,13 +594,26 @@ describe('record index engine P0s', () => {
         [DELTA_CONFLICT],
       );
 
-      // 3. editOps delete of missing key must emit only DELTA_CONFLICT and skip index maintenance on `bomb`
+      // 3. An edit's delete of a missing key must emit only DELTA_CONFLICT and skip index maintenance on `bomb`, which
+      // the body wrote first and the write reaches second
       const editProg = buildMutationProgram(rec, rec.mutations.delMissing).compile([]) as (
         s: unknown, k: string, emit: (k: unknown, v: unknown) => null,
       ) => unknown;
       const editOut: Array<{ target: string }> = [];
-      editProg(state, 'missing', (k) => { editOut.push({ target: (k as { type: string }).type }); return null; });
+      editProg(state, 'absent', (k) => { editOut.push({ target: (k as { type: string }).type }); return null; });
       assert.deepEqual(editOut.map((e) => e.target), [DELTA_CONFLICT]);
+
+      // 4. The rows before it are written by then: the conflict, which the delta sorts first, refuses them with it
+      const live = { status: 'live', explode: false };
+      assert.deepEqual(
+        runPatch(variant('patch', new SortedMap<string, unknown>([
+          ['a', variant('update', diffRow(live, { status: 'next', explode: false }))],
+          ['absent', variant('delete', live)],
+          ['bomb', variant('delete', { status: 'live', explode: true })],
+        ])), new SortedMap([['a', live], ['bomb', { status: 'live', explode: true }]])),
+        ['primary', 'by_status', 'by_status', DELTA_CONFLICT],
+      );
+      assert.ok(compareFor(StringType)(DELTA_CONFLICT, 'by_status') < 0);
     });
   });
 

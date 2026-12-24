@@ -17,10 +17,11 @@
  */
 
 import {
-  Beast2LimitError, variant, some, none, isVariant, ArrayType, BlobType, DateTimeType, NullType, PatchType, SortedMap, SortedSet, StringType, compareFor,
+  Beast2LimitError, variant, some, none, ArrayType, BlobType, DateTimeType, NullType, StringType, compareFor,
   decodeBeast2, encodeBeast2For, decodeBeast2For, fromEastTypeValue, isTypeValueStructurallyEqual, parseFor, printFor,
-  printTypeValueSummary, readBeast2LogicalBytes, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue,
+  printTypeValueSummary, readBeast2LogicalBytes, readBeast2Type, toEastTypeValue, type EastTypeValue,
 } from '@elaraai/east';
+import { readBeast2RootCase } from '@elaraai/east/internal';
 import {
   COMPOSITE_SOURCE_NAME,
   MAX_COMPOSITE_SOURCES,
@@ -35,12 +36,9 @@ import {
   decodePackageObject,
   decodeRecordIndexObject,
   decodeRecordObject,
-  encodeDatasetBlob,
   indexCollectionType,
   indexWindowType,
   isCollectionRoot,
-  mutationDeltaType,
-  type DeltaTarget,
   type MutationObject,
   type PackageObject,
   type RecordArgPreview,
@@ -52,20 +50,17 @@ import {
   type RecordSourceObject,
   type Structure,
 } from '@elaraai/e3-types';
-import {
-  DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError,
-  applyCompositeSummaryMergedDelta,
-  type CompositeDeltaResult, type DeltaEntry,
-} from './record-apply.js';
-import { appliedDelta, appliedEntries, executeLaunch, type WrittenOf } from './record-launch.js';
+import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, type CompositeDeltaResult } from './record-apply.js';
+import { summaryNet } from './record-delta-programs.js';
+import { appliedDelta, executeLaunch, launchOver, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
-import { mergeSummaryManifests, splicePrimaryManifest } from './record-composite.js';
+import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOptions, type SummaryMergeOutcome } from './record-composite.js';
 import { buildRecordIndexes, owedIndexes, reconciledIndexes } from './record-indexes.js';
 import {
   PLAIN_SOURCE, assertRecordIndexesMatch, assertStateDeclared, heldUnder, plainState, readRecordState, recordStateObject, rowsUnder, sourceNames,
   stateWith, type RecordRows, type RecordStateRefs,
 } from './record-state.js';
-import { readManifest } from './dataset-open.js';
+import { DatasetSegments, readManifest } from './dataset-open.js';
 import { storedDatasetValue } from './dataset-adopt.js';
 import { manifestCutElsewhere } from './store-collection.js';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
@@ -78,7 +73,7 @@ import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, c
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
-import type { MutationTargets, MutationWritten, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
+import type { CollectionTarget, MutationTargets, MutationWritten, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 
 /** Maximum UTF-8 byte length accepted for a commit's `actor` string so a
  *  caller cannot mint a {@link RecordCommit} exceeding {@link MAX_COMMIT_BYTES}. */
@@ -87,133 +82,42 @@ export const MAX_RECORD_ACTOR_BYTES = 1024;
 /** Maximum wire and inflated (logical) bytes read for any `RecordCommit` object. */
 const MAX_COMMIT_BYTES = 64 * 1024;
 
-/** Maximum wire and inflated (logical) bytes accepted by `patchDelta`. */
-const PATCH_DELTA_MAX_BYTES = 64 * 1024 * 1024;
+/** The most bytes a draft's argument may be, as sent and inflated, and the most
+ *  any write's may inflate to unless what was sent accounts for it
+ *  ({@link inflatedRefusal}). */
+const ARGUMENT_MAX_BYTES = 64 * 1024 * 1024;
 
-/** Maximum type-section bytes accepted when decoding a client patch in `patchDelta`. */
-const PATCH_DELTA_MAX_TYPE_SECTION_BYTES = 256 * 1024;
+/** The most a write's argument past {@link ARGUMENT_MAX_BYTES} may inflate by.
+ *  Rows compress by several times, and alike ones by tens; bytes made to
+ *  inflate, by a thousand. */
+const ARGUMENT_MAX_INFLATION = 256;
 
-/** Maximum container entries accepted when decoding a client patch in `patchDelta`. */
-const PATCH_DELTA_MAX_ENTRIES = 4_000_000;
+/** The most bytes of an argument's type section that are read. */
+const ARGUMENT_MAX_TYPE_SECTION_BYTES = 256 * 1024;
 
-/** Maximum expanded container entries across all back-referenced subtrees in a
- *  decoded client patch before `storeDelta` / `applyDeltaEntries` serialize it. */
-const PATCH_DELTA_MAX_EXPANDED_ENTRIES = PATCH_DELTA_MAX_ENTRIES;
-
-/** Maximum expanded scalar/struct/variant node visits in a decoded client patch. */
-const PATCH_DELTA_MAX_EXPANDED_NODES = 32_000_000;
-
-/** Maximum expanded payload bytes across all back-referenced subtrees in a
- *  decoded client patch (2× wire/logical cap so legitimate sharing such as
- *  draft + live page publish passes while aliasing amplification is refused
- *  before segment encoding). */
-const PATCH_DELTA_MAX_EXPANDED_BYTES = 2 * PATCH_DELTA_MAX_BYTES;
-
-/** Walks a decoded client patch without deduplicating aliased subtrees so
- *  back-reference amplification (which `Beast2ManifestWriter` expands per
- *  top-level entry) cannot exceed memory or storage budgets. */
-function checkExpandedPatchBudget(root: unknown): string | null {
-  const stack: unknown[] = [root];
-  let entries = 0;
-  let nodes = 0;
-  let bytes = 0;
-
-  const visitLeaf = (v: unknown): string | null => {
-    if (++nodes > PATCH_DELTA_MAX_EXPANDED_NODES) {
-      return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_NODES} nodes`;
-    }
-    if (v === null || v === undefined) return null;
-    const t = typeof v;
-    if (t === 'string') {
-      bytes += (v as string).length;
-    } else if (t === 'boolean') {
-      bytes += 1;
-    } else if (v instanceof Uint8Array) {
-      bytes += v.byteLength;
-    } else {
-      bytes += 8;
-    }
-    if (bytes > PATCH_DELTA_MAX_EXPANDED_BYTES) {
-      return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_BYTES} bytes`;
-    }
-    return null;
-  };
-
-  while (stack.length > 0) {
-    const v = stack.pop();
-    if (v === null || v === undefined || typeof v !== 'object' || v instanceof Uint8Array || v instanceof Date) {
-      const refusal = visitLeaf(v);
-      if (refusal !== null) return refusal;
-      continue;
-    }
-    if (++nodes > PATCH_DELTA_MAX_EXPANDED_NODES) {
-      return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_NODES} nodes`;
-    }
-    if (Array.isArray(v)) {
-      entries += v.length;
-      if (entries > PATCH_DELTA_MAX_EXPANDED_ENTRIES) {
-        return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_ENTRIES} entries`;
-      }
-      for (let i = v.length - 1; i >= 0; i--) {
-        const item = v[i];
-        if (item === null || item === undefined || typeof item !== 'object' || item instanceof Uint8Array || item instanceof Date) {
-          const refusal = visitLeaf(item);
-          if (refusal !== null) return refusal;
-        } else {
-          stack.push(item);
-        }
-      }
-      continue;
-    }
-    if (v instanceof SortedMap || v instanceof Map) {
-      entries += v.size;
-      if (entries > PATCH_DELTA_MAX_EXPANDED_ENTRIES) {
-        return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_ENTRIES} entries`;
-      }
-      for (const [mk, mv] of v) {
-        if (mk === null || mk === undefined || typeof mk !== 'object' || mk instanceof Uint8Array || mk instanceof Date) {
-          const refusal = visitLeaf(mk);
-          if (refusal !== null) return refusal;
-        } else {
-          stack.push(mk);
-        }
-        if (mv === null || mv === undefined || typeof mv !== 'object' || mv instanceof Uint8Array || mv instanceof Date) {
-          const refusal = visitLeaf(mv);
-          if (refusal !== null) return refusal;
-        } else {
-          stack.push(mv);
-        }
-      }
-      continue;
-    }
-    if (v instanceof SortedSet || v instanceof Set) {
-      entries += v.size;
-      if (entries > PATCH_DELTA_MAX_EXPANDED_ENTRIES) {
-        return `patch argument expands past ${PATCH_DELTA_MAX_EXPANDED_ENTRIES} entries`;
-      }
-      for (const item of v) {
-        if (item === null || item === undefined || typeof item !== 'object' || item instanceof Uint8Array || item instanceof Date) {
-          const refusal = visitLeaf(item);
-          if (refusal !== null) return refusal;
-        } else {
-          stack.push(item);
-        }
-      }
-      continue;
-    }
-    for (const key in v as Record<string, unknown>) {
-      if (Object.prototype.hasOwnProperty.call(v, key)) {
-        const field = (v as Record<string, unknown>)[key];
-        if (field === null || field === undefined || typeof field !== 'object' || field instanceof Uint8Array || field instanceof Date) {
-          const refusal = visitLeaf(field);
-          if (refusal !== null) return refusal;
-        } else {
-          stack.push(field);
-        }
-      }
-    }
+/**
+ * Why a write's argument is refused before its program runs, or `null` where it
+ * is not: a few bytes that inflate to very many.
+ *
+ * @remarks
+ * Read from the frames' headers: nothing is inflated, and none of the rows is
+ * read. An argument may be of any size, since a runner reads it a segment at a
+ * time; one that says nothing of what it would cost is refused by name rather
+ * than given to a runner to run out of memory over. One that is not beast2 is
+ * the program's to refuse.
+ *
+ * @param arg - The argument, as beast2
+ * @returns Why it is refused
+ */
+function inflatedRefusal(arg: Uint8Array): string | null {
+  let logical: number;
+  try {
+    logical = readBeast2LogicalBytes(arg, { maxTypeSectionBytes: ARGUMENT_MAX_TYPE_SECTION_BYTES });
+  } catch (err) {
+    return err instanceof Beast2LimitError ? err.message : null;
   }
-  return null;
+  if (logical <= ARGUMENT_MAX_BYTES || logical <= arg.byteLength * ARGUMENT_MAX_INFLATION) return null;
+  return `inflates to ${logical} bytes from ${arg.byteLength}, more than ${ARGUMENT_MAX_INFLATION} times over`;
 }
 
 /** Maximum type-section bytes read when previewing a commit argument. */
@@ -265,10 +169,9 @@ async function readBoundedCommit(storage: StorageBackend, repo: string, hash: st
  *  so it has no size cap. */
 export interface RecordMutateLimits {
   /** The longest the launch may take, in ms: the program, and the apply of the
-   *  delta it emits to the record and its indexes, which runs beside it
-   *  (`TaskRunner.executeMutation`). An apply the launch leaves to this
-   *  process begins once the program has ended, and the limit does not stop
-   *  it. */
+   *  delta it emits to the record and its indexes, which runs after it
+   *  (`TaskRunner.executeMutation`), in a launch of its own where the
+   *  program's left it. */
   timeoutMs: number;
   /** The most of the launch's stderr, in bytes, a failure returns: its tail. */
   maxLogBytes: number;
@@ -1000,13 +903,12 @@ async function runUnit(
 
 /**
  * Runs a mutation's program and applies the delta it emits to the record's
- * collections, in one launch where the runner has one for it (#1990).
+ * collections, in one launch (#1990).
  *
  * @remarks
- * The program's execution is the one {@link runUnit} makes. A runner that
- * applies no delta, and a launch that left this one, leave it to this process,
- * which applies it once the program has answered, to the same bytes. The time
- * limit covers the launch, its apply with it, and not this process's apply.
+ * The program's execution is the one {@link runUnit} makes. A delta its launch
+ * left is applied by a launch of its own, to the same bytes
+ * ({@link executeLaunch}). The time limit covers both.
  *
  * @param storage - Storage backend
  * @param runner - Task runner the launch is on
@@ -1028,10 +930,10 @@ async function runMutation<T extends MutationTargets>(
   targets: T,
   run: RunContext,
 ): Promise<{ delta: string; written: WrittenOf<T> } | UnitFailure> {
-  const { execution, apply } = await withinLimit(run, (options) => executeLaunch(storage, runner, { taskHash, inputHashes: inputs, targets }, options));
-  const ran = await unitAnswer(storage, repo, taskHash, inputs, execution, run);
+  const answer = await withinLimit(run, (options) => executeLaunch(storage, runner, repo, { taskHash, inputHashes: inputs, targets }, options));
+  const ran = await unitAnswer(storage, repo, answer.taskHash, answer.inputHashes, answer.execution, run);
   if ('failure' in ran) return ran;
-  return { delta: ran.output, written: await appliedDelta(storage, repo, targets, ran.output, apply) };
+  return { delta: ran.output, written: appliedDelta(targets, answer.apply) };
 }
 
 /**
@@ -1076,7 +978,7 @@ async function unitAnswer(
   storage: StorageBackend,
   repo: string,
   taskHash: string,
-  inputs: string[],
+  inputs: readonly string[],
   result: TaskResult,
   run: RunContext,
 ): Promise<{ output: string } | UnitFailure> {
@@ -1085,7 +987,7 @@ async function unitAnswer(
   let stderr = '';
   let stderrCut = false;
   if (result.executionId !== undefined) {
-    const inHash = inputsHash(inputs);
+    const inHash = inputsHash([...inputs]);
     const { totalSize } = await storage.logs.read(repo, taskHash, inHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
     const offset = Math.max(0, totalSize - run.limits.maxLogBytes);
     stderrCut = offset > 0;
@@ -1113,9 +1015,8 @@ async function unitAnswer(
  * spliced primary among them ({@link storeCommit}). A wave is stored before
  * the next names it, and every one before the ref does. Nothing written is
  * read back: the launch that ran the program applies its delta from the files
- * it left there, and a patch's delta is applied from the entries in hand while
- * it is stored. Only a delta its launch left to this process is read from the
- * store.
+ * it left there. Only a delta its launch left is read from the store, by the
+ * launch that then applies it. No row of a write is read by this process.
  *
  * @throws {InvalidNameError} When `ws` is no workspace's name, before a lock
  *   is taken
@@ -1147,15 +1048,17 @@ export async function recordMutate(
     firstRef?.catch(() => { /* raised when the first attempt takes it */ });
     const checked = await resolveMutation(storage, repo, resolved, recordName, mutationName, args.length);
     if ('invalid' in checked) return { kind: 'invalid', message: checked.invalid };
+    for (const [i, arg] of args.entries()) {
+      const refused = inflatedRefusal(arg);
+      if (refused !== null) return { kind: 'invalid', message: `argument ${i + 1} of mutation '${mutationName}' ${refused}` };
+    }
     const mutObj = checked.mutation;
     const limits = opts.limits ?? DEFAULT_LIMITS;
     // The arguments as the commit records them, named once for every attempt
     const argsTuple = args.length > 0 ? named(encodeArgsTuple(args)) : undefined;
     // The program's task object and its arguments, the same for every attempt:
     // stored once, beside the state's first read, once the record's ref shows
-    // the call runs (#1573) — never for a patch to a record that declares no
-    // index, which is its own delta and runs none
-    const ownDelta = mutObj.programIr !== '' && mutObj.form.type === 'patch' && resolved.indexes.size === 0 && args.length > 0;
+    // the call runs (#1573)
     let program: Promise<string[]> | undefined;
     const deadline = Date.now() + (opts.maxRetryMs ?? DEFAULT_MAX_RETRY_MS);
     // Hard wall-clock cap for the whole call (OPS-1): when set, no reducer run
@@ -1187,7 +1090,7 @@ export async function recordMutate(
           return { kind: 'committed', commitHash: keyed, stateHash: existing.ref.value.hash };
         }
         // The call runs: its program is stored beside the state's read
-        if (program === undefined && !ownDelta) {
+        if (program === undefined) {
           program = storeProgram(storage, repo, mutObj, args);
           program.catch(() => { /* raised when the run takes it */ });
         }
@@ -1208,7 +1111,7 @@ export async function recordMutate(
         };
         const write = mutObj.programIr === ''
           ? await writeWholeState(storage, runner, repo, mutObj, state, args, run, program)
-          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program, ownDelta, writable, resolved.type);
+          : await writeDelta(storage, runner, repo, mutObj, state, args, run, program, writable, resolved.type);
         if ('failure' in write) return write.failure;
         if ('conflictDetail' in write) return { kind: 'conflict', attempts: attempt, detail: write.conflictDetail };
 
@@ -1218,7 +1121,7 @@ export async function recordMutate(
         let commitUnstored = write.unstored;
         // A sparse `mutation.patch()` reads no row but those it writes: if another
         // source moved mid-save (a load landed, leaving every source the patch
-        // touched as it was), rebase in < 2 ms without re-running the program.
+        // touched as it was), rebase without re-running the program.
         let sparsePatchChecked: boolean | undefined;
         for (;;) {
           const prevCommit = commitRefValue.versions.get(resolved.selfKeypath);
@@ -1261,7 +1164,7 @@ export async function recordMutate(
             // Attempt zero-rerun rebase ONLY for sparse `mutation.patch()` where the head may have
             // moved in a source the patch did not touch: a record of one source moved in that one.
             if (mutObj.form.type === 'patch' && write.changes !== undefined && state.sources.size > 1) {
-              sparsePatchChecked ??= isSparsePatchArg(resolved.type, args[0]);
+              sparsePatchChecked ??= isSparsePatchArg(args[0]);
               if (sparsePatchChecked) {
                 const latest = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
                 if (latest && latest.ref.type === 'value') {
@@ -1370,22 +1273,13 @@ interface UnitFailure {
   stderrCut?: boolean;
 }
 
-/** Checks whether a `mutation.patch()` argument is a sparse `'patch'` variant
- *  arm (which never inspects external rows) rather than `'replace'`. */
-function isSparsePatchArg(recordType: EastTypeValue, arg: Uint8Array | undefined): boolean {
-  if (arg === undefined || arg.byteLength > PATCH_DELTA_MAX_BYTES) return false;
+/** Whether a `mutation.patch()` argument names the rows it changes, and so read
+ *  no other source's: its `patch` case, and not `replace`, which holds every
+ *  row. Read from its first bytes, however many rows it changes. */
+function isSparsePatchArg(arg: Uint8Array | undefined): boolean {
+  if (arg === undefined) return false;
   try {
-    const logical = readBeast2LogicalBytes(arg, { maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES });
-    if (logical > PATCH_DELTA_MAX_BYTES) return false;
-    const decoded = decodeBeast2For(PatchType(recordType), {
-      limits: {
-        maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES,
-        maxEntries: PATCH_DELTA_MAX_ENTRIES,
-        maxTotalEntries: PATCH_DELTA_MAX_ENTRIES,
-        backReferences: true,
-      },
-    })(arg);
-    return isVariant(decoded) && decoded.type === 'patch';
+    return readBeast2RootCase(arg, { maxTypeSectionBytes: ARGUMENT_MAX_TYPE_SECTION_BYTES }) === 'patch';
   } catch {
     return false;
   }
@@ -1430,9 +1324,10 @@ async function tryRebasePatch(
   }
 
   // Lay the patch's manifests over `latestState`. A summary whose `merged` moved
-  // concurrently (e.g. external load landed) takes our small net summary delta
-  // onto `latestState`'s `merged` (falling back to Stage 3 merge on overflow/underflow);
-  // one no sibling source touched takes the `merged` the patch left.
+  // concurrently (e.g. external load landed) takes what our delta adds to it onto
+  // `latestState`'s `merged`, by a launch (falling back to Stage 3 merge on
+  // overflow/underflow); one no sibling source touched takes the `merged` the
+  // patch left.
   const movedSummaries = new Map<string, string>();
   const laid = new Map([...changes.indexes].map(([idxName, { sources, merged }]): [string, { sources: Map<string, string>; merged?: string }] => {
     const latest = latestState.indexes.get(idxName)!.merged;
@@ -1446,66 +1341,57 @@ async function tryRebasePatch(
   const rebasedIndexes = rebased.state.indexes;
 
   if (movedSummaries.size > 0) {
-    let rebasedMerged: Map<string, string> | null = null;
+    if (run.signal?.aborted) return { failure: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
+    // The launches end once the call's own time does, whichever of them is running
+    const deadlineCtrl = new AbortController();
+    const remaining = hardDeadline === undefined ? undefined : hardDeadline - Date.now();
+    if (remaining !== undefined && remaining <= 0) return null;
+    const timer = remaining === undefined ? undefined : setTimeout(() => deadlineCtrl.abort(), remaining);
+    const options: SummaryMergeOptions = {
+      signal: run.signal === undefined ? deadlineCtrl.signal : AbortSignal.any([run.signal, deadlineCtrl.signal]),
+      ...(run.verbose !== undefined && { verbose: run.verbose }),
+    };
     try {
-      rebasedMerged = await applyCompositeSummaryMergedDelta(storage, repo, movedSummaries, deltaHash);
-    } catch (err) {
-      if (!(err instanceof SummaryIntegrityError)) throw err;
-    }
-    if (rebasedMerged !== null) {
-      for (const [idxName, hash] of rebasedMerged) {
+      const { typeValue } = await DatasetSegments.open(storage, repo, deltaHash);
+      const rebuilt = new Map<string, SummaryMergeOutcome>();
+      await eachAtMost([...movedSummaries], OBJECT_CONCURRENCY, async ([idxName, latest]) => {
         const entry = rebasedIndexes.get(idxName)!;
-        rebasedIndexes.set(idxName, { ...entry, merged: some(hash) });
-      }
-    } else {
+        const targets: CollectionTarget = { kind: 'collection', target: idxName, base: latest, summary: true };
+        const { execution, apply } = await launchOver(storage, runner, repo, summaryNet(typeValue, idxName), [deltaHash], targets, options);
+        if (execution.state === 'success' && apply.kind === 'applied') {
+          rebuilt.set(idxName, { merged: appliedDelta(targets, apply).manifest });
+          return;
+        }
+        // A sum the summary refuses as it stands, or a launch that did not end:
+        // made again whole, which says why where it cannot be either
+        const indexObj = await keptObject(storage, repo, entry.index, decodeRecordIndexObject);
+        rebuilt.set(idxName, await mergeSummaryManifests(storage, runner, repo, indexObj, entry.sources, options));
+      });
       for (const idxName of movedSummaries.keys()) {
-        const entry = rebasedIndexes.get(idxName)!;
-        const indexObj = decodeRecordIndexObject(await storage.objects.read(repo, entry.index));
-        let mergeSignal = run.signal;
-        let deadlineCtrl: AbortController | undefined;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const onOuterAbort = (): void => { deadlineCtrl?.abort(); };
-        if (hardDeadline !== undefined) {
-          const remaining = hardDeadline - Date.now();
-          if (remaining <= 0) return null;
-          deadlineCtrl = new AbortController();
-          if (run.signal?.aborted) return { failure: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
-          run.signal?.addEventListener('abort', onOuterAbort, { once: true });
-          timer = setTimeout(() => deadlineCtrl!.abort(), remaining);
-          mergeSignal = deadlineCtrl.signal;
+        const merged = rebuilt.get(idxName)!;
+        if ('merged' in merged) {
+          rebasedIndexes.set(idxName, { ...rebasedIndexes.get(idxName)!, merged: some(merged.merged) });
+          continue;
         }
-        try {
-          const merged = await mergeSummaryManifests(storage, runner, repo, indexObj, entry.sources, {
-            ...(mergeSignal !== undefined && { signal: mergeSignal }),
-            ...(run.verbose !== undefined && { verbose: run.verbose }),
-          });
-          if ('handedBack' in merged) {
-            return { failure: { kind: 'failed', exitCode: -1, stderr: `summary merge handed back: ${merged.handedBack}` } };
-          }
-          if ('cancelled' in merged) {
-            if (deadlineCtrl?.signal.aborted && !run.signal?.aborted) return null;
-            return {
-              failure: {
-                kind: 'failed',
-                exitCode: -1,
-                stderr: 'aborted',
-                ...(merged.taskHash !== undefined && { taskHash: merged.taskHash }),
-                ...(merged.inputsHash !== undefined && { inputsHash: merged.inputsHash }),
-                ...(merged.executionId !== undefined && { executionId: merged.executionId }),
-              },
-            };
-          }
-          if ('failure' in merged) {
-            // If aborted solely because `hardDeadline` expired, let `recordMutate` return `conflict`.
-            if (deadlineCtrl?.signal.aborted && !run.signal?.aborted) return null;
-            return { failure: merged.failure };
-          }
-          rebasedIndexes.set(idxName, { ...entry, merged: some(merged.merged) });
-        } finally {
-          if (timer !== undefined) clearTimeout(timer);
-          run.signal?.removeEventListener('abort', onOuterAbort);
+        if ('handedBack' in merged) {
+          return { failure: { kind: 'failed', exitCode: -1, stderr: `summary merge handed back: ${merged.handedBack}` } };
         }
+        // Ended by the call's own time alone: `recordMutate` answers `conflict`
+        if (deadlineCtrl.signal.aborted && !run.signal?.aborted) return null;
+        if ('failure' in merged) return { failure: merged.failure };
+        return {
+          failure: {
+            kind: 'failed',
+            exitCode: -1,
+            stderr: 'aborted',
+            ...(merged.taskHash !== undefined && { taskHash: merged.taskHash }),
+            ...(merged.inputsHash !== undefined && { inputsHash: merged.inputsHash }),
+            ...(merged.executionId !== undefined && { executionId: merged.executionId }),
+          },
+        };
       }
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -1576,9 +1462,7 @@ async function writeWholeState(
 
 /**
  * The delta protocol: run the mutation's program and apply what it emits, in
- * one launch where the runner has one for it ({@link runMutation}). A patch of
- * a record with no index is its own delta: it runs no program, and is applied
- * here.
+ * one launch ({@link runMutation}).
  */
 async function writeDelta(
   storage: StorageBackend,
@@ -1589,25 +1473,10 @@ async function writeDelta(
   args: Uint8Array[],
   run: RunContext,
   program: Promise<string[]> | undefined,
-  ownDelta: boolean,
   writable?: ReadonlySet<string>,
   declaredType?: EastTypeValue,
 ): Promise<MutationWrite> {
   const targets = targetsOf(state, writable ?? new Set(state.sources.keys()));
-  // A composite's patch names each row's source, and is held here to those a
-  // mutation may write: with none given, its program holds it
-  const bySource = state.kind === 'composite';
-  // Require BOTH the package declaration (ownDelta: resolved.indexes.size === 0)
-  // AND the stored state to have zero indexes before bypassing the mutation
-  // program, so a crashed deploy between commitDeployRecords and
-  // commitDeployIndexes cannot commit unindexed patches.
-  const patch = ownDelta && state.indexes.size === 0 && args[0] !== undefined && (!bySource || writable !== undefined)
-    ? await patchDelta(storage, repo, state.primary, args[0], bySource ? writable : undefined)
-    : null;
-  if (patch !== null && 'refused' in patch) {
-    return { failure: { kind: 'invalid', message: patch.refused } };
-  }
-
   // A program that found the write stale says so in the delta's first entry,
   // as the apply says so of an op that disagrees with the state: a caller
   // retries a conflict and gives up on a failure, so the two doors agree on
@@ -1615,20 +1484,11 @@ async function writeDelta(
   let deltaHash: string;
   let written: MutationWritten;
   try {
-    if (patch !== null) {
-      // The client's patch is the delta, held here: it is applied from the
-      // entries in hand while it is stored, and never read back
-      [written, deltaHash] = await bothSettled(
-        appliedEntries(storage, repo, targets, heldEntries(patch)),
-        storeDelta(storage, repo, patch),
-      );
-    } else {
-      const [taskHash, ...argHashes] = await (program ?? storeProgram(storage, repo, mutObj, args));
-      const ran = await runMutation(storage, runner, repo, taskHash!, [state.primary, ...argHashes], targets, run);
-      if ('failure' in ran) return ran;
-      deltaHash = ran.delta;
-      written = ran.written;
-    }
+    const [taskHash, ...argHashes] = await (program ?? storeProgram(storage, repo, mutObj, args));
+    const ran = await runMutation(storage, runner, repo, taskHash!, [state.primary, ...argHashes], targets, run);
+    if ('failure' in ran) return ran;
+    deltaHash = ran.delta;
+    written = ran.written;
   } catch (err) {
     if (err instanceof ExternalSourceWriteError) return { failure: { kind: 'invalid', message: err.message } };
     if (err instanceof DeltaConflictError) return { conflictDetail: err.message };
@@ -1646,11 +1506,15 @@ async function writeDelta(
 
 /** What a mutation's delta is applied to, as the record's own deltas name it:
  *  a composite's rows under their sources, and a plain record's collections by
- *  name. */
+ *  name, with each index's object. */
 function targetsOf(state: RecordStateRefs, allowed: ReadonlySet<string>): MutationTargets {
   if (state.kind === 'composite') return { kind: 'composite', state, allowed };
   const indexes = [...state.indexes].map(([name, { sources }]) => [name, sources.get(PLAIN_SOURCE)!] as const);
-  return { kind: 'plain', targets: new Map([['primary', state.primary], ...indexes]) };
+  return {
+    kind: 'plain',
+    targets: new Map([['primary', state.primary], ...indexes]),
+    indexes: new Map([...state.indexes].map(([name, { index }]) => [name, index])),
+  };
 }
 
 /** The manifests a mutation's delta left, a source at a time. */
@@ -1662,125 +1526,6 @@ function changesOf(written: MutationWritten): CompositeDeltaResult {
     sources: primary === undefined ? new Map() : of(primary),
     indexes: new Map([...written.targets].filter(([name]) => name !== 'primary').map(([name, manifest]) => [name, { sources: of(manifest) }])),
   };
-}
-
-/** A delta held in memory: its type and its entries, keyed as the delta
- *  object keys them, and the `primary` ops it is made of, in key order. */
-interface HeldDelta {
-  type: EastType;
-  entries: SortedMap<unknown, unknown>;
-  ops: SortedMap<unknown, unknown>;
-}
-
-/** A held delta's entries, as the apply takes them. */
-function* heldEntries(delta: HeldDelta): Generator<DeltaEntry> {
-  for (const [key, op] of delta.ops) yield { target: 'primary', key, op };
-}
-
-/** Stores a held delta, which the commit names: its segments in batches, then
- *  its manifest. */
-async function storeDelta(storage: StorageBackend, repo: string, delta: HeldDelta): Promise<string> {
-  return storage.objects.write(repo,
-    await encodeDatasetBlob(delta.type, delta.entries, (objects) => storage.objects.writeMany(repo, objects)));
-}
-
-/**
- * Two calls' results, once both have settled, so neither runs on after its
- * caller returns.
- *
- * @throws The first call's failure, else the second's.
- */
-async function bothSettled<A, B>(first: Promise<A>, second: Promise<B>): Promise<[A, B]> {
-  const [a, b] = await Promise.allSettled([first, second]);
-  if (a.status === 'rejected') throw a.reason;
-  if (b.status === 'rejected') throw b.reason;
-  return [a.value, b.value];
-}
-
-/**
- * The delta a client's patch already is, held — or `null` when the patch is
- * not one this can read without running the program.
- *
- * @remarks
- * A `patch` arm of `PatchType(State)` IS the delta's `primary` arm: the same
- * keys, the same ops, the same conflict semantics. Only a `replace` arm needs
- * the program, which checks its `before` against the state before turning it
- * into per-key ops.
- *
- * @param storage - Storage backend
- * @param repo - Repository identifier
- * @param primary - CollectionManifest hash of the record's own collection
- * @param patchBytes - the client's encoded `PatchType(State)`
- * @returns the delta, or `null`
- */
-async function patchDelta(
-  storage: StorageBackend,
-  repo: string,
-  primary: string,
-  patchBytes: Uint8Array,
-  solutionSources?: ReadonlySet<string>,
-): Promise<HeldDelta | { refused: string } | null> {
-  if (patchBytes.byteLength > PATCH_DELTA_MAX_BYTES) {
-    return { refused: `patch argument is ${patchBytes.byteLength} bytes, exceeding the ${PATCH_DELTA_MAX_BYTES} byte limit` };
-  }
-  try {
-    const logical = readBeast2LogicalBytes(patchBytes, { maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES });
-    if (logical > PATCH_DELTA_MAX_BYTES) {
-      return { refused: `patch argument inflates to ${logical} bytes, exceeding the ${PATCH_DELTA_MAX_BYTES} byte limit` };
-    }
-  } catch (err) {
-    if (err instanceof Beast2LimitError) return { refused: err.message };
-    return null;
-  }
-  const manifest = await readManifest(storage, repo, primary);
-  if (manifest === null) return null;
-  // The state's own type, not the package's: a patch applies to what is
-  // stored, and a manifest carries the type it was written under.
-  const primaryType = fromEastTypeValue(manifest.type);
-  if (primaryType.type !== 'Dict' && primaryType.type !== 'Set') return null;
-  const keyType: EastType = primaryType.key;
-  let patch: unknown;
-  try {
-    patch = decodeBeast2For(PatchType(manifest.type), {
-      limits: {
-        maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES,
-        maxEntries: PATCH_DELTA_MAX_ENTRIES,
-        maxTotalEntries: PATCH_DELTA_MAX_ENTRIES,
-        backReferences: true,
-      },
-    })(patchBytes);
-  } catch (err) {
-    if (err instanceof Beast2LimitError) return { refused: err.message };
-    return null; // not a patch of this state — let the program refuse it by name
-  }
-  if (!isVariant(patch) || patch.type !== 'patch') return null;
-  // The `patch` arm: each touched key's op.
-  const patched: SortedMap<unknown, unknown> = patch.value;
-  // Allow legitimate client container sharing (e.g. publishing a page whose
-  // draft and live fields share the same value), while refusing back-reference
-  // DAGs whose un-aliased tree expansion exceeds our entry, node, or byte cap.
-  const expansionRefusal = checkExpandedPatchBudget(patched);
-  if (expansionRefusal !== null) return { refused: expansionRefusal };
-
-  if (solutionSources !== undefined) {
-    for (const [key] of patched) {
-      if (!isVariant(key)) return { refused: 'composite record patch key is not a Variant' };
-      if (!solutionSources.has(key.type)) {
-        return { refused: `cannot mutate external source '${key.type}'` };
-      }
-    }
-  }
-
-  const deltaTargets: DeltaTarget[] = [{ name: 'primary', keyType, collectionType: primaryType }];
-  const deltaType = mutationDeltaType(deltaTargets, solutionSources !== undefined ? { externalRefusal: true } : undefined);
-  const entries = new SortedMap<unknown, unknown>(undefined, compareFor(toEastTypeValue(deltaType.key)));
-  // One target's ops, in the order its keys take in the delta
-  const ops = new SortedMap<unknown, unknown>(undefined, compareFor(toEastTypeValue(keyType)));
-  for (const [key, op] of patched) {
-    entries.set(variant('primary', key), variant('primary', op));
-    ops.set(key, op);
-  }
-  return { type: deltaType, entries, ops };
 }
 
 /**
@@ -1898,16 +1643,16 @@ export async function recordDraftMutation(
   if ('invalid' in checked) return checked;
   for (const [i, arg] of args.entries()) {
     const declared = checked.mutation.argTypes[i]!;
-    if (arg.byteLength > PATCH_DELTA_MAX_BYTES) {
-      return { invalid: `argument ${i + 1} of mutation '${mutationName}' is ${arg.byteLength} bytes, exceeding the ${PATCH_DELTA_MAX_BYTES} byte limit` };
+    if (arg.byteLength > ARGUMENT_MAX_BYTES) {
+      return { invalid: `argument ${i + 1} of mutation '${mutationName}' is ${arg.byteLength} bytes, exceeding the ${ARGUMENT_MAX_BYTES} byte limit` };
     }
     let held: EastTypeValue;
     try {
-      const logical = readBeast2LogicalBytes(arg, { maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES });
-      if (logical > PATCH_DELTA_MAX_BYTES) {
-        return { invalid: `argument ${i + 1} of mutation '${mutationName}' inflates to ${logical} bytes, exceeding the ${PATCH_DELTA_MAX_BYTES} byte limit` };
+      const logical = readBeast2LogicalBytes(arg, { maxTypeSectionBytes: ARGUMENT_MAX_TYPE_SECTION_BYTES });
+      if (logical > ARGUMENT_MAX_BYTES) {
+        return { invalid: `argument ${i + 1} of mutation '${mutationName}' inflates to ${logical} bytes, exceeding the ${ARGUMENT_MAX_BYTES} byte limit` };
       }
-      held = readBeast2Type(arg, { maxTypeSectionBytes: PATCH_DELTA_MAX_TYPE_SECTION_BYTES });
+      held = readBeast2Type(arg, { maxTypeSectionBytes: ARGUMENT_MAX_TYPE_SECTION_BYTES });
     } catch (err) {
       return { invalid: `argument ${i + 1} of mutation '${mutationName}' is not beast2: ${err instanceof Error ? err.message : String(err)}` };
     }
@@ -1947,9 +1692,9 @@ export type RecordDraftLaid =
  *
  * @remarks
  * The mutation's write runs over the state exactly as a Save runs it
- * ({@link recordMutate}): a whole-state write runs the reducer, a delta write
- * runs the mutation's program and applies what it emits to the primary and to
- * every index, and a patch of a record with no index runs no program at all.
+ * ({@link recordMutate}): a whole-state write runs the reducer, and a delta
+ * write runs the mutation's program and applies what it emits to the primary
+ * and to every index.
  * So the state it answers is the one the Save would have left, every index
  * holding the draft. No commit is stored, no ref is read and none is moved:
  * the objects written are named by nothing until the caller names them, so the
@@ -1997,9 +1742,9 @@ export async function recordLayDraft(
     verbose?: boolean;
     /** Declared index table of the record, when known, to verify `state.indexes` matches before applying. */
     declaredIndexes?: ReadonlyMap<string, string>;
-    /** Declared solution source names for a composite record, when known. When
-     *  omitted on a composite record, the 0-index `ownDelta` shortcut is skipped
-     *  so the compiled mutation program always enforces external-source refusal. */
+    /** Declared solution source names for a composite record, when known: the
+     *  launch then applies a change of no other. The mutation's program refuses
+     *  one of an external source either way. */
     solutionSources?: ReadonlySet<string>;
     /** Declared record type, when known, checked by composite primary splicing. */
     declaredType?: EastTypeValue;
@@ -2009,19 +1754,20 @@ export async function recordLayDraft(
   if (run.declaredIndexes !== undefined) {
     assertRecordIndexesMatch('draft', run.declaredIndexes, state.indexes);
   }
-  const mutObj = await keptObject(storage, repo, draft.mutation, decodeMutationObject);
   const args = [...draft.args];
+  for (const [i, arg] of args.entries()) {
+    const refused = inflatedRefusal(arg);
+    if (refused !== null) return { kind: 'invalid', message: `argument ${i + 1} ${refused}` };
+  }
+  const mutObj = await keptObject(storage, repo, draft.mutation, decodeMutationObject);
   const context: RunContext = {
     limits: { timeoutMs: run.timeoutMs, maxLogBytes: run.maxLogBytes },
     ...(run.signal !== undefined && { signal: run.signal }),
     ...(run.verbose !== undefined && { verbose: run.verbose }),
   };
-  const ownDelta = mutObj.form.type === 'patch'
-    && (run.declaredIndexes !== undefined ? run.declaredIndexes.size === 0 : state.indexes.size === 0)
-    && (state.kind !== 'composite' || run.solutionSources !== undefined);
   const write = mutObj.programIr === ''
     ? await writeWholeState(storage, runner, repo, mutObj, state, args, context, undefined)
-    : await writeDelta(storage, runner, repo, mutObj, state, args, context, undefined, ownDelta, run.solutionSources, run.declaredType);
+    : await writeDelta(storage, runner, repo, mutObj, state, args, context, undefined, run.solutionSources, run.declaredType);
   if ('failure' in write) {
     // A run its caller stopped is no failure of the mutation's
     if (run.signal?.aborted) return { kind: 'aborted' };

@@ -2777,3 +2777,54 @@ Each wire changed under this rule, with the kind it is.
   exported again only to give tags; one that gives them needs this release's
   renderer. A tag is in no builder's payload and in nothing stored, so no
   repository upgrade step ships with it.
+- **The runner protocol's unit takes several steps, its patch reads a delta, and
+  its output is one part (#2099)** — neither package-borne nor stored. A unit
+  file and its result (`UnitType`, `UnitResultType`, east's
+  `runner_protocol.ts`) are written and read within one launch, as they were
+  when they took the patch (#1990, above).
+  - `UnitWorkType` gains `steps`, an Array of `UnitStepType` (the four works a
+    unit could be, each a step), done in order in one process: a record's write
+    is one unit, its program and then the patch that applies what it emitted.
+  - A patch job's `ops`, which was a path, is a `UnitPatchOpsType`: `file`, that
+    path, or `delta`, the arm of a delta the job applies, whose changes it takes
+    and whether it adds them up.
+  - A set's and a dict's output is always the one manifest directory
+    `<dir>/0.beast2`, where it was a directory for each run the runner closed,
+    which the host merged with a unit of its own.
+  - `UnitOutcomeType` gains `refused`, a delta that says why its write is not
+    made, which sorts last; and `UnitResultType` trades `timings` for `steps`:
+    for each step begun its timings and the patch jobs that had nothing to
+    apply.
+
+  A runner of either release refuses the other's unit file, exiting 2 with no
+  result, and an e3-core the other's result: the protocol is tied to one
+  release, and e3 starts the runners its own release installs. east-node,
+  east-c and east-py take it in one change, held to one corpus
+  (`libs/east/test/runner_corpus.spec.ts`), and the checked-in unit fixtures of
+  east-c's and east-py's CLI tests are generated again. What a unit writes into
+  a repository is what the Writer writes, so no stored form changes and no
+  repository upgrade step ships.
+- **A record's writes and loads are generated over `East.Dict.collect` (#2100)**
+  — package-borne, and no type changes. East gains the builtin `DictCollect`, a
+  Dict made of the entries a function emits in any order, sorted on disk past
+  what a runner holds; every runner has it, and one of an earlier release
+  refuses a program that names it as a builtin it does not know. The programs
+  e3's SDK generates for a mutation and for a fed source use it, and emit the
+  delta they emitted, at its type. So a package re-exported changes each
+  mutation's object and each source's: a deploy of it keeps every record's state
+  and history, with a `$deploy` commit, and marks each `source.loadDiff` to be
+  given its last delivery once more, as for any changed mutation or load: that
+  changes no row, but where the record was rolled back past the delivery, which
+  the next run then loads again. An index's build program does not change, so
+  no index is rebuilt. A package an earlier SDK exported deploys and runs as it
+  did: its programs' deltas are applied as any are. No stored form changes, so
+  no repository upgrade step ships.
+- **A runner container's event for a record's write names each index's object
+  (#2100)** — neither package-borne nor stored: JSON between a launcher and the
+  container it starts (e3-rack's `runner-event.ts`), whose `targets` for a plain
+  record gain `indexes`, the hash of each index's object beside the manifests,
+  since the launch itself applies what the program emitted and needs to know how
+  each index changes. A container of an earlier release passes over the field;
+  one of this release refuses an event without it, naming it. So a launcher is
+  updated no later than its containers. A local hub leases no write of a record,
+  so nothing between e3, a hub and a rack changes.

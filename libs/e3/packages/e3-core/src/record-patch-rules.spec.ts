@@ -49,7 +49,7 @@ import {
   variant,
   type ValueTypeOf,
 } from '@elaraai/east';
-import { MAX_COMPOSITE_SOURCES } from '@elaraai/e3-types';
+import { MAX_COMPOSITE_SOURCES, mutationDeltaType } from '@elaraai/e3-types';
 import e3 from '@elaraai/e3';
 import { LocalStorage } from './storage/local/index.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
@@ -69,12 +69,13 @@ import {
 import {
   DeltaConflictError,
   ExternalSourceWriteError,
-  applyCompositeDeltaEntries,
+  checkLeadingRefusals,
   summarizeDelta,
   type DeltaEntry,
 } from './record-apply.js';
 import { splicePrimaryManifest } from './record-composite.js';
 import { verifyRecord } from './record-verify.js';
+import { launchedDelta } from './verify/delta-model.js';
 import { readDatasetWhole, readManifest } from './dataset-open.js';
 import { datasetWrite } from './trees.js';
 import type { StorageBackend } from './storage/interfaces.js';
@@ -322,16 +323,27 @@ describe('a record\'s rules, whatever applies its delta', () => {
       assert.deepEqual(await head(ws, 'jobs'), stood);
     });
 
-    it('takes a delta\'s `$external` over its `$conflict`, whichever order they come in', async () => {
-      const state = await compositeState(await workspace('markers'));
-      const apply = (...entries: DeltaEntry[]): Promise<unknown> => applyCompositeDeltaEntries(storage, repo, state, entries, new Set(SOLUTION));
+    it('takes a delta\'s `$external` over its `$conflict`, whichever order they come in, as a launch does', async () => {
+      // As a load reads why its program refused, before it applies anything
+      const check = (...entries: DeltaEntry[]): Promise<void> => checkLeadingRefusals((async function* () { yield* entries; })());
       const external: DeltaEntry = { target: '$external', key: 'a source a load writes', op: null };
       const conflict: DeltaEntry = { target: '$conflict', key: 'a stale write', op: null };
       const refused = (type: typeof ExternalSourceWriteError | typeof DeltaConflictError, message: string) => (err: unknown): boolean =>
         err instanceof type && err.message === message;
-      await assert.rejects(apply(conflict, external), refused(ExternalSourceWriteError, 'a source a load writes'));
-      await assert.rejects(apply(external, conflict), refused(ExternalSourceWriteError, 'a source a load writes'));
-      await assert.rejects(apply(conflict), refused(DeltaConflictError, 'a stale write'));
+      await assert.rejects(check(conflict, external), refused(ExternalSourceWriteError, 'a source a load writes'));
+      await assert.rejects(check(external, conflict), refused(ExternalSourceWriteError, 'a source a load writes'));
+      await assert.rejects(check(conflict), refused(DeltaConflictError, 'a stale write'));
+
+      // A stored delta's come in one order: a launch says the same of it
+      const { sources } = await compositeState(await workspace('markers'));
+      const type = mutationDeltaType([{ name: 'primary', keyType: jobsKey, collectionType: JobsType }], { externalRefusal: true });
+      for (const [markers, refusal, message] of [
+        [[conflict, external], 'external', 'a source a load writes'], [[conflict], 'conflict', 'a stale write'],
+      ] as const) {
+        const delta = await datasetWrite(storage, repo, new SortedMap<unknown, unknown>(
+          markers.map(({ target, key, op }) => [variant(target, key), variant(target, op)] as const), compareFor(toEastTypeValue(type.key)) as (a: unknown, b: unknown) => -1 | 0 | 1), type);
+        assert.deepEqual(await launchedDelta(storage, repo, { kind: 'composite', state: { sources, indexes: new Map() }, allowed: new Set(SOLUTION) }, delta), { kind: 'refused', refusal, message });
+      }
     });
 
     for (const shape of SHAPES) {

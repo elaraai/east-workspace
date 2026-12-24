@@ -7,8 +7,8 @@ import type { StopReason } from '@elaraai/e3-types';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { uuidv7 } from '../uuid.js';
 import type {
-  DetachedResult, DetachedRunOptions, DetachedSpec, IntakeOptions, IntakeResult, IntakeSpec, RunningExecution, SplitUnit, TaskRunner,
-  TaskExecuteOptions, TaskResult,
+  DetachedResult, DetachedRunOptions, DetachedSpec, IntakeOptions, IntakeResult, IntakeSpec, MutationResult, MutationSpec, RunningExecution,
+  SplitUnit, TaskRunner, TaskExecuteOptions, TaskResult,
 } from './interfaces.js';
 
 /**
@@ -95,6 +95,15 @@ export class MockTaskRunner implements TaskRunner {
     const result = configured === undefined ? this.defaultResult
       : typeof configured === 'function' ? await configured(inputHashes) : configured;
     return { ...result, executionId: result.executionId ?? uuidv7() };
+  }
+
+  /**
+   * Answers a mutation with its program's configured result, its delta left:
+   * the mock runs nothing, so it applies nothing.
+   */
+  async executeMutation(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> {
+    const execution = await this.execute(storage, spec.taskHash, spec.inputHashes, options);
+    return { execution, apply: { kind: 'left', why: 'MockTaskRunner runs nothing' } };
   }
 
   /**

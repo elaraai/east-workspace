@@ -4,9 +4,9 @@
  */
 
 /**
- * The record the specs of a mutation's patch unit write (#1990): jobs on
- * presses, with an entry index and a summary over them, and what a spec needs
- * to write it on a real east-c over a repository on disk.
+ * The record the specs of a mutation's launch write (#1990): jobs on presses,
+ * with an entry index and a summary over them, and what a spec needs to write
+ * it on a real east-c over a repository on disk.
  */
 
 import assert from 'node:assert/strict';
@@ -92,11 +92,11 @@ export const noEastC: string | false = process.platform === 'win32' ? 'the runne
 
 /**
  * Puts an east-c in a project, found ahead of any other: a script that does
- * something before each patch unit and then is the real east-c, in the same
- * process.
+ * something before each unit it is given, a mutation's launch among them, and
+ * then is the real east-c, in the same process.
  *
  * @param project - The directory the repository lies in
- * @param before - The shell commands it runs before a patch unit
+ * @param before - The shell commands it runs before a unit
  */
 export function eastCIn(project: string, before: string): void {
   const bin = join(project, 'node_modules', '.bin');
@@ -104,9 +104,7 @@ export function eastCIn(project: string, before: string): void {
   const real = execFileSync('sh', ['-c', 'command -v east-c'], { encoding: 'utf8' }).trim();
   writeFileSync(join(bin, 'east-c'), [
     '#!/bin/sh',
-    'case "$*" in',
-    `  *patch-unit.beast2*) ${before} ;;`,
-    'esac',
+    before,
     `exec ${JSON.stringify(real)} "$@"`,
     '',
   ].join('\n'), { mode: 0o755 });

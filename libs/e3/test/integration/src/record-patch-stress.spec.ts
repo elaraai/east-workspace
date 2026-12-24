@@ -10,8 +10,9 @@
  * - **Many writers** (D1): 2 to 64 at once (to 32 on macOS), on keys of their
  *   own and on one key, some of them `e3 mutate` processes. Every write
  *   acknowledged is in the commit chain once, and the chain made again one
- *   write at a time, each applied by the process and not by its launch, comes
- *   to the same state at every commit.
+ *   write at a time comes to the same state at every commit: the cache answers
+ *   for a program it has run over that state, so its delta is applied in a
+ *   launch of its own.
  * - **Beside everything else** (D2): gc of either kind, each with objects to
  *   take, reindexes, compactions,
  *   migrating deploys, copies, backups and dataflow runs. Each writer keeps to
@@ -21,7 +22,7 @@
  *   load of its own, proved as D1's is: its chain is made again one commit at
  *   a time.
  * - **Stopped** (D3): an abort at every call a launch makes of the store, and a
- *   limit, a budget and an abort that end while the patch unit runs.
+ *   limit, a budget and an abort that end while its runner runs.
  * - **A soak** (D4): D2's load for `E3_TEST_SOAK_MINUTES` minutes, the host
  *   held to what it used once the load had settled.
  */
@@ -90,7 +91,7 @@ describe('a record many write at once, each write applied in its launch', { skip
   }
 
   /** How many launches applied or refused their delta, and why each other left
-   *  it to the process. */
+   *  it to one of its own. */
   let launched: { answered: number; left: string[] };
 
   /** A server's runner, which tells `launched` of each launch. */
@@ -105,8 +106,8 @@ describe('a record many write at once, each write applied in its launch', { skip
     return Object.create(runner, { executeMutation: { value: executeMutation } }) as TaskRunner;
   }
 
-  /** Asserts the writes were applied in their launches: none was left to the
-   *  process but by a program the cache answered for, which launches nothing. */
+  /** Asserts the writes were applied in their launches: none left its delta to
+   *  one of its own but by a program the cache answered for. */
   function assertLaunched(t: TestContext, atLeast: number): void {
     t.diagnostic(`${launched.answered} launches answered for their delta, ${launched.left.length} were served from the cache`);
     assert.deepEqual(launched.left.filter((why) => why !== "its program's execution was served from the cache"), []);
@@ -130,19 +131,26 @@ describe('a record many write at once, each write applied in its launch', { skip
   }
 
   /**
-   * Makes a workspace's commits again in another, one at a time and each
-   * applied by the process, not by its launch, and asserts each comes to the
-   * state the workspace's came to.
+   * Makes a workspace's commits again in another, one at a time, and asserts
+   * each comes to the state the workspace's came to. A program the cache
+   * answers for left its delta, which a launch of its own then applies: some
+   * must be made so.
    *
    * @param workspace - The workspace, which nothing writes any more, its chain
    *   whole
    * @param rolledBack - The commit each rollback in it went back to, by its own
    */
   async function assertReplays(workspace: string, rolledBack: ReadonlyMap<string, string>): Promise<void> {
-    // The process applies each, not its launch
-    const inProcess = Object.create(new LocalTaskRunner(repo), { executeMutation: { value: undefined } }) as TaskRunner;
+    const local = new LocalTaskRunner(repo);
+    let left = 0;
+    const executeMutation: LocalTaskRunner['executeMutation'] = async (...args) => {
+      const result = await local.executeMutation(...args);
+      if (result.apply.kind === 'left') left++;
+      return result;
+    };
+    const replaying = Object.create(local, { executeMutation: { value: executeMutation } }) as TaskRunner;
     await workspaceCreate(storage, repo, 'control');
-    await workspaceDeploy(storage, repo, 'control', 'jobs', '1.0.0', { runner: inProcess });
+    await workspaceDeploy(storage, repo, 'control', 'jobs', '1.0.0', { runner: replaying });
     const again = new Map<string, string>();
     let state = await stateOf(storage, repo, 'control');
     const history = (await recordHistory(storage, repo, workspace, 'jobs')).reverse();
@@ -153,14 +161,14 @@ describe('a record many write at once, each write applied in its launch', { skip
       } else if (commit.mutation === '$rollback') {
         const target = rolledBack.get(hash)!;
         assert.equal(commit.state, states.get(target), `$rollback ${hash}: the record is as it was at ${target}`);
-        const outcome = committed(await recordSystemCommit(storage, inProcess, repo, 'control', 'jobs',
+        const outcome = committed(await recordSystemCommit(storage, replaying, repo, 'control', 'jobs',
           { name: '$rollback', target: { commit: again.get(target)! }, actor: 'stress' }));
         again.set(hash, outcome.commitHash);
         state = outcome.stateHash;
       } else if (!commit.mutation.startsWith('$')) {
         assert.ok(commit.args.type === 'some');
         const args = decodeMutationArgs(await storage.objects.read(repo, commit.args.value));
-        const outcome = committed(await mutate('control', commit.mutation as 'patch' | 'add', args, {}, storage, inProcess));
+        const outcome = committed(await mutate('control', commit.mutation as 'patch' | 'add', args, {}, storage, replaying));
         again.set(hash, outcome.commitHash);
         state = outcome.stateHash;
       }
@@ -169,6 +177,7 @@ describe('a record many write at once, each write applied in its launch', { skip
       if (!again.has(hash)) again.set(hash, (await recordHistory(storage, repo, 'control', 'jobs', { limit: 1 }))[0]!.hash);
       if (!['$init', '$deploy'].includes(commit.mutation)) assert.equal(commit.state, state, `${commit.mutation} ${hash}`);
     }
+    assert.ok(left > 0, 'some of the deltas made again are applied in launches of their own');
   }
 
   /** Does something again and again while `running`, about `pause` ms between
@@ -356,7 +365,7 @@ describe('a record many write at once, each write applied in its launch', { skip
       sum + history.slice(place.get(target)! + 1, place.get(rollback)).filter(isWrite).length, 0);
     assert.ok(undone > 0, 'the rollbacks undo writes');
     t.diagnostic(`${acknowledged.length} writes landed, ${rolledBack.size} rollbacks went back past ${undone}, and ${stale} writes were stale after one`);
-    assertLaunched(t, acknowledged.length - launched.left.length);
+    assertLaunched(t, acknowledged.length);
     await assertReplays('ws', rolledBack);
     await repoGc(storage, repo, { minAge: 0 });
     await assertWhole('ws');
@@ -612,11 +621,11 @@ describe('a record many write at once, each write applied in its launch', { skip
     await assertWhole('ws');
   });
 
-  it('commits nothing once its limit, its budget or its caller ends it in the patch unit', async () => {
+  it('commits nothing once its limit, its budget or its caller ends it as its runner runs', async () => {
     const rows = firstJobs(3_000);
     await workspaceOf('ws', rows);
     const was = await stateOf(storage, repo, 'ws');
-    const patching = join(dir, 'patching');
+    const running = join(dir, 'running');
     const next = jobsOf(rows);
     next.set(jobId(5), jobOf(5, 9));
     const patch = patchOf(rows, next);
@@ -625,12 +634,12 @@ describe('a record many write at once, each write applied in its launch', { skip
       ['its budget', { budgetMs: 2_000 }, (outcome) => outcome.kind === 'timed_out' && outcome.ms <= 2_000],
       ['its caller', { signal: AbortSignal.timeout(6_000) }, (outcome) => outcome.kind === 'failed' && outcome.stderr === 'aborted'],
     ] as [string, Partial<RecordMutateOptions>, (outcome: MutationOutcome) => boolean][]) {
-      eastCIn(dir, `${pidTo(patching)}; sleep 60`);
+      eastCIn(dir, `${pidTo(running)}; sleep 60`);
       const outcome = await mutate('ws', 'patch', [patch], options);
       assert.ok(ends(outcome), `${name}: ${JSON.stringify(outcome)}`);
-      assert.ok(existsSync(patching), `${name}: it ended in the patch unit`);
-      assert.ok(await exitsWithin(Number(readFileSync(patching, 'utf8')), 10_000), `${name}: the runner is gone`);
-      rmSync(patching);
+      assert.ok(existsSync(running), `${name}: it ended as its runner ran`);
+      assert.ok(await exitsWithin(Number(readFileSync(running, 'utf8')), 10_000), `${name}: the runner is gone`);
+      rmSync(running);
       assert.equal(await stateOf(storage, repo, 'ws'), was, `${name}: the record is as it was`);
       assert.deepEqual(scratch(), [], `${name}: the launch's directory is gone`);
     }

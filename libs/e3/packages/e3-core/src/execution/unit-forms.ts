@@ -13,9 +13,9 @@
  * inputs and its output kind, with each function and value the kind folds
  * with staged beside them — the `merge` units that assemble what a split
  * task's pieces wrote, a function call's `run` unit, an `intake` unit, and the
- * `patch` unit a mutation's delta is applied by. It says, too, which file holds
- * what a unit wrote once it has run, and the `merge` unit a set or a dict needs
- * when it closed several runs.
+ * `patch` a mutation's delta is applied by, a step after its program or a unit
+ * of its own. It says, too, which file holds what a unit wrote once it has run,
+ * and where its time went.
  *
  * Where a unit's files are is its host's: the local runner stages them in a
  * directory on this machine and runs `exec` over it (`units.ts`), and a
@@ -25,7 +25,9 @@
  * @packageDocumentation
  */
 
-import { decodeAsyncEastIR, decodeEastIR, none, some, variant, type EastTypeValue, type Unit, type UnitOutput } from '@elaraai/east';
+import {
+  decodeAsyncEastIR, decodeEastIR, none, some, unitSteps, variant, type EastTypeValue, type Unit, type UnitOutput, type UnitStepResult,
+} from '@elaraai/east';
 import type { RunnerValue, TaskObject, TaskOutputKind } from '@elaraai/e3-types';
 
 /** A stock runner's wire variant: one that executes units. */
@@ -38,29 +40,20 @@ export const UNIT_FILE = 'unit.beast2';
 /** The file a unit's result is recorded in, beside the unit. */
 export const UNIT_RESULT_FILE = 'result.beast2';
 
-/** The directory a run unit's emitted output is written to: an array's
- *  manifest directory `<dir>/0.beast2`, or a set's or a dict's runs, one
- *  `<dir>/<n>.beast2` each. */
+/** The directory a unit's emitted output is written to: an array's, a set's or
+ *  a dict's one manifest directory, `<dir>/0.beast2`. */
 export const UNIT_OUTPUT_DIR = 'output';
+
+/** The manifest of a unit's emitted output. */
+export const UNIT_EMITTED_FILE = `${UNIT_OUTPUT_DIR}/0.beast2`;
 
 /** The file a run unit's returned value, or a fold's, is written to. */
 const OUTPUT_FILE = 'output.beast2';
-
-/** The merge a run unit's output needs when it closed several runs: its unit
- *  file, its result, and the directory its one run is written to. */
-export const OUTPUT_MERGE_FILE = 'merge-unit.beast2';
-export const OUTPUT_MERGE_RESULT = 'merge-result.beast2';
-export const OUTPUT_MERGE_DIR = 'merged';
 
 /** An intake unit's type file, which holds the type its delivery must name,
  *  and the manifest directory it writes the delivery to. */
 export const INTAKE_TYPE_FILE = 'type.beast2';
 export const INTAKE_OUTPUT_FILE = 'output.beast2';
-
-/** A mutation's patch unit, beside the unit of its program: its own file, and
- *  the file its result is recorded in. */
-export const PATCH_UNIT_FILE = 'patch-unit.beast2';
-export const PATCH_UNIT_RESULT = 'patch-result.beast2';
 
 /**
  * Places an object a unit reads in the unit's directory, under the name the
@@ -269,16 +262,34 @@ export function intakeUnitOf(input: string, segments: { readonly from: number; r
   };
 }
 
-/** One job of a `patch` unit: a stored collection, the operations on it, the
- *  fold they are folded with if any, and where the result goes, each relative
- *  to the unit's directory. */
+/** One job of a `patch`: a stored collection, the operations on it, the fold
+ *  they are folded with if any, and where the result goes, each relative to the
+ *  unit's directory. */
 export type PatchJob = Extract<Unit['work'], { type: 'patch' }>['value']['jobs'][number];
 
 /**
- * A `patch` unit: each job's operations applied to its stored collection. It
- * runs beside the unit that wrote the operations' source, so its own file and
- * its result are named apart from that one's ({@link PATCH_UNIT_FILE},
- * {@link PATCH_UNIT_RESULT}).
+ * A program's unit with a `patch` after it, which applies what the program
+ * emitted ({@link UNIT_EMITTED_FILE}): a mutation's launch, one process for
+ * both.
+ *
+ * @remarks
+ * Its segments are left to the host, which places each as the runner asks for
+ * it, whatever the store: a patch reads only those its operations land in, and
+ * placing every segment of every index would cost with the record rather than
+ * with the change. One placed before the unit runs is not asked for.
+ *
+ * @param form - The program's unit, and its runner
+ * @param jobs - The patch's jobs, in the order a refusal is answered in
+ * @returns The unit, and its runner
+ */
+export function patchedUnitOf({ unit, runner }: UnitForm, jobs: readonly PatchJob[]): UnitForm {
+  return { runner, unit: { ...unit, work: variant('steps', [...unitSteps(unit.work), variant('patch', { jobs: [...jobs] })]), fetch: true } };
+}
+
+/**
+ * A `patch` unit of its own: each job's operations applied to its stored
+ * collection, for a host whose units cannot wait for a segment, and so cannot
+ * patch in the unit that writes the operations.
  *
  * @param jobs - The jobs, in the order a refusal is answered in
  * @param threads - The threads the runner may use
@@ -293,128 +304,100 @@ export function patchUnitOf(jobs: readonly PatchJob[], threads: number, fetch: b
     platforms: [],
     threads: BigInt(threads),
     fetch,
-    result: PATCH_UNIT_RESULT,
+    result: UNIT_RESULT_FILE,
   };
 }
 
-/**
- * Whether a unit writes its output as runs: a `run` unit whose output is a set
- * or a dict, which closes a run each time its RunSorter fills one.
- *
- * @param unit - The unit
- * @returns Whether it writes runs to {@link UNIT_OUTPUT_DIR}
- */
-export function emitsRuns(unit: Unit): boolean {
-  const work = unit.work;
-  return work.type === 'run' && (work.value.output.type === 'set' || work.value.output.type === 'dict');
+/** Where an output of a kind is, once written: the file a value or a fold is, or
+ *  the manifest of a collection's one manifest directory. */
+function outputFileOf(output: UnitOutput): string {
+  switch (output.type) {
+    case 'value': return output.value;
+    case 'fold': return output.value.path;
+    case 'array':
+    case 'set': return `${output.value}/0.beast2`;
+    case 'dict': return `${output.value.dir}/0.beast2`;
+  }
 }
 
 /**
- * The runs a set or dict output closed, in the order they closed: the
- * manifests among the names in {@link UNIT_OUTPUT_DIR}, relative to the unit's
- * directory.
- *
- * @param names - The names in the output directory
- * @returns The runs, in close order
- */
-export function outputRunsOf(names: readonly string[]): string[] {
-  const runs = names.filter((name) => /^\d+\.beast2$/.test(name));
-  return runs.sort((a, b) => parseInt(a, 10) - parseInt(b, 10)).map((name) => `${UNIT_OUTPUT_DIR}/${name}`);
-}
-
-/**
- * The `merge` unit a finished run unit's output needs: a set or a dict left in
- * several runs, which the runner merges into one, in {@link OUTPUT_MERGE_DIR}.
+ * The file a unit's output is in once it has run, relative to the unit's
+ * directory: one blob, or a manifest directory's manifest, its segments in
+ * `<file>.segments/`. An array, a set and a dict are always there, the empty
+ * collection when nothing was emitted.
  *
  * @remarks
- * A key two runs both hold folds with the dict's merge, or for a set
- * collapses; a dict with no merge refuses it, naming the key, as the RunSorter
- * refuses one within a run. The merge unit names the dict's merge function as
- * the run unit staged it, beside both.
- *
- * @param unit - The run unit, which has run
- * @param runs - The runs it closed, in close order ({@link outputRunsOf})
- * @returns The merge unit, or `null` when the output needs none
- */
-export function outputMergeUnitOf(unit: Unit, runs: readonly string[]): Unit | null {
-  const work = unit.work;
-  if (work.type !== 'run') return null;
-  const output = work.value.output;
-  if (output.type !== 'set' && output.type !== 'dict') return null;
-  if (runs.length < 2) return null;
-  return {
-    work: variant('merge', {
-      parts: [...runs],
-      range: none,
-      output: output.type === 'set'
-        ? variant('set', OUTPUT_MERGE_DIR)
-        : variant('dict', { dir: OUTPUT_MERGE_DIR, merge: output.value.merge }),
-    }),
-    platforms: unit.platforms,
-    threads: unit.threads,
-    // Its parts are the runs the unit wrote beside it: nothing to fetch.
-    fetch: false,
-    result: OUTPUT_MERGE_RESULT,
-  };
-}
-
-/**
- * Where a unit's output is once it has run, and its merge has run if it
- * needed one.
- *
- * - `file`: the file that holds it, relative to the unit's directory — one
- *   blob, or a manifest directory's manifest.
- * - `empty`: a set or a dict that emitted nothing, which is the empty
- *   collection of the type its program's `emit` takes
- *   ({@link emittedCollectionType}), read from `program`.
- */
-export type UnitOutputPlace =
-  | { readonly file: string }
-  | { readonly empty: 'set' | 'dict'; readonly program: string };
-
-/**
- * Where a unit's output is once it has run: a value, an array and a fold are
- * one file the runner wrote; a set or a dict is its one run, or the merge
- * unit's run when it closed several, or nothing when nothing was emitted. A
- * `merge` unit of a split task wrote one run, or the value its partials folded
- * to; an `intake` unit wrote the delivery it took in as a manifest directory.
- *
- * @remarks
- * A `patch` unit has no one output: each of its jobs wrote its own, at the path
+ * A `patch` step has no one output: each of its jobs wrote its own, at the path
  * the job names, a manifest directory holding only the segments the job made.
+ * So a unit of several steps answers what its last step but a patch wrote: of a
+ * mutation's, the changes its patch applied.
  *
  * @param unit - The unit, which has run
- * @param runs - The runs a set or dict output closed ({@link outputRunsOf});
- *   none for any other unit
- * @returns Where its output is
- * @throws {Error} When a merge unit's output is neither a set, a dict nor a
- *   fold, or the unit is a `patch` unit.
+ * @returns The file
+ * @throws {Error} When every step of the unit is a patch.
  */
-export function unitOutputOf(unit: Unit, runs: readonly string[]): UnitOutputPlace {
-  const work = unit.work;
-  if (work.type === 'merge') {
-    const merged = work.value.output;
-    switch (merged.type) {
-      case 'set': return { file: `${merged.value}/0.beast2` };
-      case 'dict': return { file: `${merged.value.dir}/0.beast2` };
-      case 'fold': return { file: merged.value.path };
-      default: throw new Error(`a merge unit writes a set, a dict or a fold, not ${merged.type}`);
+export function unitOutputOf(unit: Unit): string {
+  for (const step of [...unitSteps(unit.work)].reverse()) {
+    if (step.type === 'intake') return step.value.output;
+    if (step.type !== 'patch') return outputFileOf(step.value.output);
+  }
+  throw new Error('a patch unit writes an output for each of its jobs, not one');
+}
+
+/**
+ * Every path a unit writes, relative to its directory: each step's output, with
+ * the segments or the sorted runs beside it, and the unit's result. What a host
+ * removes before it runs the unit again, since a runner writes only where
+ * nothing is.
+ *
+ * @param unit - The unit
+ * @returns The files and directories, whether or not the unit has written them
+ */
+export function unitWritesOf(unit: Unit): string[] {
+  const file = (name: string): string[] => [name, `${name}.segments`];
+  const dir = (name: string): string[] => [name, `${name}.runs`];
+  const written = unitSteps(unit.work).flatMap((step): string[] => {
+    if (step.type === 'intake') return file(step.value.output);
+    if (step.type === 'patch') return step.value.jobs.flatMap((job) => file(job.output));
+    const { output } = step.value;
+    switch (output.type) {
+      case 'value': return file(output.value);
+      case 'fold': return file(output.value.path);
+      case 'array':
+      case 'set': return dir(output.value);
+      case 'dict': return dir(output.value.dir);
     }
-  }
-  // An intake unit writes the delivery as the manifest directory it names.
-  if (work.type === 'intake') return { file: work.value.output };
-  if (work.type === 'patch') throw new Error('a patch unit writes an output for each of its jobs, not one');
-  const output = work.value.output;
-  switch (output.type) {
-    case 'value': return { file: output.value };
-    case 'fold': return { file: output.value.path };
-    case 'array': return { file: `${UNIT_OUTPUT_DIR}/0.beast2` };
-    case 'set':
-    case 'dict':
-      if (runs.length > 1) return { file: `${OUTPUT_MERGE_DIR}/0.beast2` };
-      if (runs.length === 1) return { file: runs[0]! };
-      return { empty: output.type, program: work.value.program };
-  }
+  });
+  return [...written, unit.result];
+}
+
+/** What an execution's log calls each kind of step. */
+const STEP_NAMES = { run: 'its program', merge: 'the merge', intake: 'the intake', patch: 'the patch' } as const;
+
+/** A time, as an execution's log says it. */
+const said = (ms: number): string => `${ms.toFixed(1)} ms`;
+
+/**
+ * Where a unit's time went, a step at a time, as an execution's log says it.
+ *
+ * @param unit - The unit, which has run
+ * @param steps - What its runner recorded of each step it began
+ * @returns The steps it began, in order, or `null` where it began none
+ *
+ * @example
+ * ```ts
+ * stepsSaid(unit, result.steps);
+ * // "its program took 10.2 ms (load 1.1, compile 2.0, execute 5.9, output 1.2); the patch took 9.0 ms (…)"
+ * ```
+ */
+export function stepsSaid(unit: Unit, steps: readonly UnitStepResult[]): string | null {
+  if (steps.length === 0) return null;
+  const work = unitSteps(unit.work);
+  return steps.map(({ timings }, at) => {
+    const { load, compile, execute, output } = timings;
+    const phases = Object.entries({ load, compile, execute, output }).map(([phase, ms]) => `${phase} ${ms.toFixed(1)}`);
+    return `${STEP_NAMES[work[at]!.type]} took ${said(load + compile + execute + output)} (${phases.join(', ')})`;
+  }).join('; ');
 }
 
 /**

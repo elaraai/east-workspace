@@ -44,6 +44,17 @@ async function withPieceBytes<T>(bytes: number, fn: () => Promise<T>): Promise<T
   }
 }
 
+/** What a runner does as it reads a segment: nothing when it is there, and
+ *  otherwise it asks for it and waits for it. */
+async function read(file: string): Promise<void> {
+  if (existsSync(file)) return;
+  await writeFile(`${file}.want`, '');
+  while (!existsSync(file)) {
+    if (existsSync(`${file}.error`)) throw new Error(readFileSync(`${file}.error`, 'utf8'));
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
 const TableType = ArrayType(IntegerType);
 const KeyedType = DictType(IntegerType, IntegerType);
 
@@ -168,6 +179,46 @@ describe('a unit whose collections are placed as its runner reads them', () => {
     assert.deepEqual(segments.filter((segment) => placed.includes(segment)), [segments.at(-1)], 'only the segment the read lands in');
   });
 
+  it('opens a collection staged as its manifest at the first ask for a segment of it, once, and refuses what the manifest does not name', async () => {
+    const table = await datasetWrite(storage, repo, Array.from({ length: 50_000 }, (_, i) => BigInt(i)), TableType);
+    const segments = await segmentsOf(table);
+    const file = join(dir, 'base-0.beast2');
+    const segmentFile = (hash: string): string => join(`${file}.segments`, `${hash}.beast2`);
+    mkdirSync(`${file}.segments`);
+    await storage.objects.materialize(repo, table, file, { link: true });
+    const placed: string[] = [];
+    const fetcher = new SegmentFetcher(counting(placed), repo, true, 'patch');
+    fetcher.addManifest(table, file);
+    fetcher.start();
+    try {
+      assert.equal(fetcher.size, 0, 'nothing is read of it before');
+      await Promise.all([segments[1]!, segments[4]!].map((hash) => read(segmentFile(hash))));
+      assert.deepEqual([...placed].sort(), [segments[1]!, segments[4]!].sort());
+      assert.equal(fetcher.size, segments.length);
+      await assert.rejects(read(segmentFile('f'.repeat(64))), /^Error: f{64}\.beast2 is no segment of the unit's inputs$/);
+      assert.deepEqual((await fetcher.manifest(file)).entries.map(({ hash }) => hash), segments);
+      await assert.rejects(fetcher.manifest(join(dir, 'base-1.beast2')), /^Error: no manifest was staged at base-1\.beast2$/);
+    } finally {
+      await fetcher.stop();
+    }
+  });
+
+  it('says why a collection staged as its manifest cannot be opened, to the runner that asks for a segment of it', async () => {
+    const file = join(dir, 'base-0.beast2');
+    mkdirSync(`${file}.segments`);
+    await writeFile(file, 'torn');
+    const fetcher = new SegmentFetcher(storage, repo, true, 'patch');
+    fetcher.addManifest('a'.repeat(64), file);
+    fetcher.start();
+    try {
+      const why = /^Error: the manifest staged at base-0\.beast2 is not the object a{64}$/;
+      await assert.rejects(read(join(`${file}.segments`, `${'b'.repeat(64)}.beast2`)), why);
+      await assert.rejects(fetcher.manifest(file), why);
+    } finally {
+      await fetcher.stop();
+    }
+  });
+
   describe('runner conformance', () => {
     /** The stock runtimes whose CLIs answer on PATH, east-node first. */
     const installed = stockRuntimesOnPath();
@@ -242,17 +293,6 @@ describe('the segment fetcher over a store where placing an object takes a while
     hashes.forEach((hash, i) => fetcher.add(hash, files[i]!));
     fetcher.start();
     return { fetcher, files, hashes };
-  }
-
-  /** What a runner does as it reads a segment: nothing when it is there, and
-   *  otherwise it asks for it and waits for it. */
-  async function read(file: string): Promise<void> {
-    if (existsSync(file)) return;
-    await writeFile(`${file}.want`, '');
-    while (!existsSync(file)) {
-      if (existsSync(`${file}.error`)) throw new Error(readFileSync(`${file}.error`, 'utf8'));
-      await new Promise((resolve) => setTimeout(resolve, 1));
-    }
   }
 
   it('reads ahead of a runner reading a manifest in order, placing the segments after the one it asks for side by side, each once', async () => {
@@ -349,7 +389,7 @@ describe('the segment fetcher over a store where placing an object takes a while
     assert.deepEqual([...placed].sort(), hashes, 'each placed once');
   });
 
-  it('reads nothing ahead of the segments a patch\'s host asks for, and a few past each its runner does', async () => {
+  it('reads nothing ahead of the segments a patch asks for together, whoever asks, and a few past one its runner comes to after them', async () => {
     const placed: string[] = [];
     const { fetcher, files, hashes } = staged(slowStore(placed, { now: 0, most: 0 }), 64, 'patch');
     /** The segments placed since this was asked last, by their places. */
@@ -364,6 +404,8 @@ describe('the segment fetcher over a store where placing an object takes a while
       fetcher.want([files[7]!, files[8]!, files[12]!]);
       for (const at of [7, 8, 12]) await read(files[at]!);
       assert.deepEqual(since(), [7, 8, 12], 'the segments the operations land in, and none beside them');
+      await Promise.all([40, 41, 45].map((at) => read(files[at]!)));
+      assert.deepEqual(since(), [40, 41, 45], 'so too where its runner asks for them');
       // The re-cut goes on past the second for five segments, waiting twice
       await read(files[9]!);
       assert.deepEqual(since(), [9, 10, 11], 'the one it came to, and the next few');

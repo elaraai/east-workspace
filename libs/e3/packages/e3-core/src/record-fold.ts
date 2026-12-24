@@ -5,7 +5,7 @@
 
 /**
  * What a write adds to a summary index's totals (#1039), as East: the fold a
- * summary's arm of a delta is applied with, wherever it is applied.
+ * runner applies a summary's arm of a delta with (a `patch` job's `fold`).
  *
  * A summary keeps a total a key: how many rows touch the key's period, and the
  * milliseconds they cover. A write's delta says what to add to each, and the
@@ -15,10 +15,10 @@
  * what to do.
  *
  * It is one East function a key type, built here rather than carried by a
- * package: compiled, it folds in this process; as IR, a runner's `patch` unit
- * folds with it (a job's `fold`). So the two add alike and refuse in the same
- * words. Its words name the key, and whoever applies it names the summary
- * before them.
+ * package, so every runner adds alike and refuses in the same words. Its words
+ * name the key, and whoever applies it names the summary before them. It is
+ * given only changes an Integer holds: a runner that sums several sources'
+ * refuses, itself, a sum that none does.
  *
  * Portable: it reaches nothing of Node.
  *
@@ -28,7 +28,6 @@
 import {
   BooleanType,
   East,
-  EastError,
   EastTypeValueType,
   IntegerType,
   OptionType,
@@ -39,14 +38,12 @@ import {
   encodeEastIR,
   fromEastTypeValue,
   none,
-  printFor,
   some,
   withLocationCapture,
   with_source_map,
   type EastTypeValue,
-  type option,
 } from '@elaraai/east';
-import { RecordSummaryTotalsType, type RecordSummaryTotals } from '@elaraai/e3-types';
+import { RecordSummaryTotalsType } from '@elaraai/e3-types';
 import { hashMemo } from './memo.js';
 import { computeHash } from './objects.js';
 
@@ -136,98 +133,37 @@ function buildFold(keyType: EastTypeValue) {
   }));
 }
 
-/** Whether an Integer holds a number. */
-const isInteger = (n: bigint): boolean => n >= INTEGER_MIN && n <= INTEGER_MAX;
-
-/**
- * Whether Integers hold what a write adds to a total.
- *
- * @remarks
- * What a program emits always is: but a composite summary's `merged` takes the
- * sum of its sources' changes, which the routing adds without a bound, and no
- * file of a `patch` unit's operations can say one past an Integer.
- *
- * @param change - What is added
- * @returns Whether it is a change a runner can be given
- */
-export function isIntegerChange(change: RecordSummaryTotals): boolean {
-  return isInteger(change.count) && isInteger(change.ms);
-}
-
-/** A summary's fold over one key type. */
-export interface SummaryFold {
-  /** The function's IR, as a `patch` unit's job names it (its `fold`). It is
-   *  given only changes Integers hold ({@link isIntegerChange}). */
-  readonly ir: Uint8Array;
-  /**
-   * The function, compiled here. It takes a change of any size, and refuses
-   * one that leaves a total past an Integer by the total's own digits.
-   *
-   * @param key - The key
-   * @param held - The total the summary holds under it, if it holds one
-   * @param change - What the write adds to it
-   * @returns The total it holds after, or `none` once its count is zero
-   * @throws {EastError} When the summary cannot hold the total: its message
-   *   names the key, the total and what to do
-   */
-  readonly fold: (key: unknown, held: option<RecordSummaryTotals>, change: RecordSummaryTotals) => option<RecordSummaryTotals>;
-}
-
-/**
- * The compiled fold, for a change of any size: East's Integers wrap, so one
- * they do not hold is added here, and the fold is given the sum.
- *
- * @param keyType - The summary's key type
- * @param compiled - The fold, compiled
- * @returns The fold
- */
-function ofAnySize(keyType: EastTypeValue, compiled: SummaryFold['fold']): SummaryFold['fold'] {
-  const printKey = printFor(fromEastTypeValue(keyType));
-  return (key, held, change) => {
-    if (isIntegerChange(change)) return compiled(key, held, change);
-    const before = held.type === 'some' ? held.value : { count: 0n, ms: 0n };
-    const sum = { count: before.count + change.count, ms: before.ms + change.ms };
-    if (isIntegerChange(sum)) return compiled(key, none, sum);
-    const why = sum.count < 0n ? FEWER_THAN_NO_ROWS : sum.ms < 0n ? LESS_THAN_NO_TIME : PAST_THE_LARGEST;
-    throw new EastError(`the total under ${printKey(key)} would be ${sum.count} rows covering ${sum.ms} ms — ${why}`);
-  };
-}
-
 /** How many key types' folds are kept, the least recently used going first. */
 const FOLDS_KEPT = 64;
-const folds = hashMemo<SummaryFold>(FOLDS_KEPT);
+const folds = hashMemo<Uint8Array>(FOLDS_KEPT);
 const encodeType = encodeBeast2For(EastTypeValueType);
 
 /**
- * The fold a summary's changes are applied with, for its key type. Built the
- * first time a key type is asked for, its IR and its compiled function each as
- * it is first read, and kept.
+ * The fold a summary's changes are applied with, for its key type: a function
+ * of a key, the total the summary holds under it, if it holds one, and what a
+ * write adds to it, giving the total it holds after, or `none` once its count
+ * is zero. It fails where the summary cannot hold the total, naming the key,
+ * the total and what to do.
+ *
+ * @remarks
+ * Built the first time a key type is asked for, and kept.
  *
  * @param keyType - The summary's key type, `{ik, k: Null}`, as its manifest
  *   names it
- * @returns The fold
+ * @returns The function's IR, as a `patch` unit's job names it, to be read and
+ *   not changed
  *
  * @example
  * ```ts
- * const { fold } = summaryFold(segmentKeyTypeOf(manifest.type)!);
+ * const fold = decodeEastIR(summaryFold(segmentKeyTypeOf(manifest.type)!)).compile([]);
  * fold(key, some({ count: 3n, ms: 10_800_000n }), { count: -3n, ms: -10_800_000n }); // none: the key goes
  * ```
  */
-export function summaryFold(keyType: EastTypeValue): SummaryFold {
+export function summaryFold(keyType: EastTypeValue): Uint8Array {
   const named = computeHash(encodeType(keyType));
   const kept = folds.get(named);
   if (kept !== undefined) return kept;
-  const built = buildFold(keyType);
-  let ir: Uint8Array | undefined;
-  let compiled: SummaryFold['fold'] | undefined;
-  const fold: SummaryFold = {
-    get ir() {
-      return ir ??= encodeEastIR(built);
-    },
-    get fold() {
-      return compiled ??= ofAnySize(keyType, built.compile([]) as SummaryFold['fold']);
-    },
-  };
+  const fold = encodeEastIR(buildFold(keyType));
   folds.set(named, fold);
   return fold;
 }

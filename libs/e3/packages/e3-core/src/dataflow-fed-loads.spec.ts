@@ -35,6 +35,7 @@ import {
 import e3 from '@elaraai/e3';
 import { LocalStorage } from './storage/local/index.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
+import { LocalOrchestrator as ProcessOrchestrator } from './execution/local-orchestrator.js';
 import { LocalOrchestrator } from './dataflow/orchestrator/LocalOrchestrator.js';
 import type { ExecutionStateStore } from './dataflow/state-store/interfaces.js';
 import { dataflowGetDependencyClosure, dataflowGetGraph, dataflowPredict, restoreCachedOutputs } from './dataflow.js';
@@ -920,5 +921,57 @@ describe('fed composite record sources in dataflow', () => {
       await workspaceGetDataset(storage, repo, 'ws-fed-yield', [variant('field', 'tasks'), variant('field', 'total_yield'), variant('field', 'output')]),
       15n,
     );
+  });
+
+  it('loads and applies what a delivery changes in a run that names no runner, each launch made by the process running it', async () => {
+    const feed = e3.input('feed_host', FeedArray, variant('value', [{ id: 'h1', amount: 4n, tag: 'a' }, { id: 'h2', amount: 6n, tag: 'b' }]));
+    const items = e3.recordComposite('items_host', OrderRow, {
+      sources: (source) => ({
+        erp: source.loadDiff(StringType, feed, ($, rows, emit) => {
+          $.for(rows, ($, row) => {
+            $(emit(row.id, { amount: row.amount, tag: row.tag }));
+          });
+        }),
+        own: source.mutations(StringType),
+      }),
+      initial: { own: new Map([['o1', { amount: 3n, tag: 'own' }]]) },
+      indexes: (index) => ({ by_tag: index.on(['tag']) }),
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+    const total = e3.task(
+      'total_host',
+      [items],
+      East.function([items.type], IntegerType, ($, rows) => {
+        const sum = $.let(0n);
+        $.for(rows, ($, row) => {
+          $.assign(sum, sum.add(row.amount));
+        });
+        return sum;
+      }),
+    );
+
+    const zipPath = join(tempDir, 'fed-host.zip');
+    await e3.export(e3.package('fed_host_pkg', '1.0.0', feed, items, total), zipPath);
+    await packageImport(storage, repo, zipPath);
+    await workspaceCreate(storage, repo, 'ws-fed-host');
+    await workspaceDeploy(storage, repo, 'ws-fed-host', 'fed_host_pkg', '1.0.0', { runner });
+
+    const host = new ProcessOrchestrator(stateStore);
+    /** Runs the workspace with no runner named, and holds the record to its rebuild. */
+    const runs = async (expected: bigint): Promise<void> => {
+      const run = await host.wait(await host.start(storage, repo, 'ws-fed-host', {}));
+      assert.equal(run.success, true);
+      assert.equal(
+        await workspaceGetDataset(storage, repo, 'ws-fed-host', [variant('field', 'tasks'), variant('field', 'total_host'), variant('field', 'output')]),
+        expected,
+      );
+      const verified = await verifyRecord(storage, repo, 'ws-fed-host', 'items_host', { tier: 'equivalence' });
+      assert.equal(verified.ok, true, JSON.stringify(verified.issues));
+    };
+    await runs(13n);
+    // A row changed and moved in the index, one gone and one new: applied over what the first load left
+    const changed: FeedItemVal[] = [{ id: 'h1', amount: 5n, tag: 'c' }, { id: 'h3', amount: 7n, tag: 'b' }];
+    await workspaceSetDataset(storage, repo, 'ws-fed-host', [variant('field', 'inputs'), variant('field', 'feed_host')], changed, FeedArray);
+    await runs(15n);
   });
 });

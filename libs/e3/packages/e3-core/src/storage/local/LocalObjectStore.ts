@@ -52,6 +52,18 @@ function isUnsupported(err: unknown): boolean {
     code === 'ENOTTY' || code === 'EISDIR';
 }
 
+/** Whether `err` says two file systems share no reflink, whatever the file: an
+ *  errno a file's own mode or shape never gives. */
+function hasNoReflink(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'EXDEV' || code === 'ENOSYS' || code === 'ENOTTY';
+}
+
+/** The devices, each beside a directory files are placed in, that were found to
+ *  share no reflink: a Save stores a file for every segment it changes, and
+ *  asks once. */
+const withoutReflink = new Set<string>();
+
 /**
  * Places a file at `dest` without reading it into this process: a reflink,
  * else a hard link when the two are on one volume and `link` allows it, else
@@ -68,22 +80,26 @@ async function placeFile(file: string, dest: string, fileDev: number, destDir: s
   //    even if the delivery is later overwritten in place. FICLONE_FORCE
   //    (not FICLONE) so a file system without reflinks fails here instead of
   //    silently performing a whole copy and skipping the link below.
-  try {
-    await fs.copyFile(file, dest, constants.COPYFILE_FICLONE_FORCE);
-    return;
-  } catch (err) {
-    await fs.unlink(dest).catch(() => { /* may not exist */ });
-    if (!isUnsupported(err)) throw err;
+  const between = `${fileDev}\n${destDir}`;
+  if (!withoutReflink.has(between)) {
+    try {
+      await fs.copyFile(file, dest, constants.COPYFILE_FICLONE_FORCE);
+      return;
+    } catch (err) {
+      await fs.unlink(dest).catch(() => { /* may not exist */ });
+      if (!isUnsupported(err)) throw err;
+      if (hasNoReflink(err)) withoutReflink.add(between);
+    }
   }
 
-  // 2. Hard link, when the delivery is on the objects directory's volume.
-  try {
-    if (link && (await fs.stat(destDir)).dev === fileDev) {
+  // 2. Hard link, which another volume refuses.
+  if (link) {
+    try {
       await fs.link(file, dest);
       return;
+    } catch (err) {
+      if (!isUnsupported(err) && !isNotFoundError(err)) throw err;
     }
-  } catch (err) {
-    if (!isUnsupported(err) && !isNotFoundError(err)) throw err;
   }
 
   // 3. One kernel copy, with a reflink where the platform offers one for free.
@@ -499,8 +515,12 @@ export class LocalObjectStore implements ObjectStore {
         await fs.unlink(stagingPath);
         return { hash: digest, size };
       }
-      await fs.mkdir(path.dirname(filePath), { recursive: true });
-      await commitStaged(stagingPath, filePath);
+      // Its directory is there once 256 objects or so are
+      await fs.rename(stagingPath, filePath).catch(async (err: unknown) => {
+        if (!isNotFoundError(err)) return commitStaged(stagingPath, filePath);
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        return commitStaged(stagingPath, filePath);
+      });
       return { hash: digest, size };
     } catch (err) {
       await fs.unlink(stagingPath).catch(() => { /* committed, or never created */ });
@@ -519,32 +539,23 @@ export class LocalObjectStore implements ObjectStore {
    */
   async materialize(repo: string, hash: string, destPath: string, options?: { link?: boolean }): Promise<void> {
     const filePath = objectPath(repo, hash);
-    let stats;
+    if (options?.link !== false) {
+      // One call where it links, which a launch makes for every segment it reads
+      try {
+        await fs.link(filePath, destPath);
+        return;
+      } catch (err) {
+        // Another volume, Windows' volumes and some network mounts refuse
+        // links; a copy is always available.
+        if (!isUnsupported(err) && !isNotFoundError(err)) throw err;
+      }
+    }
     try {
-      stats = await fs.stat(filePath);
+      await fs.stat(filePath);
     } catch (err) {
       if (isNotFoundError(err)) throw new ObjectNotFoundError(hash);
       throw err;
     }
-
-    if (options?.link !== false) {
-      try {
-        const destStats = await fs.stat(path.dirname(destPath));
-        if (destStats.dev === stats.dev) {
-          try {
-            await fs.link(filePath, destPath);
-            return;
-          } catch (err) {
-            // Windows volumes and some network mounts refuse links; a copy
-            // is always available.
-            if (!isUnsupported(err)) throw err;
-          }
-        }
-      } catch (err) {
-        if (!isUnsupported(err) && !isNotFoundError(err)) throw err;
-      }
-    }
-
     await fs.copyFile(filePath, destPath, constants.COPYFILE_FICLONE);
   }
 

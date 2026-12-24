@@ -17,7 +17,8 @@
  *   its environment's spec and the files that names; and each object it
  *   stages (a task's inputs, a piece's inputs, a merge's range and parts);
  * - a mutation's launch: its program's, as a task's; and each collection of the
- *   record the delta it emits may change, as a staged dataset;
+ *   record the delta it emits may change, as a staged dataset, with the object
+ *   of each index;
  * - a function call: its program, its environment, and each stored dataset
  *   argument;
  * - a staged dataset: the object, and, for a record state, its primary; for a
@@ -126,9 +127,10 @@ export async function taskClosure(
  * @remarks
  * Which segments a delta's changes land in is known only once its program has
  * run, so every segment of those collections is admitted; admitting one fetches
- * nothing, and the launch downloads those its patch unit asks for. Of a
- * composite record only the sources the write may change are admitted, with
- * each summary's `merged`: a change to any other is refused unread. A launch of
+ * nothing, and the launch downloads those its patch asks for. Of a composite
+ * record only the sources the write may change are admitted, with each summary's
+ * `merged`: a change to any other is refused unread. Each index's object is
+ * admitted, which says how the launch changes the index. A launch of
  * one collection is given the run of its segments it changes, as a manifest of
  * their own, and no other is admitted.
  *
@@ -149,8 +151,16 @@ export async function mutationClosure(
   parts?: Set<string>,
 ): Promise<string[]> {
   const into = new Set(await taskClosure(storage, repo, spec.taskHash, task, spec.inputHashes, parts));
+  for (const object of indexObjects(spec.targets)) into.add(object);
   await eachAtMost([...new Set(changeable(spec.targets))], OBJECT_CONCURRENCY, (hash) => addValue(storage, repo, hash, into, parts));
   return [...into].sort();
+}
+
+/** The objects of the indexes a launch may change. */
+function indexObjects(targets: LaunchTargets): string[] {
+  if (targets.kind === 'plain') return [...targets.indexes.values()];
+  if (targets.kind === 'collection') return [];
+  return [...targets.state.indexes.values()].map(({ index }) => index);
 }
 
 /** The manifests of the collections a launch may change. */

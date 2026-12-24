@@ -16,7 +16,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { variant, type UnitResult } from '@elaraai/east';
+import { unitSteps, variant, type UnitResult } from '@elaraai/east';
 import type { TaskObject } from '@elaraai/e3-types';
 import { inputsHash, evaluateCommandIr } from '../executions.js';
 import { uuidv7 } from '../uuid.js';
@@ -39,10 +39,11 @@ import { executionScratchDir } from './scratch.js';
 import { unitThreads, type Budget, type Grant, type GrantKind } from './budget.js';
 import { unitCap, unitCgroups } from './cgroups.js';
 import {
-  OWN_UNIT_RUNNERS, clearUnitOutput, readUnitResult, runnerEnded, stageMergeUnit, stageOutputMerge, stageRunUnit, storeUnitOutput, unitArgv,
+  clearUnitOutput, readUnitResult, runnerEnded, stageMergeUnit, stageRunUnit, storeUnitOutput, unitArgv,
   type StagedUnit, type StockRunner, type TaskUnit,
 } from './units.js';
-import { applyInLaunch, type PatchRun } from './mutation-launch.js';
+import { stepsSaid } from './unit-forms.js';
+import { MutationPatch } from './mutation-launch.js';
 import { executeSplitTask as runSplitTask, isSplitTask, type SplitTaskDriver as SharedSplitTaskDriver, type UnitExecutor } from './engine.js';
 import { executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, type StepTaskExecutor } from './loop.js';
 import { readTestPieceBytesFrom } from './pieces.js';
@@ -214,11 +215,6 @@ declare module './cache.js' {
      *  where. Kept by the runner, so a runner that searches elsewhere tries its
      *  east-c again. Runtime-only. */
     eastCUnusable?: Set<string>;
-    /** The runners that could not run a mutation's patch unit, by which they
-     *  are and where they were searched for: apart from {@link eastCUnusable},
-     *  since an east-c of an earlier release runs a record's programs and no
-     *  patch. Kept by the runner, as that is. Runtime-only. */
-    patchUnusable?: Set<string>;
     /** What the delta the task emits is applied to in the same launch
      *  ({@link LocalTaskRunner.executeMutation}), and who is told how that
      *  ended. Runtime-only, and never hashed. */
@@ -285,10 +281,6 @@ export class LocalTaskRunner implements TaskRunner {
    *  (`ExecuteOptions.eastCUnusable`): not tried again from there. */
   private readonly eastCUnusable = new Set<string>();
 
-  /** The runners this one could not run a mutation's patch unit on
-   *  (`ExecuteOptions.patchUnusable`): not tried again from there. */
-  private readonly patchUnusable = new Set<string>();
-
   /** A local runner takes in whole any delivery its machine holds. */
   readonly wholeIntakeLimit = null;
 
@@ -322,14 +314,7 @@ export class LocalTaskRunner implements TaskRunner {
 
   /**
    * Runs a record's program, and applies the delta it emits in the same
-   * launch: a `patch` unit on east-c, or on east-node where no east-c here
-   * runs one, in the program's directory and under its grant.
-   *
-   * @remarks
-   * The delta is left to the caller when the execution is served from the
-   * cache, when neither runner here runs the unit, and when the runner's body
-   * ran the program elsewhere. A runner that could not run the unit is not
-   * tried for one again by this runner, from where it was searched for.
+   * launch, as {@link taskExecuteMutation} does.
    *
    * @param storage - Storage backend
    * @param spec - The program, its inputs, and what its delta is applied to
@@ -337,11 +322,7 @@ export class LocalTaskRunner implements TaskRunner {
    * @returns The program's execution, and how its delta was applied
    */
   async executeMutation(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> {
-    return launchMutation(spec, async (mutation) => toTaskResult(await taskExecute(storage, this.repo, spec.taskHash, spec.inputHashes, {
-      ...this.taskOptions(options),
-      patchUnusable: this.patchUnusable,
-      mutation,
-    })));
+    return taskExecuteMutation(storage, this.repo, spec, this.taskOptions(options));
   }
 
   /** A whole task's execution options, with this runner's own. */
@@ -574,6 +555,34 @@ export async function taskExecute(
 }
 
 /**
+ * Runs a record's program, and applies the delta it emits in the same launch:
+ * a `patch` after it in its unit, so one process does both.
+ *
+ * @remarks
+ * The delta is left as it is stored where the execution is served from the
+ * cache, and where the options' body ran the program elsewhere.
+ *
+ * The execution's log says where the launch's time went, a step at a time;
+ * and, of one that failed once its program had run, what it ran over, by
+ * hash.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param spec - The program, its inputs, and what its delta is applied to
+ * @param options - Execution options
+ * @returns The program's execution, and how its delta was applied
+ */
+export async function taskExecuteMutation(
+  storage: StorageBackend,
+  repo: string,
+  spec: MutationSpec,
+  options: ExecuteOptions = {}
+): Promise<MutationResult> {
+  return launchMutation(spec, async (mutation) =>
+    toTaskResult(await taskExecute(storage, repo, spec.taskHash, spec.inputHashes, { ...options, mutation })));
+}
+
+/**
  * Execute one unit of a task split into pieces, which the caller planned: a
  * piece, run as the task's program over the piece's inputs, or a merge of what
  * the pieces wrote. Served from the execution cache when the unit ran before,
@@ -793,21 +802,6 @@ function unitRunnerHere(runner: StockRunner, task: TaskObject, repo: string, opt
   return eastNodeMayStandIn(runner, task, options) && options.eastCUnusable?.has(runnerSearchKey(repo, options)) === true ? eastNodeFor(runner) : runner;
 }
 
-/** A stock runner as {@link ExecuteOptions.patchUnusable} keeps it: which it
- *  is, and where it was searched for. */
-function patchRunnerKey(runner: StockRunner, repo: string, options: ExecuteOptions): string {
-  return `${runner.type}\n${runnerSearchKey(repo, options)}`;
-}
-
-/** The runners a mutation's patch unit is tried on here, in order: those that
- *  were not found unable to run one from where this one searches, and no
- *  east-c that could not run a program's unit either. */
-function patchRunnersHere(repo: string, options: ExecuteOptions): StockRunner[] {
-  return OWN_UNIT_RUNNERS.filter((runner) =>
-    options.patchUnusable?.has(patchRunnerKey(runner, repo, options)) !== true
-    && !(runner.type === 'east_c' && options.eastCUnusable?.has(runnerSearchKey(repo, options)) === true));
-}
-
 /** One attempt at an execution's runners: its hold on the budget, the cgroup
  *  they run in and the cap on it, and the memory the attempt reserves. */
 interface Attempt {
@@ -835,11 +829,10 @@ interface Requeue {
  *  unit of a split task through it.
  *
  *  What the argv is depends on the body. A command body — a custom task's —
- *  is its command IR, evaluated over the staged paths. An
- *  East body on a stock runner is a unit its `exec` runs, with the `merge`
- *  unit a set or dict output needs when it closed several runs. An East body
- *  on the `custom` runtime is its command given `run`'s arguments: `-i` for
- *  each input, `-o` and the program's file.
+ *  is its command IR, evaluated over the staged paths. An East body on a stock
+ *  runner is a unit its `exec` runs. An East body on the `custom` runtime is its
+ *  command given `run`'s arguments: `-i` for each input, `-o` and the program's
+ *  file.
  *
  *  Given `merge`, the execution is a merge unit of a split task instead: the
  *  parts and the range are staged, and `inputHashes` are only the identity its
@@ -861,10 +854,10 @@ interface Requeue {
  *  its cap killed, is no east-c that could not run; neither is a run that
  *  recorded its failure.
  *
- *  Given a `mutation` (#1990), the unit's output is a delta, and once the unit
- *  has run a `patch` unit applies it to the record beside it, under the same
- *  grant and in the same directory (`mutation-launch.ts`). The execution is
- *  recorded a success once there is an answer, and its option is then told it.
+ *  Given a `mutation` (#1990), the unit's output is a delta, and a `patch` after
+ *  the program applies it to the record, in the same process
+ *  (`mutation-launch.ts`). The execution is recorded a success once there is an
+ *  answer, applied or refused, and its option is then told it.
  *  @internal */
 export async function taskExecuteBody(
   storage: StorageBackend,
@@ -884,8 +877,8 @@ export async function taskExecuteBody(
   // of its own; otherwise the author's own command.
   const stock = task.runner.type !== 'custom' && (task.body.type === 'east' || (merge !== null && task.body.type === 'collect'));
   // What the delta it emits is applied to in this launch: a mutation's program
-  // is a whole task, never a unit of one.
-  const mutation = kind === 'task' && merge === null ? options.mutation : undefined;
+  // is a whole task, never a unit of one, and runs on a stock runner.
+  const mutation = stock && kind === 'task' && merge === null ? options.mutation : undefined;
   // The attempt's records, as every runner writes them.
   const attempt = new ExecutionAttempt(storage, repo, taskHash, inputHashes, ids, isUnit);
 
@@ -905,6 +898,7 @@ export async function taskExecuteBody(
   // staged without their segments: it asks for each as it reads it, and the
   // fetcher places it, so the unit downloads what it reads.
   const fetcher = stock && storage.objects.placement === 'download' ? new SegmentFetcher(storage, repo, true) : null;
+  let patching: MutationPatch | null = null;
   try {
     // The runner writes its output here, as the user it runs as.
     await giveDirectory(scratchDir, options);
@@ -916,11 +910,17 @@ export async function taskExecuteBody(
     // a hard link would rewrite the object itself — so it gets copies, and a
     // collection spliced into one file.
     const staged = merge === null ? inputHashes : [...(merge.range === null ? [] : [merge.range]), ...merge.parts];
-    const inputPaths = await marshalInputsToDir(storage, repo, scratchDir, staged, {
+    // The collections a mutation may change are staged beside them. Neither
+    // runs on past the other's failure, into a directory being removed.
+    const marshalling = marshalInputsToDir(storage, repo, scratchDir, staged, {
       link: stock,
       manifests: stock,
       ...(fetcher !== null && { fetcher, owner: options }),
     });
+    const patchStaging = mutation === undefined ? Promise.resolve(null) : MutationPatch.stage(storage, repo, scratchDir, mutation.targets, options);
+    await Promise.allSettled([marshalling, patchStaging]);
+    const patch = patching = await patchStaging;
+    const inputPaths = await marshalling;
     const fetching = fetcher !== null && fetcher.size > 0;
     if (fetching) fetcher.start();
 
@@ -964,7 +964,7 @@ export async function taskExecuteBody(
       await storage.objects.materialize(repo, task.body.value.program, program, { link: false });
       args = [...task.runner.value.command, ...inputPaths.flatMap((input) => ['-i', input]), '-o', outputPath, program];
     } else {
-      const unit = await stageRunUnit(storage, repo, scratchDir, task, inputPaths, unitThreads(options.budget), fetching);
+      const unit = await stageRunUnit(storage, repo, scratchDir, task, inputPaths, unitThreads(options.budget), fetching, patch?.jobs);
       toRun = { unit, runner: unitRunnerHere(unit.runner, task, repo, options) };
     }
 
@@ -979,8 +979,14 @@ export async function taskExecuteBody(
       }
     }
 
-    /** The highest peak a unit's runner reported, over the run and its merge. */
+    /** The highest peak a unit's runner reported. */
     let peakBytes: number | undefined;
+
+    /** A mutation's answer, once its launch has one: what stores the
+     *  collections it changed, or why the record refuses it. */
+    let apply: (() => Promise<MutationApply>) | null = null;
+    /** What a mutation's log says of its launch: where its time went. */
+    let launchSaid: string | null = null;
 
     /** Records an execution e3 stopped (`cancelled`, or an `error` naming
      *  the cause) or a signal ended (`failed`, exit code -1), appending
@@ -1063,23 +1069,35 @@ export async function taskExecuteBody(
     /** Spawns one attempt's runner, and resolves with the execution's record
      *  when it did not end well — `null` when it did, and what to run again
      *  with when the guard or the attempt's cap stopped it. A unit ends well
-     *  only when its runner recorded an `ok` result. */
+     *  only when its runner recorded an `ok` result, or a mutation's when it
+     *  recorded why the record refuses the write: its program ran, and its delta
+     *  is the execution's output either way. The result is the last thing a
+     *  runner writes, so one that a signal ended after it had done its work. */
     const spawnRunner = async (argv: string[], spawned: StagedUnit | null, held: Attempt): Promise<ExecutionResult | Requeue | null> => {
       const { result, recorded } = await runUnder(argv, spawned, held);
-      if (result.exitCode === 0) {
-        if (spawned === null || recorded?.outcome.type === 'ok') return null;
+      if (patch !== null && toRun !== null && recorded !== null) launchSaid = stepsSaid(toRun.unit.unit, recorded.steps);
+      const done = recorded?.outcome.type === 'ok';
+      if (result.exitCode !== 0) {
+        const stopped = await stoppedRunner(result, held);
+        if (stopped !== null) return stopped;
+      } else if (spawned !== null && !done) {
         return await errorResult('the runner exited 0 without recording an ok result for its unit', 0);
       }
-      const stopped = await stoppedRunner(result, held);
-      if (stopped !== null) return stopped;
+      if (result.exitCode === 0 || (done && result.signal !== null)) {
+        if (patch !== null && done) apply = () => patch.store(recorded.steps);
+        return null;
+      }
+      const refused = recorded === null ? null : patch?.refused(recorded.outcome) ?? null;
+      if (refused !== null) {
+        apply = () => Promise.resolve(refused);
+        return null;
+      }
       // An east-c that could not run the unit at all — none found, a launcher
       // with no native binary, a crash — recorded no result for it, and e3
       // stopped nothing: a unit any runtime may run runs on east-node, in the
       // same attempt, and so does every later one its runner runs from here, as
       // an intake falls back (#1573). Its log says why, after what east-c said.
-      // Only the unit itself: a merge of its output follows a run its runner
-      // completed, so one that fails is that runner's own failure.
-      if (toRun !== null && spawned === toRun.unit && recorded === null && !result.stoppedByE3 && eastNodeMayStandIn(toRun.runner, task, options)) {
+      if (toRun !== null && recorded === null && !result.stoppedByE3 && eastNodeMayStandIn(toRun.runner, task, options)) {
         options.eastCUnusable?.add(runnerSearchKey(repo, options));
         toRun.runner = eastNodeFor(toRun.runner);
         await attempt.note(`east-c ${unrunSaid(result)} without recording a result for the unit, so it runs on east-node`);
@@ -1088,33 +1106,18 @@ export async function taskExecuteBody(
         await clearUnitOutput(toRun.unit);
         return spawnRunner(unitArgv(toRun.runner, toRun.unit, options.verbose), toRun.unit, held);
       }
+      // What a mutation's launch ran over, where its patch was what failed or
+      // nothing says what did: its objects are in the store, so its log has all
+      // it takes to run it again. A program that failed says why itself, to
+      // whoever made the write, and nothing follows its words
+      if (patch !== null && toRun !== null && (recorded === null || recorded.steps.length === unitSteps(toRun.unit.unit.work).length)) {
+        await attempt.note(`${launchSaid === null ? '' : `${launchSaid}; `}it ran task ${taskHash} over ${inputHashes.join(', ')}; ${patch.said()}`);
+      }
       if (result.exitCode === null && result.signal !== null) {
         return await stoppedResult('failed', `runner killed by ${result.signal}`);
       }
       return await attempt.recordFailed(result.exitCode, result.error, peakBytes);
     };
-
-    /** Runs a mutation's patch unit on one runner, under what its program's
-     *  attempt holds. A refusal or a failure the runner recorded is how it
-     *  ended, a failure the execution's own. One that recorded neither, did not
-     *  end well and was not stopped did not run the unit, be it killed between
-     *  recording that it had and exiting: this runner does not try it for a
-     *  patch from here again, unless a signal ended it, which says nothing of
-     *  what it can run, or the task's own environment is where it was found. */
-    const runPatch = async (runner: StockRunner, unit: StagedUnit, held: Attempt): Promise<PatchRun<ExecutionResult | Requeue>> => {
-      const { result, recorded } = await runUnder(unitArgv(runner, unit, options.verbose), unit, held);
-      if (result.exitCode === 0 && recorded?.outcome.type === 'ok') return { outcome: recorded.outcome };
-      const ended = await stoppedRunner(result, held);
-      if (ended !== null) return { ended };
-      if (recorded?.outcome.type === 'conflict') return { outcome: recorded.outcome };
-      if (recorded?.outcome.type === 'failed') return { ended: await attempt.recordFailed(result.exitCode, result.error, peakBytes) };
-      if (result.signal === null && task.environment.type === 'none') options.patchUnusable?.add(patchRunnerKey(runner, repo, options));
-      return { unrun: `${unrunSaid(result)} ${recorded === null ? 'without recording a result' : 'after recording its result'} for the patch unit` };
-    };
-
-    /** The delta a mutation's program emitted, once its launch has an answer
-     *  for it: what stores it. */
-    let launched: { readonly store: () => Promise<MutationApply> } | null = null;
 
     // Step 7.5: the process's budget. The runner spawns only once this
     // execution holds a core and the memory it expects to need, beside every
@@ -1122,9 +1125,9 @@ export async function taskExecuteBody(
     // process has exited. An execution the run aborts while it waits never
     // spawns: it is recorded cancelled, with no `running` record ever written.
     //
-    // Step 8: Execute the command: the unit, then the merge its output needs.
-    // An attempt the guard or its cap stopped is run again from a clean
-    // directory, under the same execution, holding what it reached.
+    // Step 8: Execute the command. An attempt the guard or its cap stopped is run
+    // again from a clean directory, under the same execution, holding what it
+    // reached.
     const watch = options.expectedPeakWatch;
     let reservation = (watch !== undefined ? watch.current() : options.expectedPeakBytes) ?? 0;
     // A guess from what the unit holds of its rows until an attempt is
@@ -1185,24 +1188,6 @@ export async function taskExecuteBody(
         // A unit runs on the runner it has come to: east-node, once its east-c
         // could not run
         ended = await spawnRunner(toRun === null ? args : unitArgv(toRun.runner, toRun.unit, options.verbose), toRun?.unit ?? null, held);
-        if (ended === null && toRun !== null) {
-          const merge = await stageOutputMerge(toRun.unit);
-          if (merge !== null) ended = await spawnRunner(unitArgv(toRun.runner, merge, options.verbose), merge, held);
-          if (ended === null && mutation !== undefined) {
-            // The program has read all it will: nothing more of its inputs is
-            // placed while the patch's are
-            void fetcher?.stop();
-            const patched = await applyInLaunch(storage, repo, toRun.unit, mutation.targets, {
-              threads: unitThreads(options.budget),
-              runners: patchRunnersHere(repo, options),
-              owner: options,
-              run: (runner, unit) => runPatch(runner, unit, held),
-              note: (line) => attempt.note(line),
-            });
-            if ('ended' in patched) ended = patched.ended;
-            else launched = patched;
-          }
-        }
       } finally {
         grant?.release();
         if (cgroup !== null) await cgroups!.remove(cgroup);
@@ -1230,15 +1215,15 @@ export async function taskExecuteBody(
     // cleanup in the `finally` below.
     // Its log is flushed while the output is stored: its runners have exited,
     // and a store that holds appends is waited on once for both (#1573). What
-    // a mutation's patch unit wrote is stored beside its delta, and neither
-    // runs on past the other's failure, into a directory being removed.
-    const flushed = attempt.flushLog();
+    // a mutation's patch wrote is stored beside its delta, and neither runs on
+    // past the other's failure, into a directory being removed.
+    const flushed = launchSaid === null ? attempt.flushLog() : attempt.note(launchSaid).then(() => attempt.flushLog());
     const storing = toRun !== null
       ? storeUnitOutput(storage, repo, toRun.unit)
       : storeDatasetFile(storage, repo, outputPath, { canonical: stock });
     let stored: Awaited<ReturnType<typeof storedBeside>>;
     try {
-      stored = await storedBeside(storing, launched);
+      stored = await storedBeside(storing, apply === null ? null : { store: apply });
     } catch (err) {
       return await attempt.recordError(`Failed to read output: ${err}`, 0, flushed);
     }
@@ -1247,7 +1232,7 @@ export async function taskExecuteBody(
     return succeeded;
   } finally {
     // Nothing more is asked for once the runners have exited.
-    await fetcher?.stop();
+    await Promise.all([fetcher?.stop(), patching?.stop()]);
     // Cleanup scratch directory
     try {
       await fs.rm(scratchDir, { recursive: true, force: true });

@@ -70,7 +70,8 @@ answers e3's whole API with e3-api-server's own routes; its unit workers
   `executeSplitTask`, `storeCollection`, `deliveryPiece`), never a copy of
   it. A Save's delta is applied on a worker too, by a `patch` unit in the
   launch that ran its program (`executeMutation`, through e3-core's
-  `applyInMemory`), and one the unit could not apply in the e3 worker.
+  `applyInMemory`), and one a cached program left by a launch of its own:
+  the e3 worker applies none.
   `pool.ts` — `UnitPool`: workers started from the app's factory, as wide
   as the cores; an abort or a timeout terminates a unit's worker, and a
   worker that stops on its own frees the lifeline it named in `ready`, which

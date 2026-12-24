@@ -98,9 +98,8 @@ export function decodeRecordCommit(data: Uint8Array): RecordCommit {
  *   segments they live in. The state reaches the runner as its manifest, the
  *   segments linked, so nothing on the way reads it whole either.
  * - `patch` — no body; the argument is `PatchType(State)`. What an interactive
- *   edit from a view sends. On a record with no index a patch of per-key
- *   changes runs nothing at all, the only write whose cost is independent of
- *   the record's size.
+ *   edit from a view sends. On a record with no index the program a patch of
+ *   per-key changes runs reads none of the state: the changes are the delta.
  *
  * @remarks
  * A variant, so a mutation object decodes only with one of these: a form this

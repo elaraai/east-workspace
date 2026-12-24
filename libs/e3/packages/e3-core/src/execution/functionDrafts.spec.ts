@@ -8,7 +8,7 @@
  * the records its function reads, and never saved.
  *
  * Over the in-memory backend, on a clock each case sets, with units a case
- * answers and no process: each check a call's start makes of a draft; what the
+ * answers, a patch's launch run in memory, and no process: each check a call's start makes of a draft; what the
  * call keeps of the drafts it passed; the laying, in the order they were
  * passed; every end a draft gives a call, its function shown not to have run;
  * the drafted state kept through a collection for as long as the call is; and
@@ -46,6 +46,7 @@ import { LocalStorage } from '../storage/local/index.js';
 import { createTempDir, createTestRepo, gated, ran, removeTempDir, removeTestRepo } from '../test-helpers.js';
 import { workspaceGetDataset } from '../trees.js';
 import { uuidv7 } from '../uuid.js';
+import { InProcessUnitRunner } from '../verify/sim-runner.js';
 import { workspaceCreate, workspaceDeploy } from '../workspaces.js';
 import { LocalTaskRunner } from './LocalTaskRunner.js';
 import { MockTaskRunner, type MockTaskResult } from './MockTaskRunner.js';
@@ -55,7 +56,9 @@ import {
 } from './functionCall.js';
 import { functionCallUnkept, type FunctionCallUnkeptOptions } from './functionCallUnkept.js';
 import { checkCallDrafts } from './functionDrafts.js';
-import type { DetachedResult, DetachedRunOptions, DetachedSpec, TaskExecuteOptions, TaskResult, TaskRunner } from './interfaces.js';
+import type {
+  DetachedResult, DetachedRunOptions, DetachedSpec, MutationResult, MutationSpec, TaskExecuteOptions, TaskResult, TaskRunner,
+} from './interfaces.js';
 
 const REPO = 'r';
 const WS = 'ws';
@@ -127,11 +130,27 @@ function request(args: Uint8Array[], drafts: FunctionDraft[], limits: FunctionCa
 }
 
 /**
- * A runner whose units answer as a case says, with no process. A mutation's
- * program runs as a unit: the case is given its task, its inputs — the state,
- * then each argument — and the run's options, its abort signal among them.
+ * A runner that answers as a case says, with no process. A patch's program and
+ * the apply of its delta are one launch, which it makes in memory, as they are
+ * wherever a record is written.
  */
-class UnitRunner extends MockTaskRunner {
+class DraftsRunner extends MockTaskRunner {
+  /** The launches made, by their programs' tasks. */
+  readonly launched: string[] = [];
+  private readonly launches = new InProcessUnitRunner({ repo: REPO });
+
+  override executeMutation(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> {
+    this.launched.push(spec.taskHash);
+    return this.launches.executeMutation(storage, spec, options);
+  }
+}
+
+/**
+ * A runner whose units answer as a case says. A reducer of a record that has no
+ * keys runs as a unit: the case is given its task, its inputs — the state, then
+ * each argument — and the run's options, its abort signal among them.
+ */
+class UnitRunner extends DraftsRunner {
   constructor(private readonly unit: (taskHash: string, inputs: string[], options?: TaskExecuteOptions) => Promise<MockTaskResult>) {
     super();
   }
@@ -145,7 +164,7 @@ class UnitRunner extends MockTaskRunner {
 
 /** A runner whose function's run says it has started, and lasts until the
  *  case ends it. */
-class GatedRunner extends MockTaskRunner {
+class GatedRunner extends DraftsRunner {
   readonly running = gated<void>();
   private readonly ended = gated<DetachedResult>();
 
@@ -162,7 +181,7 @@ class GatedRunner extends MockTaskRunner {
 }
 
 /** A runner that keeps the options each function's run was given. */
-class OptionsRunner extends MockTaskRunner {
+class OptionsRunner extends DraftsRunner {
   readonly given: Array<DetachedRunOptions | undefined> = [];
 
   override runDetached(spec: DetachedSpec, options?: DetachedRunOptions): Promise<DetachedResult> {
@@ -173,7 +192,7 @@ class OptionsRunner extends MockTaskRunner {
 
 /**
  * The package the in-memory cases deploy: `jobs`, a Dict record with no index,
- * so a patch of it runs no program; `tally`, an Integer record, whose reducers
+ * whose patch is one launch; `tally`, an Integer record, whose reducers
  * run as units a case answers; `unset`, a record with no state; and functions
  * that list some of them as records a call may draft, or none.
  */
@@ -219,13 +238,13 @@ function draftsPackage(): ReturnType<typeof e3.package> {
 describe('a call\'s drafts', () => {
   let dir: string;
   let storage: InMemoryStorage;
-  let runner: MockTaskRunner;
+  let runner: DraftsRunner;
 
   beforeEach(async () => {
     T = Date.now();
     dir = createTempDir();
     storage = new InMemoryStorage();
-    runner = new MockTaskRunner();
+    runner = new DraftsRunner();
     runner.setDetachedResult(ran({ kind: 'success', value: encodeInt(0n) }));
     await storage.repos.create(REPO);
     const zip = join(dir, 'drafts.zip');
@@ -278,7 +297,7 @@ describe('a call\'s drafts', () => {
     assert.equal(job.call.args.length + job.call.inputs.length + job.call.drafts.length + job.drafted.length, 0, 'it keeps no argument, input or draft');
     assert.equal(job.call.expiresAt.getTime(), T + FAILED_MS, 'kept as a failure is');
     assert.equal((await run(job.call.id)).result, null);
-    assert.equal(runner.getCalls().length + runner.getDetachedCalls().length, 0, 'and nothing runs: no mutation\'s program, nor the function');
+    assert.equal(runner.getCalls().length + runner.launched.length + runner.getDetachedCalls().length, 0, 'and nothing runs: no mutation\'s program, nor the function');
     const status = await functionCallStatus(storage, REPO, job);
     assert.ok(status.type === 'completed' && status.value.outcome.type === 'invalid' && status.value.drafts.length === 0, 'its result names no record drafted');
   };
@@ -355,14 +374,14 @@ describe('a call\'s drafts', () => {
       ]), 'each drafted record once, in the order its drafts first name them, with the commit it stood at');
       assert.ok(sameInputs(filed.call.inputs, [{ path: TALLY, index: none, hash: tallyHead.state }, { path: JOBS, index: none, hash: jobsHead.state }]),
         'its inputs at the states the drafts are laid over');
-      assert.equal(runner.getCalls().length, 0, 'the start runs no mutation\'s program');
+      assert.equal(runner.getCalls().length + runner.launched.length, 0, 'the start runs no mutation\'s program');
       const kept = await storage.calls.get(REPO, WS, filed.call.id);
       assert.ok(kept !== null && sameDrafts(kept.call.drafts, filed.call.drafts) && sameDrafted(kept.drafted, filed.drafted), 'and filed in the store');
     });
   });
 
   describe('laid as the call runs', () => {
-    it('lays a patch of a record with no index with no process, runs the function at the drafted state, and saves nothing', async () => {
+    it('lays a patch in one launch, runs the function at the drafted state, and saves nothing', async () => {
       const before = await storage.datasets.read(REPO, WS, 'records/jobs');
       const jobsHead = await head('jobs');
       runner.setDetachedResult(ran({ kind: 'success', value: encodeInt(1n) }));
@@ -372,7 +391,7 @@ describe('a call\'s drafts', () => {
       const { job, result } = await run(filed.call.id);
       if (job?.call.state.type !== 'succeeded') assert.fail(`the call ended ${job?.call.state.type}`);
 
-      assert.equal(runner.getCalls().length, 0, 'the patch is its own delta: no program runs');
+      assert.deepEqual([runner.launched.length, runner.getCalls().length], [1, 0], 'one launch runs the patch\'s program and applies its delta');
       const [jobsInput, rateInput] = job.call.inputs;
       const drafted = jobsInput!.hash;
       assert.notEqual(drafted, jobsHead.state);
@@ -460,7 +479,7 @@ describe('a call\'s drafts', () => {
       if (job?.call.state.type !== 'succeeded') assert.fail(`the call ended ${job?.call.state.type}`);
 
       const units = adding.getCalls();
-      assert.equal(units.length, 2, 'each reducer ran, and no program for the patch');
+      assert.deepEqual([units.length, adding.launched.length], [2, 1], 'each reducer ran, and the patch\'s launch');
       assert.equal(units[0]!.inputHashes[0], tallyHead.state, 'the first over the state the record held');
       assert.equal(units[1]!.inputHashes[0], sha256Hex(encodeInt(5n)), 'the second over the state the first left');
       const [tallyInput, jobsInput] = job.call.inputs;
@@ -721,7 +740,7 @@ describe('a call\'s drafts', () => {
       assert.deepEqual(spec!.limits, LIMITS, 'under the call\'s limits');
       assert.ok(sameInputs(result.inputs, [{ path: JOBS, index: none, hash: jobsHead.state }, { path: RATE, index: none, hash: rate }]), 'its result names what it read');
       assert.equal(result.drafts.length, 0, 'and no record drafted');
-      assert.equal(runner.getCalls().length, 0, 'no mutation\'s program runs');
+      assert.equal(runner.getCalls().length + runner.launched.length, 0, 'no mutation\'s program runs');
       await noCallKept();
 
       const miscounted = await unkept('jobs_on', [], []);
@@ -739,7 +758,7 @@ describe('a call\'s drafts', () => {
       if (result.outcome.type !== 'success') assert.fail(`the call ended ${result.outcome.type}`);
 
       const [tallyInput, jobsInput] = result.inputs;
-      assert.equal(units.getCalls().length, 2, 'each reducer ran, and no program for the patch');
+      assert.deepEqual([units.getCalls().length, units.launched.length], [2, 1], 'each reducer ran, and the patch\'s launch');
       assert.equal(tallyInput!.hash, sha256Hex(encodeInt(7n)), 'each draft over the state the one before it left');
       assert.ok(sameJobs(await jobsAt(jobsInput!.hash), withJ3));
       assert.deepEqual(units.getDetachedCalls()[0]!.args, [{ dataset: tallyInput!.hash }, { dataset: jobsInput!.hash }],
@@ -780,7 +799,7 @@ describe('a call\'s drafts', () => {
       if (refused.outcome.type !== 'invalid') assert.fail(`the call ended ${refused.outcome.type}`);
       assert.equal(refused.outcome.value.diagnostics[0]!.message, 'draft jobs.patch (1 of 1): the function lists no record a call may draft');
       assert.equal(refused.inputs.length + refused.drafts.length, 0, 'it names nothing read');
-      assert.equal(runner.getCalls().length + runner.getDetachedCalls().length, 0, 'no mutation\'s program runs, nor the function');
+      assert.equal(runner.getCalls().length + runner.launched.length + runner.getDetachedCalls().length, 0, 'no mutation\'s program runs, nor the function');
       await noCallKept();
     });
 

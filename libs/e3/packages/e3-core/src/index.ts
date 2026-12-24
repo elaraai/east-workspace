@@ -341,12 +341,8 @@ export {
 } from './store-collection-file.js';
 export { storeDatasetBytes } from './store-collection.js';
 
-// The write path a mutation delta takes: only the segments it touched
+// A mutation's delta: what it changed, and how applying one is refused
 export {
-  applyDelta,
-  applyCompositeDelta,
-  applyCompositeDeltaEntries,
-  applyCompositeSummaryMergedDelta,
   summarizeDelta,
   DeltaConflictError,
   ExternalSourceWriteError,
@@ -371,7 +367,6 @@ export {
   mergeSummaryManifests,
   reconcileSummaryMerged,
   splitFlatManifestBySource,
-  MAX_SUMMARY_DIFF_SEGMENTS,
   type SummaryMergeOptions,
   type SummaryMergeOutcome,
 } from './record-composite.js';
@@ -538,6 +533,7 @@ export { uuidv7, uuidv7Timestamp, isUuidv7 } from './uuid.js';
 export {
   taskExecute,
   taskExecuteUnit,
+  taskExecuteMutation,
   probeExecutionCache,
   type ExecuteOptions,
   type ExecutionIds,

@@ -10,14 +10,14 @@
  * A unit (`UnitType` in `@elaraai/east`) names every file its work needs, and a
  * runner given one does the work, writes its output by the output's kind, and
  * records a result (`UnitResultType`). What each unit is — a task object's
- * `run` unit, the `merge` units that assemble a split task's pieces, a
- * function call's `run` unit, an `intake` unit, a mutation's `patch` unit — and
- * where its output is once it has run are every backend's (`unit-forms.ts`).
+ * `run` unit, with a `patch` after a mutation's program, the `merge` units that
+ * assemble a split task's pieces, a function call's `run` unit, an `intake`
+ * unit — and where its output is once it has run are every backend's
+ * (`unit-forms.ts`).
  * This module stages them here: each file a unit names, linked into its
  * directory beside the unit's own file. It takes what a task's units wrote into
- * the store through its door: a value or an array as the manifest the runner
- * wrote, a set or a dict from its runs, which a `merge` unit assembles when
- * there are several, and a fold as the value it folded to.
+ * the store through its door: a value and a fold as the file the runner wrote,
+ * and a collection as the manifest it wrote.
  *
  * Spawning a unit is the caller's: the local runner spawns a process, and
  * another backend runs it wherever it runs units. Every path a unit names is
@@ -44,32 +44,21 @@ import {
 } from '@elaraai/east';
 import { withRunnerLifeline, type TaskObject } from '@elaraai/e3-types';
 import type { StorageBackend } from '../storage/interfaces.js';
-import { storeCollection } from '../store-collection.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
-  OUTPUT_MERGE_DIR,
-  OUTPUT_MERGE_FILE,
-  OUTPUT_MERGE_RESULT,
-  PATCH_UNIT_FILE,
-  PATCH_UNIT_RESULT,
   UNIT_FILE,
-  UNIT_OUTPUT_DIR,
   UNIT_RESULT_FILE,
   callUnitOf,
-  emitsRuns,
-  emittedCollectionType,
   intakeUnitOf,
   mergeUnitOf,
-  outputMergeUnitOf,
-  outputRunsOf,
-  patchUnitOf,
+  patchedUnitOf,
   runUnitOf,
   unitOutputOf,
+  unitWritesOf,
   type PatchJob,
   type StockRunner,
-  type UnitOutputPlace,
 } from './unit-forms.js';
 
 export type { StockRunner } from './unit-forms.js';
@@ -89,17 +78,13 @@ export interface StagedUnit {
   readonly result: string;
 }
 
-/** A unit staged in a directory that holds every file it names. */
-export interface UnitInDir extends StagedUnit {
+/** A unit of a task — its `run` unit, or a `merge` of what its pieces wrote —
+ *  staged in a directory that holds every file it names. */
+export interface TaskUnit extends StagedUnit {
   /** The directory the unit and every file it names are in. */
   readonly dir: string;
   /** The unit, as its file holds it. */
   readonly unit: Unit;
-}
-
-/** A unit of a task — its `run` unit, or a `merge` of what its pieces wrote —
- *  staged in its directory. */
-export interface TaskUnit extends UnitInDir {
   /** The runner that executes it. */
   readonly runner: StockRunner;
 }
@@ -107,9 +92,9 @@ export interface TaskUnit extends UnitInDir {
 /**
  * The stock runners a unit of e3's own runs on, in the order a host tries
  * them: east-c, which starts in milliseconds and works natively, then
- * east-node. An `intake` unit and a `patch` unit run no author's program and
- * call no platform function, so every runner runs them alike, and what `decode`
- * says of a program's inputs is nothing to them.
+ * east-node. An `intake` unit runs no author's program and calls no platform
+ * function, so every runner runs it alike, and what `decode` says of a
+ * program's inputs is nothing to it.
  */
 export const OWN_UNIT_RUNNERS: readonly StockRunner[] = [
   variant('east_c', { platforms: [], decode: variant('lazy', null) }),
@@ -148,6 +133,9 @@ async function writeTaskUnit(dir: string, unit: Unit, runner: StockRunner): Prom
  * @param threads - The threads the runner may use (`unitThreads`)
  * @param fetch - Whether the inputs' segments were left to a
  *   `SegmentFetcher`, which places each as the runner asks for it
+ * @param patches - The jobs of a patch that applies what the program emits,
+ *   after it and in the same process ({@link patchedUnitOf}): a mutation's.
+ *   Its collections' segments are left to a `SegmentFetcher`
  * @returns The staged unit
  * @throws {Error} When the task's body is a command, or its runner is the
  *   `custom` runtime, which executes no unit.
@@ -160,8 +148,10 @@ export async function stageRunUnit(
   inputs: readonly string[],
   threads: number,
   fetch = false,
+  patches?: readonly PatchJob[],
 ): Promise<TaskUnit> {
-  const { unit, runner } = await runUnitOf(task, inputs.map((input) => unitPath(dir, input)), threads, fetch, linkInto(storage, repo, dir));
+  const program = await runUnitOf(task, inputs.map((input) => unitPath(dir, input)), threads, fetch, linkInto(storage, repo, dir));
+  const { unit, runner } = patches === undefined ? program : patchedUnitOf(program, patches);
   return writeTaskUnit(dir, unit, runner);
 }
 
@@ -284,25 +274,6 @@ export async function stageIntakeUnit(
 }
 
 /**
- * Stages a mutation's `patch` unit in `dir` ({@link patchUnitOf}), beside the
- * unit of the program whose delta it applies. Its collections' segments are
- * left to a `SegmentFetcher`, whatever the store: a patch reads only those its
- * operations land in, and placing every segment of every index would cost with
- * the record rather than with the change.
- *
- * @param dir - The program's scratch directory, which holds the jobs' files
- * @param jobs - The jobs, in the order a refusal is answered in
- * @param threads - The threads the runner may use (`unitThreads`)
- * @returns The staged unit
- */
-export async function stagePatchUnit(dir: string, jobs: readonly PatchJob[], threads: number): Promise<UnitInDir> {
-  const unit = patchUnitOf(jobs, threads, true);
-  const file = path.join(dir, PATCH_UNIT_FILE);
-  await fs.writeFile(file, encodeBeast2For(UnitType)(unit));
-  return { file, result: path.join(dir, PATCH_UNIT_RESULT), dir, unit };
-}
-
-/**
  * The command a stock runner is run by: `east-node`, `east-py` or `east-c`.
  *
  * @param runner - The stock runner
@@ -354,108 +325,45 @@ export async function readUnitResult(unit: StagedUnit): Promise<UnitResult | nul
   }
 }
 
-/** The runs a set or dict output closed, in the order they closed
- *  ({@link outputRunsOf}): read only of a unit that writes runs, whose
- *  output directory its runner made. */
-async function outputRuns(unit: TaskUnit): Promise<string[]> {
-  return outputRunsOf(await fs.readdir(path.join(unit.dir, UNIT_OUTPUT_DIR)));
-}
-
 /**
- * Stages the `merge` unit a finished run unit's output needs
- * ({@link outputMergeUnitOf}): a set or a dict left in several runs, which the
- * runner merges into one.
- *
- * @remarks
- * A key two runs both hold folds with the dict's merge, or for a set collapses;
- * a dict with no merge refuses it, naming the key, as the RunSorter refuses one
- * within a run.
- *
- * @param unit - The run unit, which has run
- * @returns The merge unit, or `null` when the output needs none
- */
-export async function stageOutputMerge(unit: TaskUnit): Promise<StagedUnit | null> {
-  if (!emitsRuns(unit.unit)) return null;
-  const merge = outputMergeUnitOf(unit.unit, await outputRuns(unit));
-  if (merge === null) return null;
-  const file = path.join(unit.dir, OUTPUT_MERGE_FILE);
-  await fs.writeFile(file, encodeBeast2For(UnitType)(merge));
-  return { file, result: path.join(unit.dir, OUTPUT_MERGE_RESULT) };
-}
-
-/**
- * Removes what a unit's runners wrote — its output, its result, and the merge
- * its output needed with what that wrote — so the unit runs again from a clean
- * directory, as it does once the guard, or its cgroup's cap, has stopped it: a
- * runner writes its output directories only when they are empty. A `patch`
- * unit's output is each of its jobs'; what the program beside it wrote, its
- * merge with it, is the delta, and stays.
+ * Removes what a unit's runner wrote ({@link unitWritesOf}), so the unit runs
+ * again from a clean directory, as it does once the guard, or its cgroup's cap,
+ * has stopped it: a runner writes its output directories only when they are
+ * empty. A `patch`'s output is each of its jobs'; the segments placed for it
+ * stay.
  *
  * @param unit - The unit, staged
  */
-export async function clearUnitOutput(unit: UnitInDir): Promise<void> {
-  const work = unit.unit.work;
-  let written: string[];
-  let merge: string[] = [];
-  if (work.type === 'intake') {
-    written = [work.value.output];
-  } else if (work.type === 'patch') {
-    written = work.value.jobs.map((job) => job.output);
-  } else {
-    const output = work.value.output;
-    written = [output.type === 'value' ? output.value
-      : output.type === 'fold' ? output.value.path
-        : output.type === 'dict' ? output.value.dir
-          : output.value];
-    merge = [OUTPUT_MERGE_FILE, OUTPUT_MERGE_RESULT, OUTPUT_MERGE_DIR];
-  }
-  for (const name of [...written.flatMap((file) => [file, `${file}.segments`]), unit.unit.result, ...merge]) {
+export async function clearUnitOutput(unit: TaskUnit): Promise<void> {
+  for (const name of unitWritesOf(unit.unit)) {
     await fs.rm(path.join(unit.dir, name), { recursive: true, force: true });
   }
 }
 
-/** Where what a finished unit wrote is ({@link unitOutputOf}). */
-async function outputPlace(unit: TaskUnit): Promise<UnitOutputPlace> {
-  return unitOutputOf(unit.unit, emitsRuns(unit.unit) ? await outputRuns(unit) : []);
-}
-
 /**
- * The file a finished unit's output is in, merged if it needed a merge, for a
- * host that reads it where it lies: one blob, or a manifest directory's
- * manifest, its segments in `<file>.segments/`.
+ * The file a finished unit's output is in, for a host that reads it where it
+ * lies ({@link unitOutputOf}): one blob, or a manifest directory's manifest,
+ * its segments in `<file>.segments/`.
  *
- * @param unit - The unit, which has run, and whose merge has run if it needed
- *   one
- * @returns The file, or `null` for a set or a dict that emitted nothing
+ * @param unit - The unit, which has run
+ * @returns The file
  */
-export async function unitOutputFile(unit: TaskUnit): Promise<string | null> {
-  const place = await outputPlace(unit);
-  return 'file' in place ? path.join(unit.dir, place.file) : null;
+export function unitOutputFile(unit: TaskUnit): string {
+  return path.join(unit.dir, unitOutputOf(unit.unit));
 }
 
 /**
- * Takes what a finished unit wrote, merged if it needed a merge, into the
- * store through its door, and returns the output's hash.
- *
- * @remarks
- * A value, an array and a fold are one file the runner wrote — a manifest
- * directory for a collection — and each segment file is linked in as it
- * stands. A set or a dict is its one run, or the merge unit's run when it
- * closed several, or the empty collection when nothing was emitted: the
- * program's `emit` parameter says its type. A `merge` unit of a split task
- * wrote one run, or the value its partials folded to. An `intake` unit wrote
- * the delivery it took in as a manifest directory, as the Writer cut it.
+ * Takes what a finished unit wrote into the store through its door, and returns
+ * the output's hash: a value and a fold as the one file they are, and a
+ * collection from its manifest directory, each segment file linked in as it
+ * stands.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
- * @param unit - The unit, which has run, and whose merge has run if it needed
- *   one
+ * @param unit - The unit, which has run
  * @returns The output's hash
  * @throws {Error} When an output file is missing or the door refuses it.
  */
 export async function storeUnitOutput(storage: StorageBackend, repo: string, unit: TaskUnit): Promise<string> {
-  const at = (file: string): string => path.join(unit.dir, file);
-  const place = await outputPlace(unit);
-  if ('file' in place) return storeDatasetFile(storage, repo, at(place.file), { canonical: true });
-  return storeCollection(storage, repo, emittedCollectionType(await fs.readFile(at(place.program)), place.empty), []);
+  return storeDatasetFile(storage, repo, unitOutputFile(unit), { canonical: true });
 }

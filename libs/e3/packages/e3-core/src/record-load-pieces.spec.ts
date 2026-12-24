@@ -10,14 +10,15 @@
  * reached for outside its piece, and the source is as it was. A delivery that is a small
  * part of its source is loaded by its changes and one that is most of it by
  * writing the source anew: in pieces, either leaves the indexes a build of the
- * rows gives.
+ * rows gives. A `source.loadDiff` given one row's id twice is refused however it
+ * is loaded, two pieces that each emit it included.
  */
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import {
-  DateTimeType, DictType, IntegerType, OptionType, SortedMap, StringType, StructType, compareFor, equalFor, printFor, some, variant,
+  ArrayType, DateTimeType, DictType, IntegerType, OptionType, SortedMap, StringType, StructType, compareFor, equalFor, none, printFor, some, variant,
   type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import e3, { type RecordDef } from '@elaraai/e3';
@@ -130,10 +131,19 @@ function recordOf({ runner }: StockRunner) {
 /** A job with a span, so a summary can total it: what an index of it holds. */
 const ShiftType = StructType({ status: StringType, hours: IntegerType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
 
-/** A record whose one source is loaded in pieces, with an index of its rows and a summary every piece adds to. */
+/** A list of shifts, which may name one twice. */
+const ListType = ArrayType(StructType({ id: StringType, hours: IntegerType }));
+
+/** A record whose sources are loaded in pieces, with an index of its rows and a summary every piece adds to: one by the rows it changes, and one by all it is to hold, `snap`, and the same with no `partition`, `snap_plain`. */
 function indexedRecordOf({ runner }: StockRunner) {
   return e3.recordComposite('shifts', ShiftType, {
     sources: (source) => ({
+      snap: source.loadDiff(StringType, ListType, ($, list, emit) => {
+        $.for(list, ($, shift) => { $(emit(shift.id, { status: 'listed', hours: shift.hours, start: none, end: none })); });
+      }, { ...runner, partition: {} }),
+      snap_plain: source.loadDiff(StringType, ListType, ($, list, emit) => {
+        $.for(list, ($, shift) => { $(emit(shift.id, { status: 'listed', hours: shift.hours, start: none, end: none })); });
+      }, runner),
       erp: source.load(StringType, DeliveryType, ($, delivery, current, emit) => {
         $.for(delivery, ($, item, id) => {
           $.if(item.hours.equal(0n), ($) => { $(emit.delete(id)); }).else(($) => {
@@ -200,8 +210,10 @@ describe('a partitioned source.load, whole and in pieces', () => {
       const indexed = join(tempDir, `${runtime.ws}_indexed.zip`);
       await e3.export(e3.package(`indexed_${runtime.ws}`, '1.0.0', indexedRecordOf(runtime)), indexed);
       await packageImport(storage, repo, indexed);
-      await workspaceCreate(storage, repo, `${runtime.ws}_indexed`);
-      await workspaceDeploy(storage, repo, `${runtime.ws}_indexed`, `indexed_${runtime.ws}`, '1.0.0', { runner });
+      for (const ws of [`${runtime.ws}_indexed`, `${runtime.ws}_listed`]) {
+        await workspaceCreate(storage, repo, ws);
+        await workspaceDeploy(storage, repo, ws, `indexed_${runtime.ws}`, '1.0.0', { runner });
+      }
     }
   });
 
@@ -299,6 +311,31 @@ describe('a partitioned source.load, whole and in pieces', () => {
       const rows = await workspaceGetDataset(storage, repo, ws, [variant('field', 'records'), variant('field', 'shifts')]) as Map<unknown, unknown>;
       // 1,500 of the 3,000 were held, and a fifth of the 3,000 have no hours
       assert.equal(rows.size, 6_000 - 300 + 1_200);
+    });
+
+    it(`an id listed twice on ${runtime}: refused, naming it, by what changed, anew and by two pieces that each emit it`, async () => {
+      const ws = `${runtime}_listed`;
+      /** Shifts, the last of them under its own id or the first's. */
+      const list = (count: number, twice: boolean): ValueTypeOf<typeof ListType> =>
+        Array.from({ length: count }, (_, i) => ({ id: idOf('a', twice && i === count - 1 ? 0 : i), hours: BigInt(i) }));
+      // By what changed, the rows are collected and compared with those held: the refusal is the collection's
+      const ways = [
+        { way: 'by what changed', source: 'snap_plain', count: 1_500, env: {}, refusal: /Duplicate key a10000 in dict/ },
+        { way: 'anew', source: 'snap_plain', count: 6_000, env: {}, refusal: /duplicate Dict key emitted: .*"a10000"/ },
+        { way: 'in pieces', source: 'snap', count: 6_000, env: IN_PIECES, refusal: /duplicate Dict key emitted: .*"a10000"/ },
+      ];
+      for (const { way, source, count, env, refusal } of ways) {
+        const loadOf = (twice: boolean) => withEnv(env, () => load(ws, source, ListType, list(count, twice), 'shifts'));
+        const { outcome, pieces } = await loadOf(false);
+        assert.equal(outcome.kind, 'committed', `${way}: ${outcome.kind === 'failed' ? outcome.stderr : outcome.kind}`);
+        assert.equal(pieces > 1, way === 'in pieces', `${way} ran in ${pieces}`);
+        const [held] = await recordHistory(storage, repo, ws, 'shifts');
+        assert.equal(held?.commit.delta.type, way === 'by what changed' ? 'some' : 'none', `${way}: a load made by its changes names them on its commit`);
+        const again = await loadOf(true);
+        assert.ok(again.outcome.kind === 'failed', `${way}: ${again.outcome.kind}`);
+        assert.match(again.outcome.stderr, refusal, way);
+        assert.equal((await recordHistory(storage, repo, ws, 'shifts'))[0]?.hash, held?.hash, `${way}: a refused load leaves the record as it was`);
+      }
     });
   }
 });

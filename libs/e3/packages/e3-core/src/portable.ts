@@ -421,12 +421,8 @@ export {
   type CollectionSource,
 } from './store-collection.js';
 
-// The write path a mutation delta takes: only the segments it touched
+// A mutation's delta: what it changed, and how applying one is refused
 export {
-  applyDelta,
-  applyCompositeDelta,
-  applyCompositeDeltaEntries,
-  applyCompositeSummaryMergedDelta,
   summarizeDelta,
   DeltaConflictError,
   ExternalSourceWriteError,
@@ -457,7 +453,6 @@ export {
   mergeSummaryManifests,
   reconcileSummaryMerged,
   splitFlatManifestBySource,
-  MAX_SUMMARY_DIFF_SEGMENTS,
   type SummaryMergeOptions,
   type SummaryMergeOutcome,
 } from './record-composite.js';
@@ -624,24 +619,18 @@ export {
   UNIT_FILE,
   UNIT_RESULT_FILE,
   UNIT_OUTPUT_DIR,
-  OUTPUT_MERGE_FILE,
-  OUTPUT_MERGE_RESULT,
-  OUTPUT_MERGE_DIR,
   INTAKE_TYPE_FILE,
   INTAKE_OUTPUT_FILE,
   runUnitOf,
   mergeUnitOf,
   callUnitOf,
   intakeUnitOf,
-  emitsRuns,
-  outputRunsOf,
-  outputMergeUnitOf,
   unitOutputOf,
+  unitWritesOf,
   emittedCollectionType,
   type StockRunner,
   type UnitForm,
   type UnitStage,
-  type UnitOutputPlace,
 } from './execution/unit-forms.js';
 
 // The engine: a task split into pieces, as the stages its units run in, and

@@ -4,19 +4,25 @@
  */
 
 /**
- * The East programs a composite record's load is applied with.
+ * The East programs a stored change of a record is applied with.
  *
- * A load's program emits one delta of the whole record: the changes to its
- * source's rows, and to every index of them. Two programs over that delta are
- * built here, from its type alone, so a package carries neither:
+ * A write's delta is applied by the launch that ran its program, as that emits
+ * it. One that is stored already is applied by a launch of its own, whose
+ * program reads it and emits what the launch's patch takes. So a change is
+ * read, told apart and written by a runner, and this process reads none. They
+ * are built here, from the types of what they read alone, so a package carries
+ * none of them:
  *
- * - its **merge**: the program gives a summary's changes some rows at a time,
- *   and may run in pieces, so one total is added to more than once, and the
- *   delta holds a key once;
- * - its **route** to one collection: the delta's changes to that collection, as
- *   the operations a `patch` unit takes. It runs in the launch that applies
- *   them, so a change is read, told apart and written by a runner, and this
- *   process reads none.
+ * - the **relay** of a delta its program's launch did not apply: each change as
+ *   it is;
+ * - a load's **merge**: its program gives a summary's changes some rows at a
+ *   time, and may run in pieces, so one total is added to more than once, and
+ *   the delta holds a key once;
+ * - a load's **route** to one collection: the delta's changes to that
+ *   collection;
+ * - what a summary's totals of every source are to change by, where they moved
+ *   while a write was made: by a delta's changes of it ({@link summaryNet}), or
+ *   by what became of one source's totals ({@link totalsMoved}).
  *
  * Portable: it reaches nothing of Node.
  *
@@ -202,12 +208,192 @@ function givingOf({ name, holds }: DeltaArm, armKey: EastType, armOp: EastType):
   return givingRows(entryKey, armOp, () => East.function([entryKey], StringType, (_$, key) => key.k.getTag()) as unknown as FunctionExpr<EastType[], StringType>);
 }
 
-/** How many routes and merges are kept, the least recently used going first. */
+/** How many programs of each kind are kept, the least recently used going first. */
 const PROGRAMS_KEPT = 64;
 const routes = hashMemo<DeltaRoute>(PROGRAMS_KEPT);
 const merges = hashMemo<{ readonly ir: Uint8Array | null }>(PROGRAMS_KEPT);
+const programs = hashMemo<Uint8Array>(PROGRAMS_KEPT);
 const encodeType = encodeBeast2For(EastTypeValueType);
 const named = (deltaType: EastTypeValue, ...parts: readonly string[]): string => [computeHash(encodeType(deltaType)), ...parts].join('\n');
+
+/** The program kept under a name, built the first time it is asked for. */
+function keptProgram(at: string, build: () => Uint8Array): Uint8Array {
+  const kept = programs.get(at);
+  if (kept !== undefined) return kept;
+  const ir = build();
+  programs.set(at, ir);
+  return ir;
+}
+
+/**
+ * The relay of a Dict a program emitted: `(stored, emit) → Null`, which emits
+ * each entry as it is.
+ *
+ * @remarks
+ * What a launch's program emits is applied by the launch. Where one emitted a
+ * delta its launch did not apply, a launch of the relay over the stored delta
+ * does, to the same bytes.
+ *
+ * @param type - The Dict's type, as its manifest names it
+ * @returns The program's IR
+ * @throws {Error} When it is no Dict's
+ *
+ * @example
+ * ```ts
+ * const { typeValue } = await DatasetSegments.open(storage, repo, delta);
+ * const program = storedRelay(typeValue);
+ * ```
+ */
+export function storedRelay(type: EastTypeValue): Uint8Array {
+  return keptProgram(named(type, 'relay'), () => {
+    const stored = fromEastTypeValue(type);
+    if (stored.type !== 'Dict') throw new Error(`a launch applies a Dict of changes, not ${printType(stored)}`);
+    const { key, value } = stored as DictType<EastType, EastType>;
+    return irOf(() => East.function([DictType(key, value), FunctionType([key, value], NullType)], NullType, ($, changes, emit) => {
+      $.for(changes, ($, change, at) => {
+        $(emit(at, change));
+      });
+    }));
+  });
+}
+
+/** `(a, b) → a + b` of two Integers, refusing a sum no Integer holds. */
+function integerSum() {
+  return East.function([IntegerType, IntegerType], IntegerType, ($, a, b) => {
+    const past = $.const(b.greaterThan(0n).and(() => a.greaterThan(East.value(INTEGER_MAX).subtract(b))));
+    const under = $.const(b.lessThan(0n).and(() => a.lessThan(East.value(INTEGER_MIN).subtract(b))));
+    $.if(past.or(() => under), ($) => {
+      $.error('summary totals delta overflows 64-bit Integer');
+    });
+    return a.add(b);
+  });
+}
+
+/** `(a, b) → a + b` of two totals, refusing a sum no Integer holds. */
+function totalsSum() {
+  const sumOf = integerSum();
+  return East.function([RecordSummaryTotalsType, RecordSummaryTotalsType], RecordSummaryTotalsType, ($, a, b) => {
+    const sum = $.const(sumOf);
+    return { count: sum(a.count, b.count), ms: sum(a.ms, b.ms) };
+  });
+}
+
+/** `(key, change, emit) → Null`: what a summary's total is to change by, given
+ *  unless it is nothing, which would have its segment read for nothing. */
+function changeGiven(keyType: EastType) {
+  const emitType = FunctionType([keyType, RecordSummaryTotalsType], NullType);
+  return East.function([keyType, RecordSummaryTotalsType, emitType], NullType, ($, key, change, emit) => {
+    $.if(change.count.notEquals(0n).or(() => change.ms.notEquals(0n)), ($) => {
+      $(emit(key, change));
+    });
+  });
+}
+
+/**
+ * What a composite record's delta adds to one summary's totals of every source:
+ * `(delta, emit) → Null`, which emits the net of the sources' changes of each
+ * total, under the key the totals hold it by, and nothing of any other
+ * collection.
+ *
+ * @remarks
+ * A write's own launch changes those totals as they were when it began. Where
+ * another write has changed them since, a launch of this over the delta changes
+ * them as they are now.
+ *
+ * @param deltaType - The delta's type, as its manifest names it
+ * @param name - The summary
+ * @returns The program's IR, whose output is a `patch` job's operations with the
+ *   summary's fold
+ * @throws {Error} When the delta names no such summary
+ *
+ * @example
+ * ```ts
+ * const program = summaryNet(delta.typeValue, 'by_month');
+ * ```
+ */
+export function summaryNet(deltaType: EastTypeValue, name: string): Uint8Array {
+  return keptProgram(named(deltaType, 'net', name), () => {
+    const { key, op } = armsOf(deltaType);
+    const armKey: EastType | undefined = key.cases[name];
+    const armOp: EastType | undefined = op.cases[name];
+    if (armKey?.type !== 'Struct' || armOp === undefined || !isTypeEqual(armOp, RecordSummaryOpType)) {
+      throw new Error(`the delta names no summary '${name}': it has ${Object.keys(key.cases).join(', ')}`);
+    }
+    const { ik } = (armKey as EntryKey).fields;
+    const changeKey = StructType({ ik, k: StringType });
+    const keyType = StructType({ ik, k: NullType });
+    const emitType = FunctionType([keyType, RecordSummaryTotalsType], NullType);
+    return irOf(() => {
+      const added = totalsSum();
+      const given = changeGiven(keyType);
+      // `(key, change, add) → Null`: one source's change, given to the total it is of
+      const ofSource = East.function([changeKey, RecordSummaryOpType, emitType], NullType, ($, at, change, add) => {
+        $(add({ ik: at.ik, k: null }, change.unwrap('add')));
+      });
+      return East.function([DictType(key, op), emitType], NullType, ($, delta, emit) => {
+        const sum = $.const(added);
+        const give = $.const(given);
+        const moves = $.const(ofSource);
+        const net = $.let(East.Dict.collect(keyType, RecordSummaryTotalsType, ($, add) => {
+          $.for(delta, ($, change, at) => {
+            $.if(at.hasTag(name), ($) => {
+              $(moves(at.unwrap(name) as never, change.unwrap(name) as never, add));
+            });
+          });
+        }, (_$, was, more) => sum(was, more)));
+        $.for(net, ($, change, at) => {
+          $(give(at, change, emit));
+        });
+      });
+    });
+  });
+}
+
+/**
+ * What one source's totals of a summary moved by: `(before, after, emit) →
+ * Null`, given those that differ, before and after.
+ *
+ * @remarks
+ * A total only one of them holds came or went whole. So the two may be the
+ * segments that differ alone: a total of a segment both hold did not move.
+ *
+ * @param totalsType - The totals' type, as their manifest names it
+ * @returns The program's IR, whose output is a `patch` job's operations with the
+ *   summary's fold
+ * @throws {Error} When it is no summary's totals'
+ *
+ * @example
+ * ```ts
+ * const program = totalsMoved(held.typeValue);
+ * ```
+ */
+export function totalsMoved(totalsType: EastTypeValue): Uint8Array {
+  return keptProgram(named(totalsType, 'moved'), () => {
+    const totals = fromEastTypeValue(totalsType);
+    if (totals.type !== 'Dict' || !isTypeEqual(totals.value as EastType, RecordSummaryTotalsType)) {
+      throw new Error(`a summary's totals are a Dict of what each comes to, not ${printType(totals)}`);
+    }
+    const keyType = totals.key as EastType;
+    const heldType = DictType(keyType, RecordSummaryTotalsType);
+    const emitType = FunctionType([keyType, RecordSummaryTotalsType], NullType);
+    return irOf(() => {
+      const given = changeGiven(keyType);
+      return East.function([heldType, heldType, emitType], NullType, ($, before, after, emit) => {
+        const give = $.const(given);
+        const nothing = $.const({ count: 0n, ms: 0n }, RecordSummaryTotalsType);
+        $.for(before, ($, was, at) => {
+          const now = $.const(after.tryGet(at).unwrap('some', () => nothing));
+          $(give(at, { count: now.count.subtract(was.count), ms: now.ms.subtract(was.ms) }, emit));
+        });
+        $.for(after, ($, now, at) => {
+          $.if(before.has(at).not(), ($) => {
+            $(give(at, now, emit));
+          });
+        });
+      });
+    });
+  });
+}
 
 /**
  * The route of a record's delta to one collection: the program whose output is
@@ -312,20 +498,10 @@ export function deltaMerge(deltaType: EastTypeValue): Uint8Array | null {
 /** `(key, change, change) → change` ({@link deltaMerge}): each summary's own
  *  sum, tried in turn, and any other two changes refused. */
 function mergeOf(key: Arms, op: Arms, summaries: readonly string[]): FunctionExpr<[Arms, Arms, Arms], Arms> {
-  /** `(a, b) → a + b`. */
-  const sumOf = East.function([IntegerType, IntegerType], IntegerType, ($, a, b) => {
-    const past = $.const(b.greaterThan(0n).and(() => a.greaterThan(East.value(INTEGER_MAX).subtract(b))));
-    const under = $.const(b.lessThan(0n).and(() => a.lessThan(East.value(INTEGER_MIN).subtract(b))));
-    $.if(past.or(() => under), ($) => {
-      $.error('summary totals delta overflows 64-bit Integer');
-    });
-    return a.add(b);
-  });
+  const added = totalsSum();
   const bothOf = East.function([RecordSummaryOpType, RecordSummaryOpType], RecordSummaryOpType, ($, a, b) => {
-    const sum = $.const(sumOf);
-    const was = $.const(a.unwrap('add'));
-    const more = $.const(b.unwrap('add'));
-    return variant('add', { count: sum(was.count, more.count), ms: sum(was.ms, more.ms) });
+    const sum = $.const(added);
+    return variant('add', sum(a.unwrap('add'), b.unwrap('add')));
   });
   const refused = East.function([key, op, op], op, ($, at, held, _more) => {
     $.error(East.str`the load changes ${East.print(at)} twice`);

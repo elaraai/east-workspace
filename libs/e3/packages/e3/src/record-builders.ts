@@ -537,10 +537,11 @@ export interface MutationBuilder<T extends EastType> {
    * The door for a patch a client computed, for a Dict or Set record: no body,
    * its argument the change, a `PatchType` of the state — what `Record.bind`
    * writes an interactive edit through, and what an integration sending diffs
-   * calls. On a record with no index, a patch of per-key changes is the delta
-   * itself and no program runs, so its cost is independent of the record's size;
-   * any other patch runs a program that checks it against the state, and on a
-   * record with indexes computes the entries the change moves.
+   * calls. On a record with no index, the program a patch of per-key changes runs
+   * reads none of the state, so the write costs the segments its keys fall in,
+   * whatever the record holds; any other patch is checked against the state, and
+   * on a record with indexes the program reads the rows it names, to compute the
+   * entries the change moves.
    *
    * @param options - Its runner
    * @returns The mutation

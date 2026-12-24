@@ -12,8 +12,9 @@
  * but a nested series, which no record has beside an index of entries. Each is
  * then saved to: one row, 300 together, 300 spread, then ever more spread over
  * the whole record, new rows between its rows, every row, and every row
- * deleted. Each Save is made by a launch on east-c, by one on east-node and by
- * the process, over the same state, which a rollback goes back to between them.
+ * deleted. Each Save is made by a launch on east-c, by one on east-node, and by
+ * one that applies the delta the first left, its program not run again, over
+ * the same state, which a rollback goes back to between them.
  *
  * - **One state:** each way leaves the same state, by its hash. Its rows are
  *   the Writer's for the rows it should hold, and its indexes are a rebuild's.
@@ -23,9 +24,15 @@
  *   may differ: an index of few entries is one segment, which holds more of
  *   them in a larger record. The manifests, which grow with a record, are
  *   measured beside them.
- * - **Bounded memory:** the largest Saves are made by `e3 mutate` under a heap
- *   of {@link E3_HEAP_MB} MiB.
+ * - **Bounded memory:** no runner on east-c holds more than
+ *   {@link RUNNER_PEAK_MB} MiB, whatever a Save changes, and the largest Saves
+ *   are made by `e3 mutate` under a heap of {@link E3_HEAP_MB} MiB.
  * - **Times** are printed by size, by Save and by way. None is asserted.
+ *
+ * And one composite record at each size is loaded: from a source of each kind,
+ * every row, then some of them changed, then every one. Its rows and indexes
+ * are held to the Writer's and a rebuild's as a Save's are, and its runners to
+ * the same memory.
  *
  * On a pull request the records are small, and so are the Saves. The nightly
  * job (`nightly-runners.yml`) sets larger ones, as its environment can:
@@ -34,9 +41,7 @@
  *       node --test dist/record-scale.spec.js
  *
  * `E3_RECORD_SCALE_SAVE` is the most rows one Save changes, so the Saves of
- * every row are made of a record of no more rows than that. A Save's program
- * holds all it changes, so its memory follows that number: forty thousand of
- * these rows are 375 MiB on east-c and 1.5 GiB on east-node.
+ * every row are made of a record of no more rows than that.
  * `E3_RECORD_SCALE_NOTE` sets the characters of noise in each row's note, which
  * is what makes a row wide. The repositories are made under the temp directory:
  * at a million rows of a hundred bytes they hold about a gigabyte, so point
@@ -49,13 +54,14 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  DateTimeType, DictType, East, FloatType, IntegerType, NullType, SetType, StringType, StructType, encodeBeast2For, printFor, type ValueTypeOf,
+  DateTimeType, DictType, East, FloatType, IntegerType, NullType, SetType, StringType, StructType, VariantType,
+  encodeBeast2For, printFor, variant, type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import {
-  LocalStorage, LocalTaskRunner, PLAIN_SOURCE, packageImport, readManifest, readRecordState, recordHistory, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit,
+  LocalStorage, LocalTaskRunner, PLAIN_SOURCE, packageImport, readManifest, readRecordState, recordHistory, recordLoad, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit,
   storeCollection, workspaceCreate, workspaceDeploy,
-  type MutationOutcome, type StorageBackend, type TaskRunner,
+  type MutationOutcome, type RecordLoadOutcome, type StorageBackend, type TaskRunner,
 } from '@elaraai/e3-core';
 import { createTestDir, removeTestDir, runE3Command } from './helpers.js';
 import { noEastC } from './record-jobs.js';
@@ -71,9 +77,16 @@ const NOTE = Number(process.env.E3_RECORD_SCALE_NOTE ?? 16);
 assert.ok(Number.isInteger(NOTE) && NOTE >= 0, `E3_RECORD_SCALE_NOTE is a whole number, not ${process.env.E3_RECORD_SCALE_NOTE}`);
 /** e3's own heap for the Saves `e3 mutate` makes, in MiB. */
 const E3_HEAP_MB = 256;
+/** The most a runner on east-c may hold of a Save or a load, in MiB: what a
+ *  program writes sorts in runs, and every collection is read and written a
+ *  segment at a time, so it does not follow how many rows there are. A merge
+ *  reads at most 32 runs together, and it is level from there: every row
+ *  replaced took 94 MiB in a record of 10,000 rows, 138 in one of 200,000 and
+ *  143 in one of 400,000. */
+const RUNNER_PEAK_MB = 192;
 
 // =============================================================================
-// The record
+// The records
 // =============================================================================
 
 const RowType = StructType({
@@ -156,6 +169,28 @@ const jobs = e3.record('jobs', RowsType, {
   }),
 });
 
+/** The sources of the record that is loaded: each kind, whole and in pieces. */
+const FEEDS = ['diff', 'diff_cut', 'set', 'set_cut'] as const;
+type Feed = (typeof FEEDS)[number];
+const FedKeyType = VariantType({ diff: IntegerType, diff_cut: IntegerType, set: IntegerType, set_cut: IntegerType });
+const FedRowsType = DictType(FedKeyType, RowType);
+
+const feeds = e3.recordComposite('feeds', RowType, {
+  sources: (source) => ({
+    diff: source.loadDiff(IntegerType, RowsType, ($, rows, emit) => { $.for(rows, ($, row, key) => { $(emit(key, row)); }); }),
+    diff_cut: source.loadDiff(IntegerType, RowsType, ($, rows, emit) => { $.for(rows, ($, row, key) => { $(emit(key, row)); }); }, { partition: {} }),
+    set: source.load(IntegerType, RowsType, ($, rows, _held, emit) => { $.for(rows, ($, row, key) => { $(emit.set(key, row)); }); }),
+    set_cut: source.load(IntegerType, RowsType, ($, rows, _held, emit) => { $.for(rows, ($, row, key) => { $(emit.set(key, row)); }); }, { partition: {} }),
+  }),
+  indexes: (index) => ({
+    by_press: index.on(['press']),
+    by_window: index.interval({ on: ['press'], from: 'start', to: 'end' }),
+    by_series: index.flatSeries({ key: 'press', from: 'start', to: 'end', tile: 'week' }),
+    by_summary: index.summary({ key: 'press', from: 'start', to: 'end', tile: 'month' }),
+    by_metric: index.entries('metrics'),
+  }),
+});
+
 /** Noise each seeded row's note is a piece of. */
 const NOISE = ((): string => {
   let state = 12_345;
@@ -206,6 +241,12 @@ function savesOf(rows: number): Save[] {
   return saves.filter(({ count }) => count <= LARGEST_SAVE);
 }
 
+/** Whether a Save changes the row under a key. */
+function changes({ first, stride, count }: Save, key: number): boolean {
+  const nth = (key - first) / stride;
+  return Number.isInteger(nth) && nth >= 0 && nth < count;
+}
+
 /**
  * The rows a record holds after Saves, in key order.
  *
@@ -216,15 +257,39 @@ function* rowsAfter(rows: number, saves: readonly Save[]): Generator<[bigint, Ro
   for (let key = 0; key < 2 * rows; key++) {
     let rev = key % 2 === 0 ? 0 : -1;
     let note = key % 2 === 0 ? noteOf(key) : '';
-    for (const { mutation, first, stride, count } of saves) {
-      const nth = (key - first) / stride;
-      if (!Number.isInteger(nth) || nth < 0 || nth >= count) continue;
+    for (const save of saves) {
+      if (!changes(save, key)) continue;
+      const { mutation } = save;
       if (mutation === 'stamp') rev++;
       else if (mutation === 'drop') rev = -1;
       else { rev = 0; note = ADDED_NOTE; }
     }
     if (rev >= 0) yield [BigInt(key), row(BigInt(key), BigInt(rev), note)];
   }
+}
+
+/** What a source of `rows` rows is loaded with, after every row of it: each as
+ *  the Save it comes to. A source that is given all it is to hold is also given
+ *  less, which takes rows away. */
+function loadsOf(feed: Feed, rows: number): Save[] {
+  const share = { first: 0, stride: 200, count: Math.floor(rows / 100) };
+  return [
+    { name: 'one row in 100 changed', mutation: 'stamp', ...share },
+    { name: 'every row changed', mutation: 'stamp', first: 0, stride: 2, count: rows },
+    ...(feed.startsWith('diff') ? [{ name: 'one row in 100 left out', mutation: 'drop' as const, ...share }] : []),
+  ];
+}
+
+/** The rows a load delivers: all the source is to hold, or those it sets. */
+function* deliveredBy(feed: Feed, rows: number, loads: readonly Save[]): Generator<[bigint, Row]> {
+  const last = loads.at(-1);
+  const all = feed.startsWith('diff') || last === undefined;
+  for (const entry of rowsAfter(rows, loads)) if (all || changes(last, Number(entry[0]))) yield entry;
+}
+
+/** Rows under the keys the record holds one source's by. */
+function* rowsOf(feed: Feed, rows: Iterable<[bigint, Row]>): Generator<[ValueTypeOf<typeof FedKeyType>, Row]> {
+  for (const [key, held] of rows) yield [variant(feed, key), held];
 }
 
 // =============================================================================
@@ -299,27 +364,37 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
     dir = createTestDir();
     mkdirSync(dir, { recursive: true });
     eastC = execFileSync('sh', ['-c', 'command -v east-c'], { encoding: 'utf8' }).trim();
-    await e3.export(e3.package('scale', '1.0.0', jobs), join(dir, 'scale.zip'));
+    await e3.export(e3.package('scale', '1.0.0', jobs, feeds), join(dir, 'scale.zip'));
   });
   after(() => {
     if (dir !== undefined) removeTestDir(dir);
   });
 
+  /** A project of its own, so that an east-c put in it is its alone, with the
+   *  records deployed in its repository. */
+  const deployed = async (name: string): Promise<{ home: string; bin: string; repo: string; onEastC: LocalTaskRunner }> => {
+    const home = join(dir, name);
+    const bin = join(home, 'node_modules', '.bin');
+    mkdirSync(bin, { recursive: true });
+    const repo = join(home, 'repo');
+    assert.ok(repoInit(repo).success);
+    const onEastC = new LocalTaskRunner(repo);
+    await packageImport(storage, repo, join(dir, 'scale.zip'));
+    await workspaceCreate(storage, repo, 'ws');
+    await workspaceDeploy(storage, repo, 'ws', 'scale', '1.0.0', { runner: onEastC });
+    return { home, bin, repo, onEastC };
+  };
+  /** Holds a runner's peak to {@link RUNNER_PEAK_MB}. */
+  const bounded = (peakBytes: number | undefined, what: string): void => {
+    assert.ok(peakBytes !== undefined, `${what}: its runner says what it held`);
+    assert.ok(peakBytes <= RUNNER_PEAK_MB * MiB, `${what}: its runner held ${Math.round(peakBytes / MiB)} MiB, more than ${RUNNER_PEAK_MB}`);
+  };
+
   for (const rows of SIZES) {
     it(`leaves what a rebuild would of a record of ${rows} rows, each way alike, after each Save`, async (t) => {
-      // A project of its own, so that an east-c put in it is its alone
-      const home = join(dir, `of-${rows}`);
-      const bin = join(home, 'node_modules', '.bin');
-      mkdirSync(bin, { recursive: true });
-      const repo = join(home, 'repo');
-      assert.ok(repoInit(repo).success);
-      const onEastC = new LocalTaskRunner(repo);
       const limits = { timeoutMs: 3_600_000, maxLogBytes: 64 * 1_024 };
-
       let started = Date.now();
-      await packageImport(storage, repo, join(dir, 'scale.zip'));
-      await workspaceCreate(storage, repo, 'ws');
-      await workspaceDeploy(storage, repo, 'ws', 'scale', '1.0.0', { runner: onEastC });
+      const { home, bin, repo, onEastC } = await deployed(`of-${rows}`);
       const seed = await storeCollection(storage, repo, RowsType, [{ elements: rowsAfter(rows, []) }]);
       const seeded = committed(await recordSystemCommit(storage, onEastC, repo, 'ws', 'jobs', { name: '$init', target: { state: seed, applied: [] }, actor: 'scale' }));
       t.diagnostic(`seeded ${rows} rows and its indexes in ${seconds(Date.now() - started)}: ${(await Promise.all([...await collectionsOf(storage, repo, seeded.stateHash)]
@@ -327,11 +402,14 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
 
       /** The peak of the runners of the launch last made. */
       let peak: number | undefined;
+      /** What each launch of the Save being made came to: its delta applied, or
+       *  left to a launch of its own. */
+      let launches: string[] = [];
       const launching = (runner: LocalTaskRunner): TaskRunner => Object.create(runner, {
         executeMutation: {
           value: async (...args: Parameters<LocalTaskRunner['executeMutation']>) => {
             const result = await runner.executeMutation(...args);
-            assert.equal(result.apply.kind, 'applied', `a launch applies its delta: ${result.apply.kind === 'left' ? result.apply.why : ''}`);
+            launches.push(result.apply.kind);
             peak = result.execution.peakBytes;
             return result;
           },
@@ -341,7 +419,6 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
       // east-node from then on, so each way has a runner of its own
       const byEastC = launching(onEastC);
       const byEastNode = launching(new LocalTaskRunner(repo));
-      const inProcess = Object.create(onEastC, { executeMutation: { value: undefined } }) as TaskRunner;
       const ends = join(home, 'east-c-ends');
       /**
        * Makes a Save over an east-c of this project's own, found ahead of any
@@ -366,8 +443,8 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
 
       let again = 0;
       const argsOf = ({ first, stride, count }: Save): bigint[] => [first, stride, count, ++again].map(BigInt);
-      const mutate = (save: Save, runner: TaskRunner, on: StorageBackend = storage): Promise<MutationOutcome> =>
-        recordMutate(on, runner, repo, 'ws', 'jobs', save.mutation, argsOf(save).map((arg) => encodeInteger(arg)), { actor: 'scale', limits });
+      const mutate = (save: Save, runner: TaskRunner, on: StorageBackend = storage, args: readonly bigint[] = argsOf(save)): Promise<MutationOutcome> =>
+        recordMutate(on, runner, repo, 'ws', 'jobs', save.mutation, args.map((arg) => encodeInteger(arg)), { actor: 'scale', limits });
 
       const made: Save[] = [];
       for (const save of savesOf(rows)) {
@@ -375,23 +452,29 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
         const said: string[] = [];
         const states = new Set<string>();
         let stateHash = '';
-        /** Makes the Save one way, over the state every way makes it over. */
-        const makeBy = async (way: string, make: () => Promise<string>): Promise<void> => {
+        /** Makes the Save one way, over the state every way makes it over, by
+         *  launches that come to `expected`. */
+        const makeBy = async (way: string, expected: readonly string[], make: () => Promise<string>): Promise<void> => {
           if (states.size > 0) {
             committed(await recordSystemCommit(storage, onEastC, repo, 'ws', 'jobs', { name: '$rollback', target: { commit: before.hash }, actor: 'scale' }));
           }
           peak = undefined;
+          launches = [];
           started = Date.now();
           stateHash = await make();
           said.push(`${way} ${seconds(Date.now() - started)}${peak === undefined ? '' : ` (${Math.round(peak / MiB)} MiB)`}`);
+          assert.deepEqual(launches, expected, `${save.name}, ${way}: its launches`);
           states.add(stateHash);
         };
 
-        await makeBy('east-c', () => withEastC(true, async () => committed(await mutate(save, byEastC)).stateHash));
-        await makeBy('east-node', () => withEastC(false, async () => committed(await mutate(save, byEastNode)).stateHash));
-        await makeBy('the process', async () => committed(await mutate(save, inProcess)).stateHash);
+        const first = argsOf(save);
+        await makeBy('east-c', ['applied'], () => withEastC(true, async () => committed(await mutate(save, byEastC, storage, first)).stateHash));
+        bounded(peak, save.name);
+        await makeBy('east-node', ['applied'], () => withEastC(false, async () => committed(await mutate(save, byEastNode)).stateHash));
+        // The first Save made again: the cache answers for its program
+        await makeBy('its delta alone', ['left', 'applied'], async () => committed(await mutate(save, byEastC, storage, first)).stateHash);
         if (save.count >= 10_000) {
-          await makeBy(`e3 mutate under ${E3_HEAP_MB} MiB`, async () => {
+          await makeBy(`e3 mutate under ${E3_HEAP_MB} MiB`, [], async () => {
             const ran = await runE3Command(['mutate', repo, `jobs.${save.mutation}`, ...argsOf(save).map((arg) => printInteger(arg)), '-w', 'ws'], home,
               { env: { NODE_OPTIONS: `--max-old-space-size=${E3_HEAP_MB}` } });
             assert.equal(ran.exitCode, 0, `${save.name}: ${ran.stderr}\n${ran.stdout}`);
@@ -400,7 +483,7 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
         }
         if (save === ONE_ROW || save.count === 300) {
           const { storage: on, work } = watched(storage);
-          await makeBy('counted', async () => committed(await mutate(save, byEastC, on)).stateHash);
+          await makeBy('counted', ['applied'], async () => committed(await mutate(save, byEastC, on)).stateHash);
           const read = await segmentsAmong(storage, repo, before.commit.state, work.read);
           const written = await segmentsAmong(storage, repo, stateHash, work.written);
           said.push(`${read.length} segments read, ${written.length} written`);
@@ -422,6 +505,32 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
       await repoGc(storage, repo, { minAge: 0 });
       rmSync(repo, { recursive: true, force: true });
     });
+
+    it(`leaves what a rebuild would of a record loaded ${rows} rows from each kind of source, holding no more for it`, async (t) => {
+      const { repo, onEastC } = await deployed(`fed-${rows}`);
+      for (const feed of FEEDS) {
+        const loads: Save[] = [];
+        const load = async (what: string): Promise<void> => {
+          const named = `${feed}, ${what}`;
+          const delivery = await storeCollection(storage, repo, RowsType, [{ elements: deliveredBy(feed, rows, loads) }]);
+          let started = Date.now();
+          const { stateHash, peakBytes } = committed(await recordLoad(storage, onEastC, repo, 'ws', 'feeds', feed, delivery, { actor: 'scale' }));
+          const took = `${seconds(Date.now() - started)} (${Math.round((peakBytes ?? 0) / MiB)} MiB)`;
+          started = Date.now();
+          const state = await readRecordState(storage, repo, stateHash);
+          assert.equal(state.sources.get(feed), await storeCollection(storage, repo, FedRowsType, [{ elements: rowsOf(feed, rowsAfter(rows, loads)) }]), `${named}: its rows are those it should hold, as the Writer writes them`);
+          assert.equal(committed(await recordReindex(storage, onEastC, repo, 'ws', 'feeds', { actor: 'scale' })).stateHash, stateHash, `${named}: its indexes are a rebuild's`);
+          t.diagnostic(`${named}: ${took}; checked in ${seconds(Date.now() - started)}`);
+          bounded(peakBytes, named);
+        };
+        await load('every row added');
+        for (const save of loadsOf(feed, rows)) {
+          loads.push(save);
+          await load(save.name);
+        }
+      }
+      rmSync(repo, { recursive: true, force: true });
+    });
   }
 
   it('reads and writes as many segments of each collection for one row, whatever the record\'s size', (t) => {
@@ -441,7 +550,7 @@ describe('a record\'s Saves at scale', { skip: process.env.E3_RECORD_SCALE_ROWS 
   });
 });
 
-function committed(outcome: MutationOutcome): Extract<MutationOutcome, { kind: 'committed' }> {
+function committed<T extends MutationOutcome | RecordLoadOutcome>(outcome: T): Extract<T, { kind: 'committed' }> {
   assert.ok(outcome.kind === 'committed', JSON.stringify(outcome));
-  return outcome;
+  return outcome as Extract<T, { kind: 'committed' }>;
 }
