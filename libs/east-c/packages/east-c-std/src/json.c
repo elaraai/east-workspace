@@ -222,10 +222,25 @@ static EvalResult json_hold(const char *fn, EastJsonReader *reader, JsonBytes *b
     return eval_ok(key_val);
 }
 
-static JsonHandle *json_get(const char *handle)
+static JsonHandle *json_get(const EastValue *handle)
 {
-    if (!json_handles) return NULL;
-    return (JsonHandle *)hashmap_get(json_handles, handle);
+    const char *key = east_std_c_text(handle);
+    if (!json_handles || !key) return NULL;
+    return (JsonHandle *)hashmap_get(json_handles, key);
+}
+
+/* A reader over `bytes` at `pointer`, which borrows them; NULL with the
+ * refusal in *err. A pointer is C text to the reader, so one holding a NUL is
+ * refused rather than cut there. */
+static EastJsonReader *json_reader(const JsonBytes *bytes, const EastValue *pointer, bool enter,
+                                   char **err)
+{
+    const char *at = east_std_c_text(pointer);
+    if (!at) {
+        *err = strdup("a JSON Pointer cannot hold a NUL");
+        return NULL;
+    }
+    return east_json_reader_open(bytes->data, bytes->len, at, enter, err);
 }
 
 static EvalResult json_open(EastValue **args, size_t num_args, EastType **input_types,
@@ -235,8 +250,8 @@ static EvalResult json_open(EastValue **args, size_t num_args, EastType **input_
     (void)input_types;
     (void)num_input_types;
     (void)output_type;
-    const char *path = args[0]->data.string.data;
-    const char *pointer = args[1]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return json_error("json_open", "the path holds a NUL");
 
     JsonBytes bytes;
     const char *detail = NULL;
@@ -244,7 +259,7 @@ static EvalResult json_open(EastValue **args, size_t num_args, EastType **input_
         return json_error("json_open", detail ? detail : "cannot open the document");
 
     char *err = NULL;
-    EastJsonReader *reader = east_json_reader_open(bytes.data, bytes.len, pointer, true, &err);
+    EastJsonReader *reader = json_reader(&bytes, args[1], true, &err);
     if (!reader) {
         EvalResult r = json_error("json_open", err ? err : "cannot read the document");
         free(err);
@@ -263,7 +278,6 @@ static EvalResult json_open_text(EastValue **args, size_t num_args, EastType **i
     (void)output_type;
     const char *text = args[0]->data.string.data;
     size_t len = args[0]->data.string.len;
-    const char *pointer = args[1]->data.string.data;
 
     /* The East string is the caller's; the reader borrows for its whole life,
      * so the bytes are copied here and freed with the handle. */
@@ -272,7 +286,7 @@ static EvalResult json_open_text(EastValue **args, size_t num_args, EastType **i
     memcpy(bytes.data, text, len);
 
     char *err = NULL;
-    EastJsonReader *reader = east_json_reader_open(bytes.data, len, pointer, true, &err);
+    EastJsonReader *reader = json_reader(&bytes, args[1], true, &err);
     if (!reader) {
         EvalResult r = json_error("json_open_text", err ? err : "cannot read the document");
         free(err);
@@ -289,7 +303,7 @@ static EvalResult json_more(EastValue **args, size_t num_args, EastType **input_
     (void)input_types;
     (void)num_input_types;
     (void)output_type;
-    JsonHandle *h = json_get(args[0]->data.string.data);
+    JsonHandle *h = json_get(args[0]);
     if (!h) return json_error("json_more", "no open JSON reader for this handle");
     return east_std_ok(east_boolean(east_json_reader_more(h->reader)));
 }
@@ -301,7 +315,7 @@ static EvalResult json_next(EastValue **args, size_t num_args, EastType **input_
     (void)num_input_types;
     if (!east_std_strings(args, num_args, 1))
         return json_error("json_next", "takes one argument, a reader's handle (a String)");
-    JsonHandle *h = json_get(args[0]->data.string.data);
+    JsonHandle *h = json_get(args[0]);
     if (!h) return json_error("json_next", "no open JSON reader for this handle");
     if (!output_type) return json_error("json_next", "the element type is unknown");
 
@@ -322,8 +336,8 @@ static EvalResult json_value(EastValue **args, size_t num_args, EastType **input
     (void)num_input_types;
     if (!east_std_strings(args, num_args, 2))
         return json_error("json_value", "takes two arguments, a path and a pointer (Strings)");
-    const char *path = args[0]->data.string.data;
-    const char *pointer = args[1]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return json_error("json_value", "the path holds a NUL");
     if (!output_type) return json_error("json_value", "the value's type is unknown");
 
     JsonBytes bytes;
@@ -332,7 +346,7 @@ static EvalResult json_value(EastValue **args, size_t num_args, EastType **input
         return json_error("json_value", detail ? detail : "cannot open the document");
 
     char *err = NULL;
-    EastJsonReader *reader = east_json_reader_open(bytes.data, bytes.len, pointer, false, &err);
+    EastJsonReader *reader = json_reader(&bytes, args[1], false, &err);
     EastValue *value = NULL;
     if (reader) {
         value = east_json_reader_read(reader, output_type, &err);
@@ -355,10 +369,9 @@ static EvalResult json_close(EastValue **args, size_t num_args, EastType **input
     (void)input_types;
     (void)num_input_types;
     (void)output_type;
-    const char *handle = args[0]->data.string.data;
-    JsonHandle *h = json_get(handle);
+    JsonHandle *h = json_get(args[0]);
     if (!h) return json_error("json_close", "no open JSON reader for this handle");
-    hashmap_delete(json_handles, handle, json_handle_free);
+    hashmap_delete(json_handles, args[0]->data.string.data, json_handle_free);
     return eval_ok(east_null());
 }
 

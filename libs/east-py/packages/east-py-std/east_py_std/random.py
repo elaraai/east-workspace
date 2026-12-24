@@ -6,7 +6,9 @@
 
 Provides random number generation for East programs running in Python.
 Supports both cryptographically secure random (default) and seedable PRNG
-for reproducible simulations.
+for reproducible simulations. Every distribution draws as east-node-std's does:
+the same algorithm over the same uniforms in the same order, so one seed gives
+one sequence on every runtime.
 
 The ``*_impl`` functions are plain Python callables taking and returning East
 values - import them directly from a project's own ``@platform_function`` to
@@ -175,10 +177,10 @@ def _fdlibm_log(x: float) -> float:
     """fdlibm's log (e_log.c; "Developed at SunSoft, a Sun Microsystems, Inc.
     business. Permission to use, copy, modify, and distribute this software is
     freely granted, provided that this notice is preserved."), the algorithm
-    behind V8's Math.log, so east-node-std's normal draw. The polar method
-    takes its logarithm from this, not the host's libm — which rounds a few
-    inputs in a thousand differently from one host or runtime to the next — so
-    a seeded program draws the same normals on every runtime and host.
+    behind V8's Math.log, so east-node-std's draws. Every draw takes its
+    logarithm from this, not the host's libm — which rounds a few inputs in a
+    thousand differently from one host or runtime to the next — so a seeded
+    program draws the same numbers on every runtime and host.
     east-c-std carries the same algorithm in C."""
     bits = _bits(x)
     hx = bits >> 32
@@ -299,7 +301,7 @@ def random_exponential(lambda_rate: float) -> float:
         raise ValueError(f"Lambda rate must be positive, got {lambda_rate}")
     u = _get_rng().next()
     # Avoid log(0) by using 1-u instead of u
-    return -math.log(1.0 - u) / lambda_rate
+    return -_fdlibm_log(1.0 - u) / lambda_rate
 
 
 @platform_function(name="random_weibull", inputs=[FloatType], output=FloatType)
@@ -318,7 +320,7 @@ def random_weibull(shape_k: float) -> float:
     if shape_k <= 0:
         raise ValueError(f"Shape parameter must be positive, got {shape_k}")
     u = _get_rng().next()
-    return math.pow(-math.log(1.0 - u), 1.0 / shape_k)
+    return math.pow(-_fdlibm_log(1.0 - u), 1.0 / shape_k)
 
 
 @platform_function(name="random_bernoulli", inputs=[FloatType], output=IntegerType)
@@ -337,7 +339,8 @@ def random_bernoulli(p: float) -> int:
     """
     if not 0 <= p <= 1:
         raise ValueError(f"Probability must be in [0, 1], got {p}")
-    return 1 if _get_rng().next() < p else 0
+    # The draws of the top p of the range succeed.
+    return 1 if _get_rng().next() + p >= 1.0 else 0
 
 
 @platform_function(
@@ -374,67 +377,141 @@ def random_geometric(p: float) -> int:
     """Sample the number of trials until the first success in a Bernoulli process.
 
     Args:
-        p: ``Float`` (``float``) - success probability per trial in ``(0, 1]``.
+        p: ``Float`` (``float``) - success probability per trial in ``(0, 1)``.
 
     Returns:
         ``Integer`` (``int``) - number of trials (>= 1) until first success.
 
     Raises:
-        ValueError: If ``p`` is not in ``(0, 1]``.
+        ValueError: If ``p`` is not in ``(0, 1)``, or is so small that there is
+            no finite count.
     """
-    if not 0 < p <= 1:
-        raise ValueError(f"Probability must be in (0, 1], got {p}")
+    if not 0 < p < 1:
+        raise ValueError(f"Probability must be in (0, 1), got {p}")
     u = _get_rng().next()
-    return int(math.ceil(math.log(1.0 - u) / math.log(1.0 - p)))
+    log_q = _fdlibm_log(1.0 - p)
+    trials = 1.0 + _fdlibm_log(u) * (1.0 / log_q) if log_q != 0.0 else math.inf
+    return _count(trials)
+
+
+def _count(x: float) -> int:
+    """The whole number at or below ``x``, refused when no Integer holds it."""
+    if not -(2.0**63) <= x < 2.0**63:
+        raise ValueError(f"The draw {x} cannot be converted to an Integer")
+    return math.floor(x)
+
+
+# The Poisson draws are ported from the npm package `random`
+# (https://github.com/transitive-bullshit/random), as east-node-std's are:
+#
+# Copyright (c) 2018 Travis Fischer
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+_LOG_SQRT_2PI = 0.91893853320467267
+_LOG_FACTORIAL = (
+    0.0,
+    0.0,
+    0.69314718055994529,
+    1.791759469228055,
+    3.1780538303479458,
+    4.7874917427820458,
+    6.5792512120101012,
+    8.5251613610654147,
+    10.604602902745251,
+    12.801827480081469,
+)
+
+
+def _poisson_by_inversion(rng: RNG, rate: float) -> int:
+    """A Poisson count for a rate below 10: the first whose cumulative
+    probability reaches the draw."""
+    u = rng.next()
+    p = math.exp(-rate)
+    x = 0
+    while u > p:
+        u -= p
+        x += 1
+        p = rate * p / x
+    return x
+
+
+def _poisson_by_rejection(rng: RNG, rate: float) -> int:
+    """A Poisson count for a rate of 10 or more: Hoermann's transformed
+    rejection (PTRS, "The transformed rejection method for generating Poisson
+    random variables", 1993), its mean and variance the rate's own."""
+    smu = math.sqrt(rate)
+    b = 0.931 + 2.53 * smu
+    a = -0.059 + 0.02483 * b
+    inv_alpha = 1.1239 + 1.1328 / (b - 3.4)
+    v_r = 0.9277 - 3.6224 / (b - 2)
+    while True:
+        v = rng.next()
+        if v <= 0.86 * v_r:
+            u = v / v_r - 0.43
+            return _count((2 * a / (0.5 - abs(u)) + b) * u + rate + 0.445)
+        if v >= v_r:
+            u = rng.next() - 0.5
+        else:
+            u = v / v_r - 0.93
+            u = (-0.5 if u < 0 else 0.5) - u
+            v = rng.next() * v_r
+        us = 0.5 - abs(u)
+        if us < 0.013 and v > us:
+            continue
+        k = _count((2 * a / us + b) * u + rate + 0.445)
+        v = v * inv_alpha / (a / (us * us) + b)
+        if k >= 10:
+            t = (
+                (k + 0.5) * _fdlibm_log(rate / k)
+                - rate
+                - _LOG_SQRT_2PI
+                + k
+                - (1 / 12.0 - (1 / 360.0 - 1 / (1260.0 * k * k)) / (k * k)) / k
+            )
+            if _fdlibm_log(v * smu) <= t:
+                return k
+        elif k >= 0 and _fdlibm_log(v) <= k * _fdlibm_log(rate) - rate - _LOG_FACTORIAL[k]:
+            return k
 
 
 @platform_function(name="random_poisson", inputs=[FloatType], output=IntegerType)
 def random_poisson(lambda_rate: float) -> int:
     """Sample the number of events from a Poisson process with rate lambda.
 
-    Uses the Knuth algorithm for small lambda and a normal approximation for
-    large lambda (>= 30).
-
     Args:
         lambda_rate: ``Float`` (``float``) - mean number of events per
-            interval; must be non-negative.
+            interval; must be positive.
 
     Returns:
         ``Integer`` (``int``) - non-negative event count drawn from
         Poisson(lambda).
 
     Raises:
-        ValueError: If ``lambda_rate < 0``.
+        ValueError: If ``lambda_rate`` is not positive.
     """
-    if lambda_rate < 0:
-        raise ValueError(f"Lambda rate must be non-negative, got {lambda_rate}")
-
-    # Special case: lambda=0 always returns 0
-    if lambda_rate == 0:
-        return 0
-
-    rng = _get_rng()
-
-    # Knuth algorithm for small lambda
-    if lambda_rate < 30:
-        limit_l = math.exp(-lambda_rate)
-        k = 0
-        p = 1.0
-        while p > limit_l:
-            k += 1
-            p *= rng.next()
-        return k - 1
-    else:
-        # For large lambda, use normal approximation
-        # Generate normal using Marsaglia polar method inline
-        while True:
-            u = 2.0 * rng.next() - 1.0
-            v = 2.0 * rng.next() - 1.0
-            s = u * u + v * v
-            if 0 < s < 1:
-                z = u * math.sqrt(-2.0 * math.log(s) / s)
-                break
-        return max(0, int(z * math.sqrt(lambda_rate) + lambda_rate))
+    if not lambda_rate > 0:
+        raise ValueError(f"Lambda rate must be positive, got {lambda_rate}")
+    if lambda_rate == math.inf:
+        raise ValueError(f"The draw {lambda_rate} cannot be converted to an Integer")
+    draw = _poisson_by_inversion if lambda_rate < 10 else _poisson_by_rejection
+    return draw(_get_rng(), lambda_rate)
 
 
 @platform_function(name="random_pareto", inputs=[FloatType], output=FloatType)
@@ -455,7 +532,7 @@ def random_pareto(alpha: float) -> float:
     if alpha <= 0:
         raise ValueError(f"Alpha must be positive, got {alpha}")
     u = _get_rng().next()
-    return math.pow(1.0 - u, -1.0 / alpha)
+    return 1.0 / math.pow(1.0 - u, 1.0 / alpha)
 
 
 @platform_function(
@@ -468,17 +545,12 @@ def random_log_normal(mu: float, sigma: float) -> float:
         mu: ``Float`` (``float``) - mean of the underlying normal distribution
             (log-space mean).
         sigma: ``Float`` (``float``) - standard deviation of the underlying
-            normal distribution (log-space std); must be positive.
+            normal distribution (log-space std).
 
     Returns:
         ``Float`` (``float``) - strictly positive variate drawn from
         LogNormal(mu, sigma).
-
-    Raises:
-        ValueError: If ``sigma <= 0``.
     """
-    if sigma <= 0:
-        raise ValueError(f"Sigma must be positive, got {sigma}")
     z = random_normal()
     return math.exp(mu + sigma * z)
 
@@ -488,19 +560,22 @@ def random_irwin_hall(n: int) -> float:
     """Sample the sum of n independent Uniform(0, 1) random variables.
 
     Args:
-        n: ``Integer`` (``int``) - number of variables to sum; must be
-            positive.
+        n: ``Integer`` (``int``) - number of variables to sum; must not be
+            negative.
 
     Returns:
         ``Float`` (``float``) - sum in the range ``[0, n]``.
 
     Raises:
-        ValueError: If ``n <= 0``.
+        ValueError: If ``n < 0``.
     """
-    if n <= 0:
-        raise ValueError(f"n must be positive, got {n}")
+    if n < 0:
+        raise ValueError(f"n must be non-negative, got {n}")
     rng = _get_rng()
-    return sum(rng.next() for _ in range(n))
+    total = 0.0
+    for _ in range(n):  # sum() keeps what each step rounds off, and no other runtime does
+        total += rng.next()
+    return total
 
 
 @platform_function(name="random_bates", inputs=[IntegerType], output=FloatType)

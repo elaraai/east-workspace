@@ -204,12 +204,6 @@ static bool csv_map_file(const char *path, CsvBytes *out, const char **detail)
 #endif
 }
 
-static bool csv_str_has_nul(const EastValue *v)
-{
-    return v && v->kind == EAST_VAL_STRING && v->data.string.len > 0 &&
-           memchr(v->data.string.data, '\0', v->data.string.len) != NULL;
-}
-
 static EvalResult csv_hold(const char *fn, EastCsvReader *reader, CsvBytes *bytes)
 {
     if (!csv_handles) {
@@ -248,8 +242,9 @@ static EvalResult csv_hold(const char *fn, EastCsvReader *reader, CsvBytes *byte
 
 static CsvHandle *csv_get(const EastValue *handle_val)
 {
-    if (!csv_handles || !handle_val || csv_str_has_nul(handle_val)) return NULL;
-    return (CsvHandle *)hashmap_get(csv_handles, handle_val->data.string.data);
+    const char *key = east_std_c_text(handle_val);
+    if (!csv_handles || !key) return NULL;
+    return (CsvHandle *)hashmap_get(csv_handles, key);
 }
 
 static EvalResult csv_open_impl(EastValue **args, size_t num_args, EastType **input_types,
@@ -264,8 +259,8 @@ static EvalResult csv_open_impl(EastValue **args, size_t num_args, EastType **in
     if (!tp || ntp < 1 || !tp[0]) return csv_error("csv_open", "the row type is unknown");
     EastType *row_type = tp[0];
 
-    if (csv_str_has_nul(args[0])) return csv_error("csv_open", "path contains NUL byte");
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return csv_error("csv_open", "the path holds a NUL");
     EastValue *config = (num_args > 1) ? args[1] : NULL;
 
     CsvBytes bytes;

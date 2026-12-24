@@ -85,7 +85,7 @@ from east_py_std import python_platform
 - `random_log_normal(mu: Float, sigma: Float) -> Float` - Log-normal distribution
 - `random_irwin_hall(n: Integer) -> Float` - Sum of n uniform variables
 - `random_bates(n: Integer) -> Float` - Average of n uniform variables
-- `random_seed(seed: Integer) -> Null` - Seed RNG (no-op in Python)
+- `random_seed(seed: Integer) -> Null` - Seed the draws that follow: one seed gives one sequence, the same on every runtime
 
 ### Time (`time_impl`)
 

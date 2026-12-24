@@ -288,4 +288,85 @@ describeEast("Random platform functions", (test) => {
         const got = $.let(East.Vector.fromArray(xs));
         $(Assert.lessEqual(got.map(($, x, i) => x.subtract(want.get(i)).abs().divide(want.get(i))).max(), 4.5e-16));
     });
+
+    test("a seeded stream of exponentials is the same on every runtime", $ => {
+        $(Random.seed(13n));
+        const xs = $.let(East.value([], ArrayType(FloatType)));
+        $.for(East.Array.range(0n, 1000n), ($) => {
+            $(xs.pushLast(Random.exponential(1.5)));
+        });
+        $(Assert.equal(xs, ref.exponential13));
+    });
+
+    test("a seeded stream of Bernoulli trials is the same on every runtime", $ => {
+        $(Random.seed(17n));
+        const xs = $.let(East.value([], ArrayType(IntegerType)));
+        $.for(East.Array.range(0n, 1000n), ($) => {
+            $(xs.pushLast(Random.bernoulli(0.3)));
+        });
+        $(Assert.equal(xs, ref.bernoulli17));
+    });
+
+    test("a seeded stream of geometric counts is the same on every runtime", $ => {
+        $(Random.seed(19n));
+        const xs = $.let(East.value([], ArrayType(IntegerType)));
+        $.for(East.Array.range(0n, 1000n), ($) => {
+            $(xs.pushLast(Random.geometric(0.2)));
+        });
+        $(Assert.equal(xs, ref.geometric19));
+    });
+
+    // The draw has one way below a rate of 10 and another from there on
+    for (const { seed, rate, want } of [
+        { seed: 23n, rate: 4.0, want: ref.poisson23 },
+        { seed: 29n, rate: 12.0, want: ref.poisson29 },
+        { seed: 31n, rate: 800.0, want: ref.poisson31 },
+    ]) {
+        test(`a seeded stream of Poisson counts at a rate of ${rate} is the same on every runtime`, $ => {
+            $(Random.seed(seed));
+            const xs = $.let(East.value([], ArrayType(IntegerType)));
+            $.for(East.Array.range(0n, 1000n), ($) => {
+                $(xs.pushLast(Random.poisson(rate)));
+            });
+            $(Assert.equal(xs, want));
+        });
+    }
+
+    // A Poisson count's mean and variance are both its rate. Within five standard errors of
+    // 20,000 draws: a normal draw cut to a whole number is half a count low, ten of them at 50.
+    const draws = 20000;
+    for (const { rate, meanWithin, varianceWithin } of [4.0, 50.0, 800.0].map((rate) => ({
+        rate,
+        meanWithin: 5 * Math.sqrt(rate / draws),
+        varianceWithin: 5 * Math.sqrt((rate + 2 * rate * rate) / draws),
+    }))) {
+        test(`Poisson counts at a rate of ${rate} have that mean and that variance`, $ => {
+            $(Random.seed(1n));
+            const sum = $.let(0.0);
+            const squares = $.let(0.0);
+            $.for(East.Array.range(0n, BigInt(draws)), ($) => {
+                const off = $.let(Random.poisson(rate).toFloat().subtract(rate));
+                $.assign(sum, sum.add(off));
+                $.assign(squares, squares.add(off.multiply(off)));
+            });
+            $(Assert.less(sum.divide(draws).abs(), meanWithin));
+            $(Assert.less(squares.divide(draws).subtract(rate).abs(), varianceWithin));
+        });
+    }
+
+    test("an argument no distribution has is refused", $ => {
+        $(Assert.throws(Random.exponential(0.0)));
+        $(Assert.throws(Random.exponential(-1.0)));
+        $(Assert.throws(Random.bernoulli(-0.1)));
+        $(Assert.throws(Random.bernoulli(1.1)));
+        $(Assert.throws(Random.binomial(-1n, 0.3)));
+        $(Assert.throws(Random.binomial(5n, 1.1)));
+        $(Assert.throws(Random.geometric(0.0)));
+        $(Assert.throws(Random.geometric(1.0)));
+        $(Assert.throws(Random.poisson(0.0)));
+        $(Assert.throws(Random.poisson(-1.0)));
+        $(Assert.throws(Random.pareto(-1.0)));
+        $(Assert.throws(Random.irwinHall(-1n)));
+        $(Assert.throws(Random.bates(0n)));
+    });
 }, { platformFns: NodePlatform });

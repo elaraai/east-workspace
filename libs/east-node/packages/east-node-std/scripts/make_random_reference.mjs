@@ -4,8 +4,8 @@
  */
 
 // Writes test/random.reference.generated.ts: the first 1,000 values of
-// random_uniform, random_range(1, 1000000) and random_normal after
-// random_seed(s), from this package's own generator (XorShift128+ seeded by
+// random_uniform, random_range(1, 1000000), random_normal and the
+// distributions below after random_seed(s), from this package's own generator (XorShift128+ seeded by
 // SplitMix64) and distributions, as East literals. test/random.spec.ts holds
 // every runtime's std package — east-node-std here, east-py-std, east-c-std,
 // which replay the exported suite — to them: a seeded program draws the same
@@ -24,6 +24,12 @@ const { default: uniformIntDist } = await import(join(dist, 'distributions', 'un
 const { default: normalDist } = await import(join(dist, 'distributions', 'normal.js'));
 const { default: logNormalDist } = await import(join(dist, 'distributions', 'log-normal.js'));
 
+const distribution = async (name) => (await import(join(dist, 'distributions', `${name}.js`))).default;
+const exponentialDist = await distribution('exponential');
+const bernoulliDist = await distribution('bernoulli');
+const geometricDist = await distribution('geometric');
+const poissonDist = await distribution('poisson');
+
 const N = 1000;
 const draws = (seed, make) => {
     const rng = new XorShift128RNG(seed);
@@ -35,6 +41,16 @@ const range12345 = draws(12345n, (rng) => uniformIntDist(rng, 1n, 1000000n)).map
 const normal7 = draws(7n, (rng) => normalDist(rng, 0, 1));
 const logNormal11 = draws(11n, (rng) => logNormalDist(rng, 0.5, 0.25));
 
+const exponential13 = draws(13n, (rng) => exponentialDist(rng, 1.5));
+const counts = (seed, make) => draws(seed, make).map((x) => BigInt(x));
+const bernoulli17 = counts(17n, (rng) => bernoulliDist(rng, 0.3));
+const geometric19 = counts(19n, (rng) => geometricDist(rng, 0.2));
+// A rate below 10, one just above, and a large one: the draw has another way for each.
+const poisson23 = counts(23n, (rng) => poissonDist(rng, 4));
+const poisson29 = counts(29n, (rng) => poissonDist(rng, 12));
+const poisson31 = counts(31n, (rng) => poissonDist(rng, 800));
+
+const integers = (xs) => xs.map((x) => `${x}n`).join(', ');
 const floats = (xs) => xs.map((x) => (Number.isInteger(x) ? `${x}.0` : String(x))).join(', ');
 const out = `/**
  * Copyright (c) 2025 Elara AI Pty Ltd
@@ -47,13 +63,31 @@ const out = `/**
 export const uniform42: number[] = [${floats(uniform42)}];
 
 /** random_range(1, 1000000) × ${N} after random_seed(12345). */
-export const range12345: bigint[] = [${range12345.map((x) => `${x}n`).join(', ')}];
+export const range12345: bigint[] = [${integers(range12345)}];
 
 /** random_normal() × ${N} after random_seed(7). */
 export const normal7: number[] = [${floats(normal7)}];
 
 /** random_log_normal(0.5, 0.25) × ${N} after random_seed(11). */
 export const logNormal11: number[] = [${floats(logNormal11)}];
+
+/** random_exponential(1.5) × ${N} after random_seed(13). */
+export const exponential13: number[] = [${floats(exponential13)}];
+
+/** random_bernoulli(0.3) × ${N} after random_seed(17). */
+export const bernoulli17: bigint[] = [${integers(bernoulli17)}];
+
+/** random_geometric(0.2) × ${N} after random_seed(19). */
+export const geometric19: bigint[] = [${integers(geometric19)}];
+
+/** random_poisson(4) × ${N} after random_seed(23). */
+export const poisson23: bigint[] = [${integers(poisson23)}];
+
+/** random_poisson(12) × ${N} after random_seed(29). */
+export const poisson29: bigint[] = [${integers(poisson29)}];
+
+/** random_poisson(800) × ${N} after random_seed(31). */
+export const poisson31: bigint[] = [${integers(poisson31)}];
 `;
 const target = join(here, '..', 'test', 'random.reference.generated.ts');
 writeFileSync(target, out);

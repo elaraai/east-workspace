@@ -43,43 +43,67 @@ static EvalResult fs_error(const char *action, const char *path, const char *det
     return east_std_errorf("Failed to %s %s: %s", action, path, detail);
 }
 
+/* The failure of `action` on a path that holds a NUL, which no file's name
+ * does: the message says the whole of it. */
+static EvalResult fs_nul_path(const char *action, const EastValue *path)
+{
+    char *shown = east_error_message(path->data.string.data, path->data.string.len);
+    EvalResult r = fs_error(action, shown ? shown : "", "the path holds a NUL");
+    free(shown);
+    return r;
+}
+
+/* The whole file at `path`, read until it ends: the size the system gives is
+ * where the buffer starts, no more, for a file under /proc or a device gives
+ * none. The bytes, *len of them, are freed with east_free; NULL with the
+ * reason in *detail. */
+static char *fs_read_whole(const char *path, size_t *len, const char **detail)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        *detail = strerror(errno);
+        return NULL;
+    }
+    struct stat st;
+    size_t guess = 4096;
+    if (stat(path, &st) == 0 && st.st_size > 0 && (uint64_t)st.st_size < SIZE_MAX)
+        guess = (size_t)st.st_size + 1; /* and one more, to find the end there */
+    void *buf = NULL;
+    size_t cap = 0;
+    size_t at = 0;
+    bool grown = east_grow(&buf, &cap, guess, 1);
+    while (grown) {
+        at += fread((char *)buf + at, 1, cap - at, f);
+        if (at < cap) break; /* its end, or a failure */
+        size_t more;
+        grown = east_size_add(cap, 1, &more) && east_grow(&buf, &cap, more, 1);
+    }
+    bool failed = grown && ferror(f);
+    if (failed) *detail = strerror(errno);
+    if (!grown) *detail = "out of memory";
+    fclose(f);
+    if (failed || !grown) {
+        east_free(buf);
+        return NULL;
+    }
+    *len = at;
+    return buf;
+}
+
 static EvalResult fs_read_file(EastValue **args, size_t num_args, EastType **input_types,
                                size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
-
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return fs_error("read file", path, strerror(errno));
-    }
-
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-
-    if (size < 0) {
-        fclose(f);
-        return fs_error("read file", path, strerror(errno));
-    }
-
-    char *buf = malloc((size_t)size + 1);
-    if (!buf) {
-        fclose(f);
-        return fs_error("read file", path, "out of memory");
-    }
-
-    size_t read_bytes = fread(buf, 1, (size_t)size, f);
-    fclose(f);
-    if (read_bytes != (size_t)size) {
-        free(buf);
-        return fs_error("read file", path, "short read");
-    }
-
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return fs_nul_path("read file", args[0]);
+    size_t len = 0;
+    const char *detail = NULL;
+    char *bytes = fs_read_whole(path, &len, &detail);
+    if (!bytes) return fs_error("read file", path, detail);
     /* Decoded as readFileSync(path, 'utf-8') decodes: bytes that are not
      * UTF-8 read as U+FFFD. */
-    EastValue *result = east_std_text(buf, read_bytes, false);
-    free(buf);
+    EastValue *result = east_std_text(bytes, len, false);
+    east_free(bytes);
     return east_std_ok(result);
 }
 
@@ -87,7 +111,8 @@ static EvalResult fs_write_file(EastValue **args, size_t num_args, EastType **in
                                 size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return fs_nul_path("write file", args[0]);
     const char *content = args[1]->data.string.data;
     size_t len = args[1]->data.string.len;
 
@@ -112,7 +137,8 @@ static EvalResult fs_append_file(EastValue **args, size_t num_args, EastType **i
                                  size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return fs_nul_path("append to file", args[0]);
     const char *content = args[1]->data.string.data;
     size_t len = args[1]->data.string.len;
 
@@ -131,7 +157,8 @@ static EvalResult fs_delete_file(EastValue **args, size_t num_args, EastType **i
                                  size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return fs_nul_path("delete file", args[0]);
     if (unlink(path) != 0) return fs_error("delete file", path, strerror(errno));
     return eval_ok(east_null());
 }
@@ -140,18 +167,18 @@ static EvalResult fs_exists(EastValue **args, size_t num_args, EastType **input_
                             size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
     struct stat st;
-    return east_std_ok(east_boolean(stat(path, &st) == 0));
+    return east_std_ok(east_boolean(path && stat(path, &st) == 0));
 }
 
 static EvalResult fs_is_file(EastValue **args, size_t num_args, EastType **input_types,
                              size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (!path || stat(path, &st) != 0) {
         return east_std_ok(east_boolean(false));
     }
     return east_std_ok(east_boolean(S_ISREG(st.st_mode)));
@@ -161,9 +188,9 @@ static EvalResult fs_is_directory(EastValue **args, size_t num_args, EastType **
                                   size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (!path || stat(path, &st) != 0) {
         return east_std_ok(east_boolean(false));
     }
     return east_std_ok(east_boolean(S_ISDIR(st.st_mode)));
@@ -173,7 +200,8 @@ static EvalResult fs_create_directory(EastValue **args, size_t num_args, EastTyp
                                       size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return fs_nul_path("create directory", args[0]);
 
     /* Create directory with parents, as mkdirSync(path, {recursive: true}):
      * a directory already there is no failure, anything else that stops the
@@ -218,7 +246,8 @@ static EvalResult fs_read_directory(EastValue **args, size_t num_args, EastType 
                                     size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return fs_nul_path("read directory", args[0]);
 
     DIR *dir = opendir(path);
     if (!dir) {
@@ -271,38 +300,14 @@ static EvalResult fs_read_file_bytes(EastValue **args, size_t num_args, EastType
                                      size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
-
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return fs_error("read file bytes", path, strerror(errno));
-    }
-
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-
-    if (size < 0) {
-        fclose(f);
-        return fs_error("read file bytes", path, strerror(errno));
-    }
-
-    /* A zero-byte file needs no buffer — malloc(0) may legally return NULL. */
-    uint8_t *buf = size > 0 ? malloc((size_t)size) : NULL;
-    if (size > 0 && !buf) {
-        fclose(f);
-        return fs_error("read file bytes", path, "out of memory");
-    }
-
-    size_t read_bytes = fread(buf, 1, (size_t)size, f);
-    fclose(f);
-    if (read_bytes != (size_t)size) {
-        free(buf);
-        return fs_error("read file bytes", path, "short read");
-    }
-
-    EastValue *result = east_blob(buf, read_bytes);
-    free(buf);
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return fs_nul_path("read file bytes", args[0]);
+    size_t len = 0;
+    const char *detail = NULL;
+    char *bytes = fs_read_whole(path, &len, &detail);
+    if (!bytes) return fs_error("read file bytes", path, detail);
+    EastValue *result = east_blob((const uint8_t *)bytes, len);
+    east_free(bytes);
     return east_std_ok(result);
 }
 
@@ -310,7 +315,8 @@ static EvalResult fs_write_file_bytes(EastValue **args, size_t num_args, EastTyp
                                       size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return fs_nul_path("write file bytes", args[0]);
     const uint8_t *data = args[1]->data.blob.data;
     size_t len = args[1]->data.blob.len;
 
@@ -425,7 +431,8 @@ static EvalResult fs_open_beast(EastValue **args, size_t num_args, EastType **in
     (void)num_input_types;
     if (!east_std_strings(args, num_args, 1))
         return eval_error("fs_open_beast: takes one argument, a path (a String)");
-    const char *path = args[0]->data.string.data;
+    const char *path = east_std_c_text(args[0]);
+    if (!path) return fs_nul_path("open beast file", args[0]);
     /* The evaluator passes the call's resolved output type: T itself. */
     EastType *type = output_type;
     if (!type) return fs_error("open beast file", path, "the collection type is unknown");

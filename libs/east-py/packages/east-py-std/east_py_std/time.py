@@ -7,9 +7,11 @@
 Provides time-related operations for East programs running in Python.
 """
 
+import re
 import time
-from datetime import UTC, datetime
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from functools import cache
+from zoneinfo import ZoneInfo, available_timezones
 
 from east.runtime.platform import platform_function, platform_functions
 from east.types.types import DateTimeType, IntegerType, NullType, StringType
@@ -49,6 +51,37 @@ async def time_sleep(ms: int) -> None:
     await asyncio.sleep(ms / 1000.0)
 
 
+# A zone given as its offset, as Intl takes one: a sign (U+2212, a minus sign,
+# too), two digits of hours, and two of minutes, with or without a colon.
+_OFFSET_ZONE = re.compile("([+\\-\u2212])([01][0-9]|2[0-3])(?::?([0-5][0-9]))?")
+
+# What the tz tree holds beside its zones.
+_NO_ZONE = re.compile("(posix|right)/.*|posixrules|localtime|factory", re.IGNORECASE)
+
+
+@cache
+def _zones_by_lower_name() -> dict[str, str]:
+    return {name.lower(): name for name in available_timezones()}
+
+
+def _zone(name: str) -> tzinfo:
+    """The zone ``name`` names, in letters of any case, or the offset it gives.
+
+    Raises:
+        LookupError, ValueError, OSError: If it is neither.
+    """
+    offset = _OFFSET_ZONE.fullmatch(name)
+    if offset:
+        minutes = int(offset[2]) * 60 + int(offset[3] or 0)
+        return timezone(timedelta(minutes=minutes if offset[1] == "+" else -minutes))
+    if not name.isascii() or _NO_ZONE.fullmatch(name):
+        raise LookupError(name)
+    try:
+        return ZoneInfo(name)
+    except (LookupError, ValueError, OSError):
+        return ZoneInfo(_zones_by_lower_name()[name.lower()])
+
+
 @platform_function(
     name="time_get_timezone_offset",
     inputs=[DateTimeType, StringType],
@@ -64,7 +97,8 @@ def time_get_timezone_offset(dt: datetime, zone_name: str) -> int:
         dt: ``DateTime`` (``datetime``) - the UTC instant at which to evaluate
             the offset.
         zone_name: ``String`` (``str``) - IANA timezone name (e.g.,
-            ``"Australia/Sydney"``, ``"America/New_York"``).
+            ``"Australia/Sydney"``, ``"America/New_York"``), in letters of any
+            case, or an offset (``"+10:00"``).
 
     Returns:
         ``Integer`` (``int``) - UTC offset in whole minutes.
@@ -73,8 +107,8 @@ def time_get_timezone_offset(dt: datetime, zone_name: str) -> int:
         ValueError: If ``zone_name`` is not a recognised IANA timezone.
     """
     try:
-        tz = ZoneInfo(zone_name)
-    except (KeyError, Exception) as e:
+        tz = _zone(zone_name)
+    except (LookupError, ValueError, OSError) as e:
         raise ValueError(
             f'Invalid IANA timezone: "{zone_name}". '
             f"Use a valid IANA timezone name such as "

@@ -21,6 +21,9 @@ const TABLE_ROWS = [...new SortedMap(
 )];
 const TABLE_BLOB = encodeBeast2SegmentsFor(TableType)([0, 10, 20].map((at) => new Map(TABLE_ROWS.slice(at, at + 10))));
 
+const KEPT_PATH = join(tmpdir(), "kept.txt");
+const KEPT_PATH_AND_NUL = `${KEPT_PATH}\0.tmp`;
+
 describeEast("FileSystem platform functions", (test) => {
     Assert.examples(test, { fsWriteAndReadFile: ex.fsWriteAndReadFile, fsAppendFile: ex.fsAppendFile, fsExists: ex.fsExists, fsIsFile: ex.fsIsFile, fsIsDirectory: ex.fsIsDirectory, fsCreateDirectory: ex.fsCreateDirectory, fsReadDirectory: ex.fsReadDirectory, fsDeleteFile: ex.fsDeleteFile, fsWriteAndReadFileBytes: ex.fsWriteAndReadFileBytes, fsOpenBeastDict: ex.fsOpenBeastDict, fsOpenBeastDictForLoop: ex.fsOpenBeastDictForLoop, fsOpenBeastArray: ex.fsOpenBeastArray, fsOpenBeastSet: ex.fsOpenBeastSet, fsOpenBeastIndexless: ex.fsOpenBeastIndexless });
 
@@ -114,6 +117,19 @@ describeEast("FileSystem platform functions", (test) => {
     // returned an empty value from the east-c runner (and a failed write was
     // a silent no-op). These cases replay against every runner via the
     // compliance suite, pinning cross-runtime parity of the error behaviour.
+    test("a path is never cut at a NUL: the file its start names is left alone", $ => {
+        const kept = $.const(KEPT_PATH);
+        const longer = $.const(KEPT_PATH_AND_NUL);
+        $(FileSystem.writeFile(kept, "kept"));
+        $(Assert.throws(FileSystem.deleteFile(longer)));
+        $(Assert.throws(FileSystem.writeFile(longer, "other")));
+        $(Assert.throws(FileSystem.readFile(longer)));
+        $(Assert.equal(FileSystem.exists(longer), false));
+        $(Assert.equal(FileSystem.isFile(longer), false));
+        $(Assert.equal(FileSystem.readFile(kept), "kept"));
+        $(FileSystem.deleteFile(kept));
+    });
+
     test("readFile of a missing path throws", $ => {
         $(Assert.throws(FileSystem.readFile("/definitely/does/not/exist-64.txt"), /Failed to read file/));
     });

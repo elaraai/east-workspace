@@ -42,6 +42,10 @@ EastValue *east_std_text(const char *bytes, size_t len, bool strip_bom);
  * when memory cannot be had. */
 EastValue *east_std_latin1(const char *bytes, size_t len);
 
+/* How many seconds without a byte either way end a fetch, as they end Node's:
+ * 300, but for a test that will not wait as long. */
+extern long east_std_fetch_idle_seconds;
+
 /* An error result holding `fmt` formatted. */
 EvalResult east_std_errorf(const char *fmt, ...) EAST_PRINTF_FMT(1, 2);
 
@@ -49,6 +53,11 @@ EvalResult east_std_errorf(const char *fmt, ...) EAST_PRINTF_FMT(1, 2);
  * found no memory gave NULL: the evaluator would take a NULL result for
  * Null. */
 EvalResult east_std_ok(EastValue *v);
+
+/* The String `v` as the C text a system call takes, or NULL when it holds a
+ * NUL: C text ends there, so a path of "keep\0.tmp" would name `keep`. Every
+ * path, and every other String handed on as C text, is taken through this. */
+const char *east_std_c_text(const EastValue *v);
 
 /* Whether a call's arguments are `n` Strings. The registry holds no
  * signature for a generic function, so the compile checks none of its calls:
