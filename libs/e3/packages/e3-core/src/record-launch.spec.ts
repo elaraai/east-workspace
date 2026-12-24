@@ -704,12 +704,104 @@ describe("a mutation's delta in its launch", () => {
         assert.deepEqual(answer.apply, after);
         assert.equal(first.answers.length, 1);
 
-        // The cache answers the program's execution now, and its delta is applied all the same
+        // The cache answers the program's execution now, and another process applies its delta all the same
         const again = kept();
-        const served = await executeLaunch(storage, again, repo, spec);
+        const served = await executeLaunch(new LocalStorage(dirname(repo)), again, repo, spec);
         assert.deepEqual(again.answers.map(({ execution, apply }) => [execution.cached, apply.kind]), [[true, 'left'], [false, 'applied']]);
         assert.deepEqual(served.apply, after);
         assert.deepEqual([served.taskHash, served.execution.executionId, served.execution.outputHash], [program, answer.execution.executionId, delta], 'the execution is the program\'s');
+      });
+
+      it('gives the answer again with no launch of its own where this process has it, re-referencing what was written and nothing it was applied to', async () => {
+        const spec: MutationSpec = { taskHash: program, inputHashes: [delta], targets };
+        const own = new LocalStorage(dirname(repo));
+        await executeLaunch(own, kept(), repo, spec);
+
+        const touched: string[] = [];
+        let gone = false;
+        const objects = new Proxy(own.objects, {
+          get(target, key): unknown {
+            if (key === 'touch') {
+              return (of: string, hashes: string[]): Promise<boolean[]> => {
+                touched.push(...hashes);
+                return gone ? Promise.resolve(hashes.map(() => false)) : target.touch(of, hashes);
+              };
+            }
+            const member: unknown = Reflect.get(target, key, target);
+            return typeof member === 'function' ? (member as (...args: unknown[]) => unknown).bind(target) : member;
+          },
+        });
+        const watched = Object.create(own, { objects: { value: objects } }) as LocalStorage;
+        const again = kept();
+        const served = await executeLaunch(watched, again, repo, spec);
+        assert.deepEqual(again.answers.map(({ apply }) => apply.kind), ['left'], 'the program alone is asked of the runner, and the cache has it');
+        assert.deepEqual(served.apply, after);
+
+        assert.ok(after.kind === 'applied' && after.written.kind === 'plain');
+        const manifest = after.written.targets.get('primary')!;
+        const entriesOf = async (hash: string): Promise<string[]> => (await DatasetSegments.open(storage, repo, hash)).manifest.entries.map((entry) => entry.hash);
+        const before = new Set(await entriesOf(targets.targets.get('primary')!));
+        const made = (await entriesOf(manifest)).filter((hash) => !before.has(hash));
+        assert.ok(made.length > 0 && made.length < before.size, `${made.length} of ${before.size} segments were made`);
+        assert.deepEqual(touched.sort(), [manifest, ...made].sort());
+
+        // Once gc has taken what it wrote, it is applied again
+        gone = true;
+        const collected = kept();
+        assert.deepEqual((await executeLaunch(watched, collected, repo, spec)).apply, after);
+        assert.deepEqual(collected.answers.map(({ apply }) => apply.kind), ['left', 'applied']);
+      });
+
+      it('keeps an answer by the delta and by everything it was applied to', async () => {
+        const base = targets.targets.get('primary')!;
+        const other = await store(JobsType, sorted(StringType, []));
+        const [entries, summary] = [await indexOf('entries'), await indexOf('summary')];
+        const plain = (primary: string, index?: readonly [manifest: string, object: string]): LaunchTargets => ({
+          kind: 'plain',
+          targets: new Map([['primary', primary], ...(index === undefined ? [] : [['by_press', index[0]] as const])]),
+          indexes: new Map(index === undefined ? [] : [['by_press', index[1]]]),
+        });
+        const composite = (
+          { source = base, allowed = ['own'], object = entries, held = base, merged = none }:
+          { source?: string; allowed?: string[]; object?: string; held?: string; merged?: ReturnType<typeof some<string>> | typeof none },
+        ): LaunchTargets => ({
+          kind: 'composite',
+          state: { sources: new Map([['erp', base], ['own', source]]), indexes: new Map([['by_press', { index: object, sources: new Map([['erp', base], ['own', held]]), merged }]]) },
+          allowed: new Set(allowed),
+        });
+        const collection = (target: string, of: string, sums: boolean): LaunchTargets => ({ kind: 'collection', target, base: of, summary: sums });
+        const over: LaunchTargets[] = [
+          plain(base), plain(other), plain(base, [base, entries]), plain(base, [other, entries]), plain(base, [base, summary]),
+          composite({}), composite({ source: other }), composite({ allowed: [] }), composite({ allowed: ['erp', 'own'] }), composite({ object: summary }),
+          composite({ held: other }), composite({ merged: some(base) }), composite({ merged: some(other) }),
+          collection('primary', base, false), collection('by_press', base, false), collection('primary', other, false), collection('primary', base, true),
+        ];
+
+        // The program's launch leaves its delta, and one of its own answers what no other does
+        let launches = 0;
+        const runner = (of: string): LaunchRunner => ({
+          executeMutation: (_on, spec) => {
+            launches++;
+            const relays = spec.inputHashes[0] === of && spec.taskHash !== 'the program';
+            return Promise.resolve({
+              execution: { state: 'success', cached: !relays, outputHash: of, executionId: `${launches}` },
+              apply: relays ? { kind: 'refused', refusal: 'conflict', message: `launch ${launches}` } : { kind: 'left', why: 'a test' },
+            });
+          },
+        });
+        const own = new LocalStorage(dirname(repo));
+        const ask = async (of: string, on: LaunchTargets): Promise<{ said: string; ran: number }> => {
+          const began = launches;
+          const { apply } = await executeLaunch(own, runner(of), repo, { taskHash: 'the program', inputHashes: [of], targets: on });
+          assert.ok(apply.kind === 'refused');
+          return { said: apply.message, ran: launches - began };
+        };
+        const asks = [delta, stale].flatMap((of) => over.map((on) => [of, on] as const));
+        const first: { said: string; ran: number }[] = [];
+        for (const [of, on] of asks) first.push(await ask(of, on));
+        assert.ok(first.every(({ ran }) => ran === 2), 'each is another question');
+        assert.equal(new Set(first.map(({ said }) => said)).size, asks.length);
+        for (const [at, [of, on]] of asks.entries()) assert.deepEqual(await ask(of, on), { said: first[at]!.said, ran: 1 }, `question ${at}, asked again`);
       });
 
       it('answers that launch\'s refusal, and its failure as its own', async () => {
@@ -726,7 +818,7 @@ describe("a mutation's delta in its launch", () => {
       });
 
       it('raises where that one leaves it too, as a launch over what is stored does', async () => {
-        await assert.rejects(executeLaunch(storage, kept(leaving), repo, { taskHash: program, inputHashes: [delta], targets }),
+        await assert.rejects(executeLaunch(new LocalStorage(dirname(repo)), kept(leaving), repo, { taskHash: program, inputHashes: [delta], targets }),
           new RegExp(`^Error: no launch applied the delta ${delta}: its program's left it \\(a test\\), and so did its own \\(a test\\)$`));
         const relay = storedRelay((await DatasetSegments.open(storage, repo, delta)).typeValue);
         await assert.rejects(launchOver(storage, kept(leaving), repo, relay, [delta], targets),

@@ -94,8 +94,9 @@ export interface MemoryPatchHost<E> {
  * @param targets - What the delta is applied to
  * @param host - The launch: how its patch unit is run
  * @returns What it came to. Anything that stops the apply is its execution's
- *   failure, and the log says what the patch was applied to; only `store`
- *   throws, where what the unit wrote cannot be stored.
+ *   failure, and the log says what the patch was applied to, and why it could
+ *   not be run where nothing ran to say so; only `store` throws, where what the
+ *   unit wrote cannot be stored.
  *
  * @example
  * ```ts
@@ -116,9 +117,11 @@ export async function applyInMemory<E = never>(
   targets: LaunchTargets,
   host: MemoryPatchHost<E>,
 ): Promise<LaunchedPatch<E>> {
+  let planned: LaunchPlan | undefined;
   try {
     const emitted = unitOutputOf(program.unit);
     const plan = await planLaunch(storage, repo, targets, emitted);
+    planned = plan;
     const jobs = plan.jobs.map(({ job }) => job);
     const asked = new Set<string>();
     for (let ahead = SEAM_READ_AHEAD; ; ahead *= 2) {
@@ -137,26 +140,32 @@ export async function applyInMemory<E = never>(
       const run = await host.run(patchUnitOf(jobs, UNIT_THREADS, true), io.files);
 
       if ('ended' in run) return run;
-      if ('unrun' in run) return await failed(host, plan, run.unrun, false);
+      if ('unrun' in run) return await unrun(host, plan, run.unrun);
       const { outcome, files: written } = run;
       if (outcome.type === 'ok') return { store: async () => plan.stored(await storeJobs(storage, repo, plan, landings, written)) };
       const refused = plan.refused(outcome);
       if (refused !== null) return { store: () => Promise.resolve(refused) };
 
       const more = [...written.keys()].filter((name) => name.endsWith(WANT)).map((name) => name.slice(0, -WANT.length)).filter((file) => !asked.has(file));
-      if (more.length === 0) return await failed(host, plan, outcome.value.message, true);
+      if (more.length === 0) {
+        // Why is the unit's to say, as a program's failure is
+        await host.note(`the patch failed: ${plan.said()}`);
+        return { failed: outcome.value.message, ran: true };
+      }
       for (const file of more) asked.add(file);
       await host.note(`the patch reads on past the segments it was given: running it again with ${more.join(', ')} and those after`);
     }
   } catch (err) {
-    return { failed: err instanceof Error ? err.message : String(err), ran: false };
+    return unrun(host, planned, err instanceof Error ? err.message : String(err));
   }
 }
 
-/** A patch that failed, once its execution's log says what it was applied to. */
-async function failed<E>(host: MemoryPatchHost<E>, plan: LaunchPlan, why: string, ran: boolean): Promise<LaunchedPatch<E>> {
-  await host.note(`the patch failed: ${plan.said()}`);
-  return { failed: why, ran };
+/** A patch no unit ran to say the failure of, once its execution's log says why
+ *  and what it was applied to. */
+async function unrun<E>(host: MemoryPatchHost<E>, plan: LaunchPlan | undefined, why: string): Promise<LaunchedPatch<E>> {
+  // The log's store may be what failed: the execution's failure says why too
+  await host.note(`the patch could not be run: ${why}${plan === undefined ? '' : `; ${plan.said()}`}`).catch(() => {});
+  return { failed: why, ran: false };
 }
 
 /** What a unit asks for a segment by, after the segment's file. */

@@ -7,6 +7,10 @@
  * created with mode 0644 whatever the umask lets through — under umask(0)
  * exactly 0644, never writable by group or others — a file already there
  * keeps its own mode, and no refusal leaves a descriptor open.
+ *
+ * Files a host places while east-c runs are read through east_fopen_read, which
+ * opens one as fopen does, and on Windows also while another process holds it
+ * open to be deleted or renamed, where fopen is refused.
  */
 #include <east/compat.h>
 
@@ -163,10 +167,51 @@ static void test_mode_under_any_umask(void)
 }
 #endif
 
+/* Whether the file at `path` opens to read, and holds exactly `text`. */
+static bool reads(const char *path, const char *text)
+{
+    char buf[64];
+    FILE *f = east_fopen_read(path);
+    if (!f) return false;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return strcmp(buf, text) == 0;
+}
+
+static void test_read(void)
+{
+    /* Its bytes as they are: no line ending is changed, and no byte ends it. */
+    const char *text = "one\r\ntwo\x1a\n";
+    CHECK(write_text(SCRATCH, "wb", text), "cannot write the file to read");
+    CHECK(reads(SCRATCH, text), "a file is not read as it is");
+
+    errno = 0;
+    FILE *f = east_fopen_read(MISSING);
+    CHECK(f == NULL && errno == ENOENT, "a missing file is not refused with ENOENT (errno %d)",
+          errno);
+    if (f) fclose(f);
+
+#ifdef _WIN32
+    /* As the rename that placed it holds it. */
+    HANDLE holder =
+        CreateFileA(SCRATCH, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    CHECK(holder != INVALID_HANDLE_VALUE, "cannot hold the file as a rename does");
+    f = fopen(SCRATCH, "rb");
+    CHECK(f == NULL, "fopen shares a file with a rename: east_fopen_read has no reason to be");
+    if (f) fclose(f);
+    CHECK(reads(SCRATCH, text), "a file a rename still holds is not read (errno %d)", errno);
+    CloseHandle(holder);
+#endif
+    remove(SCRATCH);
+}
+
 int main(void)
 {
     test_truncate_and_append();
     test_refusals();
+    test_read();
 #ifndef _WIN32
     test_mode_under_any_umask();
 #endif

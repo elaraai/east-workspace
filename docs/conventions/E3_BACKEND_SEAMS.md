@@ -208,7 +208,10 @@ does. The local runner does the same over files, in the one process it spawns
 the job and the collection. Only a program served from the execution cache, which
 starts no launch, says `left` and why: e3-core then applies the delta the cache
 holds by a launch of its own (`executeLaunch`, `record-launch.ts`), whose program
-emits each change as it is, so a backend implements nothing for it. A composite
+emits each change as it is, so a backend implements nothing for it. Where the
+same process has applied that delta to the same collections, as when a function
+is called again over the same drafts, there is no launch: it gives the answer
+again, and re-references what that launch wrote (`touchReachable`). A composite
 record's load made by its changes is applied by the same method, a launch for
 each collection it changes (`patchSource`): what the launch is given then is one
 collection (`LaunchTargets`' `collection`), and its program's output is that

@@ -242,7 +242,7 @@ static void test_place(void)
 /* Copies the file at `from` to `to`. */
 static bool copied(const char *from, const char *to)
 {
-    FILE *in = fopen(from, "rb"), *out = in ? fopen(to, "wb") : NULL;
+    FILE *in = fopen(from, "rb"), *out = in ? east_fopen_write(to, "wb") : NULL;
     char bytes[4096];
     size_t got = 0;
     while (out && (got = fread(bytes, 1, sizeof(bytes), in)) > 0)

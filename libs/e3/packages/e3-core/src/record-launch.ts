@@ -30,7 +30,9 @@
  * not apply — its program's execution was served from the cache, say — is
  * applied by a launch of its own, whose program relays it. So a delta is
  * applied by a runner, whatever became of the launch that made it. A change
- * that is stored already is applied so too ({@link launchOver}).
+ * that is stored already is applied so too ({@link launchOver}). What a delta
+ * came to is kept, so one asked for again over the same collections — a
+ * function called again over the same drafts — is applied by no launch at all.
  *
  * Every runner that applies a delta in its program's launch says so the same
  * way too: what its launch is given and tells ({@link launchMutation}), and how
@@ -61,19 +63,22 @@ import {
 } from '@elaraai/east';
 import {
   DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, decodeRecordIndexObject, indexCollectionType,
+  type CompositeRecordIndexState,
 } from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
 import type {
   LaunchTargets, LaunchWritten, MutationApply, MutationResult, MutationSpec, TaskExecuteOptions, TaskResult, TaskRunner,
 } from './execution/interfaces.js';
 import type { PatchJob } from './execution/unit-forms.js';
-import { keptObject } from './memo.js';
+import { touchReachable } from './gc-graph.js';
+import { hashMemo, keptObject, storageMemoKey } from './memo.js';
 import { computeHash } from './objects.js';
 import { storedRelay } from './record-delta-programs.js';
 import { summaryFold } from './record-fold.js';
 import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, compositeWritten } from './record-apply.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
+const utf8 = new TextEncoder();
 const compareString = compareFor(StringType);
 const encodeTask = encodeBeast2For(TaskObjectType);
 
@@ -348,6 +353,86 @@ export interface LaunchAnswer extends MutationResult {
 /** What of a runner a launch asks. */
 export type LaunchRunner = Pick<TaskRunner, 'executeMutation'>;
 
+/** What a delta came to. */
+type DeltaAnswer = Exclude<MutationApply, { kind: 'left' }>;
+
+/** How many deltas' answers are kept. */
+const ANSWERS_KEPT = 256;
+
+/** What deltas came to, by the delta and all it was applied to ({@link answerKey}).
+ *  Each is named by its content, so an answer never goes stale; what it names
+ *  may be collected, which {@link keptAnswer} looks for. */
+const answers = hashMemo<DeltaAnswer>(ANSWERS_KEPT);
+
+/** Names in order, each with its hash. */
+const inOrder = (hashes: ReadonlyMap<string, string>): [string, string][] => [...hashes].sort(([a], [b]) => compareString(a, b));
+
+/** The key of what a delta comes to over what it is applied to. */
+function answerKey(storage: StorageBackend, repo: string, delta: string, targets: LaunchTargets): string {
+  let over: unknown[];
+  switch (targets.kind) {
+    case 'plain':
+      over = [inOrder(targets.targets), inOrder(targets.indexes)];
+      break;
+    case 'collection':
+      over = [targets.target, targets.base, targets.summary];
+      break;
+    case 'composite': {
+      const { state: { sources, indexes }, allowed } = targets;
+      over = [
+        inOrder(sources), [...allowed].sort(compareString),
+        [...indexes].sort(([a], [b]) => compareString(a, b)).map(([name, held]) => [name, held.index, inOrder(held.sources), manifestsIn(held.merged)]),
+      ];
+      break;
+    }
+  }
+  return storageMemoKey(storage, repo, delta, computeHash(utf8.encode(JSON.stringify([targets.kind, ...over]))));
+}
+
+/** The manifest a summary's `merged` is, where the index is a summary. */
+const manifestsIn = (merged: CompositeRecordIndexState['merged']): string[] => (merged.type === 'some' ? [merged.value] : []);
+
+/** The manifests a delta is applied to. */
+function manifestsOf(targets: LaunchTargets): string[] {
+  switch (targets.kind) {
+    case 'plain': return [...targets.targets.values()];
+    case 'collection': return [targets.base];
+    case 'composite': {
+      const { sources, indexes } = targets.state;
+      return [...sources.values(), ...[...indexes.values()].flatMap((index) => [...index.sources.values(), ...manifestsIn(index.merged)])];
+    }
+  }
+}
+
+/** The manifests a delta left. */
+function manifestsLeft(written: LaunchWritten): string[] {
+  switch (written.kind) {
+    case 'plain': return [...written.targets.values()];
+    case 'collection': return [written.manifest];
+    case 'composite': {
+      const { sources, indexes } = written.result;
+      return [...sources.values(), ...[...indexes.values()].flatMap((index) => [...index.sources.values(), ...(index.merged === undefined ? [] : [index.merged])])];
+    }
+  }
+}
+
+/**
+ * What a delta came to when this process last applied it to the same
+ * collections, where the store holds what that wrote.
+ *
+ * @remarks
+ * What the launch wrote may be named by nothing since, so it is re-referenced
+ * as a launch that wrote it again would leave it: every object but those the
+ * delta was applied to reach, which a launch carries unwritten too.
+ *
+ * @returns The answer, or `undefined` where there is none to give
+ */
+async function keptAnswer(storage: StorageBackend, repo: string, key: string, targets: LaunchTargets): Promise<DeltaAnswer | undefined> {
+  const answer = answers.get(key);
+  if (answer === undefined || answer.kind === 'refused') return answer;
+  return await touchReachable(storage, repo, manifestsLeft(answer.written), { held: manifestsOf(targets) }) ? answer : undefined;
+}
+
 /**
  * Runs a program and applies what it emits: in the launch that runs it, or,
  * where that left what it emitted, in a launch of its own over what is stored.
@@ -357,6 +442,9 @@ export type LaunchRunner = Pick<TaskRunner, 'executeMutation'>;
  * cache, or was picked up part way: the delta is stored, and nothing applied
  * it. The program is not run again for it, whatever it costs: the second launch
  * relays the delta ({@link storedRelay}) and applies that, to the same bytes.
+ * There is no second launch either where this process has applied the same delta
+ * to the same collections, as when a call is made again over the same drafts:
+ * its answer is given again ({@link keptAnswer}).
  *
  * @param storage - Storage backend
  * @param runner - The runner
@@ -379,15 +467,24 @@ export async function executeLaunch(
   const { taskHash, inputHashes, targets } = spec;
   const { execution, apply } = await runner.executeMutation(storage, spec, options);
   const answer: LaunchAnswer = { taskHash, inputHashes, execution, apply };
-  if (apply.kind !== 'left' || execution.state !== 'success' || execution.outputHash === undefined) return answer;
+  if (execution.state !== 'success' || execution.outputHash === undefined) return answer;
 
   const delta = execution.outputHash;
+  const key = answerKey(storage, repo, delta, targets);
+  if (apply.kind !== 'left') {
+    answers.set(key, apply);
+    return answer;
+  }
+  const kept = await keptAnswer(storage, repo, key, targets);
+  if (kept !== undefined) return { ...answer, apply: kept };
+
   const { typeValue } = await DatasetSegments.open(storage, repo, delta);
   const relayed = await launched(storage, runner, repo, storedRelay(typeValue), [delta], targets, options);
   if (relayed.execution.state !== 'success') return relayed;
   if (relayed.apply.kind === 'left') {
     throw new Error(`no launch applied the delta ${delta}: its program's left it (${apply.why}), and so did its own (${relayed.apply.why})`);
   }
+  answers.set(key, relayed.apply);
   return { ...answer, apply: relayed.apply };
 }
 

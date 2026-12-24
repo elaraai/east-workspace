@@ -222,7 +222,7 @@ bool b2v5_fetch_segment(const char *path)
      * looks, a little longer each time. */
     unsigned long wait = FETCH_WAIT_FIRST_US;
     while (ok && !file_exists(path)) {
-        FILE *refused = fopen(error, "rb");
+        FILE *refused = east_fopen_read(error);
         if (refused) {
             char msg[1024];
             char why[512];

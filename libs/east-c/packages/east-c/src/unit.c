@@ -138,7 +138,7 @@ EastType *east_unit_result_type(void)
 uint8_t *east_unit_read_file(const char *path, size_t *len_out)
 {
     char msg[1024];
-    FILE *f = fopen(path, "rb");
+    FILE *f = east_fopen_read(path);
     if (!f) {
         snprintf(msg, sizeof(msg), "cannot read %s: %s", path, strerror(errno));
         east_builtin_error(msg);

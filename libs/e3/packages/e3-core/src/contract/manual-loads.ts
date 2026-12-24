@@ -28,9 +28,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DictType, IntegerType, StringType, StructType, diffFor, none, variant, type SortedMap, type ValueTypeOf } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import { mutationDeltaType, patchOpsType, type RecordLoadJob } from '@elaraai/e3-types';
+import { mutationDeltaType, type RecordLoadJob } from '@elaraai/e3-types';
 import { DatasetRefConflictError, RecordLoadCorruptError } from '../errors.js';
-import type { TaskResult } from '../execution/interfaces.js';
+import type { MutationResult, MutationSpec, TaskExecuteOptions, TaskResult } from '../execution/interfaces.js';
 import { MockTaskRunner } from '../execution/MockTaskRunner.js';
 import { packageImport } from '../package-files.js';
 import { recordLoad, recordLoadSubmit } from '../record-load.js';
@@ -41,6 +41,7 @@ import { storeCollection } from '../store-collection.js';
 import { InProcessRecordLoadDispatch } from '../transfer/in-process-loads.js';
 import { datasetRead, workspaceGetDataset } from '../trees.js';
 import { uuidv7 } from '../uuid.js';
+import { InProcessUnitRunner } from '../verify/sim-runner.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { workspaceCreate } from '../workspaces.js';
 import type { BackendSetup } from './setup.js';
@@ -69,36 +70,31 @@ const LEASE_PASSED_MS = 120_000;
 
 /** What the load emits: the changes it makes of the record. */
 const Changes = mutationDeltaType([{ name: 'primary', keyType: orders.type.key, collectionType: orders.type }], { externalRefusal: true });
-/** What the source's rows take of them. */
-const Operations = DictType(orders.type.key, patchOpsType(orders.type));
 const changed = diffFor(Row);
 
-/** Runs a load's programs without a runner: the source's own, which adds each
- *  delivery's quantity to what the source holds and emits the change, and that
- *  change's route to the source's rows, whose operations e3 then applies. */
+/** Answers for the source's own program, which adds each delivery's quantity to
+ *  what the source holds and emits the change; and runs, in this process, the
+ *  launch that applies it. */
 class Adding extends MockTaskRunner {
   /** The deliveries it was given, in order. */
   readonly given: string[] = [];
-  /** The operations of each change it emitted, by the change. */
-  private readonly routes = new Map<string, string>();
+  private readonly launches: InProcessUnitRunner;
 
-  override async execute(storage: StorageBackend, _taskHash: string, [first, held]: string[]): Promise<TaskResult> {
-    const operations = this.routes.get(first!);
-    if (operations !== undefined) return { state: 'success', cached: false, outputHash: operations, executionId: uuidv7() };
-
-    this.given.push(first!);
-    const [more, was] = await Promise.all([first!, held!].map((hash) => this.quantityOf(storage, hash)));
+  override async execute(storage: StorageBackend, _taskHash: string, [delivery, held]: string[]): Promise<TaskResult> {
+    this.given.push(delivery!);
+    const [more, was] = await Promise.all([delivery!, held!].map((hash) => this.quantityOf(storage, hash)));
     const qty = (was ?? 0n) + more!;
-    const key = variant('erp', 'a');
     const op = was === undefined ? variant('insert', { qty }) : variant('update', changed({ qty: was }, { qty }));
     const changes = qty === was ? [] : [op];
-    const [delta, routed] = await Promise.all([
-      storeCollection(storage, this.repo, Changes, [{ elements: changes.map((change) => [variant('primary', key), variant('primary', change)]) }]),
-      storeCollection(storage, this.repo, Operations, [{ elements: changes.map((change) => [key, change]) }]),
+    const delta = await storeCollection(storage, this.repo, Changes, [
+      { elements: changes.map((change) => [variant('primary', variant('erp', 'a')), variant('primary', change)]) },
     ]);
-    this.routes.set(delta, routed);
     await this.building?.();
     return { state: 'success', cached: false, outputHash: delta, executionId: uuidv7() };
+  }
+
+  override executeMutation(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> {
+    return this.launches.executeMutation(storage, spec, options);
   }
 
   /** The quantity a delivery or the source's rows hold, or none where they hold no row. */
@@ -113,6 +109,7 @@ class Adding extends MockTaskRunner {
 
   constructor(private readonly repo: string) {
     super();
+    this.launches = new InProcessUnitRunner({ repo });
   }
 }
 

@@ -1227,19 +1227,30 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
     },
   },
   {
-    name: 'commits a Save whose patch no worker could run, the e3 worker applying it, and its program\'s log saying why',
+    name: 'fails a Save whose patch no worker could run, nothing of it written and its record and log saying why, and commits it once one can',
     run: async (setup) => {
+      const why = 'the unit worker could not run the unit: out of memory';
       const heard: Launch[] = [];
       const runner = hearing(setup.runner(setup.pool({
         units: takingPatches((id, answer) => answer({ kind: 'broken', id, message: 'out of memory' })),
       })), heard);
-      await deploy(setup, setup.runner(setup.pool()));
-      equal((await saveJobs(setup, runner, jobsOf(0), jobsOf(50))).kind, 'committed');
-      await assertJobs(setup, jobsOf(50), 'the jobs are what was saved');
-      deepEqual(heard.map(({ apply }) => apply), [{ kind: 'left', why: 'the unit worker could not run the unit: out of memory' }]);
+      const working = setup.runner(setup.pool());
+      await deploy(setup, working);
+      const failed = await saveJobs(setup, runner, jobsOf(0), jobsOf(50));
+      ok(failed.kind === 'failed' && failed.exitCode === -1, `the Save ended ${failed.kind}`);
+      ok(/^e3: the patch could not be run: the unit worker could not run the unit: out of memory; job 0 is primary, [0-9a-f]{64}; job 1 is /.test(failed.stderr),
+        `it says why, and what the patch was applied to: ${JSON.stringify(failed.stderr)}`);
+      await assertJobs(setup, jobsOf(0), 'the record holds what it held');
+
+      deepEqual(heard.map(({ execution, apply }) => [execution.state, apply.kind]), [['error', 'left']]);
       const { spec, execution } = heard[0]!;
-      equal(await logOf(setup, spec.taskHash, spec.inputHashes, execution, 'stderr'),
-        'e3: the launch did not apply the delta, so e3 applies it in its own process: the unit worker could not run the unit: out of memory\n');
+      const record = await recordOf(setup, spec.taskHash, spec.inputHashes, execution.executionId);
+      ok(record?.type === 'error' && record.value.message === why, `its program's execution is recorded error, naming why: ${record?.type}`);
+      equal(await logOf(setup, spec.taskHash, spec.inputHashes, execution, 'stderr'), failed.stderr, 'its log says the same');
+
+      // The failure is no answer the cache keeps: the same Save runs again.
+      equal((await saveJobs(setup, working, jobsOf(0), jobsOf(50))).kind, 'committed');
+      await assertJobs(setup, jobsOf(50), 'the jobs are what was saved');
     },
   },
   {

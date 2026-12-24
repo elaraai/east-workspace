@@ -204,23 +204,24 @@ class _HeldInputs:
     type and read one way, is opened once, and let go after the last of them."""
 
     def __init__(self, steps: Sequence[dict[str, Any]]) -> None:
-        # The last step to name each input.
-        self._last = {(path, step["whole"]): i for i, step in enumerate(steps)
+        # The last step to name each input. A path is one however it is spelt: on
+        # Windows a unit's directory and a file in it are joined by either slash.
+        self._last = {(Path(path), step["whole"]): i for i, step in enumerate(steps)
                       if step["kind"] == "run" for path in step["inputs"]}
         self._step = 0
-        self._held: dict[tuple[str, bool], list[tuple[Any, object, bool]]] = {}
+        self._held: dict[tuple[Path, bool], list[tuple[Any, object, bool]]] = {}
 
     def find(self, path: Path, whole: bool, param_type: Any) -> tuple[object, bool] | None:
         """The input an earlier step opened so, and whether it opened lazily."""
-        for held_type, value, lazy in self._held.get((str(path), whole), []):
+        for held_type, value, lazy in self._held.get((path, whole), []):
             if held_type == param_type:
                 return value, lazy
         return None
 
     def keep(self, path: Path, whole: bool, param_type: Any, value: object, lazy: bool) -> None:
         """Holds an input the step in hand opened, if a later one names it."""
-        if self._last.get((str(path), whole), self._step) > self._step:
-            self._held.setdefault((str(path), whole), []).append((param_type, value, lazy))
+        if self._last.get((path, whole), self._step) > self._step:
+            self._held.setdefault((path, whole), []).append((param_type, value, lazy))
 
     def let_go(self) -> None:
         """The step in hand reads its inputs no more: lets go of those no later
