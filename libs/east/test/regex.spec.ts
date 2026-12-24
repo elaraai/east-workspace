@@ -102,6 +102,57 @@ await describe("Regular expressions", (test) => {
         for (const regex of [/(?:)/, /a*/, /a*?/, /\b/, /(?=b)/, /$/, /x?/]) replaced($, regex, ["", "a", "baac", "\u00e9b\n"], "-");
     });
 
+    test("what is repeated no times asks nothing of the text", $ => {
+        for (const regex of [/(?:x|(?=2)y){0}/, /(x|((?=2))y){0}a\1\2/, /(?<n>a|(?=2)b){0}\k<n>c/, /(?:(a)|b){0,0}c/]) {
+            replaced($, regex, ["", "a", "ba", "c"], "[$1]");
+        }
+    });
+
+    test("a pattern gives the same answer however often it is asked", $ => {
+        for (const regex of [/a/g, /a/y, /a/gy]) contains($, regex, ["a", "a", "ab", "ab", "b", "a"]);
+    });
+
+    test("where a match is, at a text's end too", $ => {
+        for (const text of ["", "abc", "caf\u00e9"]) {
+            for (const regex of [/$/, /(?:)/, /c/, /z/]) $(assert.equal(East.value(text).indexOf(regex), BigInt(text.search(regex))));
+        }
+    });
+
+    // JavaScript reads a pattern without its `u` flag by code units, and an
+    // emoji as two of them. East has it for one character, so what is expected
+    // here is written out.
+    test("a character past U+FFFF is one character", $ => {
+        const smile = "\u{1F600}", grin = "\u{1F601}", rocket = "\u{1F680}";
+        const becomes = (regex: RegExp, text: string, want: string, replacement = "x") => {
+            $(assert.equal(East.value(text).replace(regex, replacement), want));
+        };
+        becomes(/^.$/, smile, "x");
+        becomes(/./, smile + grin, "xx");
+        becomes(/^\S$/, smile, "x");
+        becomes(/^[^a]$/i, smile, "x");
+        becomes(/^[^\u0000-\uffff]$/, smile, "x");
+        becomes(/(?:)/, `${smile}a`, `-${smile}-a-`, "-");
+        becomes(/\b/, `${smile}a`, `${smile}-a-`, "-");
+        becomes(/^(.)(.)\2\1$/, smile + rocket + rocket + smile, rocket + smile, "$2$1");
+        becomes(/(.)\1/, smile + grin, smile + grin);
+        becomes(/(?<one>.)(?<two>.)/, `${smile}b`, `b$${smile}`, "$<two>$$$<one>");
+        becomes(/[\ud83d\ude00a]/, `a${smile}${grin}`, `xx${grin}`);
+        // A half alone is no character; two in a class each are the one they make
+        becomes(/\ud83d/, smile, smile);
+        becomes(/[\ude00a]/, `a${smile}`, `x${smile}`);
+        becomes(/[\ud800-\udbff][\udc00-\udfff]/, `a${smile}z`, "axz");
+        becomes(/\ud83d[\ude00-\ude4f]/, smile + rocket, `x${rocket}`);
+        becomes(/(?:\ud83c[\udde6-\uddff]){2}/, "\u{1F1F3}\u{1F1FF}!", "flag!", "flag");
+        // Letters among them have an upper and a lower case
+        becomes(/\ud801\udc28/i, "\u{10400}\u{10401}", "x\u{10401}");
+        becomes(/[\ud801\udc28]/, "\u{10400}", "\u{10400}");
+        $(assert.equal(East.value(smile).contains(/^.$/), true));
+        $(assert.equal(East.value(smile).contains(/^..$/), false));
+        $(assert.equal(East.value(`${smile}a${rocket}b`).indexOf(/b/), 3n));
+        $(assert.equal(East.value(`${smile}a`).indexOf(/$/), 2n));
+        $(assert.equal(East.value(smile).indexOf(/z/), -1n));
+    });
+
     // Patterns made by a fixed sequence, so each build asks the same: what is
     // nested in what is where two engines part.
     test("generated patterns", $ => {

@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 import { type BuiltinEvaluators, call_function } from "../runtime.js";
-import { allocateTypedArray, createTypedArray, requireNumericElem, requireSameDims, wrapI64 } from "../typed_arrays.js";
+import { allocateShape, allocateTypedArray, createTypedArray, requireNumericElem, requireSameDims, wrapI64 } from "../typed_arrays.js";
 import { matrix } from "../../containers/matrix.js";
 import { EastError } from "../../error.js";
 import type { Location, SourceMap } from "../../location.js";
@@ -107,33 +107,20 @@ export const matrix_builtins = {
     return matrix(result, m.cols, m.rows);
   },
 
-  MatrixZeros: (_loc_id: bigint, _source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (rows: bigint, cols: bigint) => {
-    return matrix(allocateTypedArray(T, Number(rows) * Number(cols)), Number(rows), Number(cols));
+  MatrixZeros: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (rows: bigint, cols: bigint) => {
+    return matrix(allocateShape(T, rows, cols, loc_id, source_map), Number(rows), Number(cols));
   },
 
-  MatrixOnes: (_loc_id: bigint, _source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (rows: bigint, cols: bigint) => {
-    const data = allocateTypedArray(T, Number(rows) * Number(cols));
+  MatrixOnes: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (rows: bigint, cols: bigint) => {
+    const data = allocateShape(T, rows, cols, loc_id, source_map);
     data.fill((data instanceof BigInt64Array ? 1n : 1) as never);
     return matrix(data, Number(rows), Number(cols));
   },
 
   MatrixFill: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (rows: bigint, cols: bigint, value: any) => {
-    const r = Number(rows);
-    const c = Number(cols);
-    const n = r * c;
-    if (T.type === "Float") {
-      const data = new Float64Array(n);
-      data.fill(value);
-      return matrix(data, r, c);
-    } else if (T.type === "Integer") {
-      const data = new BigInt64Array(n);
-      data.fill(value);
-      return matrix(data, r, c);
-    } else {
-      const data = new Uint8ClampedArray(n);
-      data.fill(value ? 1 : 0);
-      return matrix(data, r, c);
-    }
+    const data = allocateShape(T, rows, cols, loc_id, source_map);
+    data.fill((data instanceof Uint8ClampedArray ? (value ? 1 : 0) : value) as never);
+    return matrix(data, Number(rows), Number(cols));
   },
 
   MatrixMapElements: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue, U: EastTypeValue) => (m: any, f: (elem: any, row: bigint, col: bigint) => any) => {

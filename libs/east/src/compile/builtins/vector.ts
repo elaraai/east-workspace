@@ -4,7 +4,7 @@
  */
 import { equalFor, greaterFor, lessFor } from "../../comparison.js";
 import { type BuiltinEvaluators, call_function } from "../runtime.js";
-import { allocateTypedArray, createTypedArray, requireNumericElem, requireSameLength, wrapI64 } from "../typed_arrays.js";
+import { allocateLength, allocateTypedArray, createTypedArray, requireNumericElem, requireSameLength, wrapI64 } from "../typed_arrays.js";
 import { matrix } from "../../containers/matrix.js";
 import { EastError } from "../../error.js";
 import type { Location, SourceMap } from "../../location.js";
@@ -74,37 +74,27 @@ export const vector_builtins = {
   VectorToMatrix: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue) => (vec: Float64Array | BigInt64Array | Uint8ClampedArray, rows: bigint, cols: bigint) => {
     const r = Number(rows);
     const c = Number(cols);
-    if (r * c !== vec.length) {
+    // Two negative sides multiply to a length a Vector may have
+    if (r * c !== vec.length || r < 0 || c < 0) {
       throw new EastError(`Cannot reshape vector of length ${vec.length} to matrix ${r}×${c}`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
     }
     return matrix(vec.slice() as any, r, c);
   },
 
-  VectorZeros: (_loc_id: bigint, _source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (len: bigint) => {
-    return allocateTypedArray(T, Number(len));
+  VectorZeros: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (len: bigint) => {
+    return allocateLength(T, Number(len), loc_id, source_map);
   },
 
-  VectorOnes: (_loc_id: bigint, _source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (len: bigint) => {
-    const arr = allocateTypedArray(T, Number(len));
+  VectorOnes: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (len: bigint) => {
+    const arr = allocateLength(T, Number(len), loc_id, source_map);
     arr.fill((arr instanceof BigInt64Array ? 1n : 1) as never);
     return arr;
   },
 
   VectorFill: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => (len: bigint, value: any) => {
-    const n = Number(len);
-    if (T.type === "Float") {
-      const arr = new Float64Array(n);
-      arr.fill(value);
-      return arr;
-    } else if (T.type === "Integer") {
-      const arr = new BigInt64Array(n);
-      arr.fill(value);
-      return arr;
-    } else {
-      const arr = new Uint8ClampedArray(n);
-      arr.fill(value ? 1 : 0);
-      return arr;
-    }
+    const arr = allocateLength(T, Number(len), loc_id, source_map);
+    arr.fill((arr instanceof Uint8ClampedArray ? (value ? 1 : 0) : value) as never);
+    return arr;
   },
 
   VectorMap: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue, U: EastTypeValue) => (vec: Float64Array | BigInt64Array | Uint8ClampedArray, f: (elem: any, idx: bigint) => any) => {

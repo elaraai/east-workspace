@@ -1457,6 +1457,13 @@ static void put_counts(Writer *w, uint32_t min, uint32_t max, bool lazy)
 
 static void put_repeat(Writer *w, const Node *n)
 {
+    /* Repeated no times, it is nothing. PCRE2 10.44 takes it for that too, but
+     * may still hold a text to be as long as what is in it: `(?:x|(?=2)y){0}`
+     * is then found in none. */
+    if (n->max == 0) {
+        put(w, "(?:)");
+        return;
+    }
     Node *body = n->child;
     bool catches = w->keep && body->groups_to > n->groups_from;
     bool forgets = false; /* a round may leave a group as an earlier one had it */
