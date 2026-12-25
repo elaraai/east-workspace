@@ -18,6 +18,7 @@ set(EAST_C_SOURCES
     src/emit_writer.c
     src/merge.c
     src/unit.c
+    src/unit_delta.c
     src/unit_fold.c
     src/unit_patch.c
     src/file_map.c
@@ -986,7 +987,8 @@ set_tests_properties(beast2_recut PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200
 # A patch unit's memory (east_unit_patch): the same few megabytes whatever the
 # collection holds and however many operations it applies. Collections of a
 # thousand rows to a million, a hundred operations to a hundred thousand over
-# the million, and rows of a megabyte are each staged a row at a time and
+# the million — and those as two arms of one delta, for two jobs — and rows of a
+# megabyte are each staged a row at a time and
 # patched, the result's manifest held to the rows it must name, and the
 # process's peak resident memory to the smallest case's plus a fixed
 # allowance. EAST_SCALE_TESTS takes it to ten million rows and a million
@@ -998,10 +1000,11 @@ set_tests_properties(unit_patch_memory PROPERTIES TIMEOUT 1800
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # What a patch unit reads, fuzzed (fuzz/fuzz_patch.c): a segment, a patch's
-# operations, a fence and a manifest are data, staged wherever a unit's host
-# put them, and one input drives the segment reader, the patcher and a re-cut,
-# or a whole patch unit over files, across a Dict, a Set, a Dict of structs, a
-# Dict of a recursive type and an Array. Whatever the bytes, each must end in
+# operations, a delta, a fence and a manifest are data, staged wherever a unit's
+# host put them, and one input drives the segment reader, the patcher and a
+# re-cut, a whole patch unit over files, or a delta's reader and a patch unit
+# that reads one, across a Dict, a Set, a Dict of structs, a Dict of a recursive
+# type, an Array and a delta. Whatever the bytes, each must end in
 # an answer with nothing left held. fuzz_patch_replay replays inputs with any
 # compiler, and its --self-test is a gate: the seeds a fuzzer starts from and
 # a fixed, seeded set of inputs made from them. Run under ASan/LSan, which is

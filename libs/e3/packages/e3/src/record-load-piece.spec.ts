@@ -19,6 +19,7 @@ import {
 } from '@elaraai/east';
 import e3 from './index.js';
 import { sourceLoadPrimaryProgram } from './record-programs.js';
+import { compiledProgram } from './test-helpers.js';
 import type { RecordDef, RecordSourceLoadDef } from './types.js';
 
 const RowType = StructType({ note: StringType, hours: IntegerType });
@@ -77,7 +78,7 @@ function loadOf({ type, by }: Keys) {
     }),
   }) as unknown as RecordDef;
   const source = jobs.sources!['erp'] as RecordSourceLoadDef;
-  const program = sourceLoadPrimaryProgram(jobs, source).compile([]) as unknown as (delivery: unknown, rows: unknown, emit: (key: { value: unknown }, row: Row) => null) => null;
+  const program = compiledProgram(sourceLoadPrimaryProgram(jobs, source)) as (delivery: unknown, rows: unknown, emit: (key: { value: unknown }, row: Row) => null) => null;
   return { program, compositeKey: (jobs.type as DictType).key as EastType };
 }
 
@@ -197,7 +198,7 @@ describe('a partitioned source.load held to its piece', () => {
     const jobs = e3.recordComposite('jobs', RowType, {
       sources: (source) => ({ erp: source.load(StringType, DeliveryType, ($, _delivery, _current, emit) => { $(emit.set('a', { note: '', hours: 0n })); }, { partition: {} }) }),
     }) as unknown as RecordDef;
-    const program = sourceLoadPrimaryProgram(jobs, jobs.sources!['erp'] as RecordSourceLoadDef).compile([]) as unknown as (...args: unknown[]) => unknown;
+    const program = compiledProgram(sourceLoadPrimaryProgram(jobs, jobs.sources!['erp'] as RecordSourceLoadDef));
     const noRows = new SortedMap([], compareFor((jobs.type as DictType).key));
     const delivered = (...ids: string[]): SortedSet<string> => new SortedSet(ids, compareFor(StringType));
     assert.throws(() => program(delivered(), noRows, () => null), /source\.load 'erp': emit\.set of "a" is outside the rows it was given \(none\)/);

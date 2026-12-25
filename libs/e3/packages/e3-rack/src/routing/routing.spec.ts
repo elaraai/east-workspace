@@ -10,7 +10,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BlobType, DictType, East, IntegerType, StringType, encodeBeast2For, encodeEastIR, equalFor, none, some, toEastTypeValue, variant } from '@elaraai/east';
 import { InMemoryStorage, LocalStorage, repoInit, uuidv7, type DetachedCallRequest, type TaskBodyRequest } from '@elaraai/e3-core';
-import { EnvironmentSpecType, TASK_OBJECT_KIND, TaskObjectType, type EnvironmentSpec, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
+import {
+  EnvironmentSpecType, TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType, encodeTwoPassProgram, type EnvironmentSpec, type RunnerValue, type TaskObject,
+} from '@elaraai/e3-types';
 import { DEFAULT_RACK_POLICY, RACK_SIZES, RackPolicyError, RackPolicyType, loadPolicy, policyPath, removeRule, savePolicy, selectTask, setEnabled, setMode, setRule } from './policy.js';
 import { rackTierFor } from './tiers.js';
 import { collectPlatformNames, hostCoupledPlatforms } from './host-coupling.js';
@@ -261,6 +263,30 @@ it('checks reducers even when the first request is a merge with cached maps', as
     { eligible: false, reason: 'gpu-not-east-py' });
   const badTask = { ...task, body: variant('east', { program: 'c'.repeat(64) }) };
   assert.deepEqual(await new EligibilityEvaluator(policy).evaluate({ ...request, task: badTask }), { eligible: false, reason: 'unscannable' });
+});
+
+it('scans each function of a program that is two, and what makes one of a key its first emits again', async () => {
+  const storage = new InMemoryStorage();
+  await storage.repos.create('repo');
+  const pure = await storage.objects.write('repo', encodeEastIR(East.function([IntegerType], IntegerType, ($, value) => value.add(1n)).toIR()));
+  const coupled = await storage.objects.write('repo', encodeEastIR(sync.toIR()));
+  /** The verdict of a Dict task whose program is these functions. */
+  const verdict = async (first: string, merge: string, second: string) => {
+    const program = await storage.objects.write('repo', encodeTwoPassProgram({
+      kind: TWO_PASS_PROGRAM_KIND, first: { program: first, merge: some(merge) }, second: { program: second, inputs: [] }, type: toEastTypeValue(DictType(StringType, IntegerType)),
+    }));
+    const task: TaskObject = {
+      kind: TASK_OBJECT_KIND, body: variant('east', { program }), runner: variant('east_c', { platforms: ['east-c-std'], decode: variant('lazy', null) }),
+      inputs: [], output: { path: [], kind: variant('dict', { merge: none }) }, role: variant('data', null), environment: none,
+    };
+    const hash = await storage.objects.write('repo', encodeBeast2For(TaskObjectType)(task));
+    return new EligibilityEvaluator(setRule(DEFAULT_RACK_POLICY, 'train', 'rack')).evaluateTask(storage, 'repo', hash, 'train');
+  };
+  assert.deepEqual(await verdict(pure, pure, pure), { eligible: true, tier: 'c', size: 'large', timeoutMinutes: 1440, memoryLimit: null, gpu: false, environment: null });
+  for (const functions of [[coupled, pure, pure], [pure, coupled, pure], [pure, pure, coupled]] as const) {
+    assert.deepEqual(await verdict(...functions), { eligible: false, reason: 'host-coupled:env_get' });
+  }
+  assert.deepEqual(await verdict(pure, pure, 'c'.repeat(64)), { eligible: false, reason: 'unscannable' }, 'one of them the store lacks');
 });
 
 it('takes a task that declares an environment with the platform package it carries, but not one whose environment is files or an image, nor any on Windows', async () => {

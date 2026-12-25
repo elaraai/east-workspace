@@ -17,17 +17,31 @@
  * result the base does not hold — one that comes out as a segment the base's
  * manifest names is the base's, and is not written again.
  *
+ * The operations are a file's, or the changes one arm of a delta holds
+ * (`runner_delta.ts`). Before any job is begun, each job's delta is opened and
+ * held to hold what the job asks of it, in the jobs' order, and no two jobs to
+ * take one change; then a delta that holds why its write is refused ends the
+ * patch ({@link UnitDeltaRefusedError}). Once every job has done its work, and
+ * before any manifest is written, a change of a delta that none of its jobs
+ * took ends it too.
+ *
  * A job does its work in one order, which every runner keeps, so that a unit
  * given bad input ends the same way whichever runs it:
  *
+ * 0. its delta, where its ops are one's, is read up to its first change; with
+ *    none the job is done, its collection unchanged and nothing of it read;
  * 1. its base's manifest is read and held to the Writer's cut rule and header,
  *    its entries to names that are hashes and to fences in key order;
  * 2. its fold, where it names one, is loaded and held to the base's types;
- * 3. its ops' type is read from their header, before any of their values, and
- *    held to the type a patch of the base holds, or the type its fold takes;
+ * 3. its ops' type is read from their header, or the delta's, before any more of
+ *    their values, and held to the type a patch of the base holds, or the type
+ *    its fold takes;
  * 4. its ops' keys are read whole, in order, which finds the segments they
  *    land in — and, where the unit's host places segments as they are read,
- *    asks for all of them before waiting for any;
+ *    asks for all of them before waiting for any. There, 0 to 4 are done for
+ *    every job that reads a delta before 5 is for any job, so the unit waits
+ *    once for the segments of them all, not once a job; what stops a job in
+ *    them is still raised in the job's turn;
  * 5. the ops are applied in key order, each segment read as the first op that
  *    lands in it is reached, and checked then — against the hash it is named
  *    for, and whole against the collection it is a segment of — before any op
@@ -40,10 +54,11 @@
  *
  * What a job refuses is in words every runner uses, each after `patch: job N:`
  * — its place in the unit's jobs. An operation the collection disagrees with
- * is a conflict, not a failure ({@link UnitPatchConflictError}).
+ * is a conflict, not a failure ({@link UnitPatchConflictError}), and so are
+ * changes a job adds up to more than an Integer holds.
  */
 
-import { type EastTypeValue, canonicalTypeValue, fromEastTypeValue, toEastTypeValue } from "./type_of_type.js";
+import { type EastTypeValue, fromEastTypeValue, toEastTypeValue } from "./type_of_type.js";
 import { DictType, OptionType, type EastType } from "./types.js";
 import { variant, type option } from "./containers/variant.js";
 import { compareFor, isTypeValueStructurallyEqual } from "./comparison.js";
@@ -52,7 +67,6 @@ import type { Location } from "./location.js";
 import type { IR } from "./ir.js";
 import type { EastIR } from "./eastir.js";
 import { walkIR } from "./walker.js";
-import { printTypeValue } from "./compile/runtime.js";
 import { ConflictError } from "./patch/types.js";
 import { dictPatchOpsType, setPatchOpsType } from "./patch/type_of_patch.js";
 import {
@@ -73,12 +87,13 @@ import {
   type CollectionManifest,
   type CollectionManifestEntry,
 } from "./serialization/beast2/index.js";
-import type { Unit, UnitTimings } from "./runner_protocol.js";
+import type { UnitPatchOps, UnitStep, UnitTimings } from "./runner_protocol.js";
 import { type UnitIO, loadUnitProgram, openUnitInputs, readUnitRange, segmentPath, unitFileFormat } from "./runner_io.js";
+import { UnitDelta, type UnitDeltaArm, UnitDeltaSumError, printStoredType } from "./runner_delta.js";
 
 /** One job of a patch unit: a collection, the operations to apply to it, the
  *  fold they are folded with if any, and where the result goes. */
-export type UnitPatchJob = Extract<Unit["work"], { type: "patch" }>["value"]["jobs"][number];
+export type UnitPatchJob = Extract<UnitStep, { type: "patch" }>["value"]["jobs"][number];
 
 /**
  * A patch job that refused its operations: one the collection it lands on
@@ -106,14 +121,35 @@ export class UnitPatchConflictError extends Error {
   }
 }
 
+/**
+ * A delta that refuses the write it was to hold: its program found the write
+ * was not to be made, and emitted why under a case whose name begins with `$`.
+ * A unit that ends so records the `refused` outcome.
+ */
+export class UnitDeltaRefusedError extends Error {
+  /** The delta's case that says why. */
+  readonly refusal: string;
+
+  /**
+   * @param refusal - the delta's case that says why
+   * @param message - what it says
+   */
+  constructor(refusal: string, message: string) {
+    super(message);
+    this.name = "UnitDeltaRefusedError";
+    this.refusal = refusal;
+  }
+}
+
 /** How a patch unit's jobs run, beyond the jobs themselves. */
 export interface UnitPatchOptions {
   /** Whether the unit's host places segments as they are read: the unit's
    *  `fetch`. A job then asks for every segment its operations land in before
-   *  it reads the first. */
+   *  it reads the first, and the jobs of a delta all ask before any reads. */
   fetch: boolean;
-  /** The decoded weight, in bytes, the pager of operations opened lazily
-   *  keeps: a host's `EAST_PAGED_CACHE_BYTES`, as for a run unit's inputs. */
+  /** The decoded weight, in bytes, the pager of operations opened lazily, or of
+   *  a delta, keeps: a host's `EAST_PAGED_CACHE_BYTES`, as for a run unit's
+   *  inputs. */
   cacheBytes?: number;
   /**
    * Hears where the time goes: called as each phase of the work ends.
@@ -135,6 +171,9 @@ class PatchRefusal extends Error {
 /** Makes a job's refusal: `patch: job N: ` and what is wrong. */
 type Refuse = (message: string) => PatchRefusal;
 
+/** The refusals of the job at `index`. */
+const refusalsOf = (index: number): Refuse => (message) => new PatchRefusal(`patch: job ${index}: ${message}`);
+
 /** The ops that cannot be read: their file, their encoding or their order. */
 const OPS_UNREADABLE = "the ops cannot be read as a Dict in key order";
 
@@ -146,12 +185,6 @@ const MANIFEST_MALFORMED = "the base's manifest is not one the Writer writes";
 
 /** A SHA-256 in lowercase hex: the only name a segment's file is read by. */
 const HASH_NAME = /^[0-9a-f]{64}$/;
-
-/** A type as a refusal prints it: its recursive types named by where they
- *  stand, so the words depend on the type alone. */
-function printType(type: EastTypeValue): string {
-  return printTypeValue(canonicalTypeValue(type));
-}
 
 /** A job's base: its manifest, and the types and header its segments are
  *  read and written under. */
@@ -249,7 +282,7 @@ function loadFold(io: UnitIO, path: string, base: Base, job: number, refuse: Ref
       !isTypeValueStructurallyEqual(shape.inputs[0]!, keyType) ||
       !isTypeValueStructurallyEqual(shape.inputs[1]!, held) ||
       !isTypeValueStructurallyEqual(shape.output, held)) {
-    throw refuse(`fold: expected a function (K, Option<V>, A) -> Option<V> over the base (K = ${printType(keyType)}, V = ${printType(toEastTypeValue(base.value))}), got ${printType(fnType)}`);
+    throw refuse(`fold: expected a function (K, Option<V>, A) -> Option<V> over the base (K = ${printStoredType(keyType)}, V = ${printStoredType(toEastTypeValue(base.value))}), got ${printStoredType(fnType)}`);
   }
   let calls = false;
   walkIR(bundle.ir as IR, (node) => {
@@ -270,52 +303,107 @@ function loadFold(io: UnitIO, path: string, base: Base, job: number, refuse: Ref
   };
 }
 
+/** A job's ops, by the base's keys in key order. Each is read again from the
+ *  start by every call. */
+interface JobOps {
+  keys(): Iterable<unknown>;
+  entries(): Iterable<readonly [key: unknown, op: unknown]>;
+}
+
+/**
+ * Holds a job's ops to the type it takes: a patch of its base's, or its fold's
+ * changes by the base's keys.
+ *
+ * @returns the type it takes
+ * @throws {PatchRefusal} When they are of another.
+ */
+function checkOpsType(actual: EastTypeValue, base: Base, fold: Fold | undefined, refuse: Refuse): EastTypeValue {
+  const expected: EastTypeValue = fold !== undefined
+    ? variant("Dict", { key: toEastTypeValue(base.key), value: fold.change })
+    : toEastTypeValue(DictType(base.key, base.value !== null ? dictPatchOpsType(base.value) : setPatchOpsType(base.key)));
+  if (!isTypeValueStructurallyEqual(actual, expected)) {
+    throw refuse(`the ops hold ${printStoredType(actual)}, and ${fold !== undefined ? "its fold takes" : "a patch of the base holds"} ${printStoredType(expected)}`);
+  }
+  return expected;
+}
+
+/**
+ * The type a file of ops holds, read from its header: of a blob, or of a
+ * manifest directory.
+ *
+ * @throws {Error} When the file is no beast2 file.
+ */
+function storedOpsType(io: UnitIO, path: string): EastTypeValue {
+  if (unitFileFormat(path) !== "beast2") throw new Error();
+  const reader: Beast2SyncRangeReader = {
+    size: io.size(path),
+    read: (offset, length) => readUnitRange(io, path, offset, length),
+  };
+  return readBeast2Manifest(reader)?.type ?? readBeast2HeaderType(reader);
+}
+
+/** Opens a file of ops as the type it is held to, lazily where it can: a segment
+ *  is decoded as the work reaches it. */
+function openStoredOps(io: UnitIO, path: string, type: EastTypeValue, options: UnitPatchOptions): JobOps {
+  return openUnitInputs(io, [path], [type], variant("lazy", null), {
+    fetch: options.fetch,
+    ...(options.cacheBytes !== undefined && { cacheBytes: options.cacheBytes }),
+  })[0] as Map<unknown, unknown>;
+}
+
 /**
  * Opens a job's ops: a beast2 Dict over the base's keys, a blob or a manifest
  * directory, its type read from its header and held to the one the job takes
- * before any of its values is read. It opens lazily where it can, a segment
- * decoded as the work reaches it.
+ * before any of its values is read.
  *
  * @throws {PatchRefusal} When the file cannot be read as a beast2 Dict, or
  *   holds another type.
  */
-function openOps(io: UnitIO, path: string, base: Base, fold: Fold | undefined, options: UnitPatchOptions, refuse: Refuse): Map<unknown, unknown> {
-  const expected: EastTypeValue = fold !== undefined
-    ? variant("Dict", { key: toEastTypeValue(base.key), value: fold.change })
-    : toEastTypeValue(DictType(base.key, base.value !== null ? dictPatchOpsType(base.value) : setPatchOpsType(base.key)));
+function openOps(io: UnitIO, path: string, base: Base, fold: Fold | undefined, options: UnitPatchOptions, refuse: Refuse): JobOps {
   let actual: EastTypeValue;
   try {
-    if (unitFileFormat(path) !== "beast2") throw new Error();
-    const reader: Beast2SyncRangeReader = {
-      size: io.size(path),
-      read: (offset, length) => readUnitRange(io, path, offset, length),
-    };
-    actual = readBeast2Manifest(reader)?.type ?? readBeast2HeaderType(reader);
+    actual = storedOpsType(io, path);
   } catch {
     throw refuse(OPS_UNREADABLE);
   }
-  if (!isTypeValueStructurallyEqual(actual, expected)) {
-    throw refuse(`the ops hold ${printType(actual)}, and ${fold !== undefined ? "its fold takes" : "a patch of the base holds"} ${printType(expected)}`);
-  }
+  const expected = checkOpsType(actual, base, fold, refuse);
   try {
-    return openUnitInputs(io, [path], [expected], variant("lazy", null), {
-      fetch: options.fetch,
-      ...(options.cacheBytes !== undefined && { cacheBytes: options.cacheBytes }),
-    })[0] as Map<unknown, unknown>;
+    return openStoredOps(io, path, expected, options);
   } catch {
     throw refuse(OPS_UNREADABLE);
   }
 }
 
-/** The ops in key order, whatever reading them raises raised as the job's
- *  refusal of them. */
-function* readOps<V>(read: Iterator<V>, refuse: Refuse): Generator<V, void> {
+/** An arm of a delta, as a job's ops. */
+const arrivingOps = (arm: UnitDeltaArm): JobOps => ({
+  *keys() {
+    for (const [key] of arm.changes()) yield key;
+  },
+  entries: () => arm.changes(),
+});
+
+/** A job's ops as an arm of a delta gives them, held to the type it takes. */
+function armOps(arm: UnitDeltaArm, base: Base, fold: Fold | undefined, refuse: Refuse): JobOps {
+  checkOpsType(variant("Dict", { key: arm.keyType, value: arm.changeType }), base, fold, refuse);
+  return arrivingOps(arm);
+}
+
+/** What reading a job's ops raised, as the job raises it: ops that cannot be
+ *  read, unless it is changes no Integer holds the sum of. */
+function opsError(err: unknown, refuse: Refuse): Error {
+  return err instanceof UnitDeltaSumError ? err : refuse(OPS_UNREADABLE);
+}
+
+/** The ops in key order, whatever reading them raises raised as the job
+ *  raises it. */
+function* readOps<V>(ops: Iterable<V>, refuse: Refuse): Generator<V, void> {
+  const read = ops[Symbol.iterator]();
   for (;;) {
     let step: IteratorResult<V>;
     try {
       step = read.next();
-    } catch {
-      throw refuse(OPS_UNREADABLE);
+    } catch (err) {
+      throw opsError(err, refuse);
     }
     if (step.done === true) return;
     yield step.value;
@@ -335,22 +423,48 @@ function startsWith(bytes: Uint8Array, prefix: Uint8Array): boolean {
  *  it is carried by. */
 type BaseSegment = Beast2SegmentRef & { readonly entry: CollectionManifestEntry };
 
+/** A job made ready: all it needs before a segment of its base is read. */
+interface ReadyJob {
+  base: Base;
+  fold: Fold | undefined;
+  ops: JobOps;
+}
+
+/** What stopped a job, as the unit ends with it: its conflict, or a failure in
+ *  the words every runner uses, after `patch: job N: `. */
+function jobError(err: unknown, index: number): Error {
+  if (err instanceof PatchRefusal || err instanceof UnitPatchConflictError) return err;
+  if (err instanceof ConflictError || err instanceof UnitDeltaSumError) return new UnitPatchConflictError(index, err.message, []);
+  if (err instanceof Beast2SegmentError) return refusalsOf(index)(SEGMENT_MISDESCRIBED);
+  return new Error(`patch: job ${index}: ${err instanceof Error ? err.message : String(err)}`);
+}
+
 /**
- * Applies one job, writing the segments it makes, and answers its manifest:
- * written by the caller, once every job of the unit has done its work.
+ * Makes one job ready: opens its base, its fold and its ops, and finds the
+ * segments its ops land in, which it asks for where the unit's host places
+ * them. `null` is a job whose delta holds no change of its own (`arm`):
+ * nothing of it is read, or written.
  *
- * @throws {UnitPatchConflictError} When the job refuses its ops.
- * @throws {Error} For anything else that stops it, after `patch: job N: `.
+ * @throws {Error} When the job cannot be, as {@link jobError} says it.
  */
-async function patchJob(io: UnitIO, job: UnitPatchJob, index: number, options: UnitPatchOptions): Promise<Uint8Array> {
-  const { fetch, lap } = options;
-  const refuse: Refuse = (message) => new PatchRefusal(`patch: job ${index}: ${message}`);
+function readyJob(io: UnitIO, job: UnitPatchJob, index: number, arm: UnitDeltaArm | null, options: UnitPatchOptions): ReadyJob | null {
+  const { lap } = options;
+  const refuse = refusalsOf(index);
   try {
+    if (arm !== null) {
+      const first = readOps(arm.changes(), refuse).next();
+      if (first.done === true) {
+        lap?.("load");
+        return null;
+      }
+    }
     const base = openBase(io, job.base, refuse);
     lap?.("load");
     const fold = job.fold.type === "some" ? loadFold(io, job.fold.value, base, index, refuse) : undefined;
     lap?.("compile");
-    const ops = openOps(io, job.ops, base, fold, options, refuse);
+    const ops = arm !== null
+      ? armOps(arm, base, fold, refuse)
+      : openOps(io, (job.ops as Extract<UnitPatchOps, { type: "file" }>).value, base, fold, options, refuse);
     const baseEntries = base.manifest.entries;
 
     // The ops' keys, whole and in order, before any segment of the base is
@@ -359,14 +473,31 @@ async function patchJob(io: UnitIO, job: UnitPatchJob, index: number, options: U
     let landed: number[];
     try {
       landed = patchBeast2LandingFor(base.type)(baseEntries, ops.keys());
-    } catch {
-      throw refuse(OPS_UNREADABLE);
+    } catch (err) {
+      throw opsError(err, refuse);
     }
-    if (fetch) {
+    if (options.fetch) {
       for (const at of landed) io.wantSegment(segmentPath(job.base, baseEntries[at]!.hash));
     }
     lap?.("load");
+    return { base, fold, ops };
+  } catch (err) {
+    throw jobError(err, index);
+  }
+}
 
+/**
+ * Applies one job, writing the segments it makes, and answers its manifest:
+ * written by the caller, once every job of the unit has done its work.
+ *
+ * @throws {UnitPatchConflictError} When the job refuses its ops.
+ * @throws {Error} For anything else that stops it, after `patch: job N: `.
+ */
+async function patchJob(io: UnitIO, job: UnitPatchJob, index: number, { base, fold, ops }: ReadyJob, options: UnitPatchOptions): Promise<Uint8Array> {
+  const { fetch, lap } = options;
+  const refuse = refusalsOf(index);
+  const baseEntries = base.manifest.entries;
+  try {
     const segments: BaseSegment[] = baseEntries.map((entry) => ({
       count: Number(entry.count),
       fence: entry.fence,
@@ -417,11 +548,130 @@ async function patchJob(io: UnitIO, job: UnitPatchJob, index: number, options: U
       entries,
     });
   } catch (err) {
-    if (err instanceof PatchRefusal || err instanceof UnitPatchConflictError) throw err;
-    if (err instanceof ConflictError) throw new UnitPatchConflictError(index, err.message, []);
-    if (err instanceof Beast2SegmentError) throw refuse(SEGMENT_MISDESCRIBED);
-    throw new Error(`patch: job ${index}: ${err instanceof Error ? err.message : String(err)}`);
+    throw jobError(err, index);
   }
+}
+
+/** A call made now, whose answer is asked for later: what it answered, or what
+ *  it threw, thrown then. */
+function madeNow<T>(call: () => T): () => T {
+  try {
+    const answer = call();
+    return () => answer;
+  } catch (err) {
+    return () => { throw err; };
+  }
+}
+
+/** A delta some of a patch's jobs read. */
+interface JobsDelta {
+  delta: UnitDelta;
+  /** The first job that reads it: the one a delta that cannot be read is that
+   *  job's. */
+  first: number;
+  /** The jobs that take its changes as they are, by their places. */
+  taking: Map<number, UnitDeltaArm>;
+}
+
+/**
+ * Opens the deltas a patch's jobs read, each once, and what each job takes of
+ * its own, in the jobs' order, holding no two jobs that do not sum to take one
+ * change.
+ *
+ * @returns the deltas, and each job's arm: `null` where its ops are a file's
+ * @throws {PatchRefusal} When a delta is not one, or does not hold what a job
+ *   asks of it.
+ */
+function openDeltas(io: UnitIO, jobs: readonly UnitPatchJob[], options: UnitPatchOptions): { deltas: readonly JobsDelta[]; arms: readonly (UnitDeltaArm | null)[] } {
+  const deltas = new Map<string, JobsDelta>();
+  const arms = jobs.map((job, index) => {
+    if (job.ops.type === "file") return null;
+    const from = job.ops.value;
+    try {
+      let read = deltas.get(from.delta);
+      if (read === undefined) {
+        read = { delta: new UnitDelta(io, from.delta, options), first: index, taking: new Map() };
+        deltas.set(from.delta, read);
+      }
+      const arm = read.delta.arm(from, job.fold.type === "some");
+      if (!from.sum) {
+        for (const [other, taken] of read.taking) {
+          if (arm.overlaps(taken)) throw new Error(`it takes changes of arm '${from.arm}' that job ${other} takes`);
+        }
+        read.taking.set(index, arm);
+      }
+      return arm;
+    } catch (err) {
+      throw refusalsOf(index)(err instanceof Error ? err.message : String(err));
+    }
+  });
+  return { deltas: [...deltas.values()], arms };
+}
+
+/** Where a job's operations land in its base: the base's manifest, and the
+ *  segments they land in by their places in it, ascending. */
+export interface UnitPatchLanding {
+  readonly manifest: CollectionManifest;
+  readonly landed: readonly number[];
+}
+
+/**
+ * Finds the segments a patch unit's jobs will read first: what a host whose
+ * units cannot wait for a segment stages before it runs them, where a unit
+ * whose host places segments as they are read (`fetch`) asks for them itself.
+ *
+ * @param io - the unit's files: each delta and file of operations, and each
+ *   base's manifest once `stage` has placed it. No segment of a base is read
+ * @param jobs - the unit's jobs
+ * @param stage - places the base's manifest of the job at the place it is given;
+ *   called for each job the unit reads the base of, and for no other: one whose
+ *   operations are a file's, and one whose delta holds a change of its own
+ * @returns where each job's operations land, by the job's place: `null` for one
+ *   whose delta holds no change of its own, and for one that cannot be made
+ *   ready, of which the unit itself says why
+ *
+ * @remarks
+ * A re-cut may read on past a segment its job lands in, and back to the one
+ * before it, so a host stages those beside each too.
+ *
+ * @example
+ * ```ts
+ * const landings = await patchUnitLandings(io, jobs, async (at) => { files.set(jobs[at]!.base, await read(bases[at]!)); });
+ * const needed = landings.map((landing) => landing?.landed.map((at) => landing.manifest.entries[at]!.hash) ?? []);
+ * ```
+ */
+export async function patchUnitLandings(io: UnitIO, jobs: readonly UnitPatchJob[], stage: (index: number) => Promise<void>): Promise<(UnitPatchLanding | null)[]> {
+  const options: UnitPatchOptions = { fetch: false };
+  const landings: (UnitPatchLanding | null)[] = jobs.map(() => null);
+  let arms: readonly (UnitDeltaArm | null)[];
+  try {
+    ({ arms } = openDeltas(io, jobs, options));
+  } catch {
+    return landings;
+  }
+  for (const [index, job] of jobs.entries()) {
+    const arm = arms[index]!;
+    try {
+      if (arm !== null && arm.changes().next().done === true) continue;
+    } catch {
+      continue;
+    }
+    await stage(index);
+    try {
+      const { manifest, type } = openBase(io, job.base, refusalsOf(index));
+      let ops: JobOps;
+      if (arm !== null) {
+        ops = arrivingOps(arm);
+      } else {
+        const { value: file } = job.ops as Extract<UnitPatchOps, { type: "file" }>;
+        ops = openStoredOps(io, file, storedOpsType(io, file), options);
+      }
+      landings[index] = { manifest, landed: patchBeast2LandingFor(type)(manifest.entries, ops.keys()) };
+    } catch {
+      continue;
+    }
+  }
+  return landings;
 }
 
 /**
@@ -435,34 +685,80 @@ async function patchJob(io: UnitIO, job: UnitPatchJob, index: number, options: U
  * @param jobs - the unit's jobs
  * @param options - the unit's `fetch`, the weight a lazily opened ops' pager
  *   keeps, and who hears where the time goes
+ * @returns the jobs that had nothing to apply, by their places, ascending: the
+ *   delta each reads holds no change of its own, and nothing was written for it
+ * @throws {UnitDeltaRefusedError} When a delta holds why its write is refused,
+ *   before any job is begun.
  * @throws {UnitPatchConflictError} When a job refuses its ops: an operation
- *   the collection disagrees with, in `applyFor`'s words, or an error its fold
- *   raised. It is the first such job, and the first such operation in its key
- *   order.
- * @throws {Error} When a job cannot do its work — a base that is not a Set's
- *   or a Dict's manifest under the Writer's rule and header, ops or a fold of
- *   another type, ops that do not read, a segment that is not the one its
- *   manifest entry names, or a file that cannot be read or written — in the
- *   words every runner uses, after `patch: job N: `.
+ *   the collection disagrees with, in `applyFor`'s words, an error its fold
+ *   raised, or changes that add up to what no Integer holds. It is the first
+ *   such job, and the first such operation in its key order.
+ * @throws {Error} When a job cannot do its work — a delta that is not one, or
+ *   has no such arm, a base that is not a Set's or a Dict's manifest under the
+ *   Writer's rule and header, ops or a fold of another type, ops that do not
+ *   read, a segment that is not the one its manifest entry names, or a file
+ *   that cannot be read or written — in the words every runner uses, after
+ *   `patch: job N: `; and when a delta holds a change none of its jobs took.
  *
  * @remarks
  * The first job that does not do its work ends the unit, so the jobs after it
  * are not run; one that ended before it has left its segments, and no
  * manifest names them.
  *
+ * The jobs of a delta are named before it is written, so a change of an arm or
+ * a source no job names must not pass unseen: those that do not sum must take
+ * every change between them. A delta whose jobs all sum has its totals applied
+ * alone, and is not held to that.
+ *
  * @example
  * ```ts
  * // base.beast2 is a Dict<String, Integer>'s manifest; ops.beast2 holds
  * // { "m": insert 7 } as a Dict<String, Variant{delete, insert, update}>.
- * await patchUnitJobs(io, [{ base: "base.beast2", ops: "ops.beast2", fold: none, output: "out.beast2" }], { fetch: false });
+ * await patchUnitJobs(io, [{ base: "base.beast2", ops: variant("file", "ops.beast2"), fold: none, output: "out.beast2" }], { fetch: false });
  * decodeCollectionManifest(io.read("out.beast2"));  // names the base's segments, but the one "m" landed in
  * ```
  */
-export async function patchUnitJobs(io: UnitIO, jobs: readonly UnitPatchJob[], options: UnitPatchOptions): Promise<void> {
-  const manifests: Uint8Array[] = [];
-  for (let index = 0; index < jobs.length; index++) {
-    manifests.push(await patchJob(io, jobs[index]!, index, options));
+export async function patchUnitJobs(io: UnitIO, jobs: readonly UnitPatchJob[], options: UnitPatchOptions): Promise<number[]> {
+  const { deltas, arms } = openDeltas(io, jobs, options);
+  for (const { delta, first } of deltas) {
+    let refusal: ReturnType<UnitDelta["refusal"]>;
+    try {
+      delta.checkFences();
+      refusal = delta.refusal();
+    } catch {
+      throw refusalsOf(first)(OPS_UNREADABLE);
+    }
+    if (refusal !== null) throw new UnitDeltaRefusedError(refusal.case, refusal.message);
   }
-  jobs.forEach((job, index) => io.write(job.output, manifests[index]!));
+  options.lap?.("load");
+  // A host that places segments as they are read is asked for those of every
+  // job of a delta together. A job with a file of ops of its own is made ready
+  // in its turn: each would keep a pager of its ops open until then.
+  const ready = jobs.map((job, index) => {
+    const make = (): ReadyJob | null => readyJob(io, job, index, arms[index]!, options);
+    return options.fetch && arms[index] !== null ? madeNow(make) : make;
+  });
+  const manifests: (Uint8Array | null)[] = [];
+  for (let index = 0; index < jobs.length; index++) {
+    const job = ready[index]!();
+    manifests.push(job === null ? null : await patchJob(io, jobs[index]!, index, job, options));
+  }
+  for (const { delta, first, taking } of deltas) {
+    if (taking.size === 0) continue;
+    let untaken: string | null;
+    try {
+      untaken = delta.untaken([...taking.values()]);
+    } catch {
+      throw refusalsOf(first)(OPS_UNREADABLE);
+    }
+    if (untaken !== null) throw new PatchRefusal(`patch: no job takes the delta's change under ${untaken}`);
+  }
+  const unchanged: number[] = [];
+  jobs.forEach((job, index) => {
+    const manifest = manifests[index]!;
+    if (manifest === null) unchanged.push(index);
+    else io.write(job.output, manifest);
+  });
   options.lap?.("output");
+  return unchanged;
 }

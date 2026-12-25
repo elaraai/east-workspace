@@ -104,6 +104,7 @@ function tapped(inner: TaskRunner, heard: PartitionProgress[]): TaskRunner {
       },
     }),
     executeUnit: (storage, taskHash, unit, options) => inner.executeUnit(storage, taskHash, unit, options),
+    executeMutation: (storage, spec, options) => inner.executeMutation(storage, spec, options),
     executionAlive: (storage, taskHash, inHash, running) => inner.executionAlive(storage, taskHash, inHash, running),
     runDetached: (spec, options) => inner.runDetached(spec, options),
     wholeIntakeLimit: inner.wholeIntakeLimit,

@@ -6,7 +6,8 @@
 // Reproduction for issue #756: a task emitting Dict entries whose keys arrive
 // out of order, each value a struct of nested arrays of small structs built by
 // the body. Generates IR, a paged input, and the unit `east-c exec` runs them
-// in, the entries going to a dict output's sorted runs in out/.
+// in, the entries going to a dict output in out/: sorted runs, merged into one
+// part.
 //
 //   node contrib/bench_756.mjs <outdir> [rows] [arrays] [items]
 import { mkdirSync, writeFileSync } from 'node:fs';

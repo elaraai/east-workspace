@@ -196,10 +196,11 @@ async function cmdRun(irFile: string | undefined, options: RunOptions): Promise<
 /**
  * `east-node exec <unit>`: the runner protocol. The unit's work is done, its
  * output written and its result recorded where it says; the exit status is 0
- * for an `ok` outcome and 1 for a failure or a patch's conflict, whose message
- * and locations also go to stderr — a failure's after `Error: `, a conflict's
- * after `Conflict: job <n>: `, the job whose ops its base refused. A unit that
- * cannot be read, or a result that cannot be written, leaves no result: exit 2.
+ * for an `ok` outcome and 1 for any other, whose message and locations also go
+ * to stderr — a failure's after `Error: `, a conflict's after `Conflict: job
+ * <n>: `, the job whose ops its base refused, and a refusal's after `Refused:
+ * <case>: `, the case of the delta that refuses the write. A unit that cannot be
+ * read, or a result that cannot be written, leaves no result: exit 2.
  */
 async function cmdExec(unitPath: string, options: { verbose?: boolean; exitWithParent?: boolean }): Promise<void> {
     startLifeline(options);
@@ -211,7 +212,7 @@ async function cmdExec(unitPath: string, options: { verbose?: boolean; exitWithP
     } catch (err) {
         return fail(`Error: exec ${unitPath}: ${(err as Error).message ?? String(err)}`, 2);
     }
-    if (options.verbose) printResult(result);
+    if (options.verbose) printResult(result.steps.map((step) => step.timings), result.peakBytes);
     const report = unitOutcomeReport(result.outcome);
     if (report !== null) return fail(report);
 }

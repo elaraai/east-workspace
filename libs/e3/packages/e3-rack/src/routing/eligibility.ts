@@ -4,8 +4,8 @@
  */
 
 import { pythonInstalls } from '@elaraai/e3';
-import { decodeEnvironmentFile, type DetachedCallRequest, type StorageBackend, type TaskBodyRequest } from '@elaraai/e3-core';
-import { decodeEnvironmentSpec, decodeTaskObject, type EnvironmentSpec, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
+import { decodeEnvironmentFile, twoPassOf, type DetachedCallRequest, type StorageBackend, type TaskBodyRequest } from '@elaraai/e3-core';
+import { decodeEnvironmentSpec, decodeTaskObject, twoPassProgramObjects, type EnvironmentSpec, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
 import { selectTask, type RackComputeSize, type RackPolicy, type TaskSelection } from './policy.js';
 import { rackTierFor, type IneligibleReason, type RackTier } from './tiers.js';
 import { collectPlatformNames, hostCoupledPlatforms, scanProgram } from './host-coupling.js';
@@ -236,8 +236,13 @@ export class EligibilityEvaluator {
       // loop has no runner, and is refused above with a command's.
       if (task.body.type !== 'east' && task.body.type !== 'collect') return { eligible: false, reason: 'custom-runner' };
       if (!selection.allowHostCoupled) {
-        const programs = task.body.type === 'east' ? [task.body.value.program] : [];
         const output = task.output.kind;
+        const programs: string[] = [];
+        if (task.body.type === 'east') {
+          const { program } = task.body.value;
+          const passes = output.type === 'dict' ? await twoPassOf(storage, repo, program) : null;
+          programs.push(...(passes === null ? [program] : twoPassProgramObjects(passes)));
+        }
         if (output.type === 'dict' && output.value.merge.type === 'some') programs.push(output.value.merge.value);
         if (output.type === 'fold') programs.push(output.value.combine);
         const blocked: string[] = [];

@@ -341,12 +341,8 @@ export {
 } from './store-collection-file.js';
 export { storeDatasetBytes } from './store-collection.js';
 
-// The write path a mutation delta takes: only the segments it touched
+// A mutation's delta: what it changed, and how applying one is refused
 export {
-  applyDelta,
-  applyCompositeDelta,
-  applyCompositeDeltaEntries,
-  applyCompositeSummaryMergedDelta,
   summarizeDelta,
   DeltaConflictError,
   ExternalSourceWriteError,
@@ -371,7 +367,6 @@ export {
   mergeSummaryManifests,
   reconcileSummaryMerged,
   splitFlatManifestBySource,
-  MAX_SUMMARY_DIFF_SEGMENTS,
   type SummaryMergeOptions,
   type SummaryMergeOutcome,
 } from './record-composite.js';
@@ -430,6 +425,7 @@ export { COMPOSITE_RECORDS_GATE, compositeRecordsGate } from './upgrades/composi
 export { DATAFLOW_GRAPH_LOADS, dataflowGraphLoads } from './upgrades/dataflow-graph-loads.js';
 export { COMPOSITE_LOAD_DELIVERIES, compositeLoadDeliveries } from './upgrades/composite-load-deliveries.js';
 export { RECORD_LOAD_PLACES, recordLoadPlaces } from './upgrades/record-load-places.js';
+export { TWO_PASS_PROGRAMS_GATE, twoPassProgramsGate } from './upgrades/two-pass-programs-gate.js';
 
 // Taking an existing file into a workspace as a dataset value (#765), a
 // delivery the store holds, or a value it holds as it is
@@ -538,6 +534,7 @@ export { uuidv7, uuidv7Timestamp, isUuidv7 } from './uuid.js';
 export {
   taskExecute,
   taskExecuteUnit,
+  taskExecuteMutation,
   probeExecutionCache,
   type ExecuteOptions,
   type ExecutionIds,

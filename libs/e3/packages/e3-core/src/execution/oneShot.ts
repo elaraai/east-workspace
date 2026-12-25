@@ -22,10 +22,7 @@
  * @packageDocumentation
  */
 
-import {
-  IMPORT_PLATFORM, InMemoryUnitIO, decodeAsyncEastIR, decodeEastIR, encodeEastIR, literalValueOf, none, some, variant, walkIR, type AsyncFunctionIR,
-  type EastTypeValue, type FunctionIR, type IR, type ValueIR,
-} from '@elaraai/east';
+import { IMPORT_PLATFORM, InMemoryUnitIO, encodeEastIR, literalValueOf, none, some, variant, walkIR, type EastTypeValue, type IR, type ValueIR } from '@elaraai/east';
 import { loadUnitProgram } from '@elaraai/east/internal';
 import {
   pathToString, type CallArg, type ExecuteLimits, type ExecuteResult, type FunctionInput, type InputRead, type OneShotRequest, type RunnerValue,
@@ -37,6 +34,7 @@ import type { StorageBackend } from '../storage/interfaces.js';
 import { workspaceGetDatasetHash } from '../trees.js';
 import { workspaceGetPackage } from '../workspaces.js';
 import type { DetachedArg, DetachedResult, TaskRunner } from './interfaces.js';
+import { decodeProgramIR } from './programs.js';
 
 /**
  * What a caller may run through one-shot: the grant the host's auth gives it.
@@ -217,23 +215,6 @@ function runtimeName(runner: RunnerValue): string {
 }
 
 /**
- * A body's IR, decoded: a function's or an async function's.
- *
- * @throws {Error} When the bytes do not decode as a function.
- */
-function decodeBody(bodyIr: Uint8Array): FunctionIR | AsyncFunctionIR {
-  try {
-    return decodeEastIR(bodyIr).ir;
-  } catch (err) {
-    try {
-      return decodeAsyncEastIR(bodyIr).ir;
-    } catch {
-      throw err;
-    }
-  }
-}
-
-/**
  * How many arguments a program takes.
  *
  * @param ir - The program's IR bundle
@@ -242,7 +223,7 @@ function decodeBody(bodyIr: Uint8Array): FunctionIR | AsyncFunctionIR {
  * @internal
  */
 export function programArity(ir: Uint8Array): number {
-  return decodeBody(ir).value.parameters.length;
+  return decodeProgramIR(ir).value.parameters.length;
 }
 
 /**
@@ -255,7 +236,7 @@ export function programArity(ir: Uint8Array): number {
  * @internal
  */
 export function programSignature(ir: Uint8Array): { argTypes: EastTypeValue[]; outputType: EastTypeValue } {
-  const type: EastTypeValue = decodeBody(ir).value.type;
+  const type: EastTypeValue = decodeProgramIR(ir).value.type;
   if (type.type !== 'Function' && type.type !== 'AsyncFunction') throw new Error(`its type is ${type.type}, not a function's`);
   return { argTypes: [...type.value.inputs], outputType: type.value.output };
 }
@@ -312,7 +293,7 @@ export function runnerPlatformUse(runner: RunnerValue): string | null {
  */
 export function programPlatformUse(ir: Uint8Array, what: string): string | null {
   let use: string | null = null;
-  walkIR(decodeBody(ir), (node) => {
+  walkIR(decodeProgramIR(ir), (node) => {
     if (use !== null || node.type !== 'Platform') return;
     if (node.value.name !== IMPORT_PLATFORM) {
       use = `its ${what} calls the platform function ${node.value.name}`;

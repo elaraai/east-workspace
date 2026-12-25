@@ -29,7 +29,9 @@ import type {
 import { WorkspaceRecordType, decodePackageObject, decodeTaskObject } from '@elaraai/e3-types';
 import type { StorageBackend, LockHandle } from '../../storage/interfaces.js';
 import { acquireRunningWork } from '../../running-work.js';
-import type { ExpectedPeakWatch, SplitScope, SplitUnit, TaskExecuteOptions, TaskResult, TaskRunner } from '../../execution/interfaces.js';
+import type {
+  ExpectedPeakWatch, MutationResult, MutationSpec, SplitScope, SplitUnit, TaskExecuteOptions, TaskResult, TaskRunner,
+} from '../../execution/interfaces.js';
 import type { ExecutionResult } from '../../execution/cache.js';
 import { SplitTask, isSplitTask, type ThrownUnit } from '../../execution/engine.js';
 import { WorkspaceLockError, DataflowAbortedError, DataflowError, DataflowSupersededError, checkName } from '../../errors.js';
@@ -426,7 +428,8 @@ interface RunningExecution {
  * @remarks
  * The root entry of `@elaraai/e3-core` gives its `LocalOrchestrator` this
  * process as its host: tasks run on this machine (`taskExecute`,
- * `taskExecuteUnit`), and this process owns a split task's execution. A host
+ * `taskExecuteUnit`, `taskExecuteMutation`), and this process owns a split
+ * task's execution. A host
  * with no processes of its own to run tasks in — a browser, say — gives
  * neither, and each run names its runner.
  */
@@ -457,6 +460,17 @@ export interface LocalOrchestratorHost {
      * @returns The unit's execution
      */
     executeUnit(storage: StorageBackend, repo: string, taskHash: string, unit: SplitUnit, options: TaskExecuteOptions): Promise<ExecutionResult>;
+    /**
+     * Runs a program and applies the delta it emits, as a fed load of a
+     * composite record does (see `TaskRunner.executeMutation`).
+     *
+     * @param storage - Storage backend
+     * @param repo - Repository identifier
+     * @param spec - The program, its inputs, and what its delta is applied to
+     * @param options - The run's options for the launch
+     * @returns The program's execution, and how its delta was applied
+     */
+    executeMutation(storage: StorageBackend, repo: string, spec: MutationSpec, options: TaskExecuteOptions): Promise<MutationResult>;
   };
   /**
    * The owner a split task's own execution is recorded under when a run's
@@ -2372,8 +2386,8 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     execution.runningTasks.set(taskName, taskPromise);
   }
 
-  /** Adapts either `options.runner` or the host runner to a `Pick<TaskRunner, 'execute'>` for `recordLoad`. */
-  private loadTaskRunner(repo: string, options: OrchestratorStartOptions): Pick<TaskRunner, 'execute'> {
+  /** The runner a fed load's launches go to: `options.runner`, or the host's as one. */
+  private loadTaskRunner(repo: string, options: OrchestratorStartOptions): Pick<TaskRunner, 'execute' | 'executeMutation'> {
     if (options.runner) return options.runner;
     const host = this.hostRunner();
     const toResult = (res: ExecutionResult): TaskResult => ({
@@ -2392,6 +2406,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     return {
       execute: async (s, taskHash, inputHashes, execOpts) =>
         toResult(await host.execute(s, repo, taskHash, inputHashes, execOpts ?? {})),
+      executeMutation: (s, spec, execOpts) => host.executeMutation(s, repo, spec, execOpts ?? {}),
     };
   }
 

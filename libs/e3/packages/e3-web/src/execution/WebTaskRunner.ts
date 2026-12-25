@@ -28,7 +28,7 @@
  * unit over what the first left in memory (`applyInMemory`), so neither holds
  * up the e3 worker's thread. That one is staged with the segments its changes
  * land in and those beside them, not its collections whole; one that needs
- * another leaves the delta to the e3 worker.
+ * another asks for it, and is run again with it.
  *
  * Every execution it records is owned by the tab's session — the session of
  * the locks adapter it is given, which `WebStorage`'s lock holders name too —
@@ -53,7 +53,6 @@ import {
   equalFor,
   readBeast2Manifest,
   spliceBeast2,
-  type Unit,
 } from '@elaraai/east';
 import { manifestByteSize, type ExecutionOwner, type TaskObject } from '@elaraai/e3-types';
 import {
@@ -62,13 +61,11 @@ import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
   OBJECT_CONCURRENCY,
-  UNIT_OUTPUT_DIR,
+  ObjectCorruptError,
   applyInMemory,
   callUnitOf,
   deliveryPiece,
   eachAtMost,
-  emitsRuns,
-  emittedCollectionType,
   executeCollectTask,
   executeLoopTask,
   executeSplitTask,
@@ -80,8 +77,6 @@ import {
   launchMutation,
   mergeUnitOf,
   openDatasetObject,
-  outputMergeUnitOf,
-  outputRunsOf,
   probeExecutionCache,
   readTaskObject,
   runUnitOf,
@@ -115,10 +110,10 @@ import {
   type TaskRunner,
   type UnitExecutor,
   type UnitForm,
+  type UnitStage,
 } from '@elaraai/e3-core/portable';
 import type { LocksAdapter } from '../storage/adapters.js';
 import type { UnitPool, UnitRun } from './pool.js';
-import type { UnitFile } from './protocol.js';
 
 /** What a browser records a command with: it runs none. */
 export const NO_COMMANDS = 'a browser runs no commands';
@@ -209,15 +204,6 @@ class LogTail {
   get truncated(): boolean {
     return this.cut;
   }
-}
-
-/** The names directly in a directory of files, by their paths. */
-function namesIn(files: ReadonlyMap<string, Uint8Array>, dir: string): string[] {
-  const names = new Set<string>();
-  for (const path of files.keys()) {
-    if (path.startsWith(`${dir}/`)) names.add(path.slice(dir.length + 1).split('/')[0]!);
-  }
-  return [...names];
 }
 
 /** A segment of a manifest a unit wrote, from the files beside it. */
@@ -328,8 +314,8 @@ export class WebTaskRunner implements TaskRunner {
    *
    * @remarks
    * The delta is left to the caller when the execution is served from the
-   * cache, when no worker could run the second unit, and when it needs a
-   * segment it was not staged with.
+   * cache. A second unit that fails, or that no worker could run, fails the
+   * execution.
    *
    * @param storage - Storage backend
    * @param spec - The program, its inputs, and what its delta is applied to
@@ -556,9 +542,8 @@ export class WebTaskRunner implements TaskRunner {
    * staged — its program, the files its output kind folds with and its
    * inputs, read from the store — and recorded `running` once a worker serves
    * it, owned by the tab's session. What its console writes goes to the
-   * execution's log as it writes it. A set or a dict it left in several runs
-   * is merged into one by a second unit. Given a `mutation`, the output is a
-   * delta, and one more unit applies it to the record, whose answer is told
+   * execution's log as it writes it. Given a `mutation`, the output is a
+   * delta, and a second unit applies it to the record, whose answer is told
    * once the execution is a success. Its end is recorded: `success` with
    * its output stored through the store's door; `failed`, exit code 1, when
    * its outcome is a failure, whose message and locations end its stderr;
@@ -585,14 +570,20 @@ export class WebTaskRunner implements TaskRunner {
     // What the unit names, read from the store: the objects it names by
     // their hashes, and its inputs.
     const files = new Map<string, Uint8Array>();
-    const staged = new Map<string, string>();
-    const stage = async (name: string, hash: string): Promise<void> => {
-      staged.set(name, hash);
-      files.set(name, await storage.objects.read(this.repo, hash));
+    const stage: UnitStage = async (name, hash) => {
+      const bytes = await storage.objects.read(this.repo, hash);
+      files.set(name, bytes);
+      return (most) => Promise.resolve(most === undefined ? bytes : bytes.subarray(0, most));
     };
     let form: UnitForm;
     if (merge === null) {
-      form = await runUnitOf(task, await this.stageDatasets(storage, inputHashes, files), UNIT_THREADS, false, stage);
+      const inputs = await this.stageDatasets(storage, inputHashes, files);
+      try {
+        form = await runUnitOf(storage, this.repo, task, inputs, UNIT_THREADS, false, stage);
+      } catch (err) {
+        if (err instanceof ObjectCorruptError) return attempt.recordError(`Failed to read the task's program: ${err.message}`);
+        throw err;
+      }
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
       form = merge.range === null
@@ -624,9 +615,15 @@ export class WebTaskRunner implements TaskRunner {
     };
     const signal = options.signal !== undefined ? { signal: options.signal } : {};
     let run: UnitRun;
-    let runs: string[] = [];
     /** A mutation's delta, once its launch has an answer for it. */
     let launched: Extract<LaunchedPatch<Stopped>, { store: unknown }> | null = null;
+    /** Why it was not applied, where its unit failed. */
+    let unapplied: Extract<LaunchedPatch<Stopped>, { failed: string }> | null = null;
+    /** A unit failed, which its stderr says the reason of. */
+    const recordFailed = (): Promise<ExecutionResult> => {
+      const said = tail.text.trim();
+      return attempt.recordFailed(1, `Exit code: 1${said === '' ? '' : `\nstderr:\n${said}`}`);
+    };
     try {
       run = await this.pool.run(form.unit, files, {
         ...signal,
@@ -634,23 +631,8 @@ export class WebTaskRunner implements TaskRunner {
         onStart,
         ...(options.onWaiting !== undefined && { onWaiting: options.onWaiting }),
       });
-      if (run.kind === 'done' && run.result.outcome.type === 'ok' && emitsRuns(form.unit)) {
-        // A set or a dict left in several runs is merged into one, by a unit
-        // over the runs beside the merge function the run unit staged.
-        runs = outputRunsOf(namesIn(run.files, UNIT_OUTPUT_DIR));
-        const merging = outputMergeUnitOf(form.unit, runs);
-        if (merging !== null) {
-          const mergeFiles: UnitFile[] = [...run.files].filter(([path]) => path.startsWith(`${UNIT_OUTPUT_DIR}/`));
-          const output = form.unit.work.type === 'run' ? form.unit.work.value.output : null;
-          if (output?.type === 'dict' && output.value.merge.type === 'some') {
-            const name = output.value.merge.value;
-            mergeFiles.push([name, await storage.objects.read(this.repo, staged.get(name)!)]);
-          }
-          run = await this.pool.run(merging, mergeFiles, { ...signal, onLog });
-        }
-      }
       if (mutation !== null && run.kind === 'done' && run.result.outcome.type === 'ok') {
-        const patched = await applyInMemory<Stopped>(storage, this.repo, { unit: form.unit, runs, files: run.files }, mutation.targets, {
+        const patched = await applyInMemory<Stopped>(storage, this.repo, { unit: form.unit, files: run.files }, mutation.targets, {
           run: async (unit, patchFiles) => {
             const patch = await this.pool.run(unit, patchFiles, { ...signal, onLog });
             switch (patch.kind) {
@@ -663,6 +645,7 @@ export class WebTaskRunner implements TaskRunner {
           note: (line) => attempt.note(line),
         });
         if ('ended' in patched) run = patched.ended;
+        else if ('failed' in patched) unapplied = patched;
         else launched = patched;
       }
     } finally {
@@ -681,13 +664,11 @@ export class WebTaskRunner implements TaskRunner {
         // An execution's units are given no timeout.
         return attempt.recordError('the unit ran past a timeout it was not given');
       case 'done': {
-        if (run.result.outcome.type === 'failed') {
-          const said = tail.text.trim();
-          return attempt.recordFailed(1, `Exit code: 1${said === '' ? '' : `\nstderr:\n${said}`}`);
-        }
+        if (run.result.outcome.type === 'failed') return recordFailed();
+        if (unapplied !== null) return unapplied.ran ? recordFailed() : attempt.recordError(unapplied.failed);
         let stored: Awaited<ReturnType<typeof storedBeside>>;
         try {
-          stored = await storedBeside(this.storeOutput(storage, form.unit, runs, run.files, staged), launched);
+          stored = await storedBeside(storeWritten(storage, this.repo, run.files, unitOutputOf(form.unit)), launched);
         } catch (err) {
           return attempt.recordError(`Failed to read output: ${String(err)}`, 0);
         }
@@ -696,24 +677,6 @@ export class WebTaskRunner implements TaskRunner {
         return succeeded;
       }
     }
-  }
-
-  /**
-   * Stores a finished unit's output through the store's door: the file it is
-   * in, or the empty collection of a set or a dict that emitted nothing.
-   */
-  private async storeOutput(
-    storage: StorageBackend,
-    unit: Unit,
-    runs: readonly string[],
-    files: ReadonlyMap<string, Uint8Array>,
-    staged: ReadonlyMap<string, string>,
-  ): Promise<string> {
-    const place = unitOutputOf(unit, runs);
-    if ('file' in place) return storeWritten(storage, this.repo, files, place.file);
-    const program = staged.get(place.program);
-    if (program === undefined) throw new Error(`the unit's program ${place.program} was not staged`);
-    return storeCollection(storage, this.repo, emittedCollectionType(await storage.objects.read(this.repo, program), place.empty), []);
   }
 
   /**

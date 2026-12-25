@@ -18,8 +18,8 @@ import {
     type Beast2LazyStats,
     type UnitDecode,
     type UnitInputReport,
-    type UnitResult,
     type UnitRunReport,
+    type UnitTimings,
 } from '@elaraai/east';
 import type { PlatformFunction, EastTypeValue } from '@elaraai/east/internal';
 import { openUnitInputs, printTypeValue } from '@elaraai/east/internal';
@@ -325,11 +325,7 @@ export async function runProgram(
         const t4 = maybeWriteOutput(outputPath, result, outputType, verbose);
 
         if (verbose) {
-            printResult({
-                outcome: variant('ok', null),
-                peakBytes: peakBytes(),
-                timings: { load: elapsed(t0, t1), compile: elapsed(t1, t2), execute: elapsed(t2, t3), output: elapsed(t3, t4) },
-            });
+            printResult([{ load: elapsed(t0, t1), compile: elapsed(t1, t2), execute: elapsed(t2, t3), output: elapsed(t3, t4) }], peakBytes());
             reportLazyReads();
         }
     } else {
@@ -342,11 +338,7 @@ export async function runProgram(
         const t4 = maybeWriteOutput(outputPath, result, outputType, verbose);
 
         if (verbose) {
-            printResult({
-                outcome: variant('ok', null),
-                peakBytes: peakBytes(),
-                timings: { load: elapsed(t0, t1), compile: elapsed(t1, t2), execute: elapsed(t2, t3), output: elapsed(t3, t4) },
-            });
+            printResult([{ load: elapsed(t0, t1), compile: elapsed(t1, t2), execute: elapsed(t2, t3), output: elapsed(t3, t4) }], peakBytes());
             reportLazyReads();
         }
     }
@@ -374,21 +366,24 @@ function maybeWriteOutput(outputPath: string | undefined, result: unknown, outpu
 }
 
 /**
- * Prints a unit's result as `-v` shows it: where the time went, and the
- * process's peak memory.
+ * Prints what `-v` shows once the work is done: where the time went, and the
+ * process's peak memory. east-c and east-py print it in the same words.
  *
- * @param result - the result
+ * @param steps - each step's timings, in order: the one of a `run`, and each a
+ *   unit began, headed by its place where there are several
+ * @param peak - the process's peak resident memory, in bytes
  */
-export function printResult(result: UnitResult): void {
-    const { load, compile, execute, output } = result.timings;
-    console.error('\nTiming:');
-    console.error(`  Load:     ${load.toFixed(1).padStart(8)} ms`);
-    console.error(`  Compile:  ${compile.toFixed(1).padStart(8)} ms`);
-    console.error(`  Execute:  ${execute.toFixed(1).padStart(8)} ms`);
-    console.error(`  Output:   ${output.toFixed(1).padStart(8)} ms`);
-    console.error(`  Total:    ${(load + compile + execute + output).toFixed(1).padStart(8)} ms`);
+export function printResult(steps: readonly UnitTimings[], peak: bigint): void {
+    steps.forEach(({ load, compile, execute, output }, i) => {
+        console.error(steps.length === 1 ? '\nTiming:' : `\nTiming, step ${i + 1}:`);
+        console.error(`  Load:     ${load.toFixed(1).padStart(8)} ms`);
+        console.error(`  Compile:  ${compile.toFixed(1).padStart(8)} ms`);
+        console.error(`  Execute:  ${execute.toFixed(1).padStart(8)} ms`);
+        console.error(`  Output:   ${output.toFixed(1).padStart(8)} ms`);
+        console.error(`  Total:    ${(load + compile + execute + output).toFixed(1).padStart(8)} ms`);
+    });
     console.error('\nMemory:');
-    console.error(`  Peak RSS: ${(Number(result.peakBytes) / (1024 * 1024)).toFixed(1).padStart(8)} MB`);
+    console.error(`  Peak RSS: ${(Number(peak) / (1024 * 1024)).toFixed(1).padStart(8)} MB`);
 }
 
 /**

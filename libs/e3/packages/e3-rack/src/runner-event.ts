@@ -67,8 +67,8 @@ export interface SplitUnitWire {
   readonly own: boolean;
 }
 
-/** A collection of a record, by its name, and its manifest's hash: a pair, since
- *  a name is any text. */
+/** A collection of a record, by its name, and its manifest's hash, or its
+ *  index object's: a pair, since a name is any text. */
 export type NamedManifestWire = readonly [name: string, hash: string];
 
 /**
@@ -77,8 +77,9 @@ export type NamedManifestWire = readonly [name: string, hash: string];
  * changes.
  */
 export type MutationTargetsWire =
-  /** A plain record's: `primary`, and each index */
-  | { readonly kind: 'plain'; readonly targets: readonly NamedManifestWire[] }
+  /** A plain record's: `primary`, and each index; and the hash of each index's
+   *  object */
+  | { readonly kind: 'plain'; readonly targets: readonly NamedManifestWire[]; readonly indexes: readonly NamedManifestWire[] }
   /** A composite record's: its state, and the sources the write may change */
   | {
     readonly kind: 'composite';
@@ -340,7 +341,7 @@ export function splitUnitFromWire(wire: SplitUnitWire): SplitUnit {
 export function mutationTargetsToWire(targets: LaunchTargets): MutationTargetsWire {
   switch (targets.kind) {
     case 'plain':
-      return { kind: 'plain', targets: [...targets.targets] };
+      return { kind: 'plain', targets: [...targets.targets], indexes: [...targets.indexes] };
     case 'composite': {
       const { state, allowed } = targets;
       return {
@@ -367,7 +368,7 @@ export function mutationTargetsToWire(targets: LaunchTargets): MutationTargetsWi
 export function mutationTargetsFromWire(wire: MutationTargetsWire): LaunchTargets {
   switch (wire.kind) {
     case 'plain':
-      return { kind: 'plain', targets: new Map(wire.targets) };
+      return { kind: 'plain', targets: new Map(wire.targets), indexes: new Map(wire.indexes) };
     case 'composite':
       return {
         kind: 'composite',
@@ -647,7 +648,11 @@ function mutationTargetsWire(value: unknown): MutationTargetsWire {
   const targets = record(value, 'targets');
   switch (targets.kind) {
     case 'plain':
-      return { kind: 'plain', targets: namedManifests(targets.targets, 'targets.targets') };
+      return {
+        kind: 'plain',
+        targets: namedManifests(targets.targets, 'targets.targets'),
+        indexes: namedManifests(targets.indexes, 'targets.indexes'),
+      };
     case 'composite':
       return {
         kind: 'composite',

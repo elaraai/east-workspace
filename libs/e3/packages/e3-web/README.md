@@ -233,7 +233,7 @@ serveUnits({ platforms: { '@acme/pricing': PricingPlatform } });
 |---|---|
 | A task, or a unit of a split task | Runs it on a worker, its inputs read from the store and handed over whole. It records the execution as the local runner does: its owner (the tab's session), `running`, and then `success`, `failed` (exit code 1), `error` or `cancelled` |
 | A split task (`e3.partition`) | Runs its pieces and merges through e3-core's engine, as many at once as the pool is wide. A relaunch is served from the execution cache |
-| What a unit's console writes | Appends it to the execution's logs, as it writes it. A failure ends stderr as east-node's `exec` writes it: `Error: <message>`, then its `  at file:line:col` lines; a patch unit whose operations its base refuses ends it `Conflict: job <n>: <message>` likewise |
+| What a unit's console writes | Appends it to the execution's logs, as it writes it. A failure ends stderr as east-node's `exec` writes it: `Error: <message>`, then its `  at file:line:col` lines; a patch whose operations its base refuses ends it `Conflict: job <n>: <message>` likewise, and one whose delta says the write is refused, `Refused: <case>: <message>` |
 | A function call (`runDetached`) | Answers its value inline, and writes nothing durable. Past `timeoutMs` its worker is terminated and replaced; past `maxResultBytes` it is `too_large`; each log keeps its last `maxLogBytes` |
 | An intake | Takes a run of a delivery's segments in, read from the store by ranges. A delivery with no index is taken in whole, up to `wholeIntakeLimit` |
 | An aborted run | Terminates its worker, which the pool replaces, and records the execution `cancelled` |

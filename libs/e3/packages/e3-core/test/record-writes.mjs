@@ -30,14 +30,14 @@ const HOUR = 3_600_000;
 const FROM = Date.UTC(2026, 0, 1);
 
 /** One of `count` choices for a field of a row at a version of it: the same each time, and spread over them. */
-function choice(i, field, version, count) {
+export function choice(i, field, version, count) {
   let mixed = Math.imul(i + 1, 0x9e3779b1) ^ Math.imul(field + 1, 0x85ebca77) ^ Math.imul(version + 1, 0xc2b2ae3d);
   mixed = Math.imul(mixed ^ (mixed >>> 15), 0x2c1b3c6d);
   return ((mixed ^ (mixed >>> 13)) >>> 0) % count;
 }
 
 /** A row's identifier. A record is filled with the even ones, so the odd ones are free to insert between them. */
-const idOf = (i) => `r-${String(i).padStart(5, '0')}`;
+export const idOf = (i) => `r-${String(i).padStart(5, '0')}`;
 
 /**
  * The records: each one's name, its row's type, its key's type, its rows by number and version, and how many it is
@@ -119,6 +119,66 @@ export function recordsOf(east) {
 }
 
 /**
+ * Each kind of row's indexes, as an SDK is told them: between them, every kind of index there is.
+ *
+ * @param east - The East to build them with
+ * @returns By kind, `(Key, Row) => (index) => indexes`
+ */
+export function indexesOf({ East, IntegerType, SetType, StringType, StructType }) {
+  return {
+    jobs: (Key, Row) => (index) => ({
+      by_hall: index.on(['hall']),
+      by_hall_priority: index.key(East.function([Key, Row], StructType({ hall: StringType, priority: IntegerType }),
+        (_$, _key, row) => ({ hall: row.hall, priority: row.priority }))),
+      by_tag: index.keys(East.function([Key, Row], SetType(StringType), (_$, _key, row) => row.tags)),
+      by_window: index.interval({ on: ['hall'], from: 'start', to: 'end' }),
+      by_area: index.area({ on: ['hall'], x: 'x', y: 'y', width: 'w', height: 'h', cell: 0.25 }),
+      by_series: index.flatSeries({ key: 'press', from: 'start', to: 'end', tile: 'week' }),
+      by_summary: index.summary({ key: 'press', from: 'start', to: 'end', tile: 'month' }),
+      by_totals: index.totals({ on: ['hall'], from: 'start', to: 'end', tile: 'month' }),
+    }),
+    metrics: () => (index) => ({ by_metric: index.entries('metrics'), by_label: index.on(['label']) }),
+    machines: () => (index) => ({
+      in_time: index.nestedSeries({
+        collections: { jobs: index.nestedSeries.items({ from: 'start', to: 'end' }), load: index.nestedSeries.values() },
+        tile: 'week', summary: ['week', 'month'], totals: ['month', 'quarter'],
+      }),
+      by_site: index.on(['site']),
+    }),
+  };
+}
+
+/**
+ * Fills a record with its rows as they first are, its indexes built over them.
+ *
+ * @param record - One of {@link recordsOf}'s, deployed in the workspace and empty
+ * @param e3 - The e3 to fill it with, as {@link writeRecord} takes it
+ * @returns The rows it holds, and the hash of the state they leave
+ * @throws {Error} When the rows are not committed
+ */
+export async function fillRecord({ name, row, key, make, filled }, { east, core, storage, runner, repo, ws }) {
+  const { DictType, SortedMap, compareFor, toEastTypeValue, variant } = east;
+  const type = DictType(key, row);
+  const order = compareFor(key);
+  const part = (count, keyOf) => new SortedMap(Array.from({ length: count }, (_, i) => [keyOf(idOf(2 * i)), make(2 * i, 0)]), order);
+  let held;
+  let primary;
+  if (typeof filled !== 'number') {
+    const parts = Object.entries(filled).map(([source, count]) => [source, part(count, (id) => variant(source, id))]);
+    held = new SortedMap(parts.flatMap(([, of]) => [...of]), order);
+    const stored = new Map();
+    for (const [source, of] of parts) stored.set(source, await core.datasetWrite(storage, repo, of, type));
+    primary = await core.splicePrimaryManifest(storage, repo, stored, toEastTypeValue(type));
+  } else {
+    held = part(filled, (id) => id);
+    primary = await core.datasetWrite(storage, repo, held, type);
+  }
+  const seeded = await core.recordSystemCommit(storage, runner, repo, ws, name, { name: '$restore', target: { state: primary, applied: [] }, actor: 'cli:test' });
+  if (seeded.kind !== 'committed') throw new Error(`${name} was not filled: ${JSON.stringify(seeded)}`);
+  return { held, stateHash: seeded.stateHash };
+}
+
+/**
  * Fills a record, makes its writes, and says how each was answered.
  *
  * @param record - One of {@link recordsOf}'s, deployed in the workspace and empty
@@ -130,7 +190,7 @@ export function recordsOf(east) {
  * @throws {Error} When a write is answered by another kind of outcome than it is made for
  */
 export async function writeRecord(record, { east, core, types, storage, runner, repo, ws, committed = async () => {} }) {
-  const { DictType, PatchType, SortedMap, StringType, compareFor, decodeBeast2FenceFor, diffFor, encodeBeast2For, toEastTypeValue, variant } = east;
+  const { DictType, PatchType, SortedMap, StringType, compareFor, decodeBeast2FenceFor, diffFor, encodeBeast2For, variant } = east;
   const { name, row, make, filled } = record;
   const type = DictType(record.key, row);
   const order = compareFor(record.key);
@@ -140,22 +200,8 @@ export async function writeRecord(record, { east, core, types, storage, runner, 
   const encodePatch = encodeBeast2For(PatchType(type));
   const encodeText = encodeBeast2For(StringType);
 
-  // Filled: its rows stored, and committed with its indexes built over them
-  const part = (count, keyOf) => new SortedMap(Array.from({ length: count }, (_, i) => [keyOf(idOf(2 * i)), make(2 * i, 0)]), order);
-  let held;
-  let primary;
-  if (composite) {
-    const parts = Object.entries(filled).map(([source, count]) => [source, part(count, (id) => variant(source, id))]);
-    held = new SortedMap(parts.flatMap(([, of]) => [...of]), order);
-    const stored = new Map();
-    for (const [source, of] of parts) stored.set(source, await core.datasetWrite(storage, repo, of, type));
-    primary = await core.splicePrimaryManifest(storage, repo, stored, toEastTypeValue(type));
-  } else {
-    held = part(filled, own);
-    primary = await core.datasetWrite(storage, repo, held, type);
-  }
-  const seeded = await core.recordSystemCommit(storage, runner, repo, ws, name, { name: '$restore', target: { state: primary, applied: [] }, actor: 'cli:test' });
-  if (seeded.kind !== 'committed') throw new Error(`${name} was not filled: ${JSON.stringify(seeded)}`);
+  const seeded = await fillRecord(record, { east, core, storage, runner, repo, ws });
+  let { held } = seeded;
 
   const writes = [];
   const write = async (what, mutation, args, expected) => {

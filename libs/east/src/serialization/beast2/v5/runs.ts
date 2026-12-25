@@ -16,7 +16,9 @@
  * value, cut by the content-defined rule like every other, or that value as a
  * manifest directory. The runs are merged afterwards (`mergeBeast2For`), a key
  * range at a time if need be, and a key that repeats across runs folds there,
- * in run order.
+ * in run order. A run whose keys all come after the last of the run before it
+ * goes on from where that one ended, the two one run: elements given in key
+ * order are one, however many, and no merge reads them again.
  *
  * The caps are platform constants, not settings. Where a run closes decides how
  * a repeated key's values group before they fold, which for a fold over floats
@@ -136,7 +138,8 @@ export interface Beast2RunSink {
    * @param bytes - the next bytes of the run's blob
    */
   write(bytes: Uint8Array): void;
-  /** Called after the run's last bytes: the blob is complete. */
+  /** Called after the run's last bytes, once the run after it begins or the
+   *  sorter finishes: the blob is complete. */
   close(): void;
 }
 
@@ -167,8 +170,9 @@ export type Beast2RunSorterOptions = Omit<Beast2ElementWriterOptions, "headerPre
  * bytes a writer of the run's value writes, or through
  * {@link Beast2ManifestWriter} as the manifest directory of that value, when
  * the sink a run opens is a {@link Beast2ManifestSink}. Runs are numbered from
- * zero in the order they close; a key that repeats across runs is the merge's
- * to fold.
+ * zero in the order they begin; a key that repeats across runs is the merge's
+ * to fold. One whose keys all come after the last of the run before it goes on
+ * from where that one ended, so elements given in key order make one run.
  *
  * A run that cannot be written — a key that repeats without a fold, a merge
  * function that throws — and a spill of the fold table that cannot be, leave
@@ -194,7 +198,7 @@ export type Beast2RunSorterOptions = Omit<Beast2ElementWriterOptions, "headerPre
 export class Beast2RunSorter<T extends EastType = EastType> {
   private readonly typeValue: EastTypeValue;
   private readonly kind: "Set" | "Dict";
-  private readonly openRun: (run: number) => Beast2RunSink | Beast2ManifestSink;
+  private readonly openRun: (run: number, last: boolean) => Beast2RunSink | Beast2ManifestSink;
   private readonly writerOptions: Beast2ElementWriterOptions;
   private readonly merge: ((key: any, acc: any, value: any) => any) | null;
   private readonly union: boolean;
@@ -227,7 +231,12 @@ export class Beast2RunSorter<T extends EastType = EastType> {
   private starts: number[] = [];
   private keyLengths: number[] = [];
   private keys: unknown[] = [];
-  private written = 0;
+  /** Whether an element of the open run came before the one added ahead of it. */
+  private unsorted = false;
+  /** The run last written to, which the open run may go on with: what writes it,
+   *  what ends it, and its greatest key. */
+  private writing: { writer: Beast2ManifestWriter<T> | Beast2ElementWriter<T>; end: () => void; last: unknown } | null = null;
+  private begun = 0;
   private finished = false;
   /** Whether writing a run, or spilling the fold table, threw. */
   private failed = false;
@@ -235,13 +244,15 @@ export class Beast2RunSorter<T extends EastType = EastType> {
   /**
    * @param type - the collection type the runs hold (Set or Dict)
    * @param openRun - opens the sink for run `run`: a blob's bytes, or a
-   *   manifest directory's objects and manifest
+   *   manifest directory's objects and manifest. `last` says no run follows it:
+   *   {@link finish} begins it with what was left open. A run that reaches a
+   *   cap is never said to be the last, though none may follow
    * @param options - the fold, and the runs' codec, source map and parallel
    *   framing
    * @throws {TypeError} When `type` is not a Set or Dict type, or the fold does
    *   not fit it: a merge function folds a Dict, union a Set.
    */
-  constructor(type: T | EastTypeValue, openRun: (run: number) => Beast2RunSink | Beast2ManifestSink, options?: Beast2RunSorterOptions) {
+  constructor(type: T | EastTypeValue, openRun: (run: number, last: boolean) => Beast2RunSink | Beast2ManifestSink, options?: Beast2RunSorterOptions) {
     const typeValue = asTypeValue(type);
     if (typeValue.type !== "Set" && typeValue.type !== "Dict") {
       throw new TypeError(`beast2 v5: sorted runs hold Set or Dict values, not ${typeValue.type} — an Array keeps the order it is written in`);
@@ -305,10 +316,10 @@ export class Beast2RunSorter<T extends EastType = EastType> {
     }
   }
 
-  /** Runs written so far. The open run is not among them until a cap or
-   *  {@link finish} closes it. */
+  /** Runs begun so far. What is held for the open run begins none until a cap or
+   *  {@link finish} writes it. */
   get runs(): number {
-    return this.written;
+    return this.begun;
   }
 
   /**
@@ -347,10 +358,18 @@ export class Beast2RunSorter<T extends EastType = EastType> {
       this.buffer.writeBytes(kept);
       throw err;
     }
+    this.take(start, keyLength, this.kind === "Dict" ? (element as [unknown, unknown])[0] : element);
+  }
+
+  /** Takes the element whose bytes end the buffer, from `start` on, into the
+   *  open run, which is written out once it reaches either cap. */
+  private take(start: number, keyLength: number, key: unknown): void {
+    const { keys } = this;
+    if (!this.unsorted && keys.length > 0) this.unsorted = this.cmp(keys[keys.length - 1], key) > 0;
     this.starts.push(start);
     this.keyLengths.push(keyLength);
-    this.keys.push(this.kind === "Dict" ? (element as [unknown, unknown])[0] : element);
-    if (this.keys.length >= RUN_MAX_COUNT || this.buffer.size >= RUN_MAX_BYTES) this.writeRun();
+    keys.push(key);
+    if (keys.length >= RUN_MAX_COUNT || this.buffer.size >= RUN_MAX_BYTES) this.writeRun();
   }
 
   /**
@@ -366,7 +385,7 @@ export class Beast2RunSorter<T extends EastType = EastType> {
     if (this.finished) return;
     this.finished = true;
     if (this.table !== null && this.table.size > 0) this.spill();
-    if (this.keys.length > 0) this.writeRun();
+    this.writeRun(true);
   }
 
   /**
@@ -475,30 +494,58 @@ export class Beast2RunSorter<T extends EastType = EastType> {
     }
   }
 
-  /** Adds an element, already in its canonical bytes, to the open run, which is
-   *  written out once it reaches either cap. */
+  /** Adds an element, already in its canonical bytes, to the open run. */
   private addEncoded(bytes: Uint8Array, keyLength: number, key: unknown): void {
-    this.starts.push(this.buffer.size);
+    const start = this.buffer.size;
     this.buffer.writeBytes(bytes);
-    this.keyLengths.push(keyLength);
-    this.keys.push(key);
-    if (this.keys.length >= RUN_MAX_COUNT || this.buffer.size >= RUN_MAX_BYTES) this.writeRun();
+    this.take(start, keyLength, key);
   }
 
-  /** Sorts the open run, folds its repeated keys, and writes it. A failure
-   *  leaves the run incomplete — a blob sink without its `close`, a manifest
-   *  directory without its manifest — and the sorter failed. */
-  private writeRun(): void {
+  /** Writes the open run, if it holds anything, and where {@link finish} closes
+   *  it, the `last`, ends the run it was written to. A failure leaves that run
+   *  incomplete — a blob sink without its `close`, a manifest directory without
+   *  its manifest — and the sorter failed. */
+  private writeRun(last = false): void {
     try {
-      this.writeOpenRun();
+      if (this.keys.length > 0) this.writeOpenRun(last);
+      if (last) this.endRun();
     } catch (err) {
       this.failed = true;
       throw err;
     }
   }
 
-  /** {@link writeRun}'s work. */
-  private writeOpenRun(): void {
+  /** Ends the run being written, if there is one: what it holds is then all it
+   *  will. */
+  private endRun(): void {
+    this.writing?.end();
+    this.writing = null;
+  }
+
+  /** The run the open run's elements are written to, whose least key is `first`
+   *  and greatest `greatest`: the run last written to, where they all come after
+   *  what it holds, else one after it. The two share no key, so nothing folds
+   *  otherwise than it would across them. */
+  private runFor(first: unknown, greatest: unknown, last: boolean): Beast2ManifestWriter<T> | Beast2ElementWriter<T> {
+    if (this.writing !== null && this.cmp(this.writing.last, first) < 0) {
+      this.writing.last = greatest;
+      return this.writing.writer;
+    }
+    this.endRun();
+    const sink = this.openRun(this.begun++, last);
+    if ("manifest" in sink) {
+      const writer = new Beast2ManifestWriter<T>(this.typeValue, sink, this.writerOptions);
+      this.writing = { writer, end: () => { writer.finish(); }, last: greatest };
+      return writer;
+    }
+    const writer = new Beast2ElementWriter<T>(this.typeValue, (chunk) => sink.write(chunk), this.writerOptions);
+    this.writing = { writer, end: () => { writer.finish(); sink.close(); }, last: greatest };
+    return writer;
+  }
+
+  /** Sorts the open run, folds its repeated keys, and writes it, `last` where
+   *  {@link finish} closes it: to the run before it, or to one of its own. */
+  private writeOpenRun(last: boolean): void {
     const n = this.keys.length;
     const bytes = this.buffer.toUint8Array();
     const { starts, keyLengths, keys } = this;
@@ -506,12 +553,9 @@ export class Beast2RunSorter<T extends EastType = EastType> {
     // Stable by construction: equal keys order by when they were added, which
     // is the order their values fold in.
     const order = Array.from({ length: n }, (_, i) => i);
-    order.sort((a, b) => this.cmp(keys[a], keys[b]) || a - b);
+    if (this.unsorted) order.sort((a, b) => this.cmp(keys[a], keys[b]) || a - b);
 
-    const sink = this.openRun(this.written);
-    const writer = "manifest" in sink
-      ? new Beast2ManifestWriter(this.typeValue, sink, this.writerOptions)
-      : new Beast2ElementWriter(this.typeValue, (chunk) => sink.write(chunk), this.writerOptions);
+    const writer = this.runFor(keys[order[0]!], keys[order[n - 1]!], last);
     for (let i = 0; i < n;) {
       const first = order[i]!;
       let j = i + 1;
@@ -539,12 +583,10 @@ export class Beast2RunSorter<T extends EastType = EastType> {
       }
       i = j;
     }
-    writer.finish();
-    if (!("manifest" in sink)) sink.close();
-    this.written++;
     this.buffer.pop();
     this.starts = [];
     this.keyLengths = [];
     this.keys = [];
+    this.unsorted = false;
   }
 }

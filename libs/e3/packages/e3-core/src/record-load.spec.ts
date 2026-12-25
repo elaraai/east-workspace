@@ -44,6 +44,7 @@ import {
 import e3 from '@elaraai/e3';
 import { DatasetSegments } from './dataset-open.js';
 import { LocalStorage } from './storage/local/index.js';
+import type { TaskResult, TaskRunner } from './execution/interfaces.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
@@ -590,6 +591,7 @@ describe('recordLoad, the composite load engine', () => {
         executionId: '01950000-0000-7000-8000-000000000001',
         handedBack: 'no-capacity',
       }),
+      executeMutation: () => Promise.reject(new Error('its program never ran, so nothing is applied')),
     };
     const handed = await recordLoad(storage, handingBackRunner, repo, 'ws-guard', 'jobs_guard', 'erp', validHash, {
       actor: 'test:guard',
@@ -830,22 +832,16 @@ describe('recordLoad, the composite load engine', () => {
 
     const d1 = await datasetWrite(storage, repo, [{ id: 'e1', status: 'open', hours: 2n, remove: 0n }], DeliveryArray);
 
-    const cancelOnCall = (cancelAt: number) => {
+    /** A runner that answers its `cancelAt`th call, of either kind, as one it
+     *  was stopped in. */
+    const cancelOnCall = (cancelAt: number): Pick<TaskRunner, 'execute' | 'executeMutation'> => {
       let calls = 0;
+      const stopped = (): TaskResult => ({ state: 'error', cancelled: true, cached: false, executionId: uuidv7() });
       return {
-        execute: async (...args: Parameters<LocalTaskRunner['execute']>) => {
-          calls++;
-          if (calls === cancelAt) {
-            return {
-              state: 'error' as const,
-              cancelled: true,
-              cached: false,
-              executionId: uuidv7(),
-              duration: 1,
-            };
-          }
-          return runner.execute(...args);
-        },
+        execute: async (...args) => (++calls === cancelAt ? stopped() : runner.execute(...args)),
+        executeMutation: async (...args) => (++calls === cancelAt
+          ? { execution: stopped(), apply: { kind: 'left', why: 'it was stopped' } }
+          : runner.executeMutation(...args)),
       };
     };
 

@@ -270,8 +270,11 @@ class Beast2RunSorter:
     ``merge``, a compiled ``(K, V, V) -> V`` East function (Dict roots), is
     kept once under ``union`` (Set roots), or is refused; and the run is
     written as the canonical blob of its value. Runs are numbered from zero in
-    the order they close, and each goes to the sink ``open_run(run)`` returns
-    — anything with ``write(bytes)`` and ``close()``, a file included. A key
+    the order they begin, and each goes to the sink ``open_run(run)`` returns
+    — anything with ``write(bytes)`` and ``close()``, a file included. A run
+    whose keys all come after the last of the run before it goes on with that
+    one, so elements added in key order are one run, however many, and a run's
+    sink is closed once the run after it begins, or by :meth:`finish`. A key
     that repeats across runs is the merge's to fold.
 
     A fold whose values do not grow — a ``merge`` over a value type whose
@@ -298,8 +301,8 @@ class Beast2RunSorter:
 
     @property
     def runs(self) -> int:
-        """Runs written so far; the open run is not among them until a cap or
-        :meth:`finish` closes it."""
+        """Runs begun so far; what is held for the open run begins none until
+        a cap or :meth:`finish` writes it."""
         return self._core.runs()
 
     def add(self, element) -> None:

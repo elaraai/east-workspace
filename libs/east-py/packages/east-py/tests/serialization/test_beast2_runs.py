@@ -6,7 +6,8 @@
 
 Each run is the canonical blob of its sorted, folded value; a key's values
 fold in the order they were added; a run closes at the element cap or the
-byte cap; and the runs a pinned sequence of elements closes are the runs
+byte cap, and goes on with the run before it where its keys all come after
+that one's; and the runs a pinned sequence of elements closes are the runs
 east-c (``tests/test_beast2_runs.c``) and TypeScript
 (``east/src/serialization/beast2/v5/runs.spec.ts``) close for it, compared by
 a digest of every run's bytes.
@@ -152,12 +153,23 @@ def test_a_run_closes_at_the_element_cap() -> None:
 def test_a_run_closes_at_the_byte_cap() -> None:
     # Elements of 2 MiB: the run that reaches the cap is written with the
     # element that reached it. Per element: the key's length prefix and 8
-    # bytes, the blob's 4-byte length prefix and its bytes.
+    # bytes, the blob's 4-byte length prefix and its bytes. The keys descend,
+    # so no run goes on with the one before it.
     wide = DictType(StringType, BlobType)
     payload = bytes([7]) * (2 * 1024 * 1024)
     first = -(-RUN_MAX_BYTES // (1 + 8 + 4 + len(payload)))
-    runs = _sort(wide, [(f"k{i:07d}", payload) for i in range(40)], codec="none")
+    runs = _sort(wide, [(f"k{39 - i:07d}", payload) for i in range(40)], codec="none")
     assert _counts(wide, runs) == [first, 40 - first]
+
+
+def test_a_run_goes_on_with_the_one_before_it_where_its_keys_come_after() -> None:
+    # Elements in key order are one run however many: the canonical blob of
+    # them all. One before the last of the run it follows begins another.
+    integers = SetType(IntegerType)
+    n = 2 * RUN_MAX_COUNT + 10
+    assert _sort(integers, range(n)) == [encode_beast2_paged_for(integers)(set(range(n)))]
+    runs = _sort(integers, [*range(RUN_MAX_COUNT + 1), -1])
+    assert _counts(integers, runs) == [RUN_MAX_COUNT, 2]
 
 
 def test_an_element_that_fails_to_encode_leaves_the_sorter_as_it_was() -> None:

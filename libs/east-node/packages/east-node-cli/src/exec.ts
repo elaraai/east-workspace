@@ -10,7 +10,8 @@
  * A unit (`UnitType` in `@elaraai/east`) runs a program on its inputs, merges
  * the parts of one output that earlier units wrote, takes a delivered
  * collection in, or patches stored Sets and Dicts, reading only the segments
- * its operations land in, and names where its output and its result go. east's
+ * its operations land in — or does several of these in order, in this process —
+ * and names where each output and its result go. east's
  * `executeUnit` does the work — the one TypeScript unit runner, which a browser
  * runs over the files in memory — and this module is its file wrapper: it
  * reads the unit file, resolves the paths the unit names against the unit

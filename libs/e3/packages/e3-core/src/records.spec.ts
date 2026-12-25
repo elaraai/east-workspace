@@ -14,7 +14,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import { statSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert';
 import { join, dirname } from 'node:path';
-import { DateTimeType, East, EastTypeValueType, IntegerType, NullType, PatchType, SortedMap, StringType, compareFor, encodeBeast2For, decodeBeast2For, isTypeValueEqual, printFor, readBeast2Type, sha256Hex, toEastTypeValue, ArrayType, BlobType, DictType, StructType, none, variant, type EastTypeValue, type PatchTypeOf, type ValueTypeOf } from '@elaraai/east';
+import { DateTimeType, East, IntegerType, NullType, PatchType, SortedMap, StringType, compareFor, encodeBeast2For, decodeBeast2For, isTypeValueEqual, printFor, readBeast2Type, sha256Hex, toEastTypeValue, ArrayType, BlobType, DictType, StructType, none, variant, type EastTypeValue, type PatchTypeOf, type ValueTypeOf } from '@elaraai/east';
 import e3, { type MutationBuilder } from '@elaraai/e3';
 import {
   RecordCommitType, RecordIndexObjectType, RecordStateType, TaskObjectType, decodeCollectionManifest, decodePackageObject, isCollectionManifestType,
@@ -118,27 +118,13 @@ function objectKind(bytes: Uint8Array): string {
   return kinds.find(([, of]) => isTypeValueEqual(type, of))?.[0] ?? 'object';
 }
 
-/** The type an object's bytes hold, printed, or `raw` for bytes that hold
- *  none. */
-function typeOfObject(bytes: Uint8Array): string {
-  try {
-    return printFor(EastTypeValueType)(readBeast2Type(bytes));
-  } catch {
-    return 'raw';
-  }
-}
-
 /**
  * A store that logs what it is asked, and wraps a runner so that what a
  * unit's run asks is marked the unit's.
  *
  * @param inner - The store asked
- * @param options - `holdFirst`: the first call to write objects waits, until
- *   a write of an object of another type begins, for 10 s — what shows two
- *   stores overlap whatever the timing; a batch is of the type of its first
- *   object
  */
-function watchedStore(inner: StorageBackend, options: { holdFirst?: boolean } = {}): {
+function watchedStore(inner: StorageBackend): {
   storage: StorageBackend;
   log: StoreEvent[];
   watch: (runner: TaskRunner) => TaskRunner;
@@ -147,19 +133,6 @@ function watchedStore(inner: StorageBackend, options: { holdFirst?: boolean } = 
   let units = 0;
   let inFlight = 0;
   let batches = 0;
-  let held: { type: string; release: () => void } | null | undefined = options.holdFirst === true ? undefined : null;
-  /** Releases the held write once a write of another type begins. */
-  const begun = async (type: string): Promise<void> => {
-    if (held === undefined) {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('no write of another object began while the first was in flight')), 10_000);
-        held = { type, release: () => { clearTimeout(timer); resolve(); } };
-      });
-    } else if (held !== null && held.type !== type) {
-      held.release();
-      held = null;
-    }
-  };
   const objects = new Proxy(inner.objects, {
     get(target, property, receiver) {
       if (property === 'write') {
@@ -168,7 +141,6 @@ function watchedStore(inner: StorageBackend, options: { holdFirst?: boolean } = 
           log.push({ event: 'start', ...write });
           inFlight++;
           try {
-            await begun(typeOfObject(bytes));
             return await target.write(repo, bytes);
           } finally {
             inFlight--;
@@ -183,7 +155,6 @@ function watchedStore(inner: StorageBackend, options: { holdFirst?: boolean } = 
           for (const write of writes) log.push({ event: 'start', ...write });
           inFlight += writes.length;
           try {
-            if (objects.length > 0) await begun(typeOfObject(objects[0]!));
             return await target.writeMany(repo, objects);
           } finally {
             inFlight -= writes.length;
@@ -230,15 +201,18 @@ function watchedStore(inner: StorageBackend, options: { holdFirst?: boolean } = 
       return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
     },
   });
+  /** Runs `run`, marking what the store is asked meanwhile the unit's. */
+  const asUnit = async <T>(run: () => Promise<T>): Promise<T> => {
+    units++;
+    try {
+      return await run();
+    } finally {
+      units--;
+    }
+  };
   const watch = (runner: TaskRunner): TaskRunner => ({
-    execute: async (...args: Parameters<TaskRunner['execute']>): Promise<TaskResult> => {
-      units++;
-      try {
-        return await runner.execute(...args);
-      } finally {
-        units--;
-      }
-    },
+    execute: (...args: Parameters<TaskRunner['execute']>) => asUnit(() => runner.execute(...args)),
+    executeMutation: (...args: Parameters<TaskRunner['executeMutation']>) => asUnit(() => runner.executeMutation(...args)),
   }) as unknown as TaskRunner;
   return { storage, log, watch };
 }
@@ -1440,11 +1414,11 @@ describe('record indexes', () => {
     assert.strictEqual(await countExecutions(), after, 'the rebuild re-ran nothing');
   });
 
-  it('reads only the segments a write touches: the runner gets the record as its manifest, linked', async () => {
+  it('reads no segment of the record in this process: the runner gets it as its manifest, linked, and applies the write', async () => {
     // The program opens the state from the manifest it is staged as, whose
     // segments are links to the record's own objects, so handing the record
-    // over reads none of it. What this process reads is the apply's: the
-    // segment the rewritten row lives in.
+    // over reads none of it. The apply is the runner's too, so what this
+    // process stores of a rewritten segment is a file it is handed.
     await recordMutate(storage, realRunner, repo, ws, 'plans', 'seed_many',
       [encodeBeast2For(IntegerType)(12_000n)], { actor: 'cli:test' });
     const primary = await DatasetSegments.open(storage, repo, (await state()).primary);
@@ -1466,7 +1440,7 @@ describe('record indexes', () => {
       objects.read = read;
     }
     assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
-    assert.ok(reads.length <= 1, `a one-row write read ${reads.length} of the record's ${primary.segmentCount} segments`);
+    assert.deepStrictEqual(reads, [], `a one-row write read none of the record's ${primary.segmentCount} segments`);
   });
 
   it('a deploy says what it is about to do to each index — build, drop or keep', async () => {
@@ -1856,10 +1830,6 @@ describe('the mutation delta', () => {
   // A real TaskRunner: an index build and a mutation run as ordinary task
   // executions.
   let realRunner: TaskRunner;
-  /** A runner that must never be reached — the fast path runs no process. */
-  const noRunner = {
-    execute: () => { throw new Error('a process was started'); },
-  } as unknown as TaskRunner;
 
   const encodePlansPatch = encodeBeast2For(PatchType(PlansType));
   const planKeys = compareFor(StringType);
@@ -1968,9 +1938,20 @@ describe('the mutation delta', () => {
     assert.strictEqual(rebuilt.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!, maintained.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!);
   });
 
-  it('a patch on a record with no index commits with no process at all', async () => {
+  it('a patch on a record with no index is one launch, and rewrites only the segments its keys fall in', async () => {
     assert.strictEqual((await recordMutate(storage, realRunner, repo, plain, 'plans', 'seed', [], { actor: 'cli:test' })).kind, 'committed');
     const before = await state(plain);
+    const launches: string[] = [];
+    const counted = Object.create(realRunner, {
+      execute: { value: () => { throw new Error('a unit ran beside the launch'); } },
+      executeMutation: {
+        value: async (...args: Parameters<TaskRunner['executeMutation']>) => {
+          const result = await realRunner.executeMutation(...args);
+          launches.push(result.apply.kind);
+          return result;
+        },
+      },
+    }) as TaskRunner;
 
     const ops = new SortedMap<string, PlanOp>([
       ['p-7', variant('update', variant('patch', {
@@ -1980,9 +1961,10 @@ describe('the mutation delta', () => {
       }))],
       ['p-zzz', variant('insert', { status: 'ok', due: 9_999n, title: 'New' })],
     ], planKeys);
-    const outcome = await recordMutate(storage, noRunner, repo, plain, 'plans', 'patch',
+    const outcome = await recordMutate(storage, counted, repo, plain, 'plans', 'patch',
       [encodePlansPatch(variant('patch', ops))], { actor: 'cli:test' });
     assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
+    assert.deepStrictEqual(launches, ['applied'], 'one launch made the delta and applied it');
 
     const after = await state(plain);
     const rows = decodeBeast2For(PlansType)(await readDatasetWhole(storage, repo, after.primary)) as Map<string, { title: string }>;
@@ -2020,7 +2002,7 @@ describe('the mutation delta', () => {
     const ops = new SortedMap<string, PlanOp>([
       ['p-7', variant('delete', { status: 'ok', due: 7n, title: 'SOMETHING ELSE' })],
     ], planKeys);
-    const outcome = await recordMutate(storage, noRunner, repo, plain, 'plans', 'patch',
+    const outcome = await recordMutate(storage, realRunner, repo, plain, 'plans', 'patch',
       [encodePlansPatch(variant('patch', ops))], { actor: 'cli:test' });
     assert.strictEqual(outcome.kind, 'conflict', JSON.stringify(outcome));
     assert.match((outcome as { detail?: string }).detail ?? '', /p-7/);
@@ -2099,7 +2081,7 @@ describe('the mutation delta', () => {
     assert.strictEqual((await recordMutate(storage, realRunner, repo, plain, 'plans', 'seed', [], { actor: 'cli:test' })).kind, 'committed');
     const rows = seeded();
     const retitle = (key: string, title: string): Promise<MutationOutcome> => recordMutate(
-      storage, noRunner, repo, plain, 'plans', 'patch',
+      storage, realRunner, repo, plain, 'plans', 'patch',
       [encodePlansPatch(variant('patch', new SortedMap<string, PlanOp>([
         [key, variant('update', variant('patch', {
           status: variant('unchanged', null),
@@ -2167,22 +2149,22 @@ describe('the mutation delta', () => {
   // every object before the ref names it, and a manifest after the segments
   // it names (#1088).
 
-  it('a patch stores its delta while it applies it from the entries in hand, then its tuple and commit in one batch, and reads back nothing it wrote', async () => {
+  it('a patch on a record with no index stores its run\'s task object and argument in one batch, then its tuple and commit in one batch', async () => {
     assert.strictEqual((await recordMutate(storage, realRunner, repo, plain, 'plans', 'seed', [], { actor: 'cli:test' })).kind, 'committed');
-    // The delta's first batch is held until the new state's first is begun.
-    const watched = watchedStore(storage, { holdFirst: true });
-    const outcome = await recordMutate(watched.storage, noRunner, repo, plain, 'plans', 'patch',
-      [encodePlansPatch(variant('patch', new SortedMap<string, PlanOp>([
-        ['p-7', variant('update', variant('patch', {
-          status: variant('unchanged', null),
-          due: variant('unchanged', null),
-          title: variant('replace', { before: 'Plan 7', after: 'PATCHED' }),
-        }))],
-      ], planKeys)))],
-      { actor: 'cli:test' });
+    const watched = watchedStore(storage);
+    const patch = encodePlansPatch(variant('patch', new SortedMap<string, PlanOp>([
+      ['p-7', variant('update', variant('patch', {
+        status: variant('unchanged', null),
+        due: variant('unchanged', null),
+        title: variant('replace', { before: 'Plan 7', after: 'PATCHED' }),
+      }))],
+    ], planKeys)));
+    const outcome = await recordMutate(watched.storage, watched.watch(realRunner), repo, plain, 'plans', 'patch', [patch], { actor: 'cli:test' });
     assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
 
     const writes = await assertSafelyStored(storage, repo, watched.log);
+    const argument = writes.find((write) => write.hash === sha256Hex(patch) && !write.unit);
+    assert.ok(argument !== undefined && oneBatch(writeOf(writes, 'task'), argument), 'the run\'s task object and its argument are stored in one batch');
     assert.ok(oneBatch(writeOf(writes, 'args'), writeOf(writes, 'commit')), 'the arguments\' tuple and the commit are stored in one batch');
   });
 
@@ -2244,8 +2226,8 @@ describe('the mutation delta', () => {
 /**
  * Three runtimes, one delta.
  *
- * A mutation runs on the runner its author chose, and the engine applies what
- * it emits — so the three runtimes must agree, byte for byte, on what a write
+ * A mutation runs on the runner its author chose, which applies what it emits
+ * in the same launch — so the three runtimes must agree, byte for byte, on what a write
  * changed. They cannot be checked by comparing programs: what has to match is
  * the RESULT, so this deploys the same record to a workspace per runtime,
  * applies the same writes, and compares the state hashes. Anything that

@@ -11,7 +11,8 @@
  * The orchestrator every backend shares is `dataflow/orchestrator/
  * LocalOrchestrator.ts`'s, which runs a run's tasks on the runner its start
  * names, or its host's. Here its host is this process: a task a run names no
- * runner for runs on this machine (`taskExecute`, `taskExecuteUnit`), and this
+ * runner for runs on this machine (`taskExecute`, `taskExecuteUnit`, and
+ * `taskExecuteMutation` for what a record's load changes), and this
  * process owns a split task's own execution (`processOwner`). A run whose
  * units a local runner runs under a guarded budget starts each stage of a
  * split task with every unit at once (`LocalTaskRunner.firstWave`).
@@ -27,13 +28,13 @@ import type { ExecutionStateStore } from '../dataflow/state-store/interfaces.js'
 import type { ExecutionHandle, OrchestratorStartOptions, ResumeOptions } from '../dataflow/orchestrator/interfaces.js';
 import type { DataflowOptions, DataflowResult, TaskExecutionResult } from '../dataflow.js';
 import type { LockHandle, StorageBackend } from '../storage/interfaces.js';
-import { LocalTaskRunner, taskExecute, taskExecuteUnit } from './LocalTaskRunner.js';
+import { LocalTaskRunner, taskExecute, taskExecuteMutation, taskExecuteUnit } from './LocalTaskRunner.js';
 import { processOwner } from './processHelpers.js';
 
 /** This process, as a LocalOrchestrator's host: tasks run on this machine,
  *  and this process owns a split task's own execution. */
 const THIS_PROCESS: LocalOrchestratorHost = {
-  runner: { execute: taskExecute, executeUnit: taskExecuteUnit },
+  runner: { execute: taskExecute, executeUnit: taskExecuteUnit, executeMutation: taskExecuteMutation },
   owner: processOwner,
 };
 

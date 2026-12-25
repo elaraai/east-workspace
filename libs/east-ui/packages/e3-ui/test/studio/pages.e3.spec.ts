@@ -38,9 +38,8 @@ import e3 from "@elaraai/e3";
 import type { RecordPlan } from "@elaraai/e3-types";
 import {
     LocalStorage, packageImport, recordHistory, recordMutate, summarizeDelta, workspaceCreate, workspaceDeploy, workspaceGetDataset,
-    type TaskRunner,
 } from "@elaraai/e3-core";
-import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from "@elaraai/e3-core/test";
+import { InProcessUnitRunner, createTempDir, createTestRepo, removeTempDir, removeTestRepo } from "@elaraai/e3-core/test";
 import { Editing, Reactive, Text, UIComponentType } from "@elaraai/east-ui/internal";
 
 import { Record, RecordOutcomeType, ui } from "@elaraai/e3-ui";
@@ -69,9 +68,6 @@ const publish = East.compile(Studio.publish, []);
 const revert = East.compile(Studio.revert, []);
 const newPage = East.compile(Studio.newPage, []);
 const saveTemplate = East.compile(Studio.saveTemplate, []);
-
-/** The patch door of a record with no index runs no program, so nothing may start one. */
-const noProgram = { execute: async () => { throw new Error("the patch door ran a program"); } } as unknown as TaskRunner;
 
 const OVERVIEW_KEY: Key = { project: "ops", page: "overview" };
 
@@ -103,11 +99,14 @@ describe("the pages record in e3 (#992)", () => {
     let repo: string;
     let tempDir: string;
     let storage: LocalStorage;
+    /** Runs a write's program and its patch in this process: what a write leaves is the same on every runner. */
+    let runner: InProcessUnitRunner;
 
     beforeEach(async () => {
         repo = createTestRepo();
         tempDir = createTempDir();
         storage = new LocalStorage(dirname(repo));
+        runner = new InProcessUnitRunner({ repo });
         const surface = ui("studio", [], East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
             const components = $.let([kpiRail]);
             const record = $.let(Record.bind(pages));
@@ -129,7 +128,7 @@ describe("the pages record in e3 (#992)", () => {
     const current = async (): Promise<Pages> => await workspaceGetDataset(storage, repo, "main", pagesPath) as Pages;
     /** One patch through the record's patch door, by an actor. */
     const commit = (patch: unknown, actor: string) =>
-        recordMutate(storage, noProgram, repo, "main", "pages", "patch", [encodePatch(patch as never)], { actor });
+        recordMutate(storage, runner, repo, "main", "pages", "patch", [encodePatch(patch as never)], { actor });
 
     it("R1: a save is one commit on the page, with its actor, its time and its delta", async () => {
         const before = (await current()).get(OVERVIEW_KEY)!;

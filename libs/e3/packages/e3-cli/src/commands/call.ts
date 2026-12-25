@@ -125,9 +125,10 @@ import { untilInterrupted } from '../interrupt.js';
  *  named, and polled: a call any longer can be stopped with Ctrl-C at once. */
 const CALL_START_WAIT_MS = 1_000;
 
-// Local calls have no transport ceiling — be generous but still bounded. A
-// call's timeout covers the laying of its drafts and its function's run.
-const LOCAL_LIMITS = {
+/** What a call, or a mutation, of a local repository may take. It has no
+ *  transport ceiling: generous, but still bounded. A call's timeout covers the
+ *  laying of its drafts and its function's run. */
+export const LOCAL_LIMITS = {
   timeoutMs: 10 * 60_000,
   maxResultBytes: 64 * 1024 * 1024,
   maxLogBytes: 64 * 1024,

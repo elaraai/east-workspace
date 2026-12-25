@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeFileSync } from 'fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { createRequire } from 'module';
 import * as path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -249,7 +249,10 @@ function isValidPlatformFunction(value: unknown): value is PlatformFunction {
     return true;
 }
 
-/** The longest a runner waits between looks for a segment it asked for. */
+/** How long a runner waits before it looks again for a segment it asked for:
+ *  at first about what a host on this machine takes to link one, and twice as
+ *  long each time, up to the longest, for one that is downloaded. */
+const FETCH_WAIT_FIRST_MS = 0.1;
 const FETCH_WAIT_MAX_MS = 50;
 
 /**
@@ -272,7 +275,7 @@ export function segmentFile(file: string, fetch: boolean): string {
     // The runner has nothing else to do while it waits: it sleeps between
     // looks, a little longer each time.
     const pause = new Int32Array(new SharedArrayBuffer(4));
-    for (let wait = 1; !existsSync(file); wait = Math.min(2 * wait, FETCH_WAIT_MAX_MS)) {
+    for (let wait = FETCH_WAIT_FIRST_MS; !existsSync(file); wait = Math.min(2 * wait, FETCH_WAIT_MAX_MS)) {
         if (existsSync(error)) {
             throw new Error(`beast2 v5: manifest segment ${file} cannot be placed: ${readFileSync(error, 'utf8')}`);
         }
@@ -387,6 +390,12 @@ export const nodeUnitIO: UnitIO = {
     },
     write: (file, bytes) => {
         writeFileSync(file, bytes);
+    },
+    move: (from, to) => {
+        renameSync(from, to);
+    },
+    remove: (path) => {
+        rmSync(path, { recursive: true, force: true });
     },
 };
 

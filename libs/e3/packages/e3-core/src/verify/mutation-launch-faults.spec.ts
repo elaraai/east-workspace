@@ -8,7 +8,7 @@
  * C10).
  *
  * A launch that applies its delta has steps a launch of a program alone has
- * not: the delta is routed and each collection staged, a patch unit runs, and
+ * not: the collections the write may change are staged, the patch runs, and
  * what it wrote is stored beside the delta. Where the simulation draws its
  * faults, this makes one at every call in turn, so none of those steps is
  * missed: the call fails; it lands, and reports that it failed; a batch is

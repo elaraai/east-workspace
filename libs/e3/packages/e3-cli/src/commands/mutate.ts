@@ -32,7 +32,7 @@ import {
   type MutationResult,
 } from '@elaraai/e3-api-client';
 import { actor, parseRepoLocation, formatError, exitError } from '../utils.js';
-import { encodeArg } from './call.js';
+import { LOCAL_LIMITS, encodeArg } from './call.js';
 import { commandBudget, refuseRemoteBudget, type BudgetFlags } from './budget.js';
 import { arityRefusal, parseMutationSpec } from './mutation-spec.js';
 
@@ -90,7 +90,7 @@ async function mutateLocal(repoPath: string, ws: string, record: string, mutatio
   }
 
   const outcome: MutationOutcome = await recordMutate(
-    storage, new LocalTaskRunner(repoPath, budget), repoPath, ws, record, mutation, args, { actor: actor(), verbose },
+    storage, new LocalTaskRunner(repoPath, budget), repoPath, ws, record, mutation, args, { actor: actor(), verbose, limits: LOCAL_LIMITS },
   );
   renderOutcome(outcome);
 }

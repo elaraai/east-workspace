@@ -144,10 +144,10 @@ def create_parser() -> argparse.ArgumentParser:
     exec_parser = subparsers.add_parser(
         "exec",
         help="Execute a unit, the runner protocol: run a program, merge the parts of an "
-        "output, take a delivery in or patch collections, as the unit file says, write the "
-        "output by its kind and record the result; exit 0 when it is ok and 1 when it failed "
-        "or a patch's ops do not apply to its base. A run unit's inputs are read as its "
-        "`decode` says",
+        "output, take a delivery in or patch collections, or several of these in order, as the "
+        "unit file says, write the output by its kind and record the result; exit 0 when it is "
+        "ok and 1 when it failed, a patch's ops do not apply to its base, or its delta refuses "
+        "the write. A run's inputs are read as its `decode` says",
     )
     exec_parser.add_argument(
         "unit", type=Path,
@@ -319,8 +319,9 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_exec(args: argparse.Namespace) -> int:
     """``east-py exec <unit>``: the runner protocol. The unit's work is done,
     its output written and its result recorded where it says; the exit status
-    is 0 for an ok outcome and 1 for a failure or a patch's conflict, whose
-    message and locations also go to stderr, a conflict's naming its job. A
+    is 0 for an ok outcome and 1 for any other — a failure, or a patch's conflict
+    or refusal — whose message and locations also go to stderr, a conflict's
+    naming its job and a refusal's the delta's case that says why. A
     unit that cannot be read, or a result that cannot be written, leaves no
     result: exit 2. The profile (``--profile``, ``EAST_PROFILE``) follows the
     outcome, and the verbose account of where the time went comes last, in
@@ -334,17 +335,16 @@ def cmd_exec(args: argparse.Namespace) -> int:
         print(f"Error: exec {args.unit}: {e}", file=sys.stderr)
         profile_finish()
         return 2
-    if not result["ok"]:
-        if result["conflict"] is not None:
-            lines = [f"Conflict: job {result['conflict']}: {result['message']}"]
-        else:
-            lines = [f"Error: {result['message']}"]
+    ok = result["status"] == "ok"
+    if not ok:
+        heads = {"conflict": f"Conflict: job {result['job']}", "refused": f"Refused: {result['refusal']}"}
+        lines = [f"{heads.get(result['status'], 'Error')}: {result['message']}"]
         lines.extend(f"  at {filename}:{line}:{column}" for filename, line, column in result["locations"])
         print("\n".join(lines), file=sys.stderr)
     profile_finish()
     if args.verbose:
-        print_result(result["timings"], result["peak_bytes"])
-    return 0 if result["ok"] else 1
+        print_result([step["timings"] for step in result["steps"]], result["peak_bytes"])
+    return 0 if ok else 1
 
 
 def cmd_convert(args: argparse.Namespace) -> int:

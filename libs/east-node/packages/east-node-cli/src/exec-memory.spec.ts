@@ -136,7 +136,7 @@ describe('exec: a patch unit\'s memory', () => {
         const name = `${base}-${count}`;
         const net = stageOps(`${name}-ops`, rows, count, width);
         writeFileSync(join(dir, `${name}-unit.beast2`), encodeBeast2For(UnitType)({
-            work: variant('patch', { jobs: [{ base: `${base}.beast2`, ops: `${name}-ops.beast2`, fold: none, output: `${name}-out.beast2` }] }),
+            work: variant('patch', { jobs: [{ base: `${base}.beast2`, ops: variant('file', `${name}-ops.beast2`), fold: none, output: `${name}-out.beast2` }] }),
             platforms: [],
             threads: 1n,
             fetch: false,

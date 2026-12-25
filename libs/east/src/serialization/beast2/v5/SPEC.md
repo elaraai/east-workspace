@@ -610,10 +610,17 @@ which east-py binds).
 - **Closing a run.** Elements are added to the open run one at a time, each
   encoded as it is added. The run closes once it holds 131072 elements (pairs,
   for a Dict) or 64 MiB of their logical bytes — checked after each element,
-  so the element that reaches either cap is the run's last — and whatever is
-  open when the producer finishes closes as the last run. Runs are numbered
-  from 0 in the order they close. Both caps are constants of the format, not
-  settings.
+  so the element that reaches either cap is the last it takes — and whatever is
+  open when the producer finishes closes too. Both caps are constants of the
+  format, not settings.
+- **Going on with a run.** A run that closes with its least key above the
+  greatest of the run written before it goes on with that one, its elements
+  after the ones there, and the two are one run. Any other is a run of its own.
+  Runs are numbered from 0 in the order they begin. So a producer that adds its
+  elements in key order writes one run however many they are, which is the
+  canonical blob of the whole value, and a runner puts it where the output goes
+  with no merge. The two share no key, so going on changes how no key's values
+  group within the runs; it leaves fewer of them for the merge's rounds.
 - **Sorting a run.** A run's elements sort by key in East order, and equal
   keys by the order they were added. A key added more than once then folds: a
   Dict's values fold pairwise in the order added, `merge(key, older, newer)` —
@@ -640,6 +647,18 @@ which east-py binds).
   when the collection holds functions, since the parts are written under the
   task's program's map, so the merge writes what one run of the whole would
   have.
+- **Merging in rounds.** A runner merges at most 32 inputs at once, so a merge
+  holds a decoded segment of 32 at most, however many it is of. With more, it
+  merges in rounds: each round takes the inputs that are left, in order, in
+  groups of 32, writes the merge of each group, and passes a last group of one
+  on as it is, until no more than 32 are left, which the last round merges into
+  the output. Keys fold in the inputs' order whatever the rounds, so an
+  associative merge function comes to the same value; which inputs merge
+  together decides how the values group, and so the bytes of a fold over
+  floats, so the number is a constant of the format too
+  (`RUN_MERGE_FAN_IN`). A program's emitted Set or Dict is written so, in the
+  process that emitted it: its runs are merged into one collection, the empty
+  one when it emitted nothing.
 
 ### Folding as added
 

@@ -146,17 +146,19 @@ jobs:
           EAST_SCALE_TESTS: "1"
         run: node --enable-source-maps --test-reporter=spec --test dist/exec-memory.spec.js
 
-  # A record's Saves, each on east-c, on east-node and in e3's own process: one
+  # A record's Saves, each on east-c, on east-node and from a delta kept: one
   # row of a million read and written in as many segments as one of ten
-  # thousand, and every state held to a rebuild. The log has each Save's time
-  # and its launch's memory, by size and by way.
+  # thousand, and every state held to a rebuild. Then the same record size
+  # loaded, from each kind of source. No runner on east-c holds more for more
+  # rows. The log has each write's time and its launch's memory, by size and by
+  # way.
   records:
     name: records
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       E3_RECORD_SCALE_ROWS: ${{ github.event_name == 'pull_request' && '10000,100000' || '10000,1000000' }}
-      E3_RECORD_SCALE_SAVE: "10000"
+      E3_RECORD_SCALE_SAVE: ${{ github.event_name == 'pull_request' && '10000' || '100000' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

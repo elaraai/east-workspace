@@ -4,7 +4,8 @@
  */
 
 /**
- * Applying a mutation delta segment by segment.
+ * Applying a mutation delta segment by segment, by a launch whose units run in
+ * this process (`verify/delta-model.ts`'s `launchedDelta`).
  *
  * One property carries this whole module, and every test here is a way of
  * asking it: **the manifest an apply writes equals the manifest the encoder
@@ -22,13 +23,16 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import {
-  DictType, IntegerType, NullType, SEGMENT_RULE_KEYED, SetType, SortedMap, SortedSet, StringType, StructType,
-  compareFor, decodeBeast2For, toEastTypeValue, variant, type EastType, type ValueTypeOf,
+  DictType, IntegerType, NullType, SetType, SortedMap, SortedSet, StringType, StructType,
+  compareFor, decodeBeast2For, encodeBeast2For, none, toEastTypeValue, variant, type EastType, type ValueTypeOf,
 } from '@elaraai/east';
-import { RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType, type DeltaTarget } from '@elaraai/e3-types';
+import { RecordIndexObjectType, RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType, type DeltaTarget } from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
+import type { MutationTargets } from './execution/interfaces.js';
 import { datasetWrite } from './trees.js';
-import { DeltaConflictError, SummaryIntegrityError, applyDelta, applyDeltaEntries } from './record-apply.js';
+import { DeltaConflictError, SummaryIntegrityError } from './record-apply.js';
+import { appliedDelta } from './record-launch.js';
+import { launchedDelta } from './verify/delta-model.js';
 import { createTestRepo, encodeInSegmentsOf, removeTestRepo, seededStream, storeSegmentsOf } from './test-helpers.js';
 import { LocalStorage } from './storage/local/index.js';
 import type { StorageBackend } from './index.js';
@@ -148,9 +152,26 @@ describe('applying a mutation delta', () => {
       await encodeDatasetBlob(type, entries, (objects) => storage.objects.writeMany(repo, objects)));
   }
 
+  /** Stores the object of an index: a summary by week and press, or entries. */
+  const indexObject = (summary: boolean): Promise<string> => storage.objects.write(repo, encodeBeast2For(RecordIndexObjectType)({
+    keyIr: 'a'.repeat(64), multi: false, valueIr: none,
+    keyType: toEastTypeValue(summary ? WeekPressType : IntegerType), valueType: toEastTypeValue(summary ? RecordSummaryTotalsType : StringType),
+    buildIr: 'b'.repeat(64), runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+    form: summary ? variant('summary', { mergeIr: 'c'.repeat(64) }) : variant('entries', null),
+  }));
+
+  /** Applies a stored delta by a launch, and answers the manifests of what it
+   *  changed. */
+  async function applyDelta(on: StorageBackend, held: ReadonlyMap<string, string>, deltaHash: string): Promise<ReadonlyMap<string, string>> {
+    const indexes = new Map<string, string>();
+    for (const name of held.keys()) if (name !== 'primary') indexes.set(name, await indexObject(name === 'by_week'));
+    const targets: Extract<MutationTargets, { kind: 'plain' }> = { kind: 'plain', targets: held, indexes };
+    return appliedDelta(targets, await launchedDelta(on, repo, targets, deltaHash)).targets;
+  }
+
   /** Apply `ops` to a stored Dict and answer with the new manifest hash. */
   async function applyPlans(hash: string, ops: Array<[unknown, unknown]>): Promise<string> {
-    const written = await applyDelta(storage, repo,
+    const written = await applyDelta(storage,
       new Map([['primary', hash]]),
       await delta('primary', StringType, PlansType, ops));
     return written.get('primary')!;
@@ -301,18 +322,12 @@ describe('applying a mutation delta', () => {
     assert.equal(filled, hash, 'filling an empty record back up reproduces its manifest');
   });
 
-  it('refuses a record an older e3 wrote — cut under another rule, or held as one blob — naming the fix', async () => {
+  it('applies nothing to a collection an older e3 wrote: cut under another rule, or held as one blob', async () => {
     const blob = encodeInSegmentsOf(PlansType, 700)(plansOf(3_000));
     const cut = await storeSegmentsOf(storage, repo, blob);
-    await assert.rejects(applyPlans(cut, [[id(1_234), variant('delete', row(1_234))]]), {
-      message: `store: manifest ${cut.slice(0, 8)} was cut under test/as-encoded, not the current ${SEGMENT_RULE_KEYED}: ` +
-        'an older e3 wrote this repository — re-create it: deploy again and import its data again',
-    });
+    await assert.rejects(applyPlans(cut, [[id(1_234), variant('delete', row(1_234))]]), /\nError: patch: job 0: the base is cut under another rule than the Writer's$/);
     const whole = await storage.objects.write(repo, blob);
-    await assert.rejects(applyPlans(whole, [[id(1_234), variant('delete', row(1_234))]]), {
-      message: `the collection ${whole} is stored as one blob: ` +
-        'an older e3 wrote this repository — re-create it: deploy again and import its data again',
-    });
+    await assert.rejects(applyPlans(whole, [[id(1_234), variant('delete', row(1_234))]]), /\nError: patch: job 0: the base is not a Set's or a Dict's manifest$/);
   });
 
   it('agrees with the door for a Set target', async () => {
@@ -323,7 +338,7 @@ describe('applying a mutation delta', () => {
     after.delete(id(1_500));
     after.add('zzz');
 
-    const written = await applyDelta(storage, repo, new Map([['primary', hash]]),
+    const written = await applyDelta(storage, new Map([['primary', hash]]),
       await delta('primary', StringType, FlagsType, [
         [id(1_500), variant('delete', null)],
         ['zzz', variant('insert', null)],
@@ -352,7 +367,7 @@ describe('applying a mutation delta', () => {
     const deltaHash = await storage.objects.write(repo,
       await encodeDatasetBlob(type, entries, (objects) => storage.objects.writeMany(repo, objects)));
 
-    const written = await applyDelta(storage, repo,
+    const written = await applyDelta(storage,
       new Map([['primary', primary], ['by_due', index], ['untouched', primary]]), deltaHash);
     assert.deepEqual([...written.keys()].sort(), ['by_due', 'primary']);
 
@@ -368,7 +383,7 @@ describe('applying a mutation delta', () => {
     const cost = async (rows: number): Promise<{ reads: number; writes: number; bytes: number }> => {
       const hash = await store(PlansType, plansOf(rows));
       const counted = countingStore(storage);
-      const written = await applyDelta(counted, repo, new Map([['primary', hash]]),
+      const written = await applyDelta(counted, new Map([['primary', hash]]),
         await delta('primary', StringType, PlansType, [[id(rows >> 1), variant('update', variant('patch', {
           due: variant('unchanged', null),
           title: variant('replace', { before: `Plan ${rows >> 1}`, after: 'RETITLED' }),
@@ -402,9 +417,9 @@ describe('applying a mutation delta', () => {
   it('refuses a delta naming a target the record does not hold', async () => {
     const hash = await store(PlansType, plansOf(10));
     await assert.rejects(
-      applyDelta(storage, repo, new Map([['primary', hash]]),
+      applyDelta(storage, new Map([['primary', hash]]),
         await delta('by_nothing', StringType, PlansType, [[id(0), variant('delete', row(0))]])),
-      /does not hold/);
+      /\nError: patch: job 0: the delta has no arm 'primary'$/);
   });
 
   describe("a summary index's arm (#1039)", () => {
@@ -418,7 +433,7 @@ describe('applying a mutation delta', () => {
         compareFor(toEastTypeValue((type as unknown as { key: EastType }).key)) as (a: unknown, b: unknown) => -1 | 0 | 1);
       const deltaHash = await storage.objects.write(repo,
         await encodeDatasetBlob(type, entries, (objects) => storage.objects.writeMany(repo, objects)));
-      return (await applyDelta(storage, repo, new Map([['by_week', hash]]), deltaHash)).get('by_week')!;
+      return (await applyDelta(storage, new Map([['by_week', hash]]), deltaHash)).get('by_week')!;
     }
 
     it('adds each change to the total held: a key held gains, one new is inserted, one whose count reaches zero goes — as the door stores the sums', async () => {
@@ -466,15 +481,6 @@ describe('applying a mutation delta', () => {
       await assert.rejects(applySummary(hash, [[weekOf(5, `${pressOf(7)}a`), { count: -1n, ms: 0n }]]),
         (err: unknown) => err instanceof SummaryIntegrityError && /under \(ik=\(on=\(\), tile=5, key="P-1007a"\), k=null\) would be -1 rows/.test(err.message),
         'taking from a key the summary does not hold');
-    });
-
-    it('refuses an arm that mixes another op among its adds: no program writes one', async () => {
-      const hash = await store(SummaryType, totalsOf(4, 10));
-      await assert.rejects(applyDeltaEntries(storage, repo, new Map([['by_week', hash]]), [
-        { target: 'by_week', key: weekOf(5, pressOf(1)), op: variant('add', { count: 1n, ms: 0n }) },
-        { target: 'by_week', key: weekOf(5, pressOf(2)), op: variant('delete', { count: 3n, ms: 3n * HOUR }) },
-      ]), (err: unknown) => err instanceof SummaryIntegrityError
-        && /^by_week: a summary's arm carries 'delete' under \(ik=\(on=\(\), tile=5, key="P-1002"\), k=null\), where every op adds to a total$/.test(err.message));
     });
   });
 });

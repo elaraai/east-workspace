@@ -98,9 +98,8 @@ export function decodeRecordCommit(data: Uint8Array): RecordCommit {
  *   segments they live in. The state reaches the runner as its manifest, the
  *   segments linked, so nothing on the way reads it whole either.
  * - `patch` — no body; the argument is `PatchType(State)`. What an interactive
- *   edit from a view sends. On a record with no index a patch of per-key
- *   changes runs nothing at all, the only write whose cost is independent of
- *   the record's size.
+ *   edit from a view sends. On a record with no index the program a patch of
+ *   per-key changes runs reads none of the state: the changes are the delta.
  *
  * @remarks
  * A variant, so a mutation object decodes only with one of these: a form this
@@ -132,9 +131,12 @@ export const MutationObjectType = StructType({
   runner: RunnerType,
   /** Which write form this is — see {@link MutationFormType}. */
   form: MutationFormType,
-  /** Hash of the generated program's IR bundle: the one thing that actually
-   *  runs, whatever the form. For the `patch` form `bodyIr` names it too,
-   *  there being no author body. */
+  /** Hash of the generated program: the one thing that actually runs, whatever
+   *  the form. An `edit`'s is a two-pass program ({@link TwoPassProgramType}),
+   *  whose first function runs the body and whose second works out what its
+   *  writes change; any other's, and an `edit`'s as an SDK exported it before
+   *  there were two, is one function's IR bundle. For the `patch` form `bodyIr`
+   *  names it too, there being no author body. */
   programIr: StringType,
 });
 export type MutationObjectType = typeof MutationObjectType;
@@ -694,12 +696,15 @@ export const COMPOSITE_SOURCE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * @property feed - Dataset path of the upstream dataflow producer (`some(path)`)
  *   for fed sources, or `none` for manual `e3 load` sources
  * @property bodyIr - Hash of the author's pure load function IR bundle
- * @property primaryIr - Hash of the Stage 1 primary build program IR bundle
- *   (`(deliveryPiece, oldSourcePiece, emit) => Null`), emitting
- *   `(variant(source, id), row)` into the per-source primary manifest
- * @property deltaIr - Hash of the IR bundle of the program that makes a load by
- *   its changes (`(deliveryPiece, oldSourcePiece, emit) => Null`), emitting a
- *   mutation's delta ({@link mutationDeltaType}), or empty string when unused
+ * @property primaryIr - Hash of the program that writes the source anew, over a
+ *   piece of the delivery and of the rows the source holds, emitting
+ *   `(variant(source, id), row)` into the per-source primary manifest: a
+ *   `source.load`'s is a two-pass program ({@link TwoPassProgramType}), a
+ *   `source.loadDiff`'s one function's IR bundle
+ * @property deltaIr - Hash of the program that makes a load by its changes, over
+ *   the same, emitting a mutation's delta ({@link mutationDeltaType}): a
+ *   two-pass program, or one function's IR bundle as an SDK exported it before
+ *   there were two; or empty string when unused
  * @property partition - Optional `cut` partition specification of both
  *   programs
  * @property runner - Author-chosen runtime the load runs on

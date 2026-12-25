@@ -23,12 +23,18 @@
  * expression tree would be re-evaluated per reference and could capture the
  * wrong bindings.
  *
+ * A program that needs what an author's body writes in key order is two
+ * functions, which one unit runs in turn ({@link TwoPassFunctions}, #2100): the
+ * body's, which emits each write as the body makes it, and the generated one
+ * over those writes, which the runner has put in order between the two. So a
+ * write of any number of rows holds one of them.
+ *
  * @packageDocumentation
  */
 
 import {
-  ArrayType, BooleanType, DictType, East, FunctionType, IntegerType, NullType, OptionType, PatchType, SetType, StringType, StructType,
-  VariantType, compareFor, none, printType, some, variant,
+  ArrayType, BooleanType, DictType, East, FunctionType, IntegerType, NullType, OptionType, PatchType, RefType, SetType, StringType, StructType,
+  VariantType, compareFor, none, printType, ref, some, variant,
   type BlockBuilder, type EastIR, type EastType, type Expr, type FunctionExpr, type Patches,
 } from '@elaraai/east';
 import {
@@ -39,12 +45,47 @@ import { functionAt, sameEastType, signatureOf, type IndexFunction } from './rec
 import { argumentsType, callWithArguments, programOverArguments } from './record-arguments.js';
 import { emptiedRow } from './record-index.js';
 import { NestedPatchedType, NestedTouchedType } from './record-nested-programs.js';
-import { patchTypeOf } from './record-patches.js';
+import type { RowType } from './record-keys.js';
+import { patchTypeOf, structPatchOf } from './record-patches.js';
 import { sourceLoadEmitType } from './record-composite.js';
-import type { MigrationDef, MutationDef, RecordDef, RecordIndexDef, RecordSourceLoadDef } from './types.js';
+import type { IRBundle, MigrationDef, MutationDef, RecordDef, RecordIndexDef, RecordSourceLoadDef } from './types.js';
 import { lazyBuilds, withoutLocation } from './lazy-build.js';
 
 const compareString = compareFor(StringType);
+
+/**
+ * A program of two functions, which one unit runs in turn: what an export
+ * writes as a `TwoPassProgramType` object.
+ *
+ * @remarks
+ * The first emits what it makes as it makes it, in any order. The runner sorts
+ * it, and the second goes over it in key order, beside the program's inputs.
+ */
+export interface TwoPassFunctions {
+  /** `(…inputs, emit) → Null`. */
+  readonly first: IRBundle;
+  /** `(K, V, V) → V`, which makes one of two values the first emitted under one key, the earlier first. With none, a key it emits again is refused. */
+  readonly merge?: IRBundle;
+  /** `(emitted, …inputs, emit) → Null`, over the Dict the first emitted. */
+  readonly second: IRBundle;
+  /** Which of the program's inputs the second takes after that Dict, by their places. */
+  readonly inputs: readonly number[];
+  /** The Dict the second emits into, which is what the program gives. */
+  readonly output: EastType;
+}
+
+/** What a declaration generates: a function, or two that one unit runs in turn. */
+export type GeneratedProgram = IRBundle | TwoPassFunctions;
+
+/**
+ * Whether a generated program is two functions.
+ *
+ * @param program - The program
+ * @returns Whether it is, and not one
+ */
+export function isTwoPass(program: GeneratedProgram): program is TwoPassFunctions {
+  return 'second' in program;
+}
 
 /**
  * Builds a program's IR with no source location captured.
@@ -396,12 +437,23 @@ export function hasKeyedDelta(recordType: EastType): boolean {
   return recordType.type === 'Dict' || recordType.type === 'Set';
 }
 
-/** The foldable op an `edit` body records per key, before the state resolves it
- *  into an insert / delete / update. `set` is deliberately not one of those:
- *  which it becomes depends on whether the record already holds the key, and
- *  the body is not the place that knows. */
-function editOpsType(valueType: EastType, rows: Patches) {
-  return VariantType({ set: valueType, delete: NullType, update: rows.patchType });
+/**
+ * What an `edit` body does with one row, before the state resolves it into an
+ * insert, a delete or an update: the row it sets, the patch it updates the row
+ * by, or a `delete`.
+ *
+ * @remarks
+ * `set` is deliberately not an insert or an update: which it becomes depends on
+ * whether the record already holds the key, and the body is not the place that
+ * knows.
+ */
+function rowWriteType(valueType: EastType, rows: Patches) {
+  return VariantType({ delete: NullType, set: valueType, update: rows.patchType });
+}
+
+/** The writes an `edit` body makes: each under the row it is of and how many the body made before it, so a row's come together, in the order it made them. */
+function rowWritesType(keyType: EastType, valueType: EastType, rows: Patches) {
+  return DictType(StructType({ row: keyType, n: IntegerType }), rowWriteType(valueType, rows));
 }
 
 /** The emit a write's program hands its delta to, entry by entry: `(DeltaKey, DeltaOp) → Null`. */
@@ -413,6 +465,30 @@ function deltaEmitType(
   const composite = options?.composite === true;
   const delta = mutationDeltaType(deltaTargets(recordType, indexes, { composite }), { externalRefusal: composite });
   return FunctionType([delta.key, delta.value], NullType);
+}
+
+/** What rows move of a summary's totals: by the key of each, what it is to have added. */
+function summaryMovesType(index: RecordIndexDef) {
+  return DictType(index.keyType, RecordSummaryTotalsType);
+}
+
+/** What a write's program holds of one summary while it goes over the write's rows ({@link summedRow}). */
+function summaryTableType(index: RecordIndexDef) {
+  return StructType({
+    /** What the rows have moved of its totals, one with another, since the table was last given. */
+    sums: summaryMovesType(index),
+    /** The source those rows are of, in a composite record. */
+    source: RefType(StringType),
+    /** How many moves came to those sums. */
+    summed: RefType(IntegerType),
+    /** How many moves are to be given as they come before the table is used again. */
+    unsummed: RefType(IntegerType),
+  });
+}
+
+/** What a write's program holds of its record's summaries: the table of each, by the summary's name. */
+function summaryTablesType(indexes: readonly RecordIndexDef[]) {
+  return StructType(indexes.filter(summed).map((index): readonly [string, EastType] => [index.name, summaryTableType(index)]));
 }
 
 /** Builds `(key: CompositeKey) => Option<String>`: `some(source)` for external sources, `none` for solution sources. */
@@ -487,7 +563,8 @@ interface CompositeWriteConfig {
  * The types a Dict record's write is built over: its state; its rows'
  * patches; its patch and its ops, typed to the depth a write reads them — an
  * op's `update` is its row's patch, which the write passes on whole — and
- * checked to be East's own; the rows a write touches; and the emit.
+ * checked to be East's own; the emit, and the tables its summaries' totals are
+ * summed in; and what each index makes of a row the write changes.
  */
 function dictWrite(
   keyType: EastType,
@@ -504,6 +581,8 @@ function dictWrite(
   }
   const isComposite = composite !== undefined;
   const variantKey = isComposite ? (keyType as VariantType<Record<string, EastType>>) : undefined;
+  const emitType = deltaEmitType(stateType, indexes, { composite: isComposite });
+  const tablesType = summaryTablesType(indexes);
   return {
     keyType,
     valueType,
@@ -511,9 +590,10 @@ function dictWrite(
     rows,
     patchType,
     opsType,
-    /** The rows a write touches: under each key it changes, the row before and after, and the patch that updated it. */
-    changesType: DictType(keyType, StructType({ held: OptionType(valueType), next: OptionType(valueType), patch: OptionType(rows.patchType) })),
-    emitType: deltaEmitType(stateType, indexes, { composite: isComposite }),
+    emitType,
+    tablesType,
+    /** What each index makes of one row a write changes, in the indexes' order ({@link indexChange}). */
+    changesType: ArrayType(FunctionType([keyType, OptionType(valueType), OptionType(valueType), OptionType(rows.patchType), emitType, tablesType], NullType)),
     isComposite,
     externalSources: composite?.externalSources ?? [],
     externalOf: variantKey !== undefined && composite!.externalSources.length > 0
@@ -526,6 +606,9 @@ function dictWrite(
 
 /** The types a Dict record's write is built over. */
 type DictWrite = ReturnType<typeof dictWrite>;
+
+/** What of them a write gives its summaries' totals by. */
+type SummariesWrite = Pick<DictWrite, 'emitType' | 'tablesType' | 'isComposite'>;
 
 /**
  * Folds a patch of a Dict record into per-key ops: `(State, Patch, verify, Emit) → Ops`.
@@ -643,90 +726,84 @@ export function dictPatchOps(types: DictWrite) {
 }
 
 /**
- * The rows a write touches: `(State, Ops, Emit) → Changes`, under each key it
- * changes the row before it and the row after, and, for a row updated by a
- * patch, the patch — none for a row inserted or deleted.
+ * One row's op written out: `(K, Option<V>, Op, IndexChanges, Emit, Tables) →
+ * Option<String>`, the op emitted under its key and then what it changes of each
+ * index, given the row the record holds.
  *
  * @remarks
  * Applying a patch verifies the row it was made against, and a row that no
  * longer matches is a stale write — the conflict the engine reports when it
- * applies an unindexed record's patch — emitted as the delta's conflict, its
- * row after then `none`. Named in words every runtime shares: each one's own
- * apply message is different.
+ * applies an unindexed record's patch. Nothing is then emitted, and the answer
+ * says what is stale, in words every runtime shares: each one's own apply
+ * message is different. The row it leaves is what each index is given, as the
+ * apply gives the record: the entries are then the ones a rebuild files.
  */
-function rowChanges(types: DictWrite) {
-  const { valueType, stateType, rows, opsType, changesType, emitType } = types;
-  return East.function([stateType, opsType, emitType], OptionType(changesType), ($, state, ops, emit) => {
+function indexedRowStep(types: DictWrite) {
+  const { keyType, valueType, rows, opsType, changesType, emitType, tablesType } = types;
+  const inputs = [keyType, OptionType(valueType), opsType.value, changesType, emitType, tablesType] as const;
+  return East.function([...inputs], OptionType(StringType), ($, key, held, op, changes, emit, tables) => {
     const apply = $.const(rows.apply);
-    const changes = $.let(new Map(), changesType);
-    const conflicted = $.let(false);
-    $.for(ops, ($, op, key) => {
-      const held = $.let(state.tryGet(key));
-      const next = $.let(none, OptionType(valueType));
-      const patched = $.let(none, OptionType(rows.patchType));
-      $.match(op, {
-        insert: ($, value) => {
-          $.match(held, {
-            some: ($) => {
-              $(emit(
-                variant(DELTA_CONFLICT, East.str`insert of ${East.print(key)}, which the record already holds`),
-                variant(DELTA_CONFLICT, null)));
-              $.assign(conflicted, true);
-            },
-            none: ($) => {
-              $.assign(next, some(value));
-            },
-          });
-        },
-        update: ($, patch) => {
-          $.match(held, {
-            some: ($, value) => {
-              $.try(($) => {
-                $.assign(next, some(apply(value, patch)));
-                $.assign(patched, some(patch));
-              }).catch(($) => {
-                $(emit(
-                  variant(DELTA_CONFLICT, East.str`update of ${East.print(key)}, whose row no longer matches the patch`),
-                  variant(DELTA_CONFLICT, null)));
-                $.assign(conflicted, true);
-              });
-            },
-            none: ($) => {
-              $(emit(
-                variant(DELTA_CONFLICT, East.str`update of ${East.print(key)}, which the record does not hold`),
-                variant(DELTA_CONFLICT, null)));
-              $.assign(conflicted, true);
-            },
-          });
-        },
-        delete: ($, expected) => {
-          $.match(held, {
-            some: ($, value) => {
-              $.if(East.notEqual<EastType>(value, expected), ($) => {
-                $(emit(
-                  variant(DELTA_CONFLICT, East.str`delete of ${East.print(key)}, whose row no longer matches the patch`),
-                  variant(DELTA_CONFLICT, null)));
-                $.assign(conflicted, true);
-              });
-            },
-            none: ($) => {
-              $(emit(
-                variant(DELTA_CONFLICT, East.str`delete of ${East.print(key)}, which the record does not hold`),
-                variant(DELTA_CONFLICT, null)));
-              $.assign(conflicted, true);
-            },
-          });
-        },
-      });
-      // Stop immediately once a conflict is emitted so neither primary ops nor
-      // dead index maintenance run on stale rows.
-      $.if(conflicted, ($) => {
-        $.return(none);
-      });
-      $(changes.insert(key, { held, next, patch: patched }));
+    const next = $.let(none, OptionType(valueType));
+    const patched = $.let(none, OptionType(rows.patchType));
+    $.match(op, {
+      insert: ($, value) => {
+        $.match(held, {
+          some: ($) => {
+            $.return(some(East.str`insert of ${East.print(key)}, which the record already holds`));
+          },
+          none: () => {},
+        });
+        $.assign(next, some(value));
+      },
+      update: ($, patch) => {
+        $.assign(patched, some(patch));
+        $.match(held, {
+          some: ($, value) => {
+            $.try(($) => {
+              $.assign(next, some(apply(value, patch)));
+            }).catch(($) => {
+              $.return(some(East.str`update of ${East.print(key)}, whose row no longer matches the patch`));
+            });
+          },
+          none: ($) => {
+            $.return(some(East.str`update of ${East.print(key)}, which the record does not hold`));
+          },
+        });
+      },
+      delete: ($, expected) => {
+        $.match(held, {
+          some: ($, value) => {
+            $.if(East.notEqual<EastType>(value, expected), ($) => {
+              $.return(some(East.str`delete of ${East.print(key)}, whose row no longer matches the patch`));
+            });
+          },
+          none: ($) => {
+            $.return(some(East.str`delete of ${East.print(key)}, which the record does not hold`));
+          },
+        });
+      },
     });
-    return some(changes);
+    $(emit(variant('primary', key), variant('primary', op)));
+    $.for(changes, ($, change) => {
+      $(change(key, held, next, patched, emit, tables));
+    });
+    return none;
   });
+}
+
+/** {@link indexedRowStep} for a record of no index: the op under its key, and nothing checked, as the patch that applies it checks the row. */
+function plainRowStep(types: DictWrite) {
+  const { keyType, valueType, opsType, changesType, emitType, tablesType } = types;
+  const inputs = [keyType, OptionType(valueType), opsType.value, changesType, emitType, tablesType] as const;
+  return East.function([...inputs], OptionType(StringType), ($, key, _held, op, _changes, emit, _tables) => {
+    $(emit(variant('primary', key), variant('primary', op)));
+    return none;
+  });
+}
+
+/** How a row's op is written out, for a record's indexes: {@link indexedRowStep}, or {@link plainRowStep} for one that has none. */
+function rowStep(types: DictWrite, indexes: readonly RecordIndexDef[]) {
+  return indexes.length === 0 ? plainRowStep(types) : indexedRowStep(types);
 }
 
 /**
@@ -795,11 +872,7 @@ function entriesByPatch(
     if (valueType.type !== 'Struct') {
       throw new Error(`an entries index's row is a Struct, not ${printType(valueType)}`);
     }
-    const patchesType = StructType(Object.entries(valueType.fields).map(([name, type]) => [name, patchTypeOf(type)] as const));
-    const rowPatchType = VariantType({ unchanged: NullType, replace: StructType({ before: valueType, after: valueType }), patch: patchesType });
-    if (!sameEastType(rowPatchType, patchTypeOf(valueType))) {
-      throw new Error(`an entries index's patch of ${printType(valueType)} is not East's ${printType(patchTypeOf(valueType))}`);
-    }
+    const rowPatchType = structPatchOf(valueType);
     const fieldPatchType = VariantType({
       unchanged: NullType,
       replace: StructType({ before: entriesType, after: entriesType }),
@@ -1012,9 +1085,23 @@ function rowEntriesMaintenance(
 }
 
 /**
- * A summary index's maintenance for one row ({@link indexMaintenance},
- * #1039): under each key the row moves, what it took away and what it gives,
- * summed, as an `add` — and none where the two cancel.
+ * A summary index's maintenance for one row ({@link indexMaintenance}, #1039):
+ * what the row moves of its totals ({@link summaryMoves}), each as an `add`.
+ */
+function summaryMaintenance(index: RecordIndexDef, keyType: EastType, valueType: EastType, rowPatchType: EastType) {
+  const opsType = maintenanceOpsType(index, keyType);
+  const moves = summaryMoves(index, keyType, valueType, rowPatchType);
+  return East.function([keyType, OptionType(valueType), OptionType(valueType), OptionType(rowPatchType)], opsType, ($, key, held, next, patch) => {
+    const movesOf = $.const(moves);
+    // A summary's entry stands for every row of its key, so its `k` is Null.
+    return movesOf(key, held, next, patch).toDict((_$, _change, ik) => ({ ik, k: null }), (_$, change) => variant('add', change));
+  });
+}
+
+/**
+ * What one row moves of a summary's totals: `(K, Option<V>, Option<V>,
+ * Option<RowPatch>) → Moves`, under each key what it took away and what it
+ * gives, summed, and none where the two cancel.
  *
  * @remarks
  * A write reads the record, never the summary, so it says what changed rather
@@ -1025,14 +1112,14 @@ function rowEntriesMaintenance(
  * and values, so what those the patch names took away and gave is what the two
  * rows' difference is, and a write reads no item it did not touch. A replace
  * on the way leaves the two rows to be read whole, as a row inserted or
- * deleted is. Both give the same `add`s.
+ * deleted is. Both give the same.
  */
-function summaryMaintenance(index: RecordIndexDef, keyType: EastType, valueType: EastType, rowPatchType: EastType) {
-  const whole = wholeRowsMaintenance(index, keyType, valueType, rowPatchType);
+function summaryMoves(index: RecordIndexDef, keyType: EastType, valueType: EastType, rowPatchType: EastType) {
+  const whole = wholeRowsMoves(index, keyType, valueType, rowPatchType);
   if (index.span === undefined) return whole;
-  const opsType = DictType(indexEntryKeyType(NullType, index.keyType), RecordSummaryOpType);
+  const movesType = summaryMovesType(index);
   const walk = functionAt(index.span.touched, [valueType, valueType, rowPatchType], NestedTouchedType(valueType));
-  return East.function([keyType, OptionType(valueType), OptionType(valueType), OptionType(rowPatchType)], opsType, ($, key, held, next, patch) => {
+  return East.function([keyType, OptionType(valueType), OptionType(valueType), OptionType(rowPatchType)], movesType, ($, key, held, next, patch) => {
     const sums = $.const(whole);
     const touched = $.const(walk);
     $.match(patch, {
@@ -1053,177 +1140,446 @@ function summaryMaintenance(index: RecordIndexDef, keyType: EastType, valueType:
   });
 }
 
-/** A summary index's maintenance for one row from the two rows whole ({@link summaryMaintenance}): what the row before took away, and what the row after gives. */
-function wholeRowsMaintenance(index: RecordIndexDef, keyType: EastType, valueType: EastType, rowPatchType: EastType) {
-  // A summary's entry stands for every row of its key, so its `k` is Null.
-  const opsType = DictType(indexEntryKeyType(NullType, index.keyType), RecordSummaryOpType);
-  const totalsType = DictType(index.keyType, RecordSummaryTotalsType);
-  const contributions = functionAt(index.keyFn, [keyType, valueType], totalsType);
-  return East.function([keyType, OptionType(valueType), OptionType(valueType), OptionType(rowPatchType)], opsType, ($, key, held, next, _patch) => {
+/** What one row moves of a summary's totals, from the two rows whole ({@link summaryMoves}): what the row before took away, and what the row after gives. */
+function wholeRowsMoves(index: RecordIndexDef, keyType: EastType, valueType: EastType, rowPatchType: EastType) {
+  const movesType = summaryMovesType(index);
+  const contributions = functionAt(index.keyFn, [keyType, valueType], movesType);
+  return East.function([keyType, OptionType(valueType), OptionType(valueType), OptionType(rowPatchType)], movesType, ($, key, held, next, _patch) => {
     const contribute = $.const(contributions);
-    const signed = $.const(PROGRAM_FNS.signedTotals);
     const add = $.const(PROGRAM_FNS.addedTotals);
-    const sums = $.let(new Map(), totalsType);
+    const sums = $.let(new Map(), movesType);
     $.match(held, {
       some: ($, row) => {
-        $(sums.unionInPlace(contribute(key, row).map(($, part) => signed(part, -1n)), ($, was, part) => add(was, part)));
+        $.assign(sums, contribute(key, row).map((_$, part) => ({ count: part.count.negate(), ms: part.ms.negate() })));
       },
       none: () => {},
     });
     $.match(next, {
       some: ($, row) => {
-        $(sums.unionInPlace(contribute(key, row), ($, was, part) => add(was, part)));
+        $(sums.unionInPlace(contribute(key, row), (_$, was, part) => add(was, part)));
       },
       none: () => {},
     });
-    const ops = $.let(new Map(), opsType);
-    $.for(sums, ($, change, ik) => {
-      $.if(change.count.notEqual(0n).or(() => change.ms.notEqual(0n)), ($) => {
-        $(ops.insert({ ik, k: null }, variant('add', change)));
-      });
-    });
-    return ops;
+    return sums.filter((_$, change) => change.count.notEqual(0n).or(() => change.ms.notEqual(0n)));
   });
 }
 
 /**
- * One index's changes for a write's touched rows: `(Changes, Emit) → Null`,
- * its maintenance ({@link indexMaintenance}) run on each row, and each op it
- * gives emitted under the index. A summary's `add`s are summed across the rows
- * first, so the delta holds a key once, and never a change of nothing.
+ * The row's fields that alone say what an index holds of a row, where it is
+ * declared by fields and carries nothing of the row: an index `on` fields, an
+ * interval index, a summary and the record's totals.
+ *
+ * @returns The fields; undefined for an index whose key is a function of the
+ *   author's, for one that carries something of its row, and for one that is
+ *   maintained by the row's patch already
  */
-function indexDelta(index: RecordIndexDef, types: DictWrite) {
-  const { keyType, valueType, rows, changesType, emitType, tagOf } = types;
-  if (!summed(index)) {
-    const maintain = entriesMaintenance(index, keyType, valueType, rows.patchType);
-    return East.function([changesType, emitType], NullType, ($, changes, emit) => {
-      const maintainFn = $.const(maintain);
-      $.for(changes, ($, change, key) => {
-        $.for(maintainFn(key, change.held, change.next, change.patch), ($, op, entry) => {
-          $(emit(variant(index.name, entry), variant(index.name, op)));
-        });
-      });
+function fieldsRead({ on = [], interval, summary, valueFn, nested, entries, span }: RecordIndexDef): readonly string[] | undefined {
+  if (valueFn !== undefined || nested !== undefined || entries !== undefined || span !== undefined) return undefined;
+  const event = interval ?? summary;
+  const fields = [...on, ...(summary?.key === undefined ? [] : [summary.key]), ...(event === undefined ? [] : [event.from, event.to])];
+  // Each once: an event may start and end at one field, and an interval index may be led by the field its events end at
+  return fields.length === 0 ? undefined : [...new Set(fields)];
+}
+
+/** Whether a row's patch leaves some of its fields as they were: `(RowPatch) → Boolean`. One that replaces the row, or a field, changes it. */
+function leavesFields(rowType: RowType, fields: readonly string[]) {
+  const patchType = structPatchOf(rowType);
+  // Those fields' patches, and what they are where each leaves its field
+  const patchesType: RowType = StructType(fields.map((field): readonly [string, EastType] => [field, patchType.cases.patch.fields[field]!]));
+  const left = Object.fromEntries(fields.map((field) => [field, variant('unchanged', null)]));
+  return East.function([patchType], BooleanType, ($, patch) => {
+    const unchanged = $.const(left, patchesType);
+    $.match(patch, {
+      unchanged: ($) => {
+        $.return(true);
+      },
+      replace: () => {},
+      patch: ($, patches) => {
+        $.return(East.equal(East.struct(patchesType, East.fields(patches, fields)), unchanged));
+      },
     });
-  }
-  const maintain = summaryMaintenance(index, keyType, valueType, rows.patchType);
-  if (tagOf !== undefined) {
-    const sumsType = DictType(indexEntryKeyType(StringType, index.keyType), RecordSummaryTotalsType);
-    return East.function([changesType, emitType], NullType, ($, changes, emit) => {
-      const maintainFn = $.const(maintain);
-      const sourceOf = $.const(tagOf);
-      const add = $.const(PROGRAM_FNS.addedTotals);
-      const sums = $.let(new Map(), sumsType);
-      $.for(changes, ($, change, key) => {
-        const src = $.const(sourceOf(key as never));
-        $.for(maintainFn(key, change.held, change.next, change.patch), ($, op, entry) => {
-          $(sums.insertOrUpdate({ ik: entry.ik, k: src }, op.unwrap('add'), ($, was, part) => add(was, part)));
+    return false;
+  });
+}
+
+/**
+ * What one index makes of one row a write changes: `(K, Option<V>, Option<V>,
+ * Option<RowPatch>, Emit, Tables) → Null`, an index of entries as {@link maintainedRow}
+ * makes it and a summary as {@link summedRow}, which `most` is for. An index is
+ * passed over for a row whose patch leaves every field it reads as it was
+ * ({@link fieldsRead}): what it holds of the row is what it held.
+ */
+function indexChange(index: RecordIndexDef, types: DictWrite, most?: bigint) {
+  const { keyType, valueType, rows, emitType, tablesType } = types;
+  const maintained = summed(index) ? summedRow(index, types, most) : maintainedRow(index, types);
+  const fields = fieldsRead(index);
+  if (fields === undefined || valueType.type !== 'Struct') return maintained;
+  const leaves = leavesFields(valueType, fields);
+  const inputs = [keyType, OptionType(valueType), OptionType(valueType), OptionType(rows.patchType), emitType, tablesType] as const;
+  return East.function([...inputs], NullType, ($, key, held, next, patch, emit, tables) => {
+    const leavesFn = $.const(leaves);
+    const maintainFn = $.const(maintained);
+    $.match(patch, {
+      some: ($, rowPatch) => {
+        $.if(leavesFn(rowPatch as never), ($) => {
+          $.return(null);
         });
-      });
-      $.for(sums, ($, change, entry) => {
-        $.if(change.count.notEqual(0n).or(() => change.ms.notEqual(0n)), ($) => {
-          $(emit(variant(index.name, entry), variant(index.name, variant('add', change))));
-        });
-      });
+      },
+      none: () => {},
     });
-  }
-  const sumsType = DictType(indexEntryKeyType(NullType, index.keyType), RecordSummaryTotalsType);
-  return East.function([changesType, emitType], NullType, ($, changes, emit) => {
+    $(maintainFn(key, held, next, patch, emit, tables));
+  });
+}
+
+/** An index of entries' maintenance ({@link indexMaintenance}) run on one row a write changes, and each op it gives emitted under the index. */
+function maintainedRow(index: RecordIndexDef, types: DictWrite) {
+  const { keyType, valueType, rows, emitType, tablesType } = types;
+  const inputs = [keyType, OptionType(valueType), OptionType(valueType), OptionType(rows.patchType), emitType, tablesType] as const;
+  const maintain = entriesMaintenance(index, keyType, valueType, rows.patchType);
+  return East.function([...inputs], NullType, ($, key, held, next, patch, emit, _tables) => {
     const maintainFn = $.const(maintain);
-    const add = $.const(PROGRAM_FNS.addedTotals);
-    const sums = $.let(new Map(), sumsType);
-    $.for(changes, ($, change, key) => {
-      $.for(maintainFn(key, change.held, change.next, change.patch), ($, op, entry) => {
-        $(sums.insertOrUpdate(entry, op.unwrap('add'), ($, was, part) => add(was, part)));
-      });
-    });
-    $.for(sums, ($, change, entry) => {
-      $.if(change.count.notEqual(0n).or(() => change.ms.notEqual(0n)), ($) => {
-        $(emit(variant(index.name, entry), variant(index.name, variant('add', change))));
-      });
+    $.for(maintainFn(key, held, next, patch), ($, op, entry) => {
+      $(emit(variant(index.name, entry), variant(index.name, op)));
     });
   });
 }
 
 /**
- * Every index's changes for a write's touched rows, each index in turn:
- * `(Changes, Emit) → Null`, a function calling the ones before it and then
- * its own index's.
+ * A summary's part of one row a write changes: what the row moves of its totals
+ * ({@link summaryMoves}), summed in the summary's table ({@link summedMoves}),
+ * since many rows move one total.
+ *
+ * @remarks
+ * In a composite record a total is kept for each source, and a table is of one
+ * source's rows: what it holds is given where another's begin. Rows are gone over
+ * in key order, so a source's come together.
  */
-function indexesChanges(indexes: readonly RecordIndexDef[], types: DictWrite) {
-  const { changesType, emitType } = types;
-  return indexes.reduce(
-    (earlier, index) => {
-      const own = indexDelta(index, types);
-      return East.function([changesType, emitType], NullType, ($, changes, emit) => {
-        const before = $.const(earlier);
-        const these = $.const(own);
-        $(before(changes, emit));
-        $(these(changes, emit));
-      });
-    },
-    East.function([changesType, emitType], NullType, () => null),
-  );
+function summedRow(index: RecordIndexDef, types: DictWrite, most?: bigint) {
+  const { keyType, valueType, rows, emitType, tablesType, tagOf } = types;
+  const inputs = [keyType, OptionType(valueType), OptionType(valueType), OptionType(rows.patchType), emitType, tablesType] as const;
+  const tableType = summaryTableType(index);
+  const moves = summaryMoves(index, keyType, valueType, rows.patchType);
+  const sum = summedMoves(index, types, most);
+  if (tagOf === undefined) {
+    return East.function([...inputs], NullType, ($, key, held, next, patch, emit, tables) => {
+      const movesOf = $.const(moves);
+      const sumFn = $.const(sum);
+      $(sumFn(East.field(tables, index.name, tableType), movesOf(key, held, next, patch), emit));
+    });
+  }
+  const give = givenTable(index, types);
+  return East.function([...inputs], NullType, ($, key, held, next, patch, emit, tables) => {
+    const movesOf = $.const(moves);
+    const sumFn = $.const(sum);
+    const giveFn = $.const(give);
+    const sourceOf = $.const(tagOf);
+    const table = $.const(East.field(tables, index.name, tableType));
+    const source = $.const(sourceOf(key as never));
+    $.if(table.source.get().notEqual(source), ($) => {
+      $(giveFn(table, emit));
+      $(table.source.update(source));
+    });
+    $(sumFn(table, movesOf(key, held, next, patch), emit));
+  });
 }
 
-/** A write's own ops, each under its key: `(Ops, Emit) → Null`. */
-function primaryOps(opsType: DictType<EastType, EastType>, emitType: DictWrite['emitType']) {
-  return East.function([opsType, emitType], NullType, ($, ops, emit) => {
+/**
+ * The most totals of one summary a program of two functions sums at once, but for
+ * what one row moves. Where a write moves more, it gives them a table at a time,
+ * and its output's merge makes one of what was given of each.
+ */
+const TOTALS_HELD = 16_384n;
+
+/**
+ * How many moves of each of its totals, one with another, make a table worth
+ * having filled. To sum a move costs most of what giving it costs, so a table
+ * that made few of its moves one cost more than it saved.
+ */
+const MOVES_A_TOTAL = 4n;
+
+/** How many tables' worth of moves are given as they come after a table that was not worth it, before the next: later rows may share what those did not. */
+const TABLES_UNSUMMED = 32n;
+
+/**
+ * Sums what a row moves of a summary's totals in its table: `(Table, Moves, Emit)
+ * → Null`.
+ *
+ * @remarks
+ * Given `most`, a table that has come to hold more totals than that is given and
+ * begun again; or, where it made few of its moves one ({@link MOVES_A_TOTAL}),
+ * what the next rows move is given as it comes first ({@link TABLES_UNSUMMED}). A
+ * total may so be given again, which only an output whose kind names the merge
+ * that sums them takes (e3-core's `deltaMerge`), as that of a program of two
+ * functions does.
+ */
+function summedMoves(index: RecordIndexDef, types: SummariesWrite, most?: bigint) {
+  const inputs = [summaryTableType(index), summaryMovesType(index), types.emitType] as const;
+  if (most === undefined) {
+    return East.function([...inputs], NullType, ($, table, moved, _emit) => {
+      const added = $.const(PROGRAM_FNS.addedTotals);
+      $(table.sums.unionInPlace(moved, (_$, was, part) => added(was, part)));
+    });
+  }
+  const give = givenTotals(index, types);
+  const giveTable = givenTable(index, types);
+  return East.function([...inputs], NullType, ($, table, moved, emit) => {
+    const added = $.const(PROGRAM_FNS.addedTotals);
+    const giveFn = $.const(give);
+    const giveTableFn = $.const(giveTable);
+    const unsummed = $.const(table.unsummed.get());
+    $.if(unsummed.greater(0n), ($) => {
+      $(table.unsummed.update(unsummed.subtract(moved.size())));
+      $(giveFn(table.source.get(), moved, emit));
+      $.return(null);
+    });
+    $(table.sums.unionInPlace(moved, (_$, was, part) => added(was, part)));
+    $(table.summed.update(table.summed.get().add(moved.size())));
+    $.if(table.sums.size().greater(most), ($) => {
+      $.if(table.summed.get().less(most * MOVES_A_TOTAL), ($) => {
+        const until = $.const(most * TABLES_UNSUMMED);
+        $(table.unsummed.update(until));
+      });
+      $(giveTableFn(table, emit));
+    });
+  });
+}
+
+/** Gives what rows of a source moved of a summary's totals: `(String, Moves, Emit) → Null`, each an `add` of its entry, but for one that comes to nothing. */
+function givenTotals(index: RecordIndexDef, { emitType, isComposite }: SummariesWrite) {
+  const inputs = [StringType, summaryMovesType(index), emitType] as const;
+  if (isComposite) {
+    return East.function([...inputs], NullType, ($, source, moved, emit) => {
+      $.for(moved, ($, change, ik) => {
+        $.if(change.count.notEqual(0n).or(() => change.ms.notEqual(0n)), ($) => {
+          $(emit(variant(index.name, { ik, k: source }), variant(index.name, variant('add', change))));
+        });
+      });
+    });
+  }
+  return East.function([...inputs], NullType, ($, _source, moved, emit) => {
+    $.for(moved, ($, change, ik) => {
+      $.if(change.count.notEqual(0n).or(() => change.ms.notEqual(0n)), ($) => {
+        $(emit(variant(index.name, { ik, k: null }), variant(index.name, variant('add', change))));
+      });
+    });
+  });
+}
+
+/** Gives what a summary's table holds, and empties it: `(Table, Emit) → Null`. */
+function givenTable(index: RecordIndexDef, types: SummariesWrite) {
+  const tableType = summaryTableType(index);
+  const give = givenTotals(index, types);
+  return East.function([tableType, types.emitType], NullType, ($, table, emit) => {
+    const giveFn = $.const(give);
+    const zero = $.const(0n);
+    $(giveFn(table.source.get(), table.sums, emit));
+    $(table.sums.clear());
+    $(table.summed.update(zero));
+  });
+}
+
+/**
+ * The program a runner calls, from the walk over a write's rows: `(A, B, Emit)
+ * → Null` from `(A, B, Emit, Tables) → Null`, which emits each row's ops as it
+ * reaches the row and sums what the row moves of each summary's totals in that
+ * summary's table ({@link summedRow}). What a table still holds is given once the
+ * walk has ended.
+ */
+function withTables<B extends EastType>(
+  a: EastType, b: B, walk: FunctionExpr<[EastType, B, EastType, EastType], NullType>, indexes: readonly RecordIndexDef[], types: SummariesWrite,
+): FunctionExpr<[EastType, B, EastType], NullType>;
+function withTables(
+  a: EastType, b: EastType, walk: FunctionExpr<[EastType, EastType, EastType, EastType], NullType>, indexes: readonly RecordIndexDef[], types: SummariesWrite,
+): FunctionExpr<[EastType, EastType, EastType], NullType> {
+  const { emitType, tablesType } = types;
+  const summaries = indexes.filter(summed);
+  const begun = Object.fromEntries(summaries.map(({ name }) => [name, { sums: new Map(), source: ref(''), summed: ref(0n), unsummed: ref(0n) }]));
+  const left = summaries.map((index) => {
+    const tableType = summaryTableType(index);
+    const give = givenTable(index, types);
+    return East.function([tablesType, emitType], NullType, ($, tables, emit) => {
+      const giveFn = $.const(give);
+      $(giveFn(East.field(tables, index.name, tableType), emit));
+    });
+  });
+  return East.function([a, b, emitType], NullType, ($, first, second, emit) => {
+    const walkFn = $.const(walk);
+    const leftIn = $.const(left, ArrayType(FunctionType([tablesType, emitType], NullType)));
+    const tables = $.let(begun, tablesType);
+    $(walkFn(first, second, emit, tables));
+    $.for(leftIn, ($, give) => {
+      $(give(tables, emit));
+    });
+  });
+}
+
+/** The delta of a write whose record has no indexes, once its ops are known: `(State, Ops, Emit, Tables) → Null`, each op under its key. */
+function primaryApply(stateType: EastType, opsType: DictType<EastType, EastType>, { emitType, tablesType }: SummariesWrite) {
+  return East.function([stateType, opsType, emitType, tablesType], NullType, ($, _state, ops, emit, _tables) => {
     $.for(ops, ($, op, key) => {
       $(emit(variant('primary', key), variant('primary', op)));
     });
   });
 }
 
-/** The delta of a write whose record has no indexes, once its ops are known: `(State, Ops, Emit) → Null`, each op under its key. */
-function primaryApply(stateType: EastType, opsType: DictType<EastType, EastType>, emitType: DictWrite['emitType']) {
-  const primary = primaryOps(opsType, emitType);
-  return East.function([stateType, opsType, emitType], NullType, ($, _state, ops, emit) => {
-    const own = $.const(primary);
-    $(own(ops, emit));
-  });
-}
-
 /**
  * The delta of a Dict record's write, once its ops are known: `(State, Ops,
- * Emit) → Null`, each op under its key and, where the record has indexes, each
- * index's changes for the rows the ops touch.
+ * Emit, Tables) → Null`, each op under its key and, where the record has indexes,
+ * each index's changes for the row it touches, a row at a time in key order.
+ *
+ * @remarks
+ * The first stale row ends the write: it is emitted as the delta's conflict,
+ * with neither its op nor any index's. The ops of the rows before it may have
+ * been emitted by then. They are never applied, since a delta that holds a
+ * conflict is refused for it before any of it is.
  */
 function dictApply(indexes: readonly RecordIndexDef[], types: DictWrite) {
-  const { stateType, opsType, emitType } = types;
-  if (indexes.length === 0) return primaryApply(stateType, opsType, emitType);
-  const primary = primaryOps(opsType, emitType);
-  const touched = rowChanges(types);
-  const maintain = indexesChanges(indexes, types);
-  return East.function([stateType, opsType, emitType], NullType, ($, state, ops, emit) => {
-    const own = $.const(primary);
-    const rows = $.const(touched);
-    const indexed = $.const(maintain);
-    // Validate row changes before emitting primary ops or running index
-    // maintenance so any stale-patch conflict emits only DELTA_CONFLICT.
-    $.match(rows(state, ops, emit), {
-      none: () => {},
-      some: ($, changes) => {
-        $(own(ops, emit));
-        $(indexed(changes, emit));
-      },
+  const { stateType, opsType, emitType, tablesType, changesType } = types;
+  if (indexes.length === 0) return primaryApply(stateType, opsType, types);
+  const step = indexedRowStep(types);
+  const own = indexes.map((index) => indexChange(index, types));
+  return East.function([stateType, opsType, emitType, tablesType], NullType, ($, state, ops, emit, tables) => {
+    const stepFn = $.const(step);
+    const changes = $.const(own, changesType);
+    $.for(ops, ($, op, key) => {
+      $.match(stepFn(key, state.tryGet(key), op, changes, emit, tables), {
+        none: () => {},
+        some: ($, stale) => {
+          $(emit(variant(DELTA_CONFLICT, stale), variant(DELTA_CONFLICT, null)));
+          $.return(null);
+        },
+      });
     });
   });
 }
 
 /**
- * Runs an `edit` body against a capability that folds its writes, then resolves
- * the fold into per-key ops: `(State, Args, Emit) → Ops`.
+ * What a row's writes come to, and the one made after them, as one: `(K,
+ * Option<V>, Write, Write) → Option<Write>`, given the row the record holds.
  *
  * @remarks
- * `set` is the reason the fold has its own op type: whether it becomes an
- * insert or an update is a fact about the record, not about the body, and the
- * body is not asked to know. Resolving it here is also where a `delete` or an
- * `update` of a key the record does not hold is found — emitted as the
- * delta's conflict naming the key, as an apply would name it, rather than
- * reaching the apply as an op that cannot be represented.
+ * A `set` takes the place of what came before it, an `update` after a `set`
+ * changes the row set, and an `update` after another composes with it. A row
+ * the body set itself and deletes again was never the record's, so nothing is
+ * left of it.
+ *
+ * An `update` of a row the body deleted fails the mutation, as does one whose
+ * patch does not fit what the body had made of the row: the row it set, or, as
+ * far as two patches tell, its update before. So the writes are taken one at a
+ * time, in the order made: two updates made one before the `set` they follow
+ * would lose what the second was made against.
  */
-function editOps(fn: IndexFunction, argTypes: readonly EastType[], types: DictWrite) {
-  const { keyType, valueType, stateType, rows, opsType, emitType, solutionCases } = types;
+function foldedWrite(types: DictWrite) {
+  const { keyType, valueType, rows } = types;
+  const writeType = rowWriteType(valueType, rows);
+  return East.function([keyType, OptionType(valueType), writeType, writeType], OptionType(writeType), ($, key, held, made, write) => {
+    const apply = $.const(rows.apply);
+    const compose = $.const(rows.compose);
+    const now = $.let(some(write), OptionType(writeType));
+    $.match(write, {
+      set: () => {},
+      delete: ($) => {
+        $.if(held.hasTag('none').and(() => made.hasTag('set')), ($) => {
+          $.assign(now, none);
+        });
+      },
+      update: ($, patch) => {
+        $.if(made.hasTag('delete'), ($) => {
+          $.error(East.str`update of ${East.print(key)}, which this mutation already deleted`);
+        });
+        $.try(($) => {
+          $.match(made, {
+            set: ($, value) => {
+              $.assign(now, some(variant('set', apply(value, patch))));
+            },
+            update: ($, first) => {
+              $.assign(now, some(variant('update', compose(first, patch))));
+            },
+            delete: () => {},
+          });
+        }).catch(($, why) => {
+          $.error(East.str`update of ${East.print(key)}, whose patch does not fit what this mutation had made of the row: ${why}`);
+        });
+      },
+    });
+    return now;
+  });
+}
+
+/**
+ * A row's end: `(K, Option<V>, Option<Write>, IndexChanges, Emit, Tables) →
+ * Option<String>`, what the body's writes of it come to, resolved against the
+ * row the record holds and written out by `step`; or why it is stale.
+ *
+ * @remarks
+ * Here a `set` becomes an insert or an update, which is a fact about the
+ * record, and here a `delete` or an `update` of a key the record does not hold
+ * is found, named as an apply would name it, rather than reaching the apply as
+ * an op that cannot be represented. A `set` of what the record already holds
+ * changed nothing, and a delta says what changed: an op for it would re-cut the
+ * segment to the bytes it already has and count itself in the history.
+ */
+function settledRow(types: DictWrite, step: ReturnType<typeof indexedRowStep>) {
+  const { keyType, valueType, rows, changesType, emitType, tablesType } = types;
+  const writeType = rowWriteType(valueType, rows);
+  const inputs = [keyType, OptionType(valueType), OptionType(writeType), changesType, emitType, tablesType] as const;
+  return East.function([...inputs], OptionType(StringType), ($, key, held, made, changes, emit, tables) => {
+    const diff = $.const(rows.diff);
+    const stepFn = $.const(step);
+    $.match(made, {
+      none: () => {},
+      some: ($, write) => {
+        $.match(write, {
+          set: ($, value) => {
+            $.match(held, {
+              some: ($, prior) => {
+                $.if(East.notEqual<EastType>(prior, value), ($) => {
+                  $.return(stepFn(key, held, variant('update', diff(prior, value)), changes, emit, tables));
+                });
+              },
+              none: ($) => {
+                $.return(stepFn(key, held, variant('insert', value), changes, emit, tables));
+              },
+            });
+          },
+          delete: ($) => {
+            $.match(held, {
+              some: ($, prior) => {
+                $.return(stepFn(key, held, variant('delete', prior), changes, emit, tables));
+              },
+              none: ($) => {
+                $.return(some(East.str`delete of ${East.print(key)}, which the record does not hold`));
+              },
+            });
+          },
+          update: ($, patch) => {
+            $.match(held, {
+              some: ($) => {
+                $.return(stepFn(key, held, variant('update', patch), changes, emit, tables));
+              },
+              none: ($) => {
+                $.return(some(East.str`update of ${East.print(key)}, which the record does not hold`));
+              },
+            });
+          },
+        });
+      },
+    });
+    return none;
+  });
+}
+
+/**
+ * The first function of an `edit`: `(State, Args, Emit) → Null`, the author's
+ * body run against a capability that emits each write as the body makes it,
+ * under its row and how many came before it.
+ *
+ * @remarks
+ * A row is taken as it is when it is handed over: the runner writes an entry as
+ * it is emitted.
+ */
+function editWrites(fn: IndexFunction, argTypes: readonly EastType[], types: DictWrite) {
+  const { keyType, valueType, stateType, rows, solutionCases } = types;
   const capKeyType: EastType = solutionCases !== undefined ? VariantType(solutionCases) : keyType;
   // The capability, typed as the ops are: its `update` takes the row's patch, checked to be East's own.
   const editType = StructType({
@@ -1254,153 +1610,96 @@ function editOps(fn: IndexFunction, argTypes: readonly EastType[], types: DictWr
         return widen(solKey).unwrap();
       });
     })()
-    : undefined;
-  const editsType = DictType(keyType, editOpsType(valueType, rows));
+    : East.function([capKeyType], keyType, (_$, key) => key);
+  const writesType = rowWritesType(keyType, valueType, rows);
+  const writeEmitType = FunctionType([writesType.key, writesType.value], NullType);
   const argsType = argumentsType(argTypes);
   const body = callWithArguments(fn, stateType, argTypes, [editType], NullType);
-  const resolve = East.function([stateType, editsType, emitType], opsType, ($, state, edits, emit) => {
-    const diff = $.const(rows.diff);
-    const ops = $.let(new Map(), opsType);
-    $.for(edits, ($, edit, key) => {
-      const held = $.let(state.tryGet(key));
-      $.match(edit, {
-        set: ($, value) => {
-          $.match(held, {
-            some: ($, prior) => {
-              // A `set` of what the record already holds changed nothing, and a
-              // delta says what changed: an op here would re-cut the segment to
-              // the bytes it already has and count itself in the history.
-              $.if(East.notEqual<EastType>(prior, value), ($) => {
-                $(ops.insertOrUpdate(key, variant('update', diff(prior, value))));
-              });
-            },
-            none: ($) => {
-              $(ops.insertOrUpdate(key, variant('insert', value)));
-            },
-          });
-        },
-        delete: ($) => {
-          $.match(held, {
-            some: ($, prior) => {
-              $(ops.insertOrUpdate(key, variant('delete', prior)));
-            },
-            none: ($) => {
-              $(emit(
-                variant(DELTA_CONFLICT, East.str`delete of ${East.print(key)}, which the record does not hold`),
-                variant(DELTA_CONFLICT, null)));
-              $.return(East.value(new Map(), opsType));
-            },
-          });
-        },
-        update: ($, patch) => {
-          $.match(held, {
-            some: ($) => {
-              $(ops.insertOrUpdate(key, variant('update', patch)));
-            },
-            none: ($) => {
-              $(emit(
-                variant(DELTA_CONFLICT, East.str`update of ${East.print(key)}, which the record does not hold`),
-                variant(DELTA_CONFLICT, null)));
-              $.return(East.value(new Map(), opsType));
-            },
-          });
-        },
-      });
-    });
-    return ops;
-  });
-  const recordDelete = East.function([stateType, editsType, keyType], NullType, ($, state, edits, key) => {
-    $.if(state.has(key), ($) => {
-      $(edits.insertOrUpdate(key, variant('delete', null)));
-    }).else(($) => {
-      // The record does not hold the key, so a pending `set` of it is this
-      // body creating it: deleting it again leaves the record as it was, and
-      // there is nothing to write. Anything else is a delete of a key the
-      // record does not hold, which resolving refuses.
-      $.match(edits.tryGet(key), {
-        some: ($, prior) => {
-          $.match(prior, {
-            set: ($) => {
-              $(edits.delete(key));
-            },
-            delete: ($) => {
-              $(edits.insertOrUpdate(key, variant('delete', null)));
-            },
-            update: ($) => {
-              $(edits.insertOrUpdate(key, variant('delete', null)));
-            },
-          });
-        },
-        none: ($) => {
-          $(edits.insertOrUpdate(key, variant('delete', null)));
-        },
-      });
-    });
-  });
-  const recordUpdate = East.function([editsType, keyType, rows.patchType], NullType, ($, edits, key, patch) => {
-    const apply = $.const(rows.apply);
-    const compose = $.const(rows.compose);
-    $.match(edits.tryGet(key), {
-      none: ($) => {
-        $(edits.insertOrUpdate(key, variant('update', patch)));
-      },
-      some: ($, prior) => {
-        $.match(prior, {
-          set: ($, value) => {
-            $(edits.insertOrUpdate(key, variant('set', apply(value, patch))));
-          },
-          update: ($, first) => {
-            $(edits.insertOrUpdate(key, variant('update', compose(first, patch))));
-          },
-          delete: ($) => {
-            $.error(East.str`update of ${East.print(key)}, which this mutation already deleted`);
-          },
-        });
-      },
-    });
-  });
-  if (widenKeyFn === undefined) {
-    return East.function([stateType, argsType, emitType], opsType, ($, state, args, emit) => {
-      const doDelete = $.const(recordDelete);
-      const doUpdate = $.const(recordUpdate);
-      const edits = $.let(new Map(), editsType);
-      const capability = $.const({
-        set: East.function([capKeyType, valueType], NullType, ($, key, value) => {
-          $(edits.insertOrUpdate(key, variant('set', value)));
-        }),
-        delete: East.function([capKeyType], NullType, ($, key) => {
-          $(doDelete(state, edits, key));
-        }),
-        update: East.function([capKeyType, rows.patchType], NullType, ($, key, patch) => {
-          $(doUpdate(edits, key, patch));
-        }),
-      }, editType);
-      const run = $.const(body);
-      const resolveFn = $.const(resolve);
-      $(run(state, args, capability));
-      return resolveFn(state, edits, emit);
-    });
-  }
-  return East.function([stateType, argsType, emitType], opsType, ($, state, args, emit) => {
-    const doDelete = $.const(recordDelete);
-    const doUpdate = $.const(recordUpdate);
+  return East.function([stateType, argsType, writeEmitType], NullType, ($, state, args, emit) => {
+    const run = $.const(body);
     const widen = $.const(widenKeyFn);
-    const edits = $.let(new Map(), editsType);
+    const n = $.let(0n);
+    const write = $.const(East.function([keyType, writesType.value], NullType, ($, row, more) => {
+      $(emit({ row, n }, more));
+      $.assign(n, n.add(1n));
+    }));
     const capability = $.const({
-      set: East.function([capKeyType, valueType], NullType, ($, rawKey, value) => {
-        $(edits.insertOrUpdate(widen(rawKey), variant('set', value)));
+      set: East.function([capKeyType, valueType], NullType, ($, key, value) => {
+        $(write(widen(key), variant('set', value)));
       }),
-      delete: East.function([capKeyType], NullType, ($, rawKey) => {
-        $(doDelete(state, edits, widen(rawKey)));
+      delete: East.function([capKeyType], NullType, ($, key) => {
+        $(write(widen(key), variant('delete', null)));
       }),
-      update: East.function([capKeyType, rows.patchType], NullType, ($, rawKey, patch) => {
-        $(doUpdate(edits, widen(rawKey), patch));
+      update: East.function([capKeyType, rows.patchType], NullType, ($, key, patch) => {
+        $(write(widen(key), variant('update', patch)));
       }),
     }, editType);
-    const run = $.const(body);
-    const resolveFn = $.const(resolve);
     $(run(state, args, capability));
-    return resolveFn(state, edits, emit);
+  });
+}
+
+/**
+ * The second function of an `edit`: `(Writes, State, Emit, Tables) → Null`, over
+ * what the body wrote ({@link editWrites}), a row at a time in key order: the
+ * writes of a row made one as they come ({@link foldedWrite}), and what that
+ * changes of the record and of each index written out at the row's end
+ * ({@link settledRow}).
+ *
+ * @remarks
+ * The first stale row is emitted as the delta's conflict, and nothing after it:
+ * a delta that holds a conflict is refused for it before any of it is applied,
+ * whatever was emitted before. The writes of the rows after it are still made
+ * one, so a mutation that must fail does, whichever of its rows is stale.
+ */
+function editDelta(indexes: readonly RecordIndexDef[], types: DictWrite) {
+  const { keyType, valueType, stateType, rows, changesType, emitType, tablesType } = types;
+  const writesType = rowWritesType(keyType, valueType, rows);
+  const folded = foldedWrite(types);
+  const settled = settledRow(types, rowStep(types, indexes));
+  const own = indexes.map((index) => indexChange(index, types, TOTALS_HELD));
+  return East.function([writesType, stateType, emitType, tablesType], NullType, ($, writes, state, emit, tables) => {
+    const fold = $.const(folded);
+    const settle = $.const(settled);
+    const changes = $.const(own, changesType);
+    // The row in hand, as the record holds it, and what the body has made of it
+    const row = $.let(none, OptionType(keyType));
+    const held = $.let(none, OptionType(valueType));
+    const made = $.let(none, OptionType(writesType.value));
+    const stale = $.let(false);
+    const end = $.const(East.function([], NullType, ($) => {
+      $.match(row, {
+        none: () => {},
+        some: ($, key) => {
+          $.if(stale.not(), ($) => {
+            $.match(settle(key, held, made, changes, emit, tables), {
+              none: () => {},
+              some: ($, why) => {
+                $(emit(variant(DELTA_CONFLICT, why), variant(DELTA_CONFLICT, null)));
+                $.assign(stale, true);
+              },
+            });
+          });
+        },
+      });
+    }));
+    $.for(writes, ($, write, at) => {
+      const of = $.const(some(at.row), OptionType(keyType));
+      $.if(East.notEqual(row, of), ($) => {
+        $(end());
+        $.assign(row, of);
+        $.assign(held, state.tryGet(at.row));
+        $.assign(made, none);
+      });
+      $.match(made, {
+        none: ($) => {
+          $.assign(made, some(write));
+        },
+        some: ($, before) => {
+          $.assign(made, fold(at.row, held, before, write));
+        },
+      });
+    });
+    $(end());
   });
 }
 
@@ -1447,13 +1746,14 @@ interface WriteSteps {
   readonly patchType: EastType;
   /** The per-key ops a write's delta carries for its record's own collection. */
   readonly opsType: EastType;
-  readonly emitType: DictWrite['emitType'];
+  /** What the delta is emitted by, and its summaries' totals given by. */
+  readonly delta: SummariesWrite;
   /** `(before, after) → the patch between two states` */
   readonly diff: FunctionExpr<[EastType, EastType], EastType>;
   /** `(State, Patch, verify, Emit) → Ops` */
   readonly patchOps: FunctionExpr<[EastType, EastType, BooleanType, EastType], EastType>;
-  /** `(State, Ops, Emit) → Null`: the delta, once the ops are known. */
-  readonly apply: FunctionExpr<[EastType, EastType, EastType], NullType>;
+  /** `(State, Ops, Emit, Tables) → Null`: the delta, once the ops are known. */
+  readonly apply: FunctionExpr<[EastType, EastType, EastType, EastType], NullType>;
 }
 
 /** A Dict record's write steps. */
@@ -1463,7 +1763,7 @@ function dictSteps(types: DictWrite, indexes: readonly RecordIndexDef[]): WriteS
     stateType: types.stateType,
     patchType: types.patchType,
     opsType: types.opsType,
-    emitType: types.emitType,
+    delta: types,
     diff,
     patchOps: dictPatchOps(types),
     apply: dictApply(indexes, types),
@@ -1475,16 +1775,16 @@ function setSteps(keyType: EastType): WriteSteps {
   const stateType = SetType(keyType);
   const patchType = PatchType(stateType);
   const opsType = patchType.cases.patch;
-  const emitType = deltaEmitType(stateType, []);
+  const delta = { emitType: deltaEmitType(stateType, []), tablesType: summaryTablesType([]), isComposite: false };
   const { diff } = East.patchesFor(stateType);
   return {
     stateType,
     patchType,
     opsType,
-    emitType,
+    delta,
     diff,
-    patchOps: setPatchOps(keyType, emitType),
-    apply: primaryApply(stateType, opsType, emitType),
+    patchOps: setPatchOps(keyType, delta.emitType),
+    apply: primaryApply(stateType, opsType, delta),
   };
 }
 
@@ -1500,7 +1800,7 @@ function bodyOf(mut: MutationDef): IndexFunction {
  * needs no check.
  */
 function reduceOps(fn: IndexFunction, argTypes: readonly EastType[], steps: WriteSteps) {
-  const { stateType, opsType, emitType, diff, patchOps } = steps;
+  const { stateType, opsType, delta: { emitType }, diff, patchOps } = steps;
   const reduce = callWithArguments(fn, stateType, argTypes, [], stateType);
   const argsType = argumentsType(argTypes);
   return East.function([stateType, argsType, emitType], opsType, ($, state, args, emit) => {
@@ -1524,10 +1824,17 @@ function reduceOps(fn: IndexFunction, argTypes: readonly EastType[], steps: Writ
  * the three runtimes something to agree on byte for byte.
  *
  * The three forms differ only in how the per-key ops are reached — a diff of
- * the reducer's result, the folded writes of an `edit` body, or the client's
- * own patch — after which the rest is shared: each op emitted under its key,
- * then each touched key's old and new row, and each index asked what its
- * entries were and what they become.
+ * the reducer's result, the writes of an `edit` body, or the client's own patch
+ * — after which the rest is shared: a row at a time in key order, its op
+ * emitted under its key, and each index asked what the row's entries were and
+ * what they become, but for one that reads none of what the row's patch changes
+ * ({@link indexChange}).
+ *
+ * An `edit` is two functions ({@link TwoPassFunctions}): the body, which emits
+ * its writes as it makes them ({@link editWrites}), and what goes over them
+ * ({@link editDelta}). So it holds one row of the record however many it
+ * changes. A `patch` holds the patch, which is the client's, and a reducer the
+ * state it returns.
  *
  * A write the state moved under — a patch whose `before` the record no longer
  * holds, an update of a row that no longer matches, a delete or update of a
@@ -1537,11 +1844,11 @@ function reduceOps(fn: IndexFunction, argTypes: readonly EastType[], steps: Writ
  *
  * @param rec - the record, carrying its indexes
  * @param mut - the mutation declaration
- * @returns the program's IR bundle
+ * @returns the program, one function or an `edit`'s two
  * @throws {Error} When the record's collection has no keyed delta, an `edit`
  *   mutation writes a Set, or an `edit` / `reduce` mutation has no body.
  */
-export function buildMutationProgram(rec: RecordDef, mut: MutationDef) {
+export function buildMutationProgram(rec: RecordDef, mut: MutationDef): GeneratedProgram {
   const recordType: EastType = rec.type;
   if (recordType.type !== 'Dict' && recordType.type !== 'Set') {
     throw new Error(
@@ -1553,117 +1860,190 @@ export function buildMutationProgram(rec: RecordDef, mut: MutationDef) {
     throw new Error(`e3.record '${rec.name}': mutation.edit '${mut.name}' writes a Dict record, and the record holds a Set`);
   }
   if (mut.form !== 'patch') bodyOf(mut);
-  return locationFree(() => writeProgram(rec, mut));
+  return mut.form === 'edit' ? editProgram(rec, mut) : locationFree(() => writeProgram(rec, mut));
+}
+
+/** A record's indexes as they are built ({@link builtIndex}), in the order of their names. */
+function builtIndexes(rec: RecordDef): RecordIndexDef[] {
+  return Object.values(rec.indexes)
+    .map((index) => builtIndex(rec, index))
+    .sort((a, b) => compareString(a.name, b.name));
+}
+
+/** The types a mutation of a Dict record is built over: a composite record's refuse a write of its external sources. */
+function mutationWrite(rec: RecordDef, indexes: readonly RecordIndexDef[]): DictWrite {
+  const { keyType, valueType } = dictEntry(rec.type, `a mutation of record '${rec.name}'`);
+  if (rec.sources === undefined || Object.keys(rec.sources).length === 0) return dictWrite(keyType, valueType, indexes);
+  const externalSources = Object.entries(rec.sources)
+    .filter(([, def]) => def.kind === 'load')
+    .map(([name]) => name)
+    .sort(compareString);
+  const solutionCases: Record<string, EastType> = {};
+  for (const [name, def] of Object.entries(rec.sources).sort(([a], [b]) => compareString(a, b))) {
+    if (def.kind === 'mutations') solutionCases[name] = def.keyType;
+  }
+  return dictWrite(keyType, valueType, indexes, { externalSources, solutionCases });
+}
+
+/** The Dict an emit's entries make. */
+function emittedInto(emitType: FunctionType<[EastType, EastType], NullType>): EastType {
+  return DictType(emitType.inputs[0], emitType.inputs[1]);
+}
+
+/** An `edit`'s program (see {@link buildMutationProgram}): its body's writes, and what they change. */
+function editProgram(rec: RecordDef, mut: MutationDef): TwoPassFunctions {
+  const indexes = builtIndexes(rec);
+  const types = withoutLocation(() => mutationWrite(rec, indexes));
+  const { keyType, valueType, stateType, rows, emitType } = types;
+  const writesType = rowWritesType(keyType, valueType, rows);
+  return {
+    first: locationFree(() => programOverArguments(
+      stateType, mut.argTypes, FunctionType([writesType.key, writesType.value], NullType), editWrites(bodyOf(mut), mut.argTypes, types))),
+    second: locationFree(() => withTables(writesType, stateType, editDelta(indexes, types), indexes, types)),
+    inputs: [0],
+    output: emittedInto(emitType),
+  };
 }
 
 /**
- * A write's program (see {@link buildMutationProgram}): its record's steps,
- * its form's ops, and the program the runner calls.
+ * A write's program of one function (see {@link buildMutationProgram}): its
+ * record's steps, its form's ops, and the program the runner calls.
  */
 function writeProgram(rec: RecordDef, mut: MutationDef): FunctionExpr<EastType[], NullType> {
   const recordType: EastType = rec.type;
+  const indexes = builtIndexes(rec);
   let steps: WriteSteps;
-  let argumentOps: FunctionExpr<[EastType, EastType, EastType], EastType> | undefined;
   if (recordType.type === 'Dict') {
-    const indexes = Object.values(rec.indexes)
-      .map((index) => builtIndex(rec, index))
-      .sort((a, b) => compareString(a.name, b.name));
-    let composite: CompositeWriteConfig | undefined;
-    if (rec.sources !== undefined && Object.keys(rec.sources).length > 0) {
-      const externalSources = Object.entries(rec.sources)
-        .filter(([, def]) => def.kind === 'load')
-        .map(([name]) => name)
-        .sort(compareString);
-      const solutionCases: Record<string, EastType> = {};
-      for (const [name, def] of Object.entries(rec.sources).sort(([a], [b]) => compareString(a, b))) {
-        if (def.kind === 'mutations') solutionCases[name] = def.keyType;
-      }
-      composite = { externalSources, solutionCases };
-    }
-    const types = dictWrite(recordType.key, recordType.value, indexes, composite);
-    steps = dictSteps(types, indexes);
-    argumentOps = mut.form === 'edit' ? editOps(bodyOf(mut), mut.argTypes, types)
-      : mut.form === 'reduce' ? reduceOps(bodyOf(mut), mut.argTypes, steps)
-      : undefined;
+    steps = dictSteps(mutationWrite(rec, indexes), indexes);
   } else if (recordType.type === 'Set') {
     steps = setSteps(recordType.key);
-    argumentOps = mut.form === 'reduce' ? reduceOps(bodyOf(mut), mut.argTypes, steps) : undefined;
   } else {
     throw new Error(`a write addresses a Dict or a Set by key, not ${printType(recordType)}`);
   }
-  const { stateType, patchType, emitType, patchOps, apply } = steps;
-  if (argumentOps === undefined) {
-    // A patch: the client's own, checked against the state it was made from.
-    return East.function([stateType, patchType, emitType], NullType, ($, state, patch, emit) => {
+  const { stateType, patchType, delta, patchOps, apply } = steps;
+  const { emitType, tablesType } = delta;
+  if (mut.form === 'patch') {
+    // The client's own, checked against the state it was made from.
+    const patched = East.function([stateType, patchType, emitType, tablesType], NullType, ($, state, patch, emit, tables) => {
       const opsOf = $.const(patchOps);
       const applyFn = $.const(apply);
       const ops = $.let(opsOf(state, patch, true, emit));
-      $(applyFn(state, ops, emit));
+      $(applyFn(state, ops, emit, tables));
     });
+    return withTables(stateType, patchType, patched, indexes, delta);
   }
-  const opsOfArguments = argumentOps;
+  const reduced = reduceOps(bodyOf(mut), mut.argTypes, steps);
   const argsType = argumentsType(mut.argTypes);
-  return programOverArguments(stateType, mut.argTypes, emitType,
-    East.function([stateType, argsType, emitType], NullType, ($, state, args, emit) => {
-      const opsOf = $.const(opsOfArguments);
-      const applyFn = $.const(apply);
-      const ops = $.let(opsOf(state, args, emit));
-      $(applyFn(state, ops, emit));
-    }));
+  const reduce = East.function([stateType, argsType, emitType, tablesType], NullType, ($, state, args, emit, tables) => {
+    const opsOf = $.const(reduced);
+    const applyFn = $.const(apply);
+    const ops = $.let(opsOf(state, args, emit));
+    $(applyFn(state, ops, emit, tables));
+  });
+  return programOverArguments(stateType, mut.argTypes, emitType, withTables(stateType, argsType, reduce, indexes, delta));
+}
+
+/**
+ * The first function of a `source.load`: `(delivery, oldSource, emit) → Null`,
+ * its body run against a capability that emits each row it sets under its id as
+ * it sets it, and `none` for one it deletes.
+ */
+function loadWrites(source: RecordSourceLoadDef, oldSourceType: EastType, rowType: EastType) {
+  const loadEmit = sourceLoadEmitType(source.keyType, rowType);
+  const body = functionAt(source.fn, [source.deliveryType, oldSourceType, loadEmit], NullType);
+  const writeEmit = FunctionType([source.keyType, OptionType(rowType)], NullType);
+  return East.function([source.deliveryType, oldSourceType, writeEmit], NullType, ($, delivery, oldSource, emit) => {
+    const run = $.const(body);
+    const capability = $.const({
+      set: East.function([source.keyType, rowType], NullType, ($, id, row) => {
+        $(emit(id, some(row)));
+      }),
+      delete: East.function([source.keyType], NullType, ($, id) => {
+        $(emit(id, none));
+      }),
+    }, loadEmit);
+    $(run(delivery, oldSource, capability));
+  });
+}
+
+/** What a `source.load`'s body comes to where it writes one id twice: `(Id, Option<Row>, Option<Row>) → Option<Row>`, the later write. */
+function lastWrite(source: RecordSourceLoadDef, rowType: EastType) {
+  const writeType = OptionType(rowType);
+  return East.function([source.keyType, writeType, writeType], writeType, (_$, _id, _earlier, later) => later);
+}
+
+/**
+ * A `source.load`'s program over what its body writes: the body, whose writes
+ * of one id come to the last of them, and `second` over those and the rows the
+ * source holds, `(Dict<Id, Option<Row>>, oldSource, emit) → Null`.
+ */
+function overWrites(
+  source: RecordSourceLoadDef, oldSourceType: EastType, rowType: EastType, second: () => FunctionExpr<[EastType, EastType, EastType], NullType>, output: EastType,
+): TwoPassFunctions {
+  return {
+    first: locationFree(() => loadWrites(source, oldSourceType, rowType)),
+    merge: locationFree(() => lastWrite(source, rowType)),
+    second: locationFree(second),
+    inputs: [1],
+    output,
+  };
 }
 
 /**
  * Stage 1 primary build program for a composite external load source:
  * `(deliveryPiece, oldSourcePiece, emit) => Null`, emitting `(variant(source, id), row)`
  * directly into the per-source `CollectionManifest`.
+ *
+ * @remarks
+ * A `loadDiff`'s emits each row as its body gives it. A `load`'s is two
+ * functions ({@link TwoPassFunctions}): its body, and what goes over the rows
+ * the source holds and the ones the body wrote.
+ *
+ * @param rec - The record
+ * @param source - The source
+ * @returns The program
  */
-export function sourceLoadPrimaryProgram(rec: RecordDef, source: RecordSourceLoadDef) {
+export function sourceLoadPrimaryProgram(rec: RecordDef, source: RecordSourceLoadDef): GeneratedProgram {
   const { keyType: compositeKeyType, valueType: rowType } = dictEntry(rec.type, `composite source '${rec.name}.${source.name}'`);
+  if (source.mode === 'replace') return locationFree(() => deliveredRows(source, compositeKeyType, rowType));
+  const oldSourceType = DictType(compositeKeyType, rowType);
+  return overWrites(source, oldSourceType, rowType, () => rewrittenRows(source, compositeKeyType, rowType), oldSourceType);
+}
+
+/** The rows of a `loadDiff`'s source, from its delivery alone: `(delivery, _oldSource, emit) → Null`. */
+function deliveredRows(source: RecordSourceLoadDef, compositeKeyType: EastType, rowType: EastType) {
+  const oldSourceType = DictType(compositeKeyType, rowType);
+  const outEmitType = FunctionType([compositeKeyType, rowType], NullType);
+  const body = functionAt(source.fn, [source.deliveryType, FunctionType([source.keyType, rowType], NullType)], NullType);
+  return East.function([source.deliveryType, oldSourceType, outEmitType], NullType, ($, delivery, _oldSource, emit) => {
+    const run = $.const(body);
+    const wrappedEmit = $.const(East.function([source.keyType, rowType], NullType, ($, id, row) => {
+      $(emit(East.value(variant(source.name, id) as never, compositeKeyType), row));
+    }));
+    $(run(delivery, wrappedEmit));
+  });
+}
+
+/** The rows a `load` leaves its source: `(Writes, oldSource, emit) → Null`, over what its body wrote ({@link loadWrites}). */
+function rewrittenRows(source: RecordSourceLoadDef, compositeKeyType: EastType, rowType: EastType) {
   const oldSourceType = DictType(compositeKeyType, rowType);
   const outEmitType = FunctionType([compositeKeyType, rowType], NullType);
   const srcName = source.name;
-
-  if (source.mode === 'replace') {
-    const innerEmitType = FunctionType([source.keyType, rowType], NullType);
-    const body = functionAt(source.fn, [source.deliveryType, innerEmitType], NullType);
-    return locationFree(() => East.function([source.deliveryType, oldSourceType, outEmitType], NullType, ($, delivery, _oldSource, emit) => {
-      const run = $.const(body);
-      const wrappedEmit = $.const(East.function([source.keyType, rowType], NullType, ($, id, row) => {
-        $(emit(East.value(variant(srcName, id) as never, compositeKeyType), row));
-      }));
-      $(run(delivery, wrappedEmit));
-    }));
-  }
-
-  const loadEmit = sourceLoadEmitType(source.keyType, rowType);
-  const body = functionAt(source.fn, [source.deliveryType, oldSourceType, loadEmit], NullType);
-  const opsType = DictType(source.keyType, OptionType(rowType));
   const extractKey = extractSourceKeyFn(compositeKeyType as VariantType<Record<string, EastType>>, srcName, source.keyType);
-  return locationFree(() => East.function([source.deliveryType, oldSourceType, outEmitType], NullType, ($, delivery, oldSource, emit) => {
-    const run = $.const(body);
+  return East.function([DictType(source.keyType, OptionType(rowType)), oldSourceType, outEmitType], NullType, ($, written, oldSource, emit) => {
     const extract = $.const(extractKey);
-    const ops = $.let(new Map(), opsType);
-    const capability = $.const({
-      set: East.function([source.keyType, rowType], NullType, ($, id, row) => {
-        $(ops.insertOrUpdate(id, some(row)));
-      }),
-      delete: East.function([source.keyType], NullType, ($, id) => {
-        $(ops.insertOrUpdate(id, none));
-      }),
-    }, loadEmit);
-    $(run(delivery, oldSource, capability));
-    // Stream untouched existing rows in this source, then emit all upserts from ops.
+    // The rows the load does not write, and then those it does.
     $.for(oldSource, ($, row, compositeKey) => {
       $.match(extract(compositeKey as never), {
         some: ($, id) => {
-          $.if(ops.has(id).not(), ($) => {
+          $.if(written.has(id).not(), ($) => {
             $(emit(compositeKey, row));
           });
         },
         none: () => {},
       });
     });
-    $.for(ops, ($, next, id) => {
+    $.for(written, ($, next, id) => {
       $.match(next, {
         some: ($, row) => {
           $(emit(East.value(variant(srcName, id) as never, compositeKeyType), row));
@@ -1671,64 +2051,34 @@ export function sourceLoadPrimaryProgram(rec: RecordDef, source: RecordSourceLoa
         none: () => {},
       });
     });
-  }));
+  });
 }
 
-/** How many of the rows it changes a load's program holds before it gives what they change of the indexes. */
-const LOAD_ROWS_HELD = 1_024n;
-
 /**
- * One row a load changes: `(K, Option<V>, Option<V>, Changes, Emit) → Null`,
- * the row under a key before the load and after it.
+ * One row a load writes: `(K, Option<V>, Option<V>, IndexChanges, Emit, Tables) →
+ * Null`, the row under a key before the load and after it, written out as an
+ * `edit` that set it, or deleted it, writes it ({@link settledRow}).
  *
  * @remarks
- * The row's own op is emitted at once. What it changes of the indexes is given
- * with the rows held beside it, once there are {@link LOAD_ROWS_HELD}, so a
- * load holds that many rows' edits however many it changes. A summary's totals
- * are summed over the rows held, so two lots of them may add to one: the load's
- * delta names the merge that sums them. A row the load leaves as it was is
- * passed over.
- *
  * A load reads the row it changes, where a write is checked against it: no op
- * here can conflict.
+ * here can conflict. And one that takes away a row its source does not hold
+ * changes nothing, where an `edit`'s is stale.
  */
-function loadedRow(types: DictWrite, indexed: ReturnType<typeof indexesChanges>) {
-  const { keyType, valueType, rows, changesType, emitType } = types;
-  return East.function([keyType, OptionType(valueType), OptionType(valueType), changesType, emitType], NullType, ($, key, held, next, touched, emit) => {
-    const diff = $.const(rows.diff);
-    const maintain = $.const(indexed);
-    const patched = $.let(none, OptionType(rows.patchType));
-    $.match(held, {
-      some: ($, prior) => {
-        $.match(next, {
-          some: ($, row) => {
-            $.if(East.equal<EastType>(prior, row), ($) => {
-              $.return(null);
-            });
-            const patch = $.let(diff(prior, row));
-            $.assign(patched, some(patch));
-            $(emit(variant('primary', key), variant('primary', variant('update', patch))));
-          },
-          none: ($) => {
-            $(emit(variant('primary', key), variant('primary', variant('delete', prior))));
-          },
-        });
+function loadedRow(types: DictWrite, indexes: readonly RecordIndexDef[]) {
+  const { keyType, valueType, changesType, emitType, tablesType } = types;
+  const inputs = [keyType, OptionType(valueType), OptionType(valueType), changesType, emitType, tablesType] as const;
+  const settled = settledRow(types, rowStep(types, indexes));
+  return East.function([...inputs], NullType, ($, key, held, next, changes, emit, tables) => {
+    const settle = $.const(settled);
+    $.match(next, {
+      some: ($, row) => {
+        $(settle(key, held, some(variant('set', row)), changes, emit, tables));
       },
       none: ($) => {
-        $.match(next, {
-          some: ($, row) => {
-            $(emit(variant('primary', key), variant('primary', variant('insert', row))));
-          },
-          none: ($) => {
-            $.return(null);
-          },
+        $.if(held.hasTag('some'), ($) => {
+          $(settle(key, held, some(variant('delete', null)), changes, emit, tables));
         });
       },
-    });
-    $(touched.insert(key, { held, next, patch: patched }));
-    $.if(touched.size().greaterEqual(LOAD_ROWS_HELD), ($) => {
-      $(maintain(touched, emit));
-      $(touched.clear());
     });
   });
 }
@@ -1739,86 +2089,90 @@ function loadedRow(types: DictWrite, indexed: ReturnType<typeof indexesChanges>)
  * emits, of the source's rows and of every index of them.
  *
  * @remarks
- * It holds what the author's body writes, a row a key, and the edits of
- * {@link LOAD_ROWS_HELD} rows at a time ({@link loadedRow}). A `loadDiff`
- * reads every row the source holds, to find those the delivery leaves out; a
- * `load` reads the rows its body asks for and those it writes, so it costs what
- * it changes.
+ * It is two functions ({@link TwoPassFunctions}): the body, and what goes over
+ * the rows it gave, each beside the row held. A `loadDiff` reads every row the
+ * source holds, to find those the delivery leaves out; a `load` reads the rows
+ * its body asks for and those it writes, so it costs what it changes.
+ *
+ * @param rec - The record
+ * @param source - The source
+ * @returns The program
  */
-export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadDef) {
+export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadDef): TwoPassFunctions {
   const { keyType: compositeKeyType, valueType: rowType } = dictEntry(rec.type, `composite source '${rec.name}.${source.name}'`);
-  const indexes = Object.values(rec.indexes)
-    .map((index) => builtIndex(rec, index))
-    .sort((a, b) => compareString(a.name, b.name));
-  // External load is allowed to write its own source (no externalSources refusal).
-  const types = dictWrite(compositeKeyType, rowType, indexes, { externalSources: [] });
-  const { stateType: oldSourceType, changesType: touchedType, emitType } = types;
-  const indexed = indexesChanges(indexes, types);
-  const change = loadedRow(types, indexed);
-  const srcName = source.name;
-  const variantCompositeKey = compositeKeyType as VariantType<Record<string, EastType>>;
-  const extractKey = extractSourceKeyFn(variantCompositeKey, srcName, source.keyType);
-  const wrapKey = wrapSourceKeyFn(variantCompositeKey, srcName, source.keyType);
-
+  const indexes = builtIndexes(rec);
+  // A load writes its own source: nothing it changes is refused as an external source's
+  const types = withoutLocation(() => dictWrite(compositeKeyType, rowType, indexes, { externalSources: [] }));
+  const { stateType: oldSourceType, emitType } = types;
+  const output = emittedInto(emitType);
   if (source.mode === 'replace') {
-    const innerEmitType = FunctionType([source.keyType, rowType], NullType);
-    const body = functionAt(source.fn, [source.deliveryType, innerEmitType], NullType);
-    const nextMapType = DictType(source.keyType, rowType);
-    return locationFree(() => East.function([source.deliveryType, oldSourceType, emitType], NullType, ($, delivery, oldSource, emit) => {
-      const run = $.const(body);
-      const extract = $.const(extractKey);
-      const tagKey = $.const(wrapKey);
-      const changed = $.const(change);
-      const maintain = $.const(indexed);
-      const nextRows = $.let(new Map(), nextMapType);
-      const collect = $.const(East.function([source.keyType, rowType], NullType, ($, id, row) => {
-        $(nextRows.insert(id, row));
-      }));
-      $(run(delivery, collect));
-      const touched = $.let(new Map(), touchedType);
-      $.for(oldSource, ($, oldRow, compositeKey) => {
-        $.match(extract(compositeKey as never), {
-          some: ($, id) => {
-            $.if(nextRows.has(id).not(), ($) => {
-              $(changed(compositeKey, some(oldRow), none, touched, emit));
-            });
-          },
-          none: () => {},
-        });
-      });
-      $.for(nextRows, ($, row, id) => {
-        const cKey = $.const(tagKey(id));
-        $(changed(cKey, oldSource.tryGet(cKey), some(row), touched, emit));
-      });
-      $(maintain(touched, emit));
-    }));
+    return {
+      first: locationFree(() => diffRows(source, oldSourceType, rowType)),
+      second: locationFree(() => withTables(DictType(source.keyType, rowType), oldSourceType, diffChanges(source, indexes, types), indexes, types)),
+      inputs: [1],
+      output,
+    };
   }
+  const writesType = DictType(source.keyType, OptionType(rowType));
+  return overWrites(source, oldSourceType, rowType,
+    () => withTables(writesType, oldSourceType, loadChanges(source, indexes, types), indexes, types), output);
+}
 
-  const loadEmit = sourceLoadEmitType(source.keyType, rowType);
-  const body = functionAt(source.fn, [source.deliveryType, oldSourceType, loadEmit], NullType);
-  const changesType = DictType(source.keyType, OptionType(rowType));
-  return locationFree(() => East.function([source.deliveryType, oldSourceType, emitType], NullType, ($, delivery, oldSource, emit) => {
+/** The first function of a `loadDiff` made by its changes: `(delivery, _oldSource, emit) → Null`, its body, whose emit is the program's. An id it gives twice is refused, as what it writes anew is. */
+function diffRows(source: RecordSourceLoadDef, oldSourceType: EastType, rowType: EastType) {
+  const rowEmit = FunctionType([source.keyType, rowType], NullType);
+  const body = functionAt(source.fn, [source.deliveryType, rowEmit], NullType);
+  return East.function([source.deliveryType, oldSourceType, rowEmit], NullType, ($, delivery, _oldSource, emit) => {
     const run = $.const(body);
+    $(run(delivery, emit));
+  });
+}
+
+/** What a `loadDiff` changes: `(Dict<Id, Row>, oldSource, Emit, Tables) → Null`, over the rows its body gave: the rows held that are not among them go, and each of them is compared with the row held. */
+function diffChanges(source: RecordSourceLoadDef, indexes: readonly RecordIndexDef[], types: DictWrite) {
+  const { keyType: compositeKeyType, valueType: rowType, stateType: oldSourceType, changesType, emitType, tablesType } = types;
+  const change = loadedRow(types, indexes);
+  const own = indexes.map((index) => indexChange(index, types, TOTALS_HELD));
+  const variantCompositeKey = compositeKeyType as VariantType<Record<string, EastType>>;
+  const extractKey = extractSourceKeyFn(variantCompositeKey, source.name, source.keyType);
+  const wrapKey = wrapSourceKeyFn(variantCompositeKey, source.name, source.keyType);
+  return East.function([DictType(source.keyType, rowType), oldSourceType, emitType, tablesType], NullType, ($, rows, oldSource, emit, tables) => {
+    const extract = $.const(extractKey);
     const tagKey = $.const(wrapKey);
     const changed = $.const(change);
-    const maintain = $.const(indexed);
-    const changes = $.let(new Map(), changesType);
-    const capability = $.const({
-      set: East.function([source.keyType, rowType], NullType, ($, id, row) => {
-        $(changes.insertOrUpdate(id, some(row)));
-      }),
-      delete: East.function([source.keyType], NullType, ($, id) => {
-        $(changes.insertOrUpdate(id, none));
-      }),
-    }, loadEmit);
-    $(run(delivery, oldSource, capability));
-    const touched = $.let(new Map(), touchedType);
-    $.for(changes, ($, next, id) => {
-      const cKey = $.const(tagKey(id));
-      $(changed(cKey, oldSource.tryGet(cKey), next, touched, emit));
+    const changes = $.const(own, changesType);
+    $.for(oldSource, ($, oldRow, compositeKey) => {
+      $.match(extract(compositeKey as never), {
+        some: ($, id) => {
+          $.if(rows.has(id).not(), ($) => {
+            $(changed(compositeKey, some(oldRow), none, changes, emit, tables));
+          });
+        },
+        none: () => {},
+      });
     });
-    $(maintain(touched, emit));
-  }));
+    $.for(rows, ($, row, id) => {
+      const cKey = $.const(tagKey(id));
+      $(changed(cKey, oldSource.tryGet(cKey), some(row), changes, emit, tables));
+    });
+  });
+}
+
+/** What a `load` changes: `(Dict<Id, Option<Row>>, oldSource, Emit, Tables) → Null`, over what its body wrote ({@link loadWrites}), each row beside the one held. */
+function loadChanges(source: RecordSourceLoadDef, indexes: readonly RecordIndexDef[], types: DictWrite) {
+  const { keyType: compositeKeyType, valueType: rowType, stateType: oldSourceType, changesType, emitType, tablesType } = types;
+  const change = loadedRow(types, indexes);
+  const own = indexes.map((index) => indexChange(index, types, TOTALS_HELD));
+  const wrapKey = wrapSourceKeyFn(compositeKeyType as VariantType<Record<string, EastType>>, source.name, source.keyType);
+  return East.function([DictType(source.keyType, OptionType(rowType)), oldSourceType, emitType, tablesType], NullType, ($, writes, oldSource, emit, tables) => {
+    const tagKey = $.const(wrapKey);
+    const changed = $.const(change);
+    const changes = $.const(own, changesType);
+    $.for(writes, ($, next, id) => {
+      const cKey = $.const(tagKey(id));
+      $(changed(cKey, oldSource.tryGet(cKey), next, changes, emit, tables));
+    });
+  });
 }
 
 // ── The functions, each built the first time it is read ──────────────────────
@@ -1833,11 +2187,6 @@ const INTEGER_MIN = -(1n << 63n);
  * builds none of them.
  */
 export const PROGRAM_FNS = lazyBuilds({
-  /** `(totals, sign) → sign × totals`: a row's contribution given, `1`, or taken away, `−1`. */
-  get signedTotals() {
-    return East.function([RecordSummaryTotalsType, IntegerType], RecordSummaryTotalsType, (_$, totals, sign) =>
-      ({ count: totals.count.multiply(sign), ms: totals.ms.multiply(sign) }));
-  },
   /** `(a, b) → a + b`: two signed changes to one key's totals, guarded against 64-bit Integer wraparound. */
   get addedTotals() {
     return East.function([RecordSummaryTotalsType, RecordSummaryTotalsType], RecordSummaryTotalsType, ($, a, b) => {

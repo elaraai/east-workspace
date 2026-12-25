@@ -78,20 +78,23 @@
  */
 
 import {
-  SortedMap, SortedSet, StringType, compareFor, decodeAsyncEastIR, decodeBeast2ElementsFor, decodeEastIR, none, segmentKeyTypeOf, some, variant, walkIR,
+  SortedMap, SortedSet, StringType, compareFor, decodeBeast2ElementsFor, none, segmentKeyTypeOf, some, variant, walkIR,
   type AsyncFunctionIR, type FunctionIR, type IR,
 } from '@elaraai/east';
 import { decodedWeightFor } from '@elaraai/east/internal';
 import {
   UNIT_PLAN_KIND,
+  decodeTwoPassProgram,
   decodeUnitPlan,
   encodeUnitPlan,
+  isTwoPassProgram,
   manifestByteSize,
   pathToString,
   type ExecutionOwner,
   type ExecutionStatus,
   type PartitionProgress,
   type TaskObject,
+  type TwoPassProgram,
   type UnitPlanGroup,
   type UnitPlanStage,
 } from '@elaraai/e3-types';
@@ -104,8 +107,8 @@ import { storeCollection, storeDatasetBytes } from '../store-collection.js';
 import { probeExecutionCache, type ExecuteOptions, type ExecutionIds, type ExecutionResult } from './cache.js';
 import type { ExecutionLiveness, ExpectedPeakWatch, MergeParts, SplitScope, SplitUnit } from './interfaces.js';
 import { planForEach, planPieces, pieceSizes, type ForEachPlan, type PiecePlan, type PieceSizes } from './pieces.js';
+import { decodeProgramIR, emittedCollectionType } from './programs.js';
 import { mergeComponents, mergeTreeGroups, mergeTreeLevels, planMergeRanges } from './steps.js';
-import { emittedCollectionType } from './unit-forms.js';
 
 /**
  * The identity a split task's own `running` record carries when its driver
@@ -759,25 +762,36 @@ export async function piecesWeight(
 }
 
 /** How a program uses each of its parameters, its inputs the first of them, from
- *  its IR bundle: one decoder for every program, so what it finds is kept by the
- *  program's hash ({@link keptObject}). */
-function programUses(bytes: Uint8Array): InputUse[] {
-  let program: FunctionIR | AsyncFunctionIR;
-  try {
-    program = decodeEastIR(bytes).ir;
-  } catch {
-    program = decodeAsyncEastIR(bytes).ir;
-  }
+ *  its object — or, of a two-pass program, the functions to ask: one decoder for
+ *  every program, so what it finds is kept by the program's hash
+ *  ({@link keptObject}). */
+function programUses(bytes: Uint8Array): InputUse[] | TwoPassProgram {
+  if (isTwoPassProgram(bytes)) return decodeTwoPassProgram(bytes);
+  const program = decodeProgramIR(bytes);
   return inputUses(program, program.value.parameters.length);
 }
 
+/** Two uses of an input as one: the read that holds the most of it, and whether
+ *  either goes over it. */
+function bothUses(a: InputUse, b: InputUse): InputUse {
+  return { read: READS[Math.max(READS.indexOf(a.read), READS.indexOf(b.read))]!, walked: a.walked || b.walked };
+}
+
 /** How the task's program uses each of its inputs: whole, every one, on a
- *  runner that decodes them so, or when the program cannot be read. */
+ *  runner that decodes them so, or when the program cannot be read. Of a
+ *  two-pass program, as its two functions use it between them. */
 async function taskInputUses(storage: StorageBackend, repo: string, task: TaskObject): Promise<InputUse[]> {
   const whole = task.inputs.map((): InputUse => ({ read: 'whole', walked: true }));
   if (task.body.type !== 'east' || task.runner.type === 'custom' || task.runner.value.decode.type === 'whole') return whole;
+  const usesOf = (hash: string): Promise<InputUse[] | TwoPassProgram> => keptObject(storage, repo, hash, programUses);
   try {
-    return (await keptObject(storage, repo, task.body.value.program, programUses)).slice(0, task.inputs.length);
+    const program = await usesOf(task.body.value.program);
+    if (Array.isArray(program)) return program.slice(0, task.inputs.length);
+    const [first, second] = await Promise.all([usesOf(program.first.program), usesOf(program.second.program)]);
+    if (!Array.isArray(first) || !Array.isArray(second)) return whole;
+    // The second is given what the first emitted, and then the inputs it names
+    return task.inputs.map((_, index) => program.second.inputs.reduce(
+      (use, input, at) => Number(input) === index ? bothUses(use, second[at + 1]!) : use, first[index]!));
   } catch {
     return whole;
   }

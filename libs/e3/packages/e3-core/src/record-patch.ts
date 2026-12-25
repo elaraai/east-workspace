@@ -24,23 +24,20 @@
 import {
   StringType,
   compareFor,
-  encodeBeast2For,
   none,
   segmentKeyTypeOf,
   some,
-  variant,
   type EastTypeValue,
 } from '@elaraai/east';
-import { TASK_OBJECT_KIND, TaskObjectType, type RecordIndexObject, type TaskObject } from '@elaraai/e3-types';
+import type { RecordIndexObject } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
-import type { CollectionTarget, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
+import type { CollectionTarget, TaskExecuteOptions, TaskResult } from './execution/interfaces.js';
 import { pieceSizes } from './execution/pieces.js';
 import { runTogether } from './execution/together.js';
 import { inputsHash } from './executions.js';
 import { computeHash } from './objects.js';
 import {
-  DeltaCursor,
   checkLeadingRefusals,
   compositeWritten,
   deltaEntries,
@@ -48,12 +45,11 @@ import {
   type CompositeDeltaState,
 } from './record-apply.js';
 import { deltaRoute, type DeltaArm } from './record-delta-programs.js';
-import { appliedDelta, executeLaunch } from './record-launch.js';
+import { appliedDelta, launchOver, launchTask, type LaunchRunner } from './record-launch.js';
 import { storeCollection } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
 const compareNames = compareFor(StringType);
-const encodeTask = encodeBeast2For(TaskObjectType);
 
 /** The record's own rows, as a delta names them. */
 const PRIMARY = 'primary';
@@ -232,9 +228,9 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
  * source's part of each index, and each summary's merged totals.
  *
  * @remarks
- * What it leaves is what `applyCompositeDelta` leaves of the same delta, byte
- * for byte: a collection is the one the Writer writes for its value, however
- * many launches changed it. A collection the delta does not name is not opened.
+ * What it leaves is what one launch over the whole delta leaves, byte for byte:
+ * a collection is the one the Writer writes for its value, however many
+ * launches changed it. A collection the delta does not name is not opened.
  *
  * Which launches there are is read from the manifests of the delta and of each
  * collection. A launch is given the run of the delta's segments that holds its
@@ -242,9 +238,6 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
  * the size a split task's pieces have of what they change, so a few changes are
  * one launch a collection, and many are spread over as many as their weight
  * asks for.
- *
- * Where a runner's launch applies nothing, this process applies the operations
- * the launch stored, as a Save's are.
  *
  * @param storage - Storage backend
  * @param runner - Task runner
@@ -256,7 +249,8 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
  * @throws {DeltaConflictError} When a change disagrees with the row it lands on
  * @throws {ExternalSourceWriteError} When the delta's program refused its write
  * @throws {SummaryIntegrityError} When a change leaves a total no summary holds
- * @throws {Error} When the delta names a collection the record does not hold
+ * @throws {Error} When the delta names a collection the record does not hold, or
+ *   a launch did not apply what it emitted
  *
  * @example
  * ```ts
@@ -266,7 +260,7 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
  */
 export async function patchSource(
   storage: StorageBackend,
-  runner: Pick<TaskRunner, 'execute' | 'executeMutation'>,
+  runner: LaunchRunner,
   repo: string,
   { state, source, delta: deltaHash }: SourceDelta,
   options: TaskExecuteOptions = {},
@@ -274,7 +268,7 @@ export async function patchSource(
   const delta = await DatasetSegments.open(storage, repo, deltaHash);
   // A refusal of the program's own sorts before every change
   if (delta.segmentCount > 0 && (delta.fenceSync(0) as { readonly type: string }).type.startsWith('$')) {
-    await checkLeadingRefusals(new DeltaCursor(deltaEntries(storage, repo, deltaHash)));
+    await checkLeadingRefusals(deltaEntries(storage, repo, deltaHash));
   }
 
   const collections = collectionsOf(state, source, delta.typeValue);
@@ -388,7 +382,7 @@ function deltaRuns(storage: StorageBackend, repo: string, delta: DatasetSegments
  */
 async function runLaunch(
   storage: StorageBackend,
-  runner: Pick<TaskRunner, 'execute' | 'executeMutation'>,
+  runner: LaunchRunner,
   repo: string,
   { collection, held, from, to }: Launch,
   deltaType: EastTypeValue,
@@ -400,27 +394,17 @@ async function runLaunch(
   const base = whole ? held.hash
     : await storeCollection(storage, repo, held.typeValue, [{ stored: held.hash, manifest: held.manifest, from, to }]);
   const route = deltaRoute(deltaType, arm);
-  const [, taskHash, bounds] = await storage.objects.writeMany(repo, [
-    route.ir,
-    encodeTask(routeTask(computeHash(route.ir))),
-    route.encodeBounds({
-      base,
-      from: from === 0 ? none : some(held.fenceSync(from)),
-      to: to === held.segmentCount ? none : some(held.fenceSync(to)),
-    }),
-  ]);
-  const inputHashes = [changes, bounds!];
-  const targets: CollectionTarget = { kind: 'collection', target, base, summary: arm.holds === 'totals' };
-  const { execution, apply } = await executeLaunch(storage, runner, { taskHash: taskHash!, inputHashes, targets }, {
-    ...options,
-    // A launch the cache answers applies nothing
-    force: true,
-    anyRuntime: true,
+  const bounds = route.encodeBounds({
+    base,
+    from: from === 0 ? none : some(held.fenceSync(from)),
+    to: to === held.segmentCount ? none : some(held.fenceSync(to)),
   });
+  const targets: CollectionTarget = { kind: 'collection', target, base, summary: arm.holds === 'totals' };
+  const { taskHash, inputHashes, execution, apply } = await launchOver(storage, runner, repo, route.ir, [changes, bounds], targets, options);
   if (execution.state !== 'success' || execution.outputHash === undefined) {
-    return { kind: 'ended', target, taskHash: taskHash!, inputsHash: inputsHash(inputHashes), execution };
+    return { kind: 'ended', target, taskHash, inputsHash: inputsHash([...inputHashes]), execution };
   }
-  const { manifest } = await appliedDelta(storage, repo, targets, execution.outputHash, apply);
+  const { manifest } = appliedDelta(targets, apply);
   return { kind: 'written', manifest, ...(execution.peakBytes !== undefined && { peakBytes: execution.peakBytes }) };
 }
 
@@ -438,19 +422,8 @@ export function patchTaskHashes(deltaType: EastTypeValue, source: string, indexe
     { name: PRIMARY, holds: 'rows', source },
     ...[...indexes].map(([name, { form }]): DeltaArm => ({ name, holds: form.type === 'summary' ? 'totals' : 'entries', source })),
   ];
-  return arms.map((arm) => computeHash(encodeTask(routeTask(computeHash(deltaRoute(deltaType, arm).ir)))));
+  return arms.map((arm) => computeHash(launchTask(deltaRoute(deltaType, arm).ir, ROUTE_INPUTS)));
 }
 
-/** The task a route runs as: East and nothing else, on east-c. */
-function routeTask(program: string): TaskObject {
-  const input = { path: [], index: none, source: none, partition: none };
-  return {
-    kind: TASK_OBJECT_KIND,
-    body: variant('east', { program }),
-    runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
-    inputs: [input, input],
-    output: { path: [], kind: variant('dict', { merge: none }) },
-    role: variant('data', null),
-    environment: none,
-  };
-}
+/** What a route reads: the delta, and the bounds it gives operations of. */
+const ROUTE_INPUTS = 2;

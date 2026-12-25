@@ -12,8 +12,8 @@
  * east-c, and on east-node where no east-c runs. The records, one plain and one
  * composite, have every index kind between them, and are held after every
  * write to a rebuild the portable runner makes, byte for byte. Each launch's
- * answer is heard, so a delta a launch quietly left to the process, which
- * would come to the same bytes, fails the run.
+ * answer is heard, so a delta its program's launch quietly left to one of its
+ * own, which would come to the same bytes, fails the run.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
@@ -197,7 +197,8 @@ for (const runtime of ['east-c', 'east-node'] as const) {
     let repo: string;
     let storage: StorageBackend;
     let runner: TaskRunner;
-    /** How each launch's delta was applied, and what e3 said of it in its log. */
+    /** How each launch's delta was applied, and what e3 said of it in its log
+     *  besides where its time went. */
     let heard: string[];
 
     beforeEach(async () => {
@@ -229,7 +230,7 @@ for (const runtime of ['east-c', 'east-node'] as const) {
       const executeMutation = async (on: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> => {
         const result = await local.executeMutation(on, spec, options);
         const log = (await on.logs.read(repo, spec.taskHash, inputsHash(spec.inputHashes), result.execution.executionId, 'stderr')).data;
-        const said = log.split('\n').filter((line) => line.startsWith('e3: '));
+        const said = log.split('\n').filter((line) => line.startsWith('e3: ') && !line.startsWith('e3: its program took '));
         heard.push([result.apply.kind, ...said].join('; '));
         return result;
       };

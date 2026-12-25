@@ -199,8 +199,8 @@ export {
 } from './dataset-file.js';
 export { DatasetSourceType, type DatasetSource } from './input.js';
 export { addObject } from './export.js';
-export { indexBuildProgram, buildMutationProgram, migrationProgram, summaryMergeProgram, sourceLoadPrimaryProgram, sourceLoadDeltaProgram, deltaTargets, indexEntryKeyType, builtIndex, indexMaintenance } from './record-programs.js';
-export type { IndexMaintenance } from './record-programs.js';
+export { indexBuildProgram, buildMutationProgram, isTwoPass, migrationProgram, summaryMergeProgram, sourceLoadPrimaryProgram, sourceLoadDeltaProgram, deltaTargets, indexEntryKeyType, builtIndex, indexMaintenance } from './record-programs.js';
+export type { GeneratedProgram, IndexMaintenance, TwoPassFunctions } from './record-programs.js';
 export type {
   IntervalIndexSpec, AreaIndexSpec, AreaIndexOf, SeriesIndexSpec, SeriesOf, SummaryIndexSpec, SummaryOf, TotalsIndexSpec, NestedSeriesIndexSpec,
   TimeTileOf,

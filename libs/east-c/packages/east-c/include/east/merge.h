@@ -14,8 +14,11 @@
  * writer scopes it. An entry of an older blob, whose
  * writer scoped aliasing per segment and so could REF a container an earlier
  * entry defined, is decoded whole and so comes out in the same canonical
- * form. Memory is one decoded segment per input plus one open output
- * segment; no temporary file is ever written.
+ * form. Memory is one decoded segment per input read at once plus one open
+ * output segment, and no more than EAST_BEAST2_RUN_MERGE_FAN_IN are: a merge of
+ * more is done in rounds (v5/SPEC.md, "Sorted runs and merges"), each round's
+ * consecutive inputs in groups of that many, what each writes kept in
+ * `runs_dir` until the next has read it. Keys still fold in the inputs' order.
  *
  * Equal keys across inputs fold in input order: with a merge function (Dict
  * inputs) `acc = merge(key, acc, value)`; in union mode (Set inputs) the
@@ -41,8 +44,9 @@
  *
  * This is the fan-in of a split task's set and dict parts: e3 runs it as a
  * merge unit on the task's runner, one per key range of a group of parts, and
- * never decodes a part itself. It lives in the core library so the east-c CLI
- * and east-py merge through the same code.
+ * never decodes a part itself. The runs a unit's own output closes are merged
+ * here too, into the one part it writes (east/unit.h). It lives in the core
+ * library so the east-c CLI and east-py merge through the same code.
  *
  * Errors are posted through east_builtin_error; a failed merge leaves the
  * output unfinalised (no terminator or index, or no manifest).
@@ -74,6 +78,17 @@ typedef struct {
      * Option<K>, to: Option<K>}` over the inputs' key type, an absent bound
      * open. NULL: the whole inputs. */
     const char *range_path;
+    /* Where the rounds of a merge of more inputs than are read at once keep
+     * what they write: made then, unless the inputs are in it (`own_inputs`),
+     * when it must hold nothing, and removed with all it holds once the merge
+     * is done. NULL refuses such a merge. */
+    const char *runs_dir;
+    /* The inputs are the caller's own, manifest directories in `runs_dir`, on the
+     * disk the output is on: each is removed once it is read, and the directory
+     * with them. One alone, where the output is a manifest directory of all its
+     * keys, is the output already, and is moved there unread: it was written
+     * under the codec and the source map the output is to have. */
+    bool own_inputs;
 } EastMergeConfig;
 
 typedef struct {
@@ -81,7 +96,7 @@ typedef struct {
     size_t inputs;
     /* Entries written to the output. */
     size_t entries;
-    /* Equal keys folded (merge) or collapsed (union). */
+    /* Equal keys folded (merge) or collapsed (union), over every round. */
     size_t folds;
 } EastMergeStats;
 

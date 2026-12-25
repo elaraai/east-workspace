@@ -25,14 +25,18 @@
  * waits on a few dozen requests rather than N. A read that lands in one
  * segment reads nothing ahead.
  *
- * A `patch` unit reads otherwise. The segments its operations land in are
- * known before it runs, so its host, which routed them, asks for those itself
- * ({@link SegmentFetcher.want}), and the fetcher reads nothing ahead of them:
- * two changed segments side by side would bring the untouched ones after them.
- * What is left for the runner to ask for is what a re-cut comes to past a
- * changed segment, where the cut has not realigned; it may go on for a segment
- * or a few, one ask after another, so each such ask places the next few with
- * it.
+ * A `patch` reads otherwise. Its runner finds the segments its operations land
+ * in and asks for them all before it reads any, so the fetcher reads nothing
+ * ahead of those: two changed segments side by side would bring the untouched
+ * ones after them. What it asks for later is what a re-cut comes to past a
+ * segment it has read, where the cut has not realigned; it may go on for a
+ * segment or a few, one ask after another, so each such ask places the next few
+ * with it.
+ *
+ * A patch is given every collection its operations may change, and changes few
+ * of them, so each is staged as its manifest alone, unread
+ * ({@link SegmentFetcher.addManifest}): the fetcher opens it at the runner's
+ * first ask for a segment of it, and what a Save opens is what it changes.
  *
  * @packageDocumentation
  */
@@ -40,8 +44,10 @@
 import { existsSync, watch, type FSWatcher } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { decodeCollectionManifest, type CollectionManifest } from '@elaraai/east';
 import { OBJECT_CONCURRENCY } from '../concurrency.js';
 import { ObjectNotFoundError } from '../errors.js';
+import { computeHash } from '../objects.js';
 import { SEAM_READ_AHEAD } from '../store-collection.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { uuidv7 } from '../uuid.js';
@@ -65,10 +71,22 @@ const MAX_READ_AHEAD = 4 * OBJECT_CONCURRENCY;
 /**
  * How a unit reads its manifests' segments, which says what is read ahead of
  * it: a program or a merge reads one here and one there, or a collection in
- * order (`scan`); a `patch` unit reads where its operations land, which its
- * host asks for, and on from there until the cut realigns (`patch`).
+ * order (`scan`); a `patch` reads where its operations land, which it asks for
+ * together, and on from there until the cut realigns (`patch`).
  */
 export type SegmentReads = 'scan' | 'patch';
+
+/** A manifest staged unread: the object it is, its file, and, once a segment of
+ *  it has been asked for, its opening. */
+interface UnreadManifest {
+  readonly hash: string;
+  readonly file: string;
+  opening?: Promise<CollectionManifest>;
+  /** Whether the opening has settled. */
+  settled: boolean;
+  /** Why it could not be opened. */
+  why?: string;
+}
 
 /** A manifest's segments, in its order, and how far ahead of its runner the
  *  fetcher reads them. */
@@ -108,8 +126,12 @@ export class SegmentFetcher {
   private readonly segments = new Map<string, { hash: string; manifest: ManifestSegments; index: number }>();
   /** Each manifest's segments, by the directory they are staged in. */
   private readonly manifests = new Map<string, ManifestSegments>();
+  /** Each manifest staged unread, by the directory its segments are to be in. */
+  private readonly unread = new Map<string, UnreadManifest>();
   /** The files asked for or placed ahead, placed or refused. */
   private readonly asked = new Set<string>();
+  /** The files placed. */
+  private readonly here = new Set<string>();
   /** The files asked for, in the order asked, that wait for a placement to
    *  be free. */
   private readonly waiting: string[] = [];
@@ -163,7 +185,60 @@ export class SegmentFetcher {
     manifest.files.push(file);
   }
 
-  /** How many segments were left for the runner to ask for. */
+  /**
+   * Leaves a whole collection for the runner to ask for, its manifest staged at
+   * `file` and not opened here until a segment of it is asked for.
+   *
+   * @remarks
+   * Its segments go in `<file>.segments/`, which its caller makes. A segment its
+   * manifest does not name is refused, as one {@link add} was not given is.
+   *
+   * @param hash - The manifest's object
+   * @param file - Where it is staged
+   */
+  addManifest(hash: string, file: string): void {
+    this.unread.set(`${file}.segments`, { hash, file, settled: false });
+  }
+
+  /**
+   * A manifest {@link addManifest} was given, opened once however often it is
+   * asked for: what a host that stores the runner's changes to the collection
+   * reads the collection by.
+   *
+   * @param file - Where it is staged
+   * @returns The manifest
+   * @throws {Error} When none was staged there, or the file does not hold the
+   *   object it was staged as.
+   */
+  async manifest(file: string): Promise<CollectionManifest> {
+    const unread = this.unread.get(`${file}.segments`);
+    if (unread === undefined) throw new Error(`no manifest was staged at ${path.basename(file)}`);
+    return this.open(unread);
+  }
+
+  /** Opens a manifest staged unread, once, and leaves its segments for the
+   *  runner to ask for. */
+  private open(unread: UnreadManifest): Promise<CollectionManifest> {
+    return unread.opening ??= (async () => {
+      try {
+        const bytes = await fs.readFile(unread.file);
+        if (computeHash(bytes) !== unread.hash) {
+          throw new Error(`the manifest staged at ${path.basename(unread.file)} is not the object ${unread.hash}`);
+        }
+        const manifest = decodeCollectionManifest(bytes);
+        for (const { hash } of manifest.entries) this.add(hash, path.join(`${unread.file}.segments`, `${hash}.beast2`));
+        return manifest;
+      } catch (err) {
+        unread.why = err instanceof Error ? err.message : String(err);
+        throw err;
+      } finally {
+        unread.settled = true;
+      }
+    })();
+  }
+
+  /** How many segments were left for the runner to ask for, but those of a
+   *  manifest not opened yet. */
   get size(): number {
     return this.segments.size;
   }
@@ -175,7 +250,7 @@ export class SegmentFetcher {
 
   /** Starts placing what the runner asks for. */
   start(): void {
-    const dirs = [...new Set([...this.segments.keys()].map((file) => path.dirname(file)))];
+    const dirs = [...new Set([...[...this.segments.keys()].map((file) => path.dirname(file)), ...this.unread.keys()])];
     for (const dir of dirs) {
       try {
         this.watchers.push(watch(dir, (_event, name) => {
@@ -244,13 +319,27 @@ export class SegmentFetcher {
    * doubles the window. An ask anywhere else — a keyed read, or the first —
    * reads nothing ahead, and starts the window again.
    *
-   * A `patch` unit's runner asks for a segment its host did not only where its
-   * re-cut goes on past a changed one: each such ask reads
-   * {@link SEAM_READ_AHEAD} ahead, wherever it is.
+   * A `patch` asks for the segments its operations land in before it reads any,
+   * and for one after a segment it has only where its re-cut goes on past it:
+   * each such ask reads {@link SEAM_READ_AHEAD} ahead.
+   *
+   * The first ask for a segment of a manifest staged unread waits for it to be
+   * opened.
    */
   private ask(want: string): void {
     if (this.stopped) return;
     const file = want.slice(0, -'.want'.length);
+    const unread = this.unread.get(path.dirname(file));
+    if (unread !== undefined && !unread.settled) {
+      // Among the placements in flight, so a fetcher that stops waits for it.
+      // One that cannot be opened is said as the segment is refused
+      const opened: Promise<void> = this.open(unread).then(() => {}, () => {}).finally(() => {
+        this.placing.delete(opened);
+        this.ask(want);
+      });
+      this.placing.add(opened);
+      return;
+    }
     if (this.asked.has(file)) {
       // Waiting to be placed ahead, and asked for first: it is among the asks.
       const queued = this.ahead.indexOf(file);
@@ -266,7 +355,7 @@ export class SegmentFetcher {
     if (segment === undefined) return;
     const { manifest, index } = segment;
     if (this.reads === 'patch') {
-      this.readAhead(manifest, index, SEAM_READ_AHEAD);
+      if (index > 0 && this.here.has(manifest.files[index - 1]!)) this.readAhead(manifest, index, SEAM_READ_AHEAD);
       return;
     }
     if (manifest.end >= 0 && index === manifest.end + 1) {
@@ -330,7 +419,7 @@ export class SegmentFetcher {
   private async place(file: string, ahead: boolean): Promise<void> {
     const segment = this.segments.get(file);
     if (segment === undefined) {
-      await writeRefusal(file, `${path.basename(file)} is no segment of the unit's inputs`);
+      await writeRefusal(file, this.unread.get(path.dirname(file))?.why ?? `${path.basename(file)} is no segment of the unit's inputs`);
       return;
     }
     for (let attempt = 1; ; attempt++) {
@@ -338,6 +427,7 @@ export class SegmentFetcher {
       try {
         await this.storage.objects.materialize(this.repo, segment.hash, partial, { link: this.link });
         await fs.rename(partial, file);
+        this.here.add(file);
         this.placed++;
         return;
       } catch (err) {

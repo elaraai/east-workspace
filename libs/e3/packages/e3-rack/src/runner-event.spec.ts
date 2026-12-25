@@ -10,8 +10,9 @@
  * The container here is this process, given what a real one is: the event as
  * JSON, and a store that serves the launch's closure and what the launch
  * itself wrote, and nothing else of the repository. Every write it makes is
- * made again in the process over a workspace of its own, and the two states
- * are held to one hash.
+ * made again on this machine over a workspace of its own, its delta applied
+ * in a launch apart from its program's, which the cache answers, and the two
+ * states are held to one hash.
  */
 
 import { after, afterEach, before, describe, it } from 'node:test';
@@ -108,7 +109,7 @@ describe('a mutation\'s launch in a runner container', () => {
     const zip = join(tempDir, 'contained.zip');
     await e3.export(e3.package('contained', '1.0.0', jobs, shifts), zip);
     await packageImport(storage, repo, zip);
-    for (const workspace of ['contained', 'process']) {
+    for (const workspace of ['contained', 'here']) {
       await workspaceCreate(storage, repo, workspace);
       await workspaceDeploy(storage, repo, workspace, 'contained', '1.0.0', { runner: new LocalTaskRunner(repo) });
     }
@@ -175,7 +176,7 @@ describe('a mutation\'s launch in a runner container', () => {
   }
 
   /**
-   * Makes a write in a container and again in the process, each in its own
+   * Makes a write in a container and again on this machine, each in its own
    * workspace, and asserts they come to the same: one state, or one refusal.
    */
   async function saved(record: 'jobs' | 'shifts', patch: Uint8Array): Promise<MutationOutcome> {
@@ -186,10 +187,10 @@ describe('a mutation\'s launch in a runner container', () => {
     const contained = await write(launcher(), 'contained');
     assert.equal(heard.length, 1, 'one launch');
     assert.deepEqual(refused, [], 'the launch asked for nothing past its closure');
-    const inProcess = await write(Object.create(new LocalTaskRunner(repo), { executeMutation: { value: undefined } }) as TaskRunner, 'process');
+    const here = await write(new LocalTaskRunner(repo), 'here');
     // Each commit is its own, and the state it left is one
     const left = (outcome: MutationOutcome): unknown => outcome.kind === 'committed' ? { kind: outcome.kind, stateHash: outcome.stateHash } : outcome;
-    assert.deepEqual(left(contained), left(inProcess));
+    assert.deepEqual(left(contained), left(here));
     const report = await verifyRecord(storage, repo, 'contained', record, { tier: 'equivalence' });
     assert.deepEqual(report.issues.map((issue) => issue.message), [], 'each index is what a rebuild holds');
     return contained;
@@ -198,7 +199,7 @@ describe('a mutation\'s launch in a runner container', () => {
   /** How the last launch's delta was applied. */
   const applied = (): MutationResult['apply'] => heard[0]!.result.apply;
 
-  it('applies a plain record\'s delta over its closure alone, to the state the process writes, and refuses a stale one', async () => {
+  it('applies a plain record\'s delta over its closure alone, to the state this machine writes, and refuses a stale one', async () => {
     const all = jobsOf(6_000);
     assert.equal((await saved('jobs', jobsPatch(jobsOf(0), all))).kind, 'committed');
     assert.equal(applied().kind, 'applied');
@@ -246,14 +247,14 @@ describe('a mutation\'s launch in a runner container', () => {
     assert.equal(refusal.refusal, 'external');
   });
 
-  it('applies a load\'s changes to each collection over that collection alone, to the state the process writes', async () => {
+  it('applies a load\'s changes to each collection over that collection alone, to the state this machine writes', async () => {
     const load = async (first: number, count: number, press: (i: number) => string): Promise<MutationResult[]> => {
       heard = [];
       refused = [];
       const given = await datasetWrite(storage, repo,
         new SortedMap(Array.from({ length: count }, (_, i) => [jobId(first + i), press(i)] as const), compareFor(StringType)), LoadType);
       const states: string[] = [];
-      for (const [runner, workspace] of [[launcher(), 'contained'], [new LocalTaskRunner(repo), 'process']] as const) {
+      for (const [runner, workspace] of [[launcher(), 'contained'], [new LocalTaskRunner(repo), 'here']] as const) {
         const outcome = await recordLoad(storage, runner, repo, workspace, 'shifts', 'erp', given, { actor: 'test' });
         assert(outcome.kind === 'committed', outcome.kind === 'failed' ? outcome.stderr : outcome.kind);
         states.push(outcome.stateHash);
@@ -278,7 +279,8 @@ describe('a mutation\'s launch in a runner container', () => {
     const one: LaunchTargets = { kind: 'collection', target: 'by_press', base: HASH, summary: true };
     assert.deepEqual(through(one), one);
     const names = new Map([['primary', HASH], ['__proto__', 'b'.repeat(64)], ['', 'c'.repeat(64)], ['a "b"\n', 'd'.repeat(64)]]);
-    assert.deepEqual(through({ kind: 'plain', targets: names }), { kind: 'plain', targets: names });
+    const objects = new Map([...names.keys()].slice(1).map((name) => [name, 'e'.repeat(64)]));
+    assert.deepEqual(through({ kind: 'plain', targets: names, indexes: objects }), { kind: 'plain', targets: names, indexes: objects });
 
     const sources = new SortedMap([['__proto__', HASH], ['own', 'b'.repeat(64)]], compareFor(StringType));
     const indexes = new Map([
@@ -304,17 +306,21 @@ describe('a mutation\'s launch in a runner container', () => {
 
   it('refuses an event whose targets do not read, naming what is wrong', () => {
     const composite = { kind: 'composite', sources: [['own', HASH]], indexes: [{ name: 'i', index: HASH, sources: [], merged: null }], allowed: ['own'] };
-    const reads = (targets: unknown) => () => decodeRunnerEvent({ ...eventOf({ kind: 'plain', targets: new Map() }), targets });
+    const plain = { kind: 'plain', targets: [['primary', HASH]], indexes: [] };
+    const reads = (targets: unknown) => () => decodeRunnerEvent({ ...eventOf({ kind: 'plain', targets: new Map(), indexes: new Map() }), targets });
     assert.doesNotThrow(reads(composite));
+    assert.doesNotThrow(reads(plain));
     for (const [targets, problem] of [
       [undefined, /targets is not an object/],
       [{ kind: 'other' }, /targets\.kind is "other", not plain, composite or collection/],
       [{ kind: 'collection', target: '', base: HASH, summary: false }, /targets\.target is not a string/],
       [{ kind: 'collection', target: 'primary', base: 'no hash', summary: false }, /targets\.base is not an object hash/],
       [{ kind: 'collection', target: 'primary', base: HASH }, /targets\.summary is not a boolean/],
-      [{ kind: 'plain', targets: { primary: HASH } }, /targets\.targets is not an array/],
-      [{ kind: 'plain', targets: [['primary', HASH, HASH]] }, /targets\.targets\[0\] is not a name and a manifest/],
-      [{ kind: 'plain', targets: [['primary', 'no hash']] }, /targets\.targets\[0\]\[1\] is not an object hash/],
+      [{ ...plain, targets: { primary: HASH } }, /targets\.targets is not an array/],
+      [{ ...plain, targets: [['primary', HASH, HASH]] }, /targets\.targets\[0\] is not a name and a manifest/],
+      [{ ...plain, targets: [['primary', 'no hash']] }, /targets\.targets\[0\]\[1\] is not an object hash/],
+      [{ ...plain, indexes: undefined }, /targets\.indexes is not an array/],
+      [{ ...plain, indexes: [['i', 'no hash']] }, /targets\.indexes\[0\]\[1\] is not an object hash/],
       [{ ...composite, sources: [[1, HASH]] }, /targets\.sources\[0\]\[0\] is not a string/],
       [{ ...composite, indexes: [{ name: 'i', index: HASH, sources: [], merged: 'no hash' }] }, /targets\.indexes\[0\]\.merged is not an object hash/],
       [{ ...composite, indexes: [{ name: 'i', index: HASH, sources: [] }] }, /targets\.indexes\[0\]\.merged is not an object hash/],
@@ -325,7 +331,7 @@ describe('a mutation\'s launch in a runner container', () => {
   it('is no rack\'s to run: the hub refuses its lease by name', async () => {
     const session = await (await fixture()).session();
     // A lease's type admits no such event: a caller that sends one is refused all the same
-    const lease = { ...event([HASH]), runnerEvent: eventOf({ kind: 'plain', targets: new Map([['primary', HASH]]) }) } as unknown as RackLeaseEvent;
+    const lease = { ...event([HASH]), runnerEvent: eventOf({ kind: 'plain', targets: new Map([['primary', HASH]]), indexes: new Map() }) } as unknown as RackLeaseEvent;
     await assert.rejects(session.create(lease), /a mutation runs where its record is/);
   });
 });

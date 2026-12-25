@@ -73,6 +73,18 @@ export {
   type TaskRole,
 } from './task.js';
 
+// What a program's hash names: a function's IR, or two functions a unit runs in turn
+export {
+  TWO_PASS_PROGRAM_KIND,
+  TwoPassProgramType,
+  type TwoPassProgram,
+  encodeTwoPassProgram,
+  decodeTwoPassProgram,
+  isTwoPassProgram,
+  twoPassProgramObjects,
+  PROGRAM_HEAD_BYTES,
+} from './program.js';
+
 // What a loop's execution writes: each step's result, and the steps it ran
 export {
   LOOP_STEP_KIND,
@@ -406,13 +418,11 @@ export {
 } from './transfer.js';
 
 // Dataset blob encoding — the ONE branch deciding segmentation, shared by the
-// store's door (e3-core `storeCollection`, and `storePatchedCollection` for a
-// record's write) and the package export (e3 `export_`)
+// store's door (e3-core `storeCollection`) and the package export (e3 `export_`)
 export {
   isCollectionRoot,
   encodeDatasetBlob,
   writeCollectionManifest,
-  patchCollectionManifest,
   SEGMENT_WRITE_BATCH,
   type CollectionSegmentRef,
   type CollectionPiece,

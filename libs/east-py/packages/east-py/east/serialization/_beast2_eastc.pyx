@@ -883,7 +883,8 @@ cdef class _Beast2RunSorterCore:
             self._raise_failure("east-c beast2 run sorter finish failed")
 
     def runs(self):
-        """Runs written so far; the open one is not counted."""
+        """Runs begun so far; what is held for the open one begins none until
+        a cap or :meth:`finish` writes it."""
         return _eastc.east_beast2_run_sorter_runs(self._s)
 
     def set_parallel(self, bint parallel):
@@ -1348,13 +1349,16 @@ cdef bytes _c_path(object path):
 
 
 def _merge_blobs(object input_paths, object output_path, object merge=None,
-                 bint union_mode=False, object range_path=None, bint output_manifest=False):
+                 bint union_mode=False, object range_path=None, bint output_manifest=False,
+                 object runs_dir=None):
     """Merge sorted Set or Dict blobs of one type into one — east-c's
     ``east_merge_blobs`` (east/merge.h), the very code a merge unit runs, so
-    every runner writes the same bytes (#770). One pass: every input is read
+    every runner writes the same bytes (#770). Every input is read
     segment by segment through a mapping, a heap over the inputs yields keys
     in East order, and the output goes through the canonical element writer,
-    byte-identical to the paged encode of the merged value. Equal keys fold
+    byte-identical to the paged encode of the merged value. More than 32 inputs
+    merge in rounds of 32, what each writes kept in ``runs_dir``, a directory
+    made for them and removed after; without one they are refused. Equal keys fold
     in input order — ``merge`` (a compiled
     ``(K, V, V) -> V`` East function) on Dict inputs, ``union_mode`` (the
     first element stands) on Set inputs — and are the duplicate error
@@ -1375,6 +1379,7 @@ def _merge_blobs(object input_paths, object output_path, object merge=None,
     encoded = [_c_path(p) for p in input_paths]
     cdef bytes out_bytes = _c_path(output_path)
     cdef bytes range_bytes = _c_path(range_path) if range_path is not None else b""
+    cdef bytes runs_bytes = _c_path(runs_dir) if runs_dir is not None else b""
     cdef size_t n = len(encoded)
     cdef const char** c_paths = <const char**>malloc((n if n > 0 else 1) * sizeof(char*))
     if c_paths == NULL:
@@ -1386,6 +1391,7 @@ def _merge_blobs(object input_paths, object output_path, object merge=None,
     if merge is not None:
         merge_fn = <_eastc.EastCompiledFn*><uintptr_t>merge._eastc_handle._compiled
     cdef _eastc.EastMergeConfig cfg
+    memset(&cfg, 0, sizeof(cfg))
     cfg.input_paths = c_paths
     cfg.num_inputs = n
     cfg.output_path = <const char*>out_bytes
@@ -1393,6 +1399,7 @@ def _merge_blobs(object input_paths, object output_path, object merge=None,
     cfg.merge_fn = merge_fn
     cfg.union_mode = union_mode
     cfg.range_path = <const char*>range_bytes if range_path is not None else NULL
+    cfg.runs_dir = <const char*>runs_bytes if runs_dir is not None else NULL
     cdef _eastc.EastMergeStats st
     cdef bint ok
     try:
@@ -1408,11 +1415,14 @@ def _merge_blobs(object input_paths, object output_path, object merge=None,
 #
 # What `east-py exec` reads and writes, through the very code the east-c CLI
 # runs: the unit, the result, the sink a running program's output goes
-# through and the merge of a unit's runs — so the two runners read the same
-# units and write the same bytes.
+# through, the merge of a unit's parts and its patch — so the two runners read
+# the same units and write the same bytes.
 
 
+# Each in its C enum's order.
 _UNIT_OUTPUT_KINDS = ("value", "array", "set", "dict", "fold")
+_UNIT_STEP_KINDS = ("run", "merge", "intake", "patch")
+_UNIT_OUTCOMES = ("ok", "failed", "conflict", "refused")
 
 
 cdef object _py_path(const char* path):
@@ -1427,20 +1437,64 @@ cdef object _py_path(const char* path):
     return os.fsdecode(raw)
 
 
+cdef object _py_text(const char* text):
+    """Text east-c returned, or None for NULL."""
+    return None if text == NULL else (<bytes>text).decode("utf-8", errors="replace")
+
+
+cdef dict _py_unit_step(const _eastc.EastUnitStep* step):
+    """One step of a unit, as :func:`_read_unit` gives it."""
+    cdef size_t i
+    inputs = []
+    for i in range(step.num_inputs):
+        inputs.append(_py_path(step.inputs[i]))
+    jobs = []
+    for i in range(step.num_jobs):
+        jobs.append({
+            "base": _py_path(step.jobs[i].base),
+            "ops": _py_path(step.jobs[i].ops),
+            "delta": _py_path(step.jobs[i].delta),
+            "arm": _py_text(step.jobs[i].arm),
+            "source": _py_text(step.jobs[i].source),
+            "sum": bool(step.jobs[i].sum),
+            "fold": _py_path(step.jobs[i].fold),
+            "output": _py_path(step.jobs[i].output),
+        })
+    return {
+        "kind": _UNIT_STEP_KINDS[<int>step.kind],
+        "jobs": jobs,
+        "program": _py_path(step.program),
+        "inputs": inputs,
+        "whole": bool(step.whole),
+        "range": _py_path(step.range),
+        "type": _py_path(step.type),
+        "segments": (step.segments_from, step.segments_to) if step.has_segments else None,
+        "output": {
+            "kind": _UNIT_OUTPUT_KINDS[<int>step.output.kind],
+            "path": _py_path(step.output.path),
+            "merge": _py_path(step.output.merge),
+            "zero": _py_path(step.output.zero),
+            "combine": _py_path(step.output.combine),
+        },
+    }
+
+
 def _read_unit(object path):
-    """The unit file at ``path`` as a dict: ``merge``, ``intake`` and ``patch``
-    (whether the work is a merge, an intake or a patch rather than a run),
-    ``jobs`` (a patch's: each its ``base``, ``ops``, ``fold`` — None for none —
-    and ``output``), ``program``,
-    ``inputs`` (a merge's parts, an intake's delivery), ``whole`` (a run
-    unit's ``decode``: whether every input is decoded whole before the program
-    runs, rather than each collection opened lazily), ``range``, ``type``
-    and ``segments`` (an intake's type file, and ``(from, to)`` of its
-    delivery's segments or None), ``output`` (its ``kind`` and its ``path``,
-    ``merge``, ``zero`` and ``combine``), ``platforms``, ``threads``,
-    ``fetch`` (whether the host places the segments of the collections the
-    unit reads as the runner asks for them) and ``result``. Every path is
-    resolved against the unit file's directory. Raises ValueError with
+    """The unit file at ``path`` as a dict: ``steps``, ``platforms``,
+    ``threads``, ``fetch`` (whether the host places the segments of the
+    collections the unit reads as the runner asks for them), ``result``, and
+    ``refusal``: why no step of it can be begun, or None.
+
+    Each step is a dict of its ``kind`` (``run``, ``merge``, ``intake`` or
+    ``patch``); ``jobs`` (a patch's: each its ``base``, its ``ops`` file or the
+    ``delta``, ``arm``, ``source`` and ``sum`` its ops are, its ``fold`` and its
+    ``output``, None for what it has not); ``program``; ``inputs`` (a merge's
+    parts, an intake's delivery); ``whole`` (a run's ``decode``: whether every
+    input is decoded whole before the program runs, rather than each collection
+    opened lazily); ``range``; ``type`` and ``segments`` (an intake's type file,
+    and ``(from, to)`` of its delivery's segments or None); and ``output`` (its
+    ``kind`` and its ``path``, ``merge``, ``zero`` and ``combine``). Every path
+    is resolved against the unit file's directory. Raises ValueError with
     east-c's message when the file does not hold a unit."""
     _ensure_eastc_runtime()
     cdef bytes c_path = _c_path(path)
@@ -1449,38 +1503,15 @@ def _read_unit(object path):
         _consume_eastc_error("the unit cannot be read", ValueError)
     cdef size_t i
     try:
-        inputs = []
-        for i in range(unit.num_inputs):
-            inputs.append(_py_path(unit.inputs[i]))
+        steps = []
+        for i in range(unit.num_steps):
+            steps.append(_py_unit_step(&unit.steps[i]))
         platforms = []
         for i in range(unit.num_platforms):
             platforms.append((<bytes>unit.platforms[i]).decode("utf-8"))
-        jobs = []
-        for i in range(unit.num_jobs):
-            jobs.append({
-                "base": _py_path(unit.jobs[i].base),
-                "ops": _py_path(unit.jobs[i].ops),
-                "fold": _py_path(unit.jobs[i].fold),
-                "output": _py_path(unit.jobs[i].output),
-            })
         return {
-            "merge": bool(unit.merge),
-            "intake": bool(unit.intake),
-            "patch": bool(unit.patch),
-            "jobs": jobs,
-            "program": _py_path(unit.program),
-            "inputs": inputs,
-            "whole": bool(unit.whole),
-            "range": _py_path(unit.range),
-            "type": _py_path(unit.type),
-            "segments": (unit.segments_from, unit.segments_to) if unit.has_segments else None,
-            "output": {
-                "kind": _UNIT_OUTPUT_KINDS[<int>unit.output.kind],
-                "path": _py_path(unit.output.path),
-                "merge": _py_path(unit.output.merge),
-                "zero": _py_path(unit.output.zero),
-                "combine": _py_path(unit.output.combine),
-            },
+            "refusal": _py_text(_eastc.east_unit_refusal(unit)),
+            "steps": steps,
             "platforms": platforms,
             "threads": unit.threads,
             "fetch": bool(unit.fetch),
@@ -1496,48 +1527,73 @@ def _read_unit(object path):
 _FETCH_SEGMENTS_ENV = (<bytes>_eastc.EAST_BEAST2_FETCH_SEGMENTS_ENV).decode("ascii")
 
 
-def _write_unit_result(object path, bint ok, object message, object locations,
-                       object peak_bytes, object timings, object conflict=None):
-    """Write a unit's result to ``path``: the outcome — ok, or the failure's
-    ``message`` and ``locations``, ``(filename, line, column)`` innermost
-    first — with the peak memory and ``timings`` (``load``, ``compile``,
-    ``execute`` and ``output``, in milliseconds). With ``conflict``, the place
-    of a patch unit's job in its jobs, the outcome is that job's conflict
-    rather than a failure. Raises OSError with east-c's message when it
+def _write_unit_result(object path, object outcome, object steps, object peak_bytes):
+    """Write a unit's result to ``path``.
+
+    ``outcome`` is how the unit ended: its ``status`` (``ok``, ``failed``,
+    ``conflict`` or ``refused``); the ``message`` of one that is not ok, with a
+    failure's and a conflict's ``locations``, ``(filename, line, column)``
+    innermost first; a conflict's ``job``, its place in its step's jobs; and a
+    refusal's ``refusal``, the delta's case that says why. ``steps`` holds, for
+    each step begun, its ``timings`` (``load``, ``compile``, ``execute`` and
+    ``output``, in milliseconds) and ``unchanged``, the places of a patch's jobs
+    that had nothing to apply. Raises OSError with east-c's message when it
     cannot be written."""
     _ensure_eastc_runtime()
     cdef bytes c_path = _c_path(path)
     # C text, in which C0 80 stands for a NUL (east/eval_result.h).
-    cdef bytes c_message = well_formed(message or "").encode("utf-8").replace(b"\0", b"\xc0\x80")
+    cdef bytes c_message = well_formed(outcome["message"] or "").encode("utf-8").replace(b"\0", b"\xc0\x80")
+    cdef bytes c_refusal = (outcome["refusal"] or "").encode("utf-8")
+    cdef list locations = outcome["locations"]
     cdef list names = [str(location[0]).encode("utf-8") for location in locations]
+    cdef list unchanged = [job for step in steps for job in step["unchanged"]]
     cdef size_t n = len(names)
+    cdef size_t n_steps = len(steps)
+    cdef size_t n_unchanged = len(unchanged)
     cdef _eastc.EastUnitLocation* c_locations = <_eastc.EastUnitLocation*>malloc(
         (n if n > 0 else 1) * sizeof(_eastc.EastUnitLocation))
-    if c_locations == NULL:
-        raise MemoryError()
-    cdef size_t i
-    for i in range(n):
-        c_locations[i].filename = <const char*>(<bytes>names[i])
-        c_locations[i].line = locations[i][1]
-        c_locations[i].column = locations[i][2]
+    cdef _eastc.EastUnitStepResult* c_steps = <_eastc.EastUnitStepResult*>malloc(
+        (n_steps if n_steps > 0 else 1) * sizeof(_eastc.EastUnitStepResult))
+    # Every step's jobs, one step's after another's.
+    cdef size_t* c_unchanged = <size_t*>malloc((n_unchanged if n_unchanged > 0 else 1) * sizeof(size_t))
     cdef _eastc.EastUnitResult result
-    memset(&result, 0, sizeof(result))
-    result.ok = ok
-    result.conflict = conflict is not None
-    result.job = conflict if conflict is not None else 0
-    result.message = <const char*>c_message
-    result.locations = c_locations
-    result.num_locations = n
-    result.peak_bytes = peak_bytes
-    result.load_ms = timings["load"]
-    result.compile_ms = timings["compile"]
-    result.execute_ms = timings["execute"]
-    result.output_ms = timings["output"]
+    cdef int status = _UNIT_OUTCOMES.index(outcome["status"])
+    cdef size_t i
+    cdef size_t at = 0
     cdef bint written
     try:
+        if c_locations == NULL or c_steps == NULL or c_unchanged == NULL:
+            raise MemoryError()
+        for i in range(n):
+            c_locations[i].filename = <const char*>(<bytes>names[i])
+            c_locations[i].line = locations[i][1]
+            c_locations[i].column = locations[i][2]
+        for i in range(n_unchanged):
+            c_unchanged[i] = unchanged[i]
+        for i in range(n_steps):
+            timings = steps[i]["timings"]
+            c_steps[i].load_ms = timings["load"]
+            c_steps[i].compile_ms = timings["compile"]
+            c_steps[i].execute_ms = timings["execute"]
+            c_steps[i].output_ms = timings["output"]
+            c_steps[i].unchanged = &c_unchanged[at]
+            c_steps[i].num_unchanged = len(steps[i]["unchanged"])
+            at += c_steps[i].num_unchanged
+        memset(&result, 0, sizeof(result))
+        result.outcome = <_eastc.EastUnitOutcome>status
+        result.job = outcome["job"] or 0
+        result.refusal = <const char*>c_refusal
+        result.message = <const char*>c_message
+        result.locations = c_locations
+        result.num_locations = n
+        result.peak_bytes = peak_bytes
+        result.steps = c_steps
+        result.num_steps = n_steps
         written = _eastc.east_unit_write_result(<const char*>c_path, &result)
     finally:
         free(c_locations)
+        free(c_steps)
+        free(c_unchanged)
     if not written:
         _consume_eastc_error("the result cannot be written", OSError)
 
@@ -1719,9 +1775,10 @@ cdef class _UnitSinkCore:
             _eastc.east_value_release(fv)  # the wrapper owns it from here
 
     def finish(self):
-        """Write what is still open — the last run, the array's manifest, the
-        fold's accumulator. On failure EastError carries the sink's message
-        and the output is left without its manifest."""
+        """Write what is still open — a set's or a dict's one part, its runs
+        merged; the array's manifest; the fold's accumulator. On failure
+        EastError carries the sink's message and the output is left without
+        its manifest."""
         if _eastc.east_unit_sink_finish(self._sink, NULL):
             return
         msg = take_message(_eastc.east_builtin_get_error(), "exec: the output cannot be written")
@@ -1729,10 +1786,10 @@ cdef class _UnitSinkCore:
         raise EastError(msg, [])
 
 
-def _unit_merge_runs(object parts, object path, str kind, object range_path=None,
-                     object merge=None):
-    """A merge unit's set or dict ``parts`` merged into one run,
-    ``<path>/0.beast2`` — east-c's ``east_unit_merge_runs``: a key several
+def _unit_merge_parts(object parts, object path, str kind, object range_path=None,
+                      object merge=None):
+    """A merge's set or dict ``parts`` merged into one,
+    ``<path>/0.beast2`` — east-c's ``east_unit_merge_parts``: a key several
     parts hold collapses (a set) or folds with ``merge``, a compiled
     ``(K, V, V) -> V`` (a dict), in part order, over the keys in the
     ``range_path`` file's ``[from, to)`` when there is one. Raises ValueError
@@ -1748,20 +1805,20 @@ def _unit_merge_runs(object parts, object path, str kind, object range_path=None
     cdef size_t i
     for i in range(n):
         c_parts[i] = <char*>(<bytes>encoded[i])
-    cdef _eastc.EastUnit unit
-    memset(&unit, 0, sizeof(unit))
-    unit.merge = True
-    unit.inputs = c_parts
-    unit.num_inputs = n
-    unit.range = <char*>c_range if range_path is not None else NULL
-    unit.output.kind = _eastc.EAST_UNIT_SET if kind == "set" else _eastc.EAST_UNIT_DICT
-    unit.output.path = <char*>c_dir
+    cdef _eastc.EastUnitStep step
+    memset(&step, 0, sizeof(step))
+    step.kind = _eastc.EAST_UNIT_MERGE
+    step.inputs = c_parts
+    step.num_inputs = n
+    step.range = <char*>c_range if range_path is not None else NULL
+    step.output.kind = _eastc.EAST_UNIT_SET if kind == "set" else _eastc.EAST_UNIT_DICT
+    step.output.path = <char*>c_dir
     cdef _eastc.EastCompiledFn* merge_fn = NULL
     if merge is not None:
         merge_fn = <_eastc.EastCompiledFn*><uintptr_t>merge._eastc_handle._compiled
     cdef bint ok
     try:
-        ok = _eastc.east_unit_merge_runs(&unit, merge_fn)
+        ok = _eastc.east_unit_merge_parts(&step, merge_fn)
     finally:
         free(c_parts)
     if not ok:
@@ -1769,7 +1826,7 @@ def _unit_merge_runs(object parts, object path, str kind, object range_path=None
 
 
 def _unit_intake(object input_path, object type_path, object segments, object output_path):
-    """An intake unit's delivery taken in — east-c's ``east_unit_intake``, the
+    """An intake's delivery taken in — east-c's ``east_unit_intake``, the
     very code the east-c CLI runs: ``input_path`` read a segment at a time as
     the ``type_path`` file declares it, and written through the Writer as the
     manifest directory at ``output_path``; ``segments`` is ``(from, to)`` of
@@ -1782,83 +1839,77 @@ def _unit_intake(object input_path, object type_path, object segments, object ou
     cdef bytes c_output = _c_path(output_path)
     cdef char* inputs[1]
     inputs[0] = <char*>c_input
-    cdef _eastc.EastUnit unit
-    memset(&unit, 0, sizeof(unit))
-    unit.intake = True
-    unit.inputs = inputs
-    unit.num_inputs = 1
-    unit.type = <char*>c_type
+    cdef _eastc.EastUnitStep step
+    memset(&step, 0, sizeof(step))
+    step.kind = _eastc.EAST_UNIT_INTAKE
+    step.inputs = inputs
+    step.num_inputs = 1
+    step.type = <char*>c_type
     if segments is not None:
-        unit.has_segments = True
-        unit.segments_from = segments[0]
-        unit.segments_to = segments[1]
-    unit.output.kind = _eastc.EAST_UNIT_VALUE
-    unit.output.path = <char*>c_output
+        step.has_segments = True
+        step.segments_from = segments[0]
+        step.segments_to = segments[1]
+    step.output.kind = _eastc.EAST_UNIT_VALUE
+    step.output.path = <char*>c_output
     cdef _eastc.EastBeast2IntakeStats stats
-    if not _eastc.east_unit_intake(&unit, &stats):
+    if not _eastc.east_unit_intake(&step, &stats):
         _consume_eastc_error("exec: the delivery cannot be taken in", ValueError)
     return {"rows": stats.rows, "segments": stats.segments, "rewritten": stats.rewritten}
 
 
-_UNIT_PATCH_STATUSES = ("ok", "conflict", "failed")
+cdef char* _held(list held, bytes text):
+    """``text`` as a C string that lives as long as ``held``, or NULL for
+    None."""
+    if text is None:
+        return NULL
+    held.append(text)
+    return <char*>text
 
 
-def _unit_patch(object jobs, object platforms):
-    """A patch unit's jobs done — east-c's ``east_unit_patch``, the very code
+def _unit_patch(object jobs):
+    """A patch's jobs done — east-c's ``east_unit_patch``, the very code
     the east-c CLI runs: each job's ops applied to the Set or Dict its base
     manifest names, and the manifest of the patched collection written beside
-    the segments the base does not hold. ``jobs`` are the unit's, each its
-    ``base``, ``ops``, ``fold`` (None for none) and ``output``; ``platforms``
-    the unit's, which a patch refuses to be given any of. A job's fold is
-    loaded and compiled in east-c, against no platform.
+    the segments the base does not hold. ``jobs`` are the step's, as
+    :func:`_read_unit` gives them. A job's delta is read, and its fold loaded
+    and compiled against no platform, in east-c.
 
-    Returns how the unit ended, never raising for it: ``status`` (``ok``,
-    ``conflict`` or ``failed``), a conflict's ``job``, the ``message`` and
-    ``locations`` (``(filename, line, column)``, innermost first) of a
-    conflict or a failure, and ``timings``, the milliseconds each phase took."""
+    Returns how the patch ended, never raising for it: its ``status`` (``ok``,
+    ``failed``, ``conflict`` or ``refused``), a conflict's ``job``, a refusal's
+    ``refusal``, the ``message`` of one that is not ok and its ``locations``
+    (``(filename, line, column)``, innermost first), ``unchanged``, the places
+    of the jobs that had nothing to apply, and ``timings``, the milliseconds
+    each phase took."""
     _ensure_eastc_runtime()
-    # Every path's bytes, kept alive for the call.
+    # Every path's and name's bytes, kept alive for the call.
     cdef list held = []
     cdef size_t n = len(jobs)
-    cdef size_t n_platforms = len(platforms)
     cdef _eastc.EastUnitPatchJob* c_jobs = <_eastc.EastUnitPatchJob*>malloc(
         (n if n > 0 else 1) * sizeof(_eastc.EastUnitPatchJob))
-    cdef char** c_platforms = <char**>malloc((n_platforms if n_platforms > 0 else 1) * sizeof(char*))
-    cdef _eastc.EastUnit unit
+    cdef _eastc.EastUnitStep step
     cdef _eastc.EastUnitPatchOutcome outcome
     cdef size_t i
-    cdef bytes c_text
     memset(&outcome, 0, sizeof(outcome))
     try:
-        if c_jobs == NULL or c_platforms == NULL:
+        if c_jobs == NULL:
             raise MemoryError()
         for i in range(n):
             job = jobs[i]
-            c_text = _c_path(job["base"])
-            held.append(c_text)
-            c_jobs[i].base = <char*>c_text
-            c_text = _c_path(job["ops"])
-            held.append(c_text)
-            c_jobs[i].ops = <char*>c_text
-            c_jobs[i].fold = NULL
-            if job["fold"] is not None:
-                c_text = _c_path(job["fold"])
-                held.append(c_text)
-                c_jobs[i].fold = <char*>c_text
-            c_text = _c_path(job["output"])
-            held.append(c_text)
-            c_jobs[i].output = <char*>c_text
-        for i in range(n_platforms):
-            c_text = str(platforms[i]).encode("utf-8")
-            held.append(c_text)
-            c_platforms[i] = <char*>c_text
-        memset(&unit, 0, sizeof(unit))
-        unit.patch = True
-        unit.jobs = c_jobs
-        unit.num_jobs = n
-        unit.platforms = c_platforms
-        unit.num_platforms = n_platforms
-        _eastc.east_unit_patch(&unit, &outcome)
+            paths = {name: None if job[name] is None else _c_path(job[name])
+                     for name in ("base", "ops", "delta", "fold", "output")}
+            c_jobs[i].base = _held(held, paths["base"])
+            c_jobs[i].ops = _held(held, paths["ops"])
+            c_jobs[i].delta = _held(held, paths["delta"])
+            c_jobs[i].arm = _held(held, None if job["arm"] is None else job["arm"].encode("utf-8"))
+            c_jobs[i].source = _held(held, None if job["source"] is None else job["source"].encode("utf-8"))
+            c_jobs[i].sum = job["sum"]
+            c_jobs[i].fold = _held(held, paths["fold"])
+            c_jobs[i].output = _held(held, paths["output"])
+        memset(&step, 0, sizeof(step))
+        step.kind = _eastc.EAST_UNIT_PATCH
+        step.jobs = c_jobs
+        step.num_jobs = n
+        _eastc.east_unit_patch(&step, &outcome)
         locations = []
         for i in range(outcome.num_locations):
             filename = b""
@@ -1870,10 +1921,12 @@ def _unit_patch(object jobs, object platforms):
         if outcome.message != NULL:
             message = message_text(outcome.message)
         return {
-            "status": _UNIT_PATCH_STATUSES[<int>outcome.status],
+            "status": _UNIT_OUTCOMES[<int>outcome.outcome],
             "job": outcome.job,
+            "refusal": _py_text(outcome.refusal),
             "message": message,
             "locations": locations,
+            "unchanged": [outcome.unchanged[i] for i in range(outcome.num_unchanged)],
             "timings": {
                 "load": outcome.load_ms,
                 "compile": outcome.compile_ms,
@@ -1884,7 +1937,6 @@ def _unit_patch(object jobs, object platforms):
     finally:
         _eastc.east_unit_patch_outcome_free(&outcome)
         free(c_jobs)
-        free(c_platforms)
 
 
 def _set_thread_limit(int threads):
