@@ -241,7 +241,7 @@ the test suite as `*.examples.ts` companions to each `*.spec.ts`, following
 extracted into the plugins' search index (`libs/east-plugin/index.json`,
 which the `plugin-artifacts` workflow checks is current), which surfaces them to
 agents via the `search_east_examples` MCP tool. A program example (east,
-east-node-std, east-node-io, east-py-datascience) is stored as its IR and
+east-node-std, east-node-io, east-py-datascience, east-llm) is stored as its IR and
 printed in TypeScript and python on demand; a JSX-authored UI example is
 stored as its source and is TypeScript only (#654).
 

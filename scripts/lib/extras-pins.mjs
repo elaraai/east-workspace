@@ -22,6 +22,11 @@ export const PINNED_EXTRAS = [
     lock: 'libs/east-py/uv.lock',
     pins: { torch: ['torch', 'lightning', 'all'] },
   },
+  {
+    file: 'libs/east-py/packages/east-py-llm/pyproject.toml',
+    lock: 'libs/east-py/uv.lock',
+    pins: { torch: ['torch', 'all'] },
+  },
 ];
 
 /**

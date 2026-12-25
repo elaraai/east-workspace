@@ -90,7 +90,9 @@ def deserialize(blob: EastBlob | bytes, fn: str) -> Any:
         raise RuntimeError(f"{fn}: {LEGACY_RETRAIN_MESSAGE} ({type(e).__name__}: {e})") from e
 
 
-def extra_guard(module: str, extra: str, label: str) -> Callable[[], None]:
+def extra_guard(
+    module: str, extra: str, label: str, *, package: str = "east-py-datascience"
+) -> Callable[[], None]:
     """Build a module's ``_check_<name>_support()`` guard for an optional extra.
 
     The ``find_spec`` probe runs once, when the calling module loads (layer 1
@@ -102,6 +104,7 @@ def extra_guard(module: str, extra: str, label: str) -> Callable[[], None]:
         module: The importable module the extra provides (``"xgboost"``).
         extra: The extras group in ``pyproject.toml`` (``"google-or"``).
         label: How the message refers to the capability (``"XGBoost"``).
+        package: The package whose extra it is, for one that shares this guard.
 
     Returns:
         A zero-argument guard to call at the top of each implementation.
@@ -109,7 +112,7 @@ def extra_guard(module: str, extra: str, label: str) -> Callable[[], None]:
     available = importlib.util.find_spec(module) is not None
     message = (
         f"{label} support requires the '{extra}' extra. "
-        f"Add east-py-datascience[{extra}] to your pyproject.toml dependencies."
+        f"Add {package}[{extra}] to your pyproject.toml dependencies."
     )
 
     def check() -> None:
@@ -151,6 +154,30 @@ def quiet_warnings() -> Iterator[None]:
         yield
 
 
+def resolve_torch_device(
+    tag: str,
+    fn: str,
+    *,
+    error_cls: type[Exception] = RuntimeError,
+) -> tuple[Any, str]:
+    """Resolve an ``NnDeviceType`` tag (``cpu`` | ``cuda`` | ``auto``) to ``(torch.device, label)``.
+
+    CUDA is the process's current device, which ``torch.cuda.set_device`` or
+    ``CUDA_VISIBLE_DEVICES`` chose, never one pinned here.
+    """
+    import torch
+
+    has_cuda = bool(torch.cuda.is_available())
+    if tag not in ("cpu", "cuda", "auto"):
+        raise error_cls(f"{fn}: unsupported device '{tag}'")
+    if tag == "cuda" and not has_cuda:
+        raise error_cls(f"{fn}: CUDA is not available")
+    if tag != "cpu" and has_cuda:
+        index = torch.cuda.current_device()
+        return torch.device("cuda"), f"cuda:{index} ({torch.cuda.get_device_name(index)})"
+    return torch.device("cpu"), f"cpu ({torch.get_num_threads()} threads)"
+
+
 __all__ = [
     "serialize",
     "deserialize",
@@ -158,4 +185,5 @@ __all__ = [
     "option_tag",
     "expect_case",
     "quiet_warnings",
+    "resolve_torch_device",
 ]

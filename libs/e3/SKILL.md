@@ -186,8 +186,8 @@ anything a task should react to is an input.
 | `config.runner` | Runs on |
 |---|---|
 | omitted | `{ runtime: 'east-node', platforms: ['@elaraai/east-node-std'] }` — every project has Node |
-| `{ runtime: 'east-py', platforms: ['east-py-std', 'east-py-io', 'east-py-datascience'] }` | Python |
-| `{ runtime: 'east-c', platforms: ['east-c-std'] }` | native, the lowest overhead; `'east-c-datascience'` adds 10 native families of east-py-datascience — OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS (NOMAD 4), Optuna TPE, and NeuralNet on libtorch (CPU or CUDA), via `@elaraai/east-c-datascience` installed beside `@elaraai/east-c-cli` or the `east-c-datascience` Docker tier; only `causal_*` remains Python-only and is refused at export for this runner |
+| `{ runtime: 'east-py', platforms: ['east-py-std', 'east-py-io', 'east-py-datascience'] }` | Python; `'east-py-llm'` adds language models, inference and fine-tuning (**east-llm**) |
+| `{ runtime: 'east-c', platforms: ['east-c-std'] }` | native, the lowest overhead; `'east-c-datascience'` adds 10 native families of east-py-datascience — OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS (NOMAD 4), Optuna TPE, and NeuralNet on libtorch (CPU or CUDA), via `@elaraai/east-c-datascience` installed beside `@elaraai/east-c-cli` or the `east-c-datascience` Docker tier; only `causal_*` remains Python-only and is refused at export for this runner. `'east-c-llm'` adds language-model inference on llama.cpp, via `@elaraai/east-c-llm` |
 | `{ runtime: 'custom', command: ['uv', 'run', 'east-py', 'run', '-p', 'east-py-std'] }` | any command: e3 appends `run`'s arguments (`-i <input>` each, `-o <output>`, the program's file) |
 
 Platform names are typed per runtime — a typo, or another runtime's platform, is

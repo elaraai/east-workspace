@@ -1,0 +1,61 @@
+[project]
+name = "elaraai-east-py-llm"
+version = "1.0.147"
+description = "East LLM - language-model inference and fine-tuning for East Python runtime"
+readme = "README.md"
+license = { text = "BUSL-1.1" }
+requires-python = ">=3.12"
+dependencies = [
+    "elaraai-east-py",
+    # The device type and the helpers the two libraries share
+    "elaraai-east-py-datascience",
+    "numpy>=2.0.0",
+]
+
+[tool.uv.sources]
+elaraai-east-py = { workspace = true }
+elaraai-east-py-datascience = { workspace = true }
+
+# torch is pinned exactly, at the version east-py-datascience's extras pin and
+# this workspace's lock holds: the two install one torch, the one of the
+# release's py-datascience image. scripts/check-version-drift.mjs holds the pin
+# to the lock.
+[project.optional-dependencies]
+torch = [
+    "torch==2.15.0",
+]
+all = [
+    "torch==2.15.0",
+]
+dev = [
+    "pytest>=7.0.0",
+]
+
+[build-system]
+requires = ["setuptools>=69.0.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+license-files = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["east_py_llm*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::UserWarning:torch.cuda",
+]
+
+[tool.mypy]
+python_version = "3.12"
+disallow_untyped_defs = false
+# east-py-datascience is read from its source, which carries its types
+mypy_path = "$MYPY_CONFIG_FILE_DIR/../east-py-datascience/src"
+
+# External optional dependencies - no stubs or incomplete stubs. triton comes
+# with a CUDA torch and with no other.
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*", "torch", "torch.*", "triton", "triton.*"]
+ignore_missing_imports = true

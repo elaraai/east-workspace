@@ -1,8 +1,8 @@
 add_executable(east-c-cli src/main.c src/package_loader.c)
 set_target_properties(east-c-cli PROPERTIES OUTPUT_NAME east-c)
 target_link_libraries(east-c-cli east-c-std ${CMAKE_DL_LIBS})
-# east-c-datascience is a shared library the binary opens at run time
-# (src/package_loader.c) that links none of east-c: its east_* calls bind to
+# east-c-datascience and east-c-llm are shared libraries the binary opens at run
+# time (src/package_loader.c) that link none of east-c: their east_* calls bind to
 # the runtime this binary carries. So the whole of east-c and east-c-std is
 # linked in and exported — not only what the CLI itself reaches — with the
 # third-party archives kept private, so nothing of theirs can interpose on a
@@ -102,21 +102,21 @@ add_test(NAME cli_errors COMMAND test_cli_errors $<TARGET_FILE:east-c-cli>
          ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
 set_tests_properties(cli_errors PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
-# CLI package gate: east-c-datascience is opened at run time. A binary copied
+# CLI package gate: east-c-datascience and east-c-llm are opened at run time. A binary copied
 # to a directory of its own, told by EAST_C_PACKAGE_PATH to look in an empty
-# one, reports the package as not installed (and how to install it) from
-# `version`, and refuses `run -p east-c-datascience` before reading anything;
-# with the package built, the build tree's binary opens it and `version` names
-# it, and EAST_C_PACKAGE_PATH set to its directory opens it from there.
+# one, reports each package as not installed (and how to install it) from
+# `version`, and refuses `run -p <package>` before reading anything; with a
+# package built, the build tree's binary opens it and `version` names it, and EAST_C_PACKAGE_PATH set to its directory opens it from there.
 add_executable(test_cli_packages tests/test_cli_packages.c)
 target_compile_definitions(test_cli_packages PRIVATE EAST_RUNTIME_VERSION="${EAST_VERSION}")
-if(TARGET east-c-datascience)
-    add_test(NAME cli_packages COMMAND test_cli_packages $<TARGET_FILE:east-c-cli>
-             ${CMAKE_CURRENT_BINARY_DIR}/packages-scratch $<TARGET_FILE:east-c-datascience>)
-else()
-    add_test(NAME cli_packages COMMAND test_cli_packages $<TARGET_FILE:east-c-cli>
-             ${CMAKE_CURRENT_BINARY_DIR}/packages-scratch)
-endif()
+set(_built_packages)
+foreach(_package east-c-datascience east-c-llm)
+    if(TARGET ${_package})
+        list(APPEND _built_packages $<TARGET_FILE:${_package}>)
+    endif()
+endforeach()
+add_test(NAME cli_packages COMMAND test_cli_packages $<TARGET_FILE:east-c-cli>
+         ${CMAKE_CURRENT_BINARY_DIR}/packages-scratch ${_built_packages})
 set_tests_properties(cli_packages PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # Hardened as east-c is (east_c_harden, packages/east-c/CMakeLists.txt): the

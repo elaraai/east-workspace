@@ -10,10 +10,10 @@ covered, and summarizes the per-component split.
 
 ## License by component
 
-- **Dual AGPL-3.0 / Commercial** — `east`, `east-node`, `east-ui`, and the
-  e3 SDK (`@elaraai/e3`, `@elaraai/e3-types`).
+- **Dual AGPL-3.0 / Commercial** — `east`, `east-node`, `east-llm`, `east-ui`,
+  and the e3 SDK (`@elaraai/e3`, `@elaraai/e3-types`).
 - **Business Source License 1.1** — `east-c`, `east-py` (runtime, std, io,
-  cli), and the e3 server stack (`@elaraai/e3-core`, `@elaraai/e3-cli`,
+  cli, llm), and the e3 server stack (`@elaraai/e3-core`, `@elaraai/e3-cli`,
   `@elaraai/e3-api-client`, `@elaraai/e3-api-server`, `@elaraai/e3-api-tests`).
 - **Hybrid (TypeScript AGPL-3.0 / Python BSL 1.1)** — `east-py-datascience`.
 

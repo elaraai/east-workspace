@@ -108,6 +108,7 @@ Load the per-package skill before writing against a lib's API, and read that lib
 | Browser platform | `libs/east-web/packages/east-web-std` | none: it is east-node-std's API | `libs/east-web/CLAUDE.md`, `BROWSER_FLOOR.md` |
 | C runtime | `libs/east-c` | none | `libs/east-c/CLAUDE.md`, `EAST_C_INTEROP.md`, `BEAST2_WIRE_VERSION.md` |
 | Python runtime | `libs/east-py/packages/east-py{,-std,-io,-datascience,-cli}` | `east-py`, `east-py-std`, `east-py-io`, `east-py-datascience` | `EAST_PY_INTEROP.md`, `PYTHON_OPTIONAL_DEPS.md` |
+| Language models | `libs/east-llm/packages/east-llm`; the runtimes `libs/east-py/packages/east-py-llm`, `libs/east-c/packages/east-c-llm` | `east-llm` | `libs/east-llm/CLAUDE.md`; the row of the runtime you change |
 | Execution engine | `libs/e3/packages/{e3-types,e3,e3-core,e3-cli,e3-api-client,e3-api-server,e3-rack,e3-api-tests,e3-web}` | `e3` | `E3_BACKEND_SEAMS.md`, `WIRE_MIGRATION.md`, `libs/e3/design/` |
 | UI | `libs/east-ui/packages/{east-ui,east-ui-components,e3-ui,e3-ui-components,e3-ui-cli}`, the two showcases, `east-ui-e2e` | `east-ui`, `e3-ui`, `e3-ui-cli` | `EAST_UI_DESIGN_GATE.md`, `EAST_UI_PROP_PATTERNS.md`, `BROWSER_FLOOR.md`, each package's `CLAUDE.md` |
 | Scaffolder | `libs/create` | `e3-create` | its README |
@@ -291,7 +292,7 @@ Watch them with `gh pr checks <n> --repo elaraai/east-workspace --watch`, and fi
   make -C libs/east-plugin index      # libs/east-plugin/index.json: commit it
   make -C libs/east-plugin package    # assembles both plugins, for the plugin tests
   ```
-  The index is built from east, east-node and east-py-datascience as built, with `libs/east-py` synced. Nothing else generated is committed: the plugins are assembled at build time under `libs/east-plugin/marketplace/` (ignored), and a release publishes them.
+  The index is built from east, east-node, east-py-datascience and east-llm as built, with `libs/east-py` synced. Nothing else generated is committed: the plugins are assembled at build time under `libs/east-plugin/marketplace/` (ignored), and a release publishes them.
 - **A lint rule added, renamed or dropped**, in TypeScript, python or C: its row in `docs/conventions/EAST_RULES.md`, which asks the same mistake of the other two languages. Each gap is closed or written down there with its reason; `make check-version` fails until the rule has its row.
 - **A new workflow a pull request starts** is named in `.github/workflows/pull-request-checks.yml`'s list, or `all checks` never hears that it finished (`PULL_REQUEST_CHECKS.md` §2).
 - **A new plugin-native skill** is a directory: `libs/east-plugin/skills/<name>/SKILL.md`, a line in the root `CLAUDE.md`'s list and a row in each plugin README's skill table. It feeds no index.

@@ -1,0 +1,1 @@
+../../../east-llm/packages/east-llm/SKILL.md

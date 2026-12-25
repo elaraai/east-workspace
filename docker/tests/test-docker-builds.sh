@@ -110,6 +110,7 @@ echo "[2b/5] Building Dockerfile.east-c-datascience (FROM the east-c image above
 docker build -f docker/images/Dockerfile.east-c-datascience --build-arg BASE_IMAGE=test-east-c-$$ $(pin EAST_C_VERSION) -t test-east-c-datascience-$$ . --progress=plain
 runs test-east-c-datascience-$$ east-c version -p east-c-datascience
 runs test-east-c-datascience-$$ sh -c 'east-c version -p east-c-datascience | grep -q "libtorch 2"'
+runs test-east-c-datascience-$$ sh -c 'east-c version -p east-c-llm | grep -q "llama.cpp"'
 as_node test-east-c-datascience-$$
 docker rmi test-east-c-datascience-$$ > /dev/null
 docker rmi test-east-c-$$ > /dev/null
@@ -150,11 +151,11 @@ docker build -f docker/images/Dockerfile.east-py-datascience \
     -t test-east-py-ds-$$ . --progress=plain
 runs test-east-py-ds-$$ east-py version
 as_node test-east-py-ds-$$
-runs test-east-py-ds-$$ python3 -c "import east, east_py_datascience"
+runs test-east-py-ds-$$ python3 -c "import east, east_py_datascience, east_py_llm"
 # torch and xgboost load in one process, over the one NCCL library they share
 runs test-east-py-ds-$$ python3 -c "import torch, xgboost"
 # Its manifest is its own, written again once the datascience packages are in
-runs test-east-py-ds-$$ python3 -c "import json; m = json.load(open('/opt/e3/tier-manifest.json')); names = [d['name'] for d in m['distributions']]; assert 'elaraai-east-py-datascience' in names and 'elaraai-east-py-std' in names, names"
+runs test-east-py-ds-$$ python3 -c "import json; m = json.load(open('/opt/e3/tier-manifest.json')); names = [d['name'] for d in m['distributions']]; assert 'elaraai-east-py-datascience' in names and 'elaraai-east-py-llm' in names and 'elaraai-east-py-std' in names, names"
 holds_pins test-east-py-ds-$$
 if [ -n "${EAST_RELEASE_VERSION:-}" ]; then
     # The torch a project gets by asking for the package's extras is the
@@ -177,7 +178,7 @@ runs test-e3-$$ test -w /home/node/.e3
 runs test-e3-$$ east-node --version
 runs test-e3-$$ east-c version
 runs test-e3-$$ east-py version
-runs test-e3-$$ python3 -c "import east, east_py_std, east_py_io, east_py_datascience"
+runs test-e3-$$ python3 -c "import east, east_py_std, east_py_io, east_py_datascience, east_py_llm"
 docker rmi test-e3-$$ > /dev/null
 echo "[OK] Dockerfile.e3 (builds + e3, east-node, east-c and east-py run)"
 

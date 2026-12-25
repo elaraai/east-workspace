@@ -336,7 +336,7 @@ add_executable(test_datascience_compliance
 target_include_directories(test_datascience_compliance PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../east-c-cli/src)
 target_compile_definitions(test_datascience_compliance PRIVATE
-    EAST_COMPLIANCE_DATASCIENCE=1
+    EAST_COMPLIANCE_PACKAGE="east-c-datascience"
     EAST_RUNTIME_VERSION="${EAST_VERSION}")
 target_link_libraries(test_datascience_compliance east-c-std ${CMAKE_DL_LIBS})
 set_property(TARGET test_datascience_compliance PROPERTY

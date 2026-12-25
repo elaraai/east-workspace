@@ -8,6 +8,8 @@ on:
       - "libs/east/**"
       - "libs/east-node/**"
       - "libs/east-py/packages/east-py-datascience/**"
+      - "libs/east-py/packages/east-py-llm/**"
+      - "libs/east-llm/**"
       - "scripts/check-c-sources.mjs"
       - "scripts/run-clang-tidy.mjs"
       - "scripts/lib/c-sources.mjs"
@@ -21,6 +23,8 @@ on:
       - "libs/east/**"
       - "libs/east-node/**"
       - "libs/east-py/packages/east-py-datascience/**"
+      - "libs/east-py/packages/east-py-llm/**"
+      - "libs/east-llm/**"
       - "scripts/check-c-sources.mjs"
       - "scripts/run-clang-tidy.mjs"
       - "scripts/lib/c-sources.mjs"
@@ -65,11 +69,12 @@ jobs:
           cache: "pnpm"
       - name: Install dependencies
         run: pnpm install
-      - name: Export IR (east + east-node-std + east-py-datascience)
+      - name: Export IR (east + east-node-std + east-py-datascience + east-llm)
         run: |
           make -C libs/east test-export
           make -C libs/east-node test-export-std
           make -C libs/east-py test-export
+          make -C libs/east-llm test-export
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ir-east
@@ -85,6 +90,12 @@ jobs:
         with:
           name: ir-datascience
           path: tmp/east-py-datascience/
+          if-no-files-found: error
+      # The language models' suites, which east-c-llm and east-py-llm both run.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ir-llm
+          path: tmp/east-llm/
           if-no-files-found: error
 
   test-east-c:
@@ -790,6 +801,212 @@ jobs:
             echo "── $suite ──"
             ../packed/test_datascience_compliance "../ir/$suite.json"
           done
+
+  # east-c-llm: @elaraai/east-llm's inference functions on this runtime, on
+  # llama.cpp, built on request (-DEAST_C_LLM=ON) as the library the CLI opens
+  # at run time, against the pinned llama.cpp built here
+  # (libs/east-c/scripts/fetch-llama.sh), then held to the suite east-py-llm
+  # runs, and to east-py-llm itself: an adapter that one trains, this one
+  # loads. Linux only, as east-c-datascience is.
+  test-east-c-llm:
+    name: Test east-c-llm
+    needs: export-ir
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential libcurl4-openssl-dev
+
+      - name: Cache llama.cpp
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: libs/east-c/build-deps/llama.cpp
+          key: llama-${{ hashFiles('libs/east-c/scripts/llama-pins.json', 'libs/east-c/scripts/fetch-llama.sh') }}
+      - name: Fetch llama.cpp (the pinned CPU build)
+        run: make -C libs/east-c fetch-llama
+
+      - name: Build east-c with east-c-llm
+        run: make -C libs/east-c build EAST_C_LLM=ON
+
+      # The gates still pass with the package built, the cli_packages gate
+      # among them, which opens it from the build tree and through
+      # EAST_C_PACKAGE_PATH.
+      - name: east-c gates (ctest)
+        working-directory: libs/east-c
+        run: ctest --test-dir build --output-on-failure
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ir-llm
+          path: tmp/east-llm
+
+      - name: east-c-llm compliance
+        run: make -C libs/east-c test-east-c-llm
+
+      # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
+      # releases, whose downloads time out; its cache stays off, as before.
+      - name: Install uv (cross-runner interchange)
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: false
+
+      - name: Cross-runner interchange (east-c <-> east-py)
+        working-directory: libs/east-py
+        env:
+          UV_PYTHON: "3.12"
+          CMAKE_GENERATOR: Ninja
+          EAST_C_BIN: ${{ github.workspace }}/libs/east-c/build/packages/east-c-cli/east-c
+          EAST_C_PACKAGE_PATH: ${{ github.workspace }}/libs/east-c/build/packages/east-c-llm
+          EAST_C_INTERCHANGE_REQUIRED: "1"
+        run: |
+          uv venv
+          uv pip install scikit-build-core cython numpy setuptools ninja
+          uv sync --all-extras --all-packages --no-build-isolation \
+            --reinstall-package elaraai-east-py --refresh-package elaraai-east-py
+          cd packages/east-py-llm
+          uv run --package elaraai-east-py-llm pytest tests/test_llm_interchange.py -v
+
+  # The published shape, as package-east-c-datascience above: built on the
+  # runner's glibc floor, staged as the npm package ships it
+  # (libs/east-c/scripts/stage-llm.sh), every file held to the floor, and
+  # packed with the binary and the two meta packages.
+  package-east-c-llm:
+    name: Package east-c-llm (AlmaLinux 9)
+    needs: export-ir
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    container: almalinux:9
+    permissions:
+      contents: read
+    steps:
+      - name: Install build deps
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
+          dnf clean all
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Cache llama.cpp
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: libs/east-c/build-deps/llama.cpp
+          key: llama-almalinux9-${{ hashFiles('libs/east-c/scripts/llama-pins.json', 'libs/east-c/scripts/fetch-llama.sh') }}
+      - name: Fetch llama.cpp (the pinned CPU build)
+        run: make -C libs/east-c fetch-llama
+      - name: Build east-c with east-c-llm
+        working-directory: libs/east-c
+        run: |
+          mkdir -p build && cd build
+          cmake .. -DCMAKE_BUILD_TYPE=Release -DEAST_C_LLM=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build . -j$(nproc)
+      - name: Stage the libraries
+        run: libs/east-c/scripts/stage-llm.sh libs/east-c/build stage-llm
+      - name: glibc and libstdc++ floor, every shipped file
+        run: |
+          node scripts/check-glibc-floor.mjs stage-llm/lib \
+            libs/east-c/build/packages/east-c-cli/east-c \
+            libs/east-c/build/packages/east-c-llm/test_llm_compliance
+      - name: hardening, the library built here and the binary
+        run: >-
+          node scripts/check-hardening.mjs
+          --compile-commands libs/east-c/build/compile_commands.json
+          stage-llm/lib/libeast-c-llm.so
+          libs/east-c/build/packages/east-c-cli/east-c
+      # What publish-c-native and publish-c-llm pack, and the two meta packages
+      # from source, as package-east-c-datascience does.
+      - name: Pack the npm packages
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          mkdir -p packed cli-linux-x64 llm-linux-x64
+          cp libs/east-c/build/packages/east-c-cli/east-c cli-linux-x64/
+          cp libs/east-c/packages/east-c-cli/LICENSE.md cli-linux-x64/
+          node scripts/emit-east-c-platform-manifest.mjs --target linux-x64 --version "$VERSION" --out cli-linux-x64/package.json
+          node scripts/emit-east-c-platform-readme.mjs --target linux-x64 --version "$VERSION" --out cli-linux-x64/README.md
+          ( cd cli-linux-x64 && npm pack --pack-destination ../packed )
+          ( cd libs/east-c/packages/east-c-cli && npm pack --pack-destination "$GITHUB_WORKSPACE/packed" )
+          cp -r stage-llm/lib llm-linux-x64/lib
+          cp libs/east-c/packages/east-c-llm/LICENSE.md llm-linux-x64/
+          node scripts/emit-east-c-platform-manifest.mjs --package llm --target linux-x64 --version "$VERSION" --out llm-linux-x64/package.json
+          node scripts/emit-east-c-platform-readme.mjs --package llm --target linux-x64 --version "$VERSION" --out llm-linux-x64/README.md
+          ( cd llm-linux-x64 && npm pack --pack-destination ../packed )
+          ( cd libs/east-c/packages/east-c-llm && npm pack --pack-destination "$GITHUB_WORKSPACE/packed" )
+          cp libs/east-c/build/packages/east-c-llm/test_llm_compliance packed/
+          ls -la packed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: east-c-llm-packed
+          path: packed/
+          if-no-files-found: error
+
+  # The acceptance of the published shape, as install-east-c-datascience
+  # above: installed from those tarballs in a clean node:22-slim, `east-c
+  # version -p east-c-llm` names the package, and the inference suite runs
+  # through the installed libraries over the tiny model.
+  install-east-c-llm:
+    name: Install east-c-llm (node:22-slim)
+    needs: [export-ir, package-east-c-llm]
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    container: node:22-slim
+    permissions:
+      contents: read
+    steps:
+      - name: Install libcurl
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libcurl4 ca-certificates
+          rm -rf /var/lib/apt/lists/*
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: east-c-llm-packed
+          path: packed
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ir-llm
+          path: ir
+      - name: Install from the tarballs
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          mkdir smoke && cd smoke
+          cat > package.json <<EOF
+          {
+            "name": "smoke", "private": true,
+            "dependencies": {
+              "@elaraai/east-c-cli": "file:../packed/elaraai-east-c-cli-${VERSION}.tgz",
+              "@elaraai/east-c-cli-linux-x64": "file:../packed/elaraai-east-c-cli-linux-x64-${VERSION}.tgz",
+              "@elaraai/east-c-llm": "file:../packed/elaraai-east-c-llm-${VERSION}.tgz",
+              "@elaraai/east-c-llm-linux-x64": "file:../packed/elaraai-east-c-llm-linux-x64-${VERSION}.tgz"
+            }
+          }
+          EOF
+          npm install --no-audit --no-fund
+      - name: east-c names the package
+        working-directory: smoke
+        run: |
+          npx east-c version -p east-c-llm | tee version.txt
+          grep -q '^  east-c-llm .* platform functions; llama\.cpp' version.txt
+      - name: The inference suite through the installed package
+        working-directory: smoke
+        run: |
+          chmod +x ../packed/test_llm_compliance
+          export EAST_C_PACKAGE_PATH="$PWD/node_modules/@elaraai/east-c-llm-linux-x64/lib"
+          export EAST_LLM_MODEL_DIR="$PWD/../libs/east-llm/packages/east-llm/test/fixtures"
+          ../packed/test_llm_compliance ../ir/LLM_Inference_platform_functions.json
 
   # The sources' formatting (clang-format), East's own rules for C
   # (scripts/check-c-sources.mjs, which node runs with nothing installed) and

@@ -9,6 +9,7 @@ const PACKAGE_SKILL_MAP: Record<string, string> = {
   "@elaraai/east-node-std": "east-node-std",
   "@elaraai/east-node-io": "east-node-io",
   "@elaraai/east-py-datascience": "east-py-datascience",
+  "@elaraai/east-llm": "east-llm",
   "@elaraai/east-ui": "east-ui",
   "@elaraai/e3": "e3",
   "@elaraai/e3-ui": "e3-ui",
@@ -19,6 +20,7 @@ const PACKAGE_SKILL_MAP: Record<string, string> = {
 // `elaraai-east-py-std` never also counts as `elaraai-east-py`.
 const PYTHON_SKILL_MAP: ReadonlyArray<readonly [RegExp, string]> = [
   [/elaraai-east-py-datascience(?![\w-])/, "east-py-datascience"],
+  [/elaraai-east-py-llm(?![\w-])/, "east-llm"],
   [/elaraai-east-py-std(?![\w-])/, "east-py-std"],
   [/elaraai-east-py-io(?![\w-])/, "east-py-io"],
   [/elaraai-east-py(?![\w-])/, "east-py"],

@@ -11,6 +11,7 @@ functions. uv workspace; self-contained under `libs/east-py/`.
 | `packages/east-py-std` | Standard platform functions (console, fs, path, crypto, time, random). |
 | `packages/east-py-io` | I/O platform functions — SQL/NoSQL databases, S3, file formats, compression. |
 | `packages/east-py-datascience` | ML and optimization platform functions (Google OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, NeuralNet, MADS, Optuna, Causal). |
+| `packages/east-py-llm` | Language models on PyTorch: `@elaraai/east-llm`'s functions, inference and fine-tuning. Its suites are `libs/east-llm`'s; `make test-east-py-llm` exports and replays them. |
 | `packages/east-py-cli` | Command-line entry point. |
 
 ## Commands

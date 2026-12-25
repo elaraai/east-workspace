@@ -24,8 +24,8 @@
 #                  East packages, no east-c; datascience is the
 #                  east-py-datascience image's own FROM-layer)
 #   --datascience-only
-#                  The datascience package alone, over an east-py image
-#                  (east-py-datascience image's own layer)
+#                  The datascience and language-model packages alone, over
+#                  an east-py image (east-py-datascience image's own layer)
 #   --c-only       east-c binary only (east-c image)
 #   --skip-verify  Skip verification step
 
@@ -150,6 +150,19 @@ if [ "$INSTALL_EAST_C" = true ]; then
         east-c-datascience fetch-libtorch
         east-c version -p east-c-datascience | grep -q 'libtorch 2' || {
             echo "east-c does not report east-c-datascience's libtorch" >&2; exit 1; }
+
+        # east-c-llm (language models on llama.cpp), linked where the binary
+        # looks in the same way. A model is never in an image.
+        echo "Installing east-c-llm..."
+        npm install -g "@elaraai/east-c-llm@${EAST_C_CLI_VERSION}"
+        LLM_LIB="$(find "$(npm root -g)" -name libeast-c-llm.so -path '*@elaraai/east-c-llm-*' 2>/dev/null | head -1)"
+        if [ -z "$LLM_LIB" ]; then
+            echo "east-c-llm libraries not found after installing @elaraai/east-c-llm@${EAST_C_CLI_VERSION}" >&2
+            exit 1
+        fi
+        ln -sfn "$(dirname "$(dirname "$LLM_LIB")")" /usr/local/lib/east-c/east-c-llm
+        east-c version -p east-c-llm | grep -q 'llama.cpp' || {
+            echo "east-c does not report east-c-llm's llama.cpp" >&2; exit 1; }
     fi
 fi
 
@@ -242,10 +255,13 @@ if [ "$INSTALL_PYTHON" = true ] || [ "$INSTALL_DATASCIENCE" = true ]; then
     fi
     # The datascience stack (torch, sklearn, pymc, …) is what makes an image
     # multi-GB — the slim east-py image skips it; the east-py-datascience
-    # image adds it as its own FROM-layer.
+    # image adds it as its own FROM-layer, and the language models with it,
+    # which run on the same torch.
     if [ "$INSTALL_DATASCIENCE" = true ]; then
         DATASCIENCE_INSTALLED=true
-        uv pip install "${EAST_PY_PINS[@]}" "elaraai-east-py-datascience[all]${EAST_PY_PIN}"
+        uv pip install "${EAST_PY_PINS[@]}" \
+            "elaraai-east-py-datascience[all]${EAST_PY_PIN}" \
+            "elaraai-east-py-llm[all]${EAST_PY_PIN}"
     fi
     # The pins name the release they are of as PEP 440 writes it, and are
     # this release's, or the build fails: compared with the version uv
@@ -289,7 +305,7 @@ if [ "$VERIFY" = true ]; then
         python3 -c "import east, east_py_std, east_py_io"
     fi
     if [ "$DATASCIENCE_INSTALLED" = true ]; then
-        python3 -c "import east_py_datascience"
+        python3 -c "import east_py_datascience, east_py_llm"
         # torch and xgboost load in one process. Both need NCCL, and share one
         # library, nvidia-nccl-cu13: an xgboost before 3.4 asks for
         # nvidia-nccl-cu12, which installs the same file, and with it on top

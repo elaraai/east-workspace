@@ -80,6 +80,9 @@ jobs:
       - name: Build east-py-datascience (example modules)
         run: pnpm --filter @elaraai/east-py-datascience run build
 
+      - name: Build east-llm (example modules)
+        run: pnpm --filter @elaraai/east-llm run build
+
       # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
       # releases, whose downloads time out; its cache stays off, as before.
       - name: Install uv

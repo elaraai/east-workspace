@@ -113,27 +113,12 @@ extern "C" const char *east_datascience_version(void)
     return EAST_DATASCIENCE_VERSION;
 }
 
-extern "C" const char *east_datascience_ortools_version(void)
+extern "C" const char *east_datascience_libraries(void)
 {
-    return EAST_DATASCIENCE_ORTOOLS_VERSION;
-}
-
-extern "C" const char *east_datascience_xgboost_version(void)
-{
-    return EAST_DATASCIENCE_XGBOOST_VERSION;
-}
-
-extern "C" const char *east_datascience_lightgbm_version(void)
-{
-    return EAST_DATASCIENCE_LIGHTGBM_VERSION;
-}
-
-extern "C" const char *east_datascience_nomad_version(void)
-{
-    return EAST_DATASCIENCE_NOMAD_VERSION;
-}
-
-extern "C" const char *east_datascience_nn_state(void)
-{
-    return east_ds::nn_state().c_str();
+    static const std::string LIBRARIES = "OR-Tools " EAST_DATASCIENCE_ORTOOLS_VERSION
+                                         ", XGBoost " EAST_DATASCIENCE_XGBOOST_VERSION
+                                         ", LightGBM " EAST_DATASCIENCE_LIGHTGBM_VERSION
+                                         ", NOMAD " EAST_DATASCIENCE_NOMAD_VERSION "; " +
+                                         east_ds::nn_state();
+    return LIBRARIES.c_str();
 }

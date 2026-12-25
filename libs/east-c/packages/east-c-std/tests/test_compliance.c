@@ -15,10 +15,11 @@
 #include <east/type_of_type.h>
 #include <east/compat.h>
 #include <east_std/east_std.h>
-/* Built a second time as east-c-datascience's runner, which opens that package
- * as the CLI does — the build tree's library, or the one EAST_C_PACKAGE_PATH
- * names — and registers it beside std (packages/east-c-datascience/CMakeLists.txt). */
-#ifdef EAST_COMPLIANCE_DATASCIENCE
+/* Built again as each loadable package's runner, which opens the package
+ * EAST_COMPLIANCE_PACKAGE names as the CLI does — the build tree's library, or
+ * the one EAST_C_PACKAGE_PATH names — and registers it beside std
+ * (packages/east-c-datascience and packages/east-c-llm's CMakeLists.txt). */
+#ifdef EAST_COMPLIANCE_PACKAGE
 #include "package_loader.h"
 #endif
 
@@ -245,15 +246,16 @@ static int run_suite(void *arg)
     /* Register standard library platform functions first */
     PlatformRegistry *platform = platform_registry_new();
     east_std_register_all(platform);
-#ifdef EAST_COMPLIANCE_DATASCIENCE
+#ifdef EAST_COMPLIANCE_PACKAGE
     {
         char err[4096];
-        const EastDatasciencePackage *ds = east_package_datascience(err, sizeof err);
-        if (!ds) {
+        const EastPackage *package =
+            east_package_open(east_package_named(EAST_COMPLIANCE_PACKAGE), err, sizeof err);
+        if (!package) {
             fprintf(stderr, "%s\n", err);
             exit(1);
         }
-        ds->register_all(platform);
+        package->register_all(platform);
     }
 #endif
 

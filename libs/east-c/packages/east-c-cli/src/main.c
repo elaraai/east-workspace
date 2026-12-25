@@ -695,18 +695,20 @@ static bool is_std_package(const char *name)
     return strcmp(name, "east-c-std") == 0 || strcmp(name, "std") == 0;
 }
 
-/* east-c-datascience: the data-science platform functions (OR-Tools, XGBoost,
- * the neural networks on libtorch), a library this binary opens when a program
- * names the package (package_loader.c). */
-static bool is_datascience_package(const char *name)
+/* The platform packages this runner knows, as its messages list them: its own,
+ * then those it opens when a program names one (package_loader.c). */
+static void available_packages(char *buf, size_t len)
 {
-    return strcmp(name, "east-c-datascience") == 0 || strcmp(name, "datascience") == 0;
+    size_t count;
+    const EastPackageInfo *known = east_packages_known(&count);
+    size_t used = (size_t)snprintf(buf, len, "east-c-std (or shorthand: std)");
+    for (size_t i = 0; i < count && used < len; i++) {
+        used += (size_t)snprintf(buf + used, len - used,
+                                 ", %s (or shorthand: %s; installed beside the runner — `east-c "
+                                 "version -p %s` says whether it is)",
+                                 known[i].name, known[i].shorthand, known[i].name);
+    }
 }
-
-/* The platform packages this runner knows, as its messages list them. */
-#define AVAILABLE_PACKAGES                                                                         \
-    "east-c-std (or shorthand: std), east-c-datascience (or shorthand: datascience; installed "    \
-    "beside the runner — `east-c version -p east-c-datascience` says whether it is)"
 
 /* Registers one named package's platform functions. False for a package this
  * runner does not know, or one that is not installed, with the message in
@@ -718,14 +720,16 @@ static bool register_package(PlatformRegistry *platform, const char *name, char 
         east_std_register_all(platform);
         return true;
     }
-    if (is_datascience_package(name)) {
-        const EastDatasciencePackage *ds = east_package_datascience(err, err_len);
-        if (!ds) return false;
-        ds->register_all(platform);
+    const EastPackageInfo *info = east_package_named(name);
+    if (info) {
+        const EastPackage *package = east_package_open(info, err, err_len);
+        if (!package) return false;
+        package->register_all(platform);
         return true;
     }
-    snprintf(err, err_len, "Unknown platform package: %s (available: " AVAILABLE_PACKAGES ")",
-             name);
+    char available[1024];
+    available_packages(available, sizeof available);
+    snprintf(err, err_len, "Unknown platform package: %s (available: %s)", name, available);
     return false;
 }
 
@@ -2101,11 +2105,12 @@ static int cmd_version(const char **packages, int num_packages)
                 printf("  east-c-std %s (%zu platform functions)\n", EAST_RUNTIME_VERSION,
                        fn_count);
                 platform_registry_free(tmp);
-            } else if (is_datascience_package(packages[i])) {
+            } else if (east_package_named(packages[i])) {
+                const EastPackageInfo *info = east_package_named(packages[i]);
                 char err[4096];
-                const EastDatasciencePackage *ds = east_package_datascience(err, sizeof err);
-                if (!ds) {
-                    printf("  east-c-datascience: %s\n", err);
+                const EastPackage *package = east_package_open(info, err, sizeof err);
+                if (!package) {
+                    printf("  %s: %s\n", info->name, err);
                     continue;
                 }
                 PlatformRegistry *tmp = platform_registry_new();
@@ -2113,13 +2118,11 @@ static int cmd_version(const char **packages, int num_packages)
                     fprintf(stderr, "Error: out of memory\n");
                     return 1;
                 }
-                ds->register_all(tmp);
+                package->register_all(tmp);
                 size_t fn_count =
                     hashmap_count(tmp->functions) + hashmap_count(tmp->generic_functions);
-                printf("  east-c-datascience %s (%zu platform functions; OR-Tools %s, XGBoost "
-                       "%s, LightGBM %s, NOMAD %s; %s)\n    %s\n",
-                       ds->version(), fn_count, ds->ortools_version(), ds->xgboost_version(),
-                       ds->lightgbm_version(), ds->nomad_version(), ds->nn_state(), ds->path);
+                printf("  %s %s (%zu platform functions; %s)\n    %s\n", info->name,
+                       package->version(), fn_count, package->libraries(), package->path);
                 platform_registry_free(tmp);
             } else {
                 printf("  %s: not available\n", packages[i]);
@@ -2171,11 +2174,12 @@ static void print_usage(const char *prog)
             "  version  Show version information\n"
             "\n"
             "Options:\n"
-            "  -p, --package PACKAGE   Platform package: std (east-c-std), or datascience\n"
+            "  -p, --package PACKAGE   Platform package: std (east-c-std), datascience\n"
             "                          (east-c-datascience: OR-Tools, XGBoost and the neural\n"
-            "                          networks, installed beside the runner as\n"
-            "                          @elaraai/east-c-datascience, or found through\n"
-            "                          EAST_C_PACKAGE_PATH)\n"
+            "                          networks) or llm (east-c-llm: language models on\n"
+            "                          llama.cpp). The last two are installed beside the\n"
+            "                          runner as @elaraai/<package>, or found through\n"
+            "                          EAST_C_PACKAGE_PATH\n"
             "  -i, --input FILE        Input data file (repeatable, order matches params)\n"
             "  -o, --output FILE       Output file for result\n"
             "      --decode MODE       How collection inputs are read: lazy (the default)\n"

@@ -338,9 +338,12 @@ describe('the image install script', { skip: process.platform === 'win32' ? 'an 
     }
   }
 
+  /** The packages of the datascience layer, at a version, or at none for `latest`. */
+  const layer = (version) => ['elaraai-east-py-datascience[all]', 'elaraai-east-py-llm[all]'].map((name) => (version === undefined ? name : `${name}==${version}`)).join(' ');
+
   /** What the script asks uv to install for the datascience layer, under the pins it keeps in `keptPins`. */
   const pinned = (keptPins, version) => `pip install --constraint ${keptPins}/east-py-constraints.txt --override ${keptPins}/east-py-overrides.txt ` +
-    `elaraai-east-py-datascience[all]==${version}`;
+    layer(version);
 
   it('installs a named release under the pins its published @elaraai/e3-core ships, holds them to the release uv installed, and keeps them; and asks npm nothing else', () => {
     const named = run(release);
@@ -369,7 +372,7 @@ describe('the image install script', { skip: process.platform === 'win32' ? 'an 
     const before = run(release, { shipped: [], base: true });
     assert.equal(before.status, 0, before.stderr);
     assert.match(before.stderr, new RegExp(`@elaraai/e3-core@${release.replaceAll('.', '\\.')} ships no python pins, as no release did before they were kept: its python packages are installed under none`));
-    assert.deepEqual(before.uv, [`pip install elaraai-east-py-datascience[all]==${release}`]);
+    assert.deepEqual(before.uv, [`pip install ${layer(release)}`]);
     assert.deepEqual(before.left, [], 'an image installed under no pins says it holds none');
   });
 
@@ -383,10 +386,10 @@ describe('the image install script', { skip: process.platform === 'win32' ? 'an 
   it('installs `latest` under no pins, and keeps none; and a named release with nowhere to keep pins as it is asked', () => {
     const latest = run('latest');
     assert.equal(latest.status, 0, latest.stderr);
-    assert.deepEqual(latest.uv, ['pip install elaraai-east-py-datascience[all]']);
+    assert.deepEqual(latest.uv, [`pip install ${layer()}`]);
     assert.deepEqual([latest.npm, latest.left], [[], []], 'an image installed under no pins says it holds none');
     const unkept = run(release, { pinsDir: false });
-    assert.deepEqual([unkept.uv, unkept.npm], [[`pip install elaraai-east-py-datascience[all]==${release}`], []]);
+    assert.deepEqual([unkept.uv, unkept.npm], [[`pip install ${layer(release)}`], []]);
   });
 
   it('fails a python install it was asked for when no uv is on the PATH', () => {

@@ -250,7 +250,7 @@ jobs:
         id: deps
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          key: release-deps-${{ runner.os }}-node22-${{ hashFiles('libs/east/**', 'libs/east-node/**', 'libs/east-web/**', 'libs/e3/**', 'libs/east-py/packages/east-py-datascience/**', 'libs/east-diagnostics/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'paths.mk', 'tsconfig*.json', '!**/node_modules/**', '!**/dist/**') }}
+          key: release-deps-${{ runner.os }}-node22-${{ hashFiles('libs/east/**', 'libs/east-node/**', 'libs/east-web/**', 'libs/e3/**', 'libs/east-py/packages/east-py-datascience/**', 'libs/east-llm/**', 'libs/east-diagnostics/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'paths.mk', 'tsconfig*.json', '!**/node_modules/**', '!**/dist/**') }}
           path: |
             libs/east/dist
             libs/east-node/packages/*/dist
@@ -258,12 +258,13 @@ jobs:
             libs/e3/packages/*/dist
             libs/e3/test/*/dist
             libs/east-py/packages/east-py-datascience/dist
+            libs/east-llm/packages/*/dist
             libs/east-diagnostics/dist
       - name: Restore east-ui's builds
         id: east-ui
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          key: release-east-ui-${{ runner.os }}-node22-${{ hashFiles('libs/east-ui/**', 'libs/east/**', 'libs/east-node/**', 'libs/east-web/**', 'libs/e3/**', 'libs/east-py/packages/east-py-datascience/**', 'libs/east-diagnostics/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'paths.mk', 'tsconfig*.json', '!**/node_modules/**', '!**/dist/**') }}
+          key: release-east-ui-${{ runner.os }}-node22-${{ hashFiles('libs/east-ui/**', 'libs/east/**', 'libs/east-node/**', 'libs/east-web/**', 'libs/e3/**', 'libs/east-py/packages/east-py-datascience/**', 'libs/east-llm/**', 'libs/east-diagnostics/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'paths.mk', 'tsconfig*.json', '!**/node_modules/**', '!**/dist/**') }}
           path: libs/east-ui/packages/*/dist
       - name: Restore east-c's build
         id: east-c
@@ -408,6 +409,9 @@ jobs:
       - name: Build east-py-datascience TypeScript
         working-directory: libs/east-py/packages/east-py-datascience
         run: pnpm run build
+      - name: Build east-llm
+        working-directory: libs/east-llm
+        run: make build
       - name: Build east-ui
         working-directory: libs/east-ui
         run: make build
@@ -496,7 +500,7 @@ jobs:
 
   # ────────────────────────────────────────────────────────────────────────
   # 4a. publish-pypi-pure: pure-Python wheels (east-py-std, east-py-io,
-  #     east-py-cli, east-py-datascience) via uv build.
+  #     east-py-cli, east-py-datascience, east-py-llm) via uv build.
   # ────────────────────────────────────────────────────────────────────────
   publish-pypi-pure:
     needs: [prepare, verify-version]
@@ -504,7 +508,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pkg: [east-py-std, east-py-io, east-py-cli, east-py-datascience]
+        pkg: [east-py-std, east-py-io, east-py-cli, east-py-datascience, east-py-llm]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -656,7 +660,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           node scripts/wait-served.mjs --version "$VERSION" \
-            --pypi elaraai-east-py elaraai-east-py-std elaraai-east-py-io elaraai-east-py-cli elaraai-east-py-datascience
+            --pypi elaraai-east-py elaraai-east-py-std elaraai-east-py-io elaraai-east-py-cli elaraai-east-py-datascience elaraai-east-py-llm
 
   # ────────────────────────────────────────────────────────────────────────
   # 5. publish-c-native: linux-x64 + linux-arm64 + macos-arm64 + macos-x64 binary tarballs.
@@ -899,12 +903,87 @@ jobs:
           if-no-files-found: error
 
   # ────────────────────────────────────────────────────────────────────────
+  # 5a-ii. publish-c-llm: the east-c-llm libraries for linux-x64
+  #     (@elaraai/east-c-llm-linux-x64): libeast-c-llm, which the east-c binary
+  #     opens at run time, with the pinned llama.cpp and every library they
+  #     load. Built and held to the glibc floor as publish-c-datascience is,
+  #     staged by libs/east-c/scripts/stage-llm.sh, and packed for
+  #     publish-c-npm. A model is never in it.
+  # ────────────────────────────────────────────────────────────────────────
+  publish-c-llm:
+    needs: [prepare, verify-version]
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    container: almalinux:9
+    permissions:
+      contents: read
+    steps:
+      - name: Install build deps
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
+          dnf clean all
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: version-bump }
+      - name: Set up Node (the floor check, npm pack)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Cache llama.cpp
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: libs/east-c/build-deps/llama.cpp
+          key: llama-almalinux9-${{ hashFiles('libs/east-c/scripts/llama-pins.json', 'libs/east-c/scripts/fetch-llama.sh') }}
+      - name: Fetch llama.cpp (the pinned CPU build)
+        run: make -C libs/east-c fetch-llama
+      - name: Build east-c with east-c-llm
+        working-directory: libs/east-c
+        run: |
+          mkdir -p build && cd build
+          cmake .. -DCMAKE_BUILD_TYPE=Release -DEAST_C_LLM=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build . -j$(nproc)
+      - name: Stage the libraries
+        run: libs/east-c/scripts/stage-llm.sh libs/east-c/build stage-llm
+      - name: glibc and libstdc++ floor
+        run: node scripts/check-glibc-floor.mjs stage-llm/lib libs/east-c/build/packages/east-c-cli/east-c
+      - name: hardening
+        run: >-
+          node scripts/check-hardening.mjs
+          --compile-commands libs/east-c/build/compile_commands.json
+          stage-llm/lib/libeast-c-llm.so
+          libs/east-c/build/packages/east-c-cli/east-c
+      - name: Stage per-platform npm package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          STAGE_NPM="east-c-llm-linux-x64-${VERSION}"
+          mkdir -p "$STAGE_NPM"
+          cp -r stage-llm/lib "$STAGE_NPM/lib"
+          cp libs/east-c/packages/east-c-llm/LICENSE.md "$STAGE_NPM/"
+          node scripts/emit-east-c-platform-manifest.mjs \
+            --package llm --target linux-x64 --version "$VERSION" \
+            --out "$STAGE_NPM/package.json"
+          node scripts/emit-east-c-platform-readme.mjs \
+            --package llm --target linux-x64 --version "$VERSION" \
+            --out "$STAGE_NPM/README.md"
+          ( cd "$STAGE_NPM" && npm pack --pack-destination .. )
+          ls -la elaraai-east-c-llm-*.tgz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: c-npm-llm-linux-x64
+          path: elaraai-east-c-llm-*.tgz
+          if-no-files-found: error
+
+  # ────────────────────────────────────────────────────────────────────────
   # 5b. publish-c-npm: publishes the @elaraai/east-c-cli launcher + the 5
   #     per-platform packages (@elaraai/east-c-cli-<target>), and
-  #     @elaraai/east-c-datascience + its linux-x64 package, to npm with
-  #     provenance. The .tgz tarballs are downloaded as artifacts from
-  #     publish-c-native and publish-c-datascience; the two meta packages are
-  #     pnpm-published from source.
+  #     @elaraai/east-c-datascience and @elaraai/east-c-llm, each + its
+  #     linux-x64 package, to npm with provenance. The .tgz tarballs are
+  #     downloaded as artifacts from publish-c-native, publish-c-datascience
+  #     and publish-c-llm; the meta packages are pnpm-published from source.
   #
   #     Trusted publishing must be configured per package name in the npm
   #     UI before this job's first non-dry run — see scripts/bootstrap-
@@ -917,13 +996,14 @@ jobs:
   #     jobs that can publish run only the main branch's scripts.
   # ────────────────────────────────────────────────────────────────────────
   publish-c-npm:
-    needs: [prepare, publish-c-native, publish-c-datascience, validate-release, publish-pypi-upload]
+    needs: [prepare, publish-c-native, publish-c-datascience, publish-c-llm, validate-release, publish-pypi-upload]
     if: >-
       ${{ !cancelled() &&
           github.ref == 'refs/heads/main' &&
           needs.prepare.result == 'success' &&
           needs.publish-c-native.result == 'success' &&
           needs.publish-c-datascience.result == 'success' &&
+          needs.publish-c-llm.result == 'success' &&
           needs.validate-release.result == 'success' &&
           (needs.publish-pypi-upload.result == 'success' ||
            (inputs.dry_run && needs.publish-pypi-upload.result == 'skipped')) }}
@@ -1051,7 +1131,50 @@ jobs:
             exit 0
           fi
           pnpm publish --access public --provenance --tag "$TAG" --no-git-checks $DRY
-      - name: Wait until npm serves the launcher, its per-platform packages and east-c-datascience
+      # east-c-llm: the linux-x64 package from publish-c-llm,
+      # then the meta package with that optionalDependency injected, as the
+      # launcher above. Trusted publishing must be configured for both names
+      # first (scripts/bootstrap-east-llm-npm.mjs claims them).
+      - name: Publish the east-c-llm per-platform package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; else DRY=""; fi
+          TGZ="./c-npm/elaraai-east-c-llm-linux-x64-${VERSION}.tgz"
+          if [ ! -f "$TGZ" ]; then
+            echo "::error::Missing artifact $TGZ"
+            exit 1
+          fi
+          NAME="@elaraai/east-c-llm-linux-x64"
+          if [ -z "$DRY" ] && npm view "${NAME}@${VERSION}" version >/dev/null 2>&1; then
+            echo "  skip: ${NAME}@${VERSION} already on npm"
+            exit 0
+          fi
+          echo "  publish: ${NAME}@${VERSION} ← ${TGZ}"
+          npm publish "$TGZ" --access public --provenance --tag "$TAG" $DRY
+      - name: Inject east-c-llm optionalDependencies (not committed)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node scripts/inject-east-c-platform-deps.mjs \
+            --version "$VERSION" \
+            --package llm
+      - name: Publish @elaraai/east-c-llm
+        working-directory: libs/east-c/packages/east-c-llm
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.npm_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; else DRY=""; fi
+          if [ -z "$DRY" ] && npm view "@elaraai/east-c-llm@${VERSION}" version >/dev/null 2>&1; then
+            echo "  skip: @elaraai/east-c-llm@${VERSION} already on npm"
+            exit 0
+          fi
+          pnpm publish --access public --provenance --tag "$TAG" --no-git-checks $DRY
+      - name: Wait until npm serves the launcher, its per-platform packages, east-c-datascience and east-c-llm
         if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -1059,7 +1182,8 @@ jobs:
           node scripts/wait-served.mjs --version "$VERSION" \
             --npm @elaraai/east-c-cli @elaraai/east-c-cli-linux-x64 @elaraai/east-c-cli-linux-arm64 \
                   @elaraai/east-c-cli-darwin-arm64 @elaraai/east-c-cli-darwin-x64 @elaraai/east-c-cli-win32-x64 \
-                  @elaraai/east-c-datascience @elaraai/east-c-datascience-linux-x64
+                  @elaraai/east-c-datascience @elaraai/east-c-datascience-linux-x64 \
+                  @elaraai/east-c-llm @elaraai/east-c-llm-linux-x64
 
   # ────────────────────────────────────────────────────────────────────────
   # 6. finalize: on success, commit + tag + push, create GitHub Release with

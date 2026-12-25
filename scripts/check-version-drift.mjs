@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { EAST_PY_PINS, EAST_PY_PINS_DIR, semverToPep440 } from './set-python-version.mjs';
 import { PINNED_EXTRAS, extrasPinErrors } from './lib/extras-pins.mjs';
 import { cDatasciencePinErrorsFromDisk } from './lib/c-datascience-pins.mjs';
+import { llamaPinErrorsFromDisk } from './lib/c-llm-pins.mjs';
 import { lockPackages } from './lib/uv-lock.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -18,7 +19,9 @@ const NPM_PKGS = [
   'libs/east-web/packages/east-web-std/package.json',
   'libs/east-c/packages/east-c-cli/package.json',
   'libs/east-c/packages/east-c-datascience/package.json',
+  'libs/east-c/packages/east-c-llm/package.json',
   'libs/east-py/packages/east-py-datascience/package.json',
+  'libs/east-llm/packages/east-llm/package.json',
   'libs/e3/packages/e3-types/package.json',
   'libs/e3/packages/e3/package.json',
   'libs/e3/packages/e3-api-client/package.json',
@@ -68,6 +71,7 @@ const PYPROJECTS = [
   'libs/east-py/packages/east-py-io/pyproject.toml',
   'libs/east-py/packages/east-py-cli/pyproject.toml',
   'libs/east-py/packages/east-py-datascience/pyproject.toml',
+  'libs/east-py/packages/east-py-llm/pyproject.toml',
 ];
 
 const PLUGIN_JSON = 'libs/east-claude-plugin/.claude-plugin/plugin.json';
@@ -215,7 +219,17 @@ if (cDsErrors.length > 0) {
   process.exit(1);
 }
 
+// east-c-llm's llama.cpp has no version in the lock to be held to; its pin is
+// held to the form scripts/fetch-llama.sh reads.
+const { errors: cLlmErrors, tag: llamaTag } = llamaPinErrorsFromDisk(repoRoot);
+if (cLlmErrors.length > 0) {
+  console.error(`east-c-llm's llama.cpp pin cannot be fetched by:`);
+  for (const e of cLlmErrors) console.error(`  - ${e}`);
+  process.exit(1);
+}
+
 console.log(`OK — all manifests aligned to ${canonical}`);
 console.log(`     (PEP 440: ${expectedPep440}; plugin: ${pluginVersion})`);
 console.log(`     (extras pinned at their lock's versions: ${PINNED_EXTRAS.flatMap((pinned) => Object.keys(pinned.pins)).join(', ')})`);
 console.log(`     (east-c-datascience pinned to uv.lock: libtorch ${cDsExpected.torch}/${cDsExpected.cudaVariant ?? 'cpu'}, xgboost ${cDsExpected.xgboost}, lightgbm ${cDsExpected.lightgbm}, nomad ${cDsExpected.nomad}, ortools ${cDsExpected.ortoolsBuild})`);
+console.log(`     (east-c-llm pinned to llama.cpp ${llamaTag})`);

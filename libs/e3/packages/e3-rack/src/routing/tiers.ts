@@ -19,7 +19,8 @@ export type RackTier = 'node' | 'py' | 'py-datascience' | 'c' | 'c-datascience';
  * merges here (`merges-local`) runs here, its pieces on a rack. A task whose
  * rule asks for a GPU and whose runner's work takes none (`gpu-not-east-py`:
  * it is neither an `east-py` task nor an `east-c` task whose platforms name
- * `east-c-datascience`; the name is from when only `east-py` work took one)
+ * `east-c-datascience` or `east-c-llm`; the name is from when only `east-py`
+ * work took one)
  * runs here.
  */
 export type IneligibleReason = 'no-task-name' | 'no-function-name' | 'not-selected' | 'merges-local' | 'custom-runner' | 'gpu-not-east-py'
@@ -39,22 +40,39 @@ export interface RackTierAsks {
 
 /**
  * What only the `py-datascience` image holds of what an environment may
- * install, by PEP 503 name: the datascience platform, and torch, which it
- * installs with torch's CUDA libraries. An environment built over that image
- * leaves either to it, where it is the image's build.
+ * install, by PEP 503 name: the datascience platform, the language models',
+ * and torch, which both run on and it installs with torch's CUDA libraries.
+ * An environment built over that image leaves any of them to it, where it is
+ * the image's build.
  */
-const DATASCIENCE_IMAGE_DISTRIBUTIONS: readonly string[] = ['elaraai-east-py-datascience', 'torch'];
+const DATASCIENCE_IMAGE_DISTRIBUTIONS: readonly string[] = ['elaraai-east-py-datascience', 'elaraai-east-py-llm', 'torch'];
+
+/**
+ * The stock platforms only a datascience image holds, of each runtime that
+ * has one: a task that names one runs on it.
+ */
+const DATASCIENCE_IMAGE_PLATFORMS = {
+  east_py: ['east-py-datascience', 'east-py-llm'],
+  east_c: ['east-c-datascience', 'east-c-llm'],
+} as const;
+
+/** Whether a runner names a platform only its runtime's datascience image holds. */
+function namesDatasciencePlatform(runtime: keyof typeof DATASCIENCE_IMAGE_PLATFORMS, platforms: readonly string[]): boolean {
+  const held: readonly string[] = DATASCIENCE_IMAGE_PLATFORMS[runtime];
+  return platforms.some((name) => held.includes(name));
+}
 
 /**
  * Whether a runner's work may take a rack's GPU: work that runs on a
  * datascience tier, whose platform uses one. An `east-py` task always may,
  * its rule's ask moving it to `py-datascience`; an `east-c` task when its
- * platforms name `east-c-datascience`, which runs it on `c-datascience`.
+ * platforms name `east-c-datascience` or `east-c-llm`, which runs it on
+ * `c-datascience`.
  */
 function takesGpu(runner: RunnerValue): boolean {
   switch (runner.type) {
     case 'east_py': return true;
-    case 'east_c': return runner.value.platforms.includes('east-c-datascience');
+    case 'east_c': return namesDatasciencePlatform('east_c', runner.value.platforms);
     default: return false;
   }
 }
@@ -65,11 +83,12 @@ function takesGpu(runner: RunnerValue): boolean {
  * find: one named by a task that declares no environment.
  *
  * A task's tier is its runner's. An `east-py` task runs on `py-datascience`
- * when its platforms name `east-py-datascience`, the environment it declares
- * installs the datascience platform or torch, or its rule asks for a GPU.
- * That image holds the platform and what it installs, torch among it, so an
- * environment built over it leaves them to the image. An `east-c` task runs
- * on `c-datascience` when its platforms name `east-c-datascience`.
+ * when its platforms name `east-py-datascience` or `east-py-llm`, the
+ * environment it declares installs either or torch, or its rule asks for a
+ * GPU. That image holds both platforms and what they install, torch among it,
+ * so an environment built over it leaves them to the image. An `east-c` task
+ * runs on `c-datascience` when its platforms name `east-c-datascience` or
+ * `east-c-llm`.
  *
  * The two datascience tiers are those a rack gives its GPU to, which work
  * takes only when its rule asks for one: an `east-py` task, on
@@ -96,9 +115,9 @@ export function rackTierFor(runner: RunnerValue, asks: RackTierAsks = {}): { tie
   }
   switch (runner.type) {
     case 'east_node': return { tier: 'node' };
-    case 'east_c': return { tier: runner.value.platforms.includes('east-c-datascience') ? 'c-datascience' : 'c' };
+    case 'east_c': return { tier: namesDatasciencePlatform('east_c', runner.value.platforms) ? 'c-datascience' : 'c' };
     case 'east_py': {
-      const datascience = asks.gpu === true || runner.value.platforms.includes('east-py-datascience')
+      const datascience = asks.gpu === true || namesDatasciencePlatform('east_py', runner.value.platforms)
         || (asks.installs ?? []).some((name) => DATASCIENCE_IMAGE_DISTRIBUTIONS.includes(canonicalPythonName(name)));
       return { tier: datascience ? 'py-datascience' : 'py' };
     }

@@ -78,15 +78,9 @@ EAST_DS_API void east_datascience_register_all(PlatformRegistry *reg);
 /* The east-c version this library was built with: the runner refuses another. */
 EAST_DS_API const char *east_datascience_version(void);
 
-/* The library versions this build links, for `east-c version`. */
-EAST_DS_API const char *east_datascience_ortools_version(void);
-EAST_DS_API const char *east_datascience_xgboost_version(void);
-EAST_DS_API const char *east_datascience_lightgbm_version(void);
-EAST_DS_API const char *east_datascience_nomad_version(void);
-
-/* The neural-network family's state, for `east-c version`: the libtorch it
- * runs on, or why nn_* calls fail. */
-EAST_DS_API const char *east_datascience_nn_state(void);
+/* The libraries this build links, by version, and the libtorch its neural
+ * networks run on or why nn_* calls fail, for `east-c version`. */
+EAST_DS_API const char *east_datascience_libraries(void);
 
 #ifdef __cplusplus
 }

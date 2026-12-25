@@ -32,7 +32,7 @@ warn_return_any = false
 warn_unused_configs = true
 disallow_untyped_defs = false
 check_untyped_defs = true
-mypy_path = "packages/east-py:packages/east-py-std:packages/east-py-io:packages/east-py-datascience/src"
+mypy_path = "packages/east-py:packages/east-py-std:packages/east-py-io:packages/east-py-datascience/src:packages/east-py-llm/src"
 disable_error_code = [
     "no-any-return",
     "has-type",

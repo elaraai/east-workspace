@@ -6,10 +6,10 @@
 include ../../paths.mk
 
 .PHONY: build rebuild clean install-cli \
-        unit test test-east-c test-east-c-std test-east-c-datascience test-east-c-datascience-profile test-all \
+        unit test test-east-c test-east-c-std test-east-c-datascience test-east-c-datascience-profile test-east-c-llm test-all \
         leak-check leak-check-std leak-check-all fuzz bench-cli \
         gen-builtin-arity gen-case-map \
-        help lint lint-format lint-sources lint-tidy format ensure-clang-format fetch-ortools fetch-libtorch sync-datascience-deps stage-datascience check-datascience-floor
+        help lint lint-format lint-sources lint-tidy format ensure-clang-format fetch-ortools fetch-libtorch fetch-llama sync-datascience-deps stage-datascience check-datascience-floor stage-llm check-llm-floor
 
 # east-c-datascience (packages/east-c-datascience: OR-Tools and XGBoost) is
 # built on request: `make build EAST_C_DATASCIENCE=ON`, after `make
@@ -21,6 +21,13 @@ include ../../paths.mk
 # leaving the datascience libraries stale beside a rebuilt runtime).
 EAST_C_DATASCIENCE ?=
 CMAKE_DATASCIENCE := $(if $(EAST_C_DATASCIENCE),-DEAST_C_DATASCIENCE=$(EAST_C_DATASCIENCE),)
+
+# east-c-llm (packages/east-c-llm: language models on llama.cpp) is built on
+# request in the same way: `make build EAST_C_LLM=ON`, after `make fetch-llama`
+# has built the pinned llama.cpp at build-deps/llama.cpp. It needs nothing of
+# east-c-datascience's, and either is built without the other.
+EAST_C_LLM ?=
+CMAKE_LLM := $(if $(EAST_C_LLM),-DEAST_C_LLM=$(EAST_C_LLM),)
 
 # On Windows use Ninja (single-config) so test binaries land at
 # build/packages/.../<name> as on Unix; the default Visual Studio generator is
@@ -40,7 +47,7 @@ EAST_C_WERROR ?= ON
 
 ## Build native C libraries and tests (a compiler warning fails it)
 build:
-	@mkdir -p build && cd build && cmake .. $(CMAKE_GEN) $(CMAKE_DATASCIENCE) -DEAST_C_WERROR=$(EAST_C_WERROR) && cmake --build . -j$$(nproc)
+	@mkdir -p build && cd build && cmake .. $(CMAKE_GEN) $(CMAKE_DATASCIENCE) $(CMAKE_LLM) -DEAST_C_WERROR=$(EAST_C_WERROR) && cmake --build . -j$$(nproc)
 
 ## Fetch the pinned prebuilt OR-Tools release east-c-datascience links
 ## (build-deps/or-tools, gitignored; the script verifies its SHA-256)
@@ -50,6 +57,10 @@ fetch-ortools:
 ## Fetch the pinned libtorch release east-c-datascience's neural networks run on (build-deps/libtorch)
 fetch-libtorch:
 	@./scripts/fetch-libtorch.sh
+
+## Fetch and build the pinned llama.cpp release east-c-llm runs on (build-deps/llama.cpp)
+fetch-llama:
+	@./scripts/fetch-llama.sh
 
 ## Sync east-c-datascience's native dependency pins (libtorch, XGBoost, OR-Tools) to libs/east-py/uv.lock
 sync-datascience-deps:
@@ -140,6 +151,24 @@ test-east-c-datascience:
 		echo "── $$suite ──────────────────────────────────────────"; \
 		./build/packages/east-c-datascience/test_datascience_compliance "$(EAST_DATASCIENCE_IR_DIR)/$$suite.json" || fail=1; \
 	done; exit $$fail
+
+## Run @elaraai/east-llm's inference suite (`make -C libs/east-llm test-export`,
+## into EAST_LLM_IR_DIR) over the tiny model beside it (needs a build with
+## EAST_C_LLM=ON)
+test-east-c-llm:
+	@test -x build/packages/east-c-llm/test_llm_compliance || { \
+		echo "Error: no east-c-llm build: run make build EAST_C_LLM=ON (after make fetch-llama)"; exit 1; }
+	@EAST_LLM_MODEL_DIR="$(REPO_ROOT)/libs/east-llm/packages/east-llm/test/fixtures" \
+		./build/packages/east-c-llm/test_llm_compliance "$(EAST_LLM_IR_DIR)/LLM_Inference_platform_functions.json"
+
+## Stage east-c-llm as the npm package ships it (build/stage-llm/lib: the
+## library and llama.cpp's; needs a build with EAST_C_LLM=ON)
+stage-llm:
+	@./scripts/stage-llm.sh build build/stage-llm
+
+## Hold the staged east-c-llm to the runner's glibc floor
+check-llm-floor: stage-llm
+	@node ../../scripts/check-glibc-floor.mjs build/stage-llm/lib build/packages/east-c-cli/east-c
 
 ## Run native tests (gates + east-c + east-c-std)
 test: unit test-east-c test-east-c-std
@@ -295,9 +324,10 @@ format: ensure-clang-format
 help:
 	@echo "east-c (C runtime)"
 	@echo ""
-	@echo "  build          - Build native C libraries (cmake); a compiler warning fails it (EAST_C_WERROR=OFF builds past one); EAST_C_DATASCIENCE=ON adds east-c-datascience"
+	@echo "  build          - Build native C libraries (cmake); a compiler warning fails it (EAST_C_WERROR=OFF builds past one); EAST_C_DATASCIENCE=ON adds east-c-datascience, EAST_C_LLM=ON east-c-llm"
 	@echo "  fetch-ortools  - Fetch the pinned OR-Tools release east-c-datascience links (build-deps/or-tools)"
 	@echo "  fetch-libtorch - Fetch the pinned libtorch release its neural networks run on (build-deps/libtorch)"
+	@echo "  fetch-llama    - Fetch and build the pinned llama.cpp east-c-llm runs on (build-deps/llama.cpp)"
 	@echo "  rebuild        - Clean and rebuild"
 	@echo "  clean          - Remove build directory"
 	@echo "  install-cli    - Install east-c CLI to ~/.local/bin"
@@ -306,6 +336,7 @@ help:
 	@echo "  test-east-c    - Run east-c compliance tests"
 	@echo "  test-east-c-std - Run east-c-std compliance tests"
 	@echo "  test-east-c-datascience - Run the data-science suites east-c-datascience implements"
+	@echo "  test-east-c-llm - Run the inference suite east-c-llm implements"
 	@echo "  test-all       - Run all compliance tests"
 	@echo "  bench-cli      - Interpreter, dict-output and paged-read benchmarks (needs a built libs/east)"
 	@echo "  gen-builtin-arity - Regenerate the builtin argument-count table (needs a built libs/east)"

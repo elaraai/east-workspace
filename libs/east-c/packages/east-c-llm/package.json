@@ -1,0 +1,29 @@
+{
+  "name": "@elaraai/east-c-llm",
+  "version": "1.0.147",
+  "description": "Language models for the east-c runner, on llama.cpp: @elaraai/east-llm's inference functions, as a package the runner opens at run time. Pulls the per-platform libraries (@elaraai/east-c-llm-<target>) beside @elaraai/east-c-cli.",
+  "files": [
+    "README.md",
+    "LICENSE.md"
+  ],
+  "scripts": {},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/elaraai/east-workspace.git",
+    "directory": "libs/east-c/packages/east-c-llm"
+  },
+  "keywords": [
+    "east",
+    "elara",
+    "runtime",
+    "native",
+    "llm",
+    "llama.cpp"
+  ],
+  "author": "Elara AI Pty Ltd",
+  "license": "BUSL-1.1",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

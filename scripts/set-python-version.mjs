@@ -35,6 +35,7 @@ export const PYPROJECTS = [
   'libs/east-py/packages/east-py-io/pyproject.toml',
   'libs/east-py/packages/east-py-cli/pyproject.toml',
   'libs/east-py/packages/east-py-datascience/pyproject.toml',
+  'libs/east-py/packages/east-py-llm/pyproject.toml',
 ];
 
 /**

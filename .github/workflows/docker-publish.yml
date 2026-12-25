@@ -110,7 +110,8 @@ jobs:
                   @elaraai/e3 @elaraai/e3-types @elaraai/e3-core @elaraai/e3-cli @elaraai/e3-api-client @elaraai/e3-api-server \
                   @elaraai/east-c-cli @elaraai/east-c-cli-linux-x64 \
                   @elaraai/east-c-datascience @elaraai/east-c-datascience-linux-x64 \
-            --pypi elaraai-east-py elaraai-east-py-std elaraai-east-py-io elaraai-east-py-cli elaraai-east-py-datascience
+                  @elaraai/east-c-llm @elaraai/east-c-llm-linux-x64 \
+            --pypi elaraai-east-py elaraai-east-py-std elaraai-east-py-io elaraai-east-py-cli elaraai-east-py-datascience elaraai-east-py-llm
           echo "EAST_RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "pinned=${PINNED}" >> "$GITHUB_OUTPUT"

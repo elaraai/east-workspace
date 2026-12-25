@@ -6,13 +6,15 @@ name: Lint TypeScript
 # implements, is linted by `make lint` in libs/east-py and by nothing in Test
 # east-py, whose whole matrix would otherwise run for a change to a rule. Here
 # it is linted when the package changes, when what it is typed against does,
-# and when an East rule does.
+# and when an East rule does. @elaraai/east-llm is the same: its runtimes'
+# tests are Test east-py's and Test east-c's, and its lint is here.
 
 on:
   push:
     branches: [main]
     paths:
       - "libs/east-py/packages/east-py-datascience/**"
+      - "libs/east-llm/**"
       - "libs/east/**"
       - "libs/east-node/**"
       # The East rules gate this lint: a rule change runs it.
@@ -24,6 +26,7 @@ on:
   pull_request:
     paths:
       - "libs/east-py/packages/east-py-datascience/**"
+      - "libs/east-llm/**"
       - "libs/east/**"
       - "libs/east-node/**"
       - "libs/east-diagnostics/**"
@@ -68,3 +71,34 @@ jobs:
 
       - name: Lint
         run: pnpm --filter @elaraai/east-py-datascience run lint
+
+  east-llm:
+    name: Lint east-llm (TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install
+
+      # The lint is typed, and runs the East rules through eslint-plugin-east:
+      # it reads the declarations of everything the package imports, and loads
+      # the rules from the plugin's dist. Every workspace package it depends
+      # on, the plugin among them, is built in dependency order.
+      - name: Build what the lint reads
+        run: pnpm --filter "@elaraai/east-llm^..." run build
+
+      - name: Lint
+        run: pnpm --filter @elaraai/east-llm run lint

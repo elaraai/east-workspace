@@ -103,6 +103,7 @@ libs/
 ├── east-web/            # Browser platform — east-web-std (east-node-std's API, for a page's workers)
 ├── east-c/              # C runtime (CMake)
 ├── east-py/             # Python runtime + datascience + I/O (uv workspace)
+├── east-llm/            # Language models — east-llm (the types and functions); its runtimes are east-py-llm and east-c-llm, in east-py/ and east-c/
 ├── e3/                  # Execution engine — e3-types, e3, e3-core, e3-api-client, e3-cli, e3-api-server, e3-rack (rack protocol, shared hub and rack task runner), e3-api-tests, e3-web (e3 in a browser)
 ├── east-ui/             # UI components — east-ui, east-ui-components, e3-ui, e3-ui-components, e3-ui-cli, showcases
 ├── east-plugin/         # Shared agent plugin runtime — the skill catalog (symlinked from libs), the example index, hooks, MCP search server, the assembler; east-claude-plugin/ and east-codex-plugin/ are the two hosts' plugin sources
@@ -156,7 +157,8 @@ cd libs/e3 && make help
 The following `SKILL.md` files back Claude Code plugin skills
 (`east:east`, `east:e3`, `east:e3-create`, `east:east-ui`, `east:e3-ui`,
 `east:e3-ui-cli`, `east:east-node-std`, `east:east-node-io`, `east:east-py`,
-`east:east-py-std`, `east:east-py-io`, `east:east-py-datascience`).
+`east:east-py-std`, `east:east-py-io`, `east:east-py-datascience`,
+`east:east-llm`).
 Editing them changes plugin behaviour — coordinate before touching. The
 skill catalog (`libs/east-plugin/skills/<name>/SKILL.md`) holds **symlinks**
 to these files, so the lib copy is the single source of truth; both plugins
@@ -183,6 +185,7 @@ East-expression code, so they have no `*.examples.ts`.
 - `libs/east-py/packages/east-py-std/SKILL.md`
 - `libs/east-py/packages/east-py-io/SKILL.md`
 - `libs/east-py/packages/east-py-datascience/SKILL.md`
+- `libs/east-llm/packages/east-llm/SKILL.md`
 
 Further skills are **plugin-native** (not a lib API), with `SKILL.md`
 files living in the skill catalog under `libs/east-plugin/skills/`:
@@ -302,8 +305,9 @@ pnpm topologically orders workspace scripts automatically. For reference:
 3. **east-web** — depends on east
 4. **east-c** — no `@elaraai` deps
 5. **east-py** — east-py-datascience depends on east, east-node-std
-6. **e3** — depends on east, east-node-std, east-web-std (e3-web)
-7. **east-ui** — depends on east, east-node-std, e3-*
+6. **east-llm** — depends on east, east-node-std, east-py-datascience
+7. **e3** — depends on east, east-node-std, east-web-std (e3-web)
+8. **east-ui** — depends on east, east-node-std, e3-*
 
 ## Standards
 

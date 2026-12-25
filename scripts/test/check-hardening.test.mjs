@@ -97,10 +97,13 @@ const HARDENED = {
 };
 
 let n = 0;
-function check(spec) {
-  const file = path.join(dir, `elf-${n++}`);
+/** Checks a file of `spec`, `name`d, with the compile commands given, if any. */
+function check(spec, { name = `elf-${n++}`, commands } = {}) {
+  const file = path.join(dir, name);
   fs.writeFileSync(file, elf(spec));
-  const r = spawnSync(process.execPath, [SCRIPT, file], { encoding: 'utf8' });
+  const json = path.join(dir, 'compile_commands.json');
+  if (commands !== undefined) fs.writeFileSync(json, JSON.stringify(commands));
+  const r = spawnSync(process.execPath, [SCRIPT, ...(commands === undefined ? [] : ['--compile-commands', json]), file], { encoding: 'utf8' });
   return { status: r.status, out: r.stdout + r.stderr };
 }
 
@@ -144,6 +147,34 @@ describe('check-hardening', () => {
     for (const p of ['position-independent', 'RELRO', 'BIND_NOW', 'non-executable stack', 'stack protector', '_FORTIFY_SOURCE']) {
       assert.match(r.out, new RegExp(`^  ${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`, 'm'), r.out);
     }
+  });
+
+  // A library that writes to no buffer of a known size imports no checked call
+  const UNCHECKED = { ...HARDENED, imports: ['__stack_chk_fail', 'memcpy'] };
+  const ON = '-O3 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2';
+  const source = (file, flags, target = 'east-c-x') => ({ directory: '/b', file, command: `c++ ${flags} -o p/CMakeFiles/${target}.dir/${file}.o -c ${file}`, output: `p/CMakeFiles/${target}.dir/${file}.o` });
+
+  it('takes _FORTIFY_SOURCE from how every source was compiled, where no call shows it, and says so', () => {
+    const r = check(UNCHECKED, { name: 'libeast-c-x.so', commands: [source('a.cc', ON), source('b.cc', ON), source('c.cc', '-O3', 'other')] });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /as its 2 source\(s\) were compiled/);
+  });
+
+  for (const [what, flags] of [['with no flag', '-O3'], ['with it undefined after', `${ON} -U_FORTIFY_SOURCE`], ['with it at 0', '-O3 -D_FORTIFY_SOURCE=0'], ['unoptimised', '-O0 -D_FORTIFY_SOURCE=2'], ['with no optimisation named', '-D_FORTIFY_SOURCE=2']]) {
+    it(`fails on one source compiled ${what}, naming it alone`, () => {
+      const r = check(UNCHECKED, { name: 'libeast-c-x.so', commands: [source('a.cc', ON), source('b.cc', flags)] });
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /_FORTIFY_SOURCE: no import of a __\*_chk function, and compiled without .*: b\.cc$/m);
+    });
+  }
+
+  it('fails when the commands compile nothing of the library, and holds its other properties as before', () => {
+    const other = check(UNCHECKED, { name: 'libeast-c-x.so', commands: [source('c.cc', ON, 'other')] });
+    assert.equal(other.status, 1, other.out);
+    assert.match(other.out, /compiles no source of a target east-c-x/);
+    const lazy = check({ ...UNCHECKED, dynamic: [] }, { name: 'libeast-c-x.so', commands: [source('a.cc', ON)] });
+    assert.equal(lazy.status, 1, lazy.out);
+    assert.match(lazy.out, /BIND_NOW/);
   });
 
   it('refuses a file that is not ELF', () => {

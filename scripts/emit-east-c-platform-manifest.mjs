@@ -2,6 +2,7 @@
 // Generates a per-platform npm `package.json` from a build artifact:
 //   @elaraai/east-c-cli-<target>          just the east-c binary (--package cli, the default)
 //   @elaraai/east-c-datascience-<target>  the east-c-datascience libraries (--package datascience)
+//   @elaraai/east-c-llm-<target>          the east-c-llm libraries (--package llm)
 // The per-platform packages are NOT committed: they only exist as build
 // outputs — one binary, or one lib/ directory — plus this generated manifest,
 // packed with `npm pack` and published from publish-c-npm.
@@ -10,7 +11,7 @@
 //   node scripts/emit-east-c-platform-manifest.mjs \
 //       --target <linux-x64|linux-arm64|darwin-arm64|darwin-x64|win32-x64> \
 //       --version <semver> \
-//       [--package cli|datascience] \
+//       [--package cli|datascience|llm] \
 //       --out <path/to/package.json>
 
 import fs from 'node:fs';
@@ -29,7 +30,7 @@ function parseArgs(argv) {
   for (const k of ['target', 'version', 'out']) {
     if (!out[k]) { console.error(`Missing --${k}`); process.exit(2); }
   }
-  if (!['cli', 'datascience'].includes(out.package)) { console.error(`Unknown --package ${out.package} (cli | datascience)`); process.exit(2); }
+  if (!['cli', 'datascience', 'llm'].includes(out.package)) { console.error(`Unknown --package ${out.package} (cli | datascience | llm)`); process.exit(2); }
   return out;
 }
 
@@ -47,20 +48,21 @@ if (!spec) {
   console.error(`Unknown --target ${target}. Valid: ${Object.keys(TARGETS).join(', ')}`);
   process.exit(2);
 }
-if (which === 'datascience' && target !== 'linux-x64') {
-  console.error(`@elaraai/east-c-datascience is published for linux-x64 only (got --target ${target})`);
+if (which !== 'cli' && target !== 'linux-x64') {
+  console.error(`@elaraai/east-c-${which} is published for linux-x64 only (got --target ${target})`);
   process.exit(2);
 }
 
-const manifest = which === 'cli' ? {
-  name: `@elaraai/east-c-cli-${target}`,
-  version,
-  description: `east-c native binary for ${target} — installed automatically as an optionalDependency of @elaraai/east-c-cli.`,
-  license: 'BUSL-1.1',
-  repository: {
-    type: 'git',
-    url: 'git+https://github.com/elaraai/east-workspace.git',
-    directory: 'libs/east-c/packages/east-c-cli',
+const manifests = {
+  cli: {
+    name: `@elaraai/east-c-cli-${target}`,
+    version,
+    description: `east-c native binary for ${target} — installed automatically as an optionalDependency of @elaraai/east-c-cli.`,
+    license: 'BUSL-1.1',
+    repository: {
+      type: 'git',
+      url: 'git+https://github.com/elaraai/east-workspace.git',
+      directory: 'libs/east-c/packages/east-c-cli',
   },
   os: [spec.os],
   cpu: [spec.cpu],
@@ -72,15 +74,16 @@ const manifest = which === 'cli' ? {
   // `npm install`. `east-c*` covers both `east-c` (POSIX) and `east-c.exe`
   // (Windows) without having to vary `files` per target.
   files: ['east-c*', 'README.md', 'LICENSE.md'],
-} : {
-  name: `@elaraai/east-c-datascience-${target}`,
-  version,
-  description: `east-c-datascience's libraries for ${target} (OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS/NOMAD, Optuna TPE, and neural networks on libtorch) — installed automatically as an optionalDependency of @elaraai/east-c-datascience; the east-c launcher points the runner at them.`,
-  license: 'BUSL-1.1',
-  repository: {
-    type: 'git',
-    url: 'git+https://github.com/elaraai/east-workspace.git',
-    directory: 'libs/east-c/packages/east-c-datascience',
+  },
+  datascience: {
+    name: `@elaraai/east-c-datascience-${target}`,
+    version,
+    description: `east-c-datascience's libraries for ${target} (OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS/NOMAD, Optuna TPE, and neural networks on libtorch) — installed automatically as an optionalDependency of @elaraai/east-c-datascience; the east-c launcher points the runner at them.`,
+    license: 'BUSL-1.1',
+    repository: {
+      type: 'git',
+      url: 'git+https://github.com/elaraai/east-workspace.git',
+      directory: 'libs/east-c/packages/east-c-datascience',
   },
   os: [spec.os],
   cpu: [spec.cpu],
@@ -92,7 +95,25 @@ const manifest = which === 'cli' ? {
   // succeeds without it — only the nn_* functions need it.
   files: ['lib', 'fetch-libtorch.mjs', 'libtorch-pins.json', 'README.md', 'LICENSE.md'],
   scripts: { postinstall: 'node fetch-libtorch.mjs --postinstall' },
+  },
+  llm: {
+    name: `@elaraai/east-c-llm-${target}`,
+    version,
+    description: `east-c-llm's libraries for ${target} (language models on llama.cpp) — installed automatically as an optionalDependency of @elaraai/east-c-llm; the east-c launcher points the runner at them.`,
+    license: 'BUSL-1.1',
+    repository: {
+      type: 'git',
+      url: 'git+https://github.com/elaraai/east-workspace.git',
+      directory: 'libs/east-c/packages/east-c-llm',
+  },
+  os: [spec.os],
+  cpu: [spec.cpu],
+  // lib/ holds libeast-c-llm, llama.cpp's libraries and every library they
+  // load, and the third-party licences (scripts/stage-llm.sh). A model is never here.
+  files: ['lib', 'README.md', 'LICENSE.md'],
+  },
 };
+const manifest = manifests[which];
 
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`);

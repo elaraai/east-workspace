@@ -1,7 +1,8 @@
 # East ↔ Python interop rules
 
 **Applies to:** any Python code that produces or consumes East values
-(`east-py`, `east-py-std`, `east-py-io`, `east-py-datascience`).
+(`east-py`, `east-py-std`, `east-py-io`, `east-py-datascience`,
+`east-py-llm`).
 
 These rules exist because East values have *runtime representations* and
 *semantics* that do not match plain Python intuition:

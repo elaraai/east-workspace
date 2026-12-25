@@ -17,6 +17,10 @@ packages:
   # east-py — Python runtime (TypeScript types package only)
   - "libs/east-py/packages/east-py-datascience"
 
+  # east-llm — language models (TypeScript definitions; the runtimes are
+  # east-py-llm and east-c-llm, beside their own)
+  - "libs/east-llm/packages/*"
+
   # e3 — execution engine
   - "libs/e3"
   - "libs/e3/packages/*"
