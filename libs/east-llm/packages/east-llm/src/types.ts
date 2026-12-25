@@ -109,6 +109,11 @@ export const LlmModelBlobType = VariantType({
 /**
  * Explicit inference configuration — every sampling, context, threading,
  * adapter scaling, grammar, and device knob is actively honored.
+ *
+ * - `n_ctx` holds the prompt and `max_tokens` together. A conversation it does
+ *   not hold is an error that gives its count, never cut; `0` sets no limit.
+ * - `repeat_penalty` counts the last 64 tokens of the prompt and the answer
+ *   together; `1.0` is none.
  */
 export const LlmInferConfigType = StructType({
     device: NnDeviceType,
@@ -139,7 +144,13 @@ export const LlmUsageType = StructType({
     device_used: StringType,
 });
 
-/** Response from unconstrained generation (`llm_generate` / `llm_generate_batch`). */
+/**
+ * Response from unconstrained generation (`llm_generate` / `llm_generate_batch`).
+ *
+ * `finish_reason` is `"stop"` where the model ended its reply and `"length"`
+ * where `max_tokens` did. A reply that ends inside its private reasoning is all
+ * `reasoning`, and its `text` is empty.
+ */
 export const LlmTextResponseType = StructType({
     text: StringType,
     reasoning: OptionType(StringType),

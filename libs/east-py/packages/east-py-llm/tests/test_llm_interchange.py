@@ -662,7 +662,7 @@ def test_grammar_strictness_and_multisystem_atem_parity(tmp_path: Path) -> None:
         {
             "device": variant("cpu", None),
             "n_gpu_layers": none,
-            "n_ctx": 512,
+            "n_ctx": 1024,
             "n_batch": 64,
             "n_threads": some(2),
             "max_tokens": 8,
@@ -1441,7 +1441,7 @@ def test_turn_forging_blocked_and_protocol_prompts_pinned(tmp_path: Path) -> Non
         {
             "device": variant("cpu", None),
             "n_gpu_layers": none,
-            "n_ctx": 512,
+            "n_ctx": 1024,
             "n_batch": 64,
             "n_threads": some(2),
             "max_tokens": 8,
@@ -1673,7 +1673,7 @@ def test_atem_lazy_grammar_trigger_ignores_gt_and_message_in_reasoning(tmp_path:
         {
             "device": variant("cpu", None),
             "n_gpu_layers": none,
-            "n_ctx": 512,
+            "n_ctx": 1024,
             "n_batch": 64,
             "n_threads": some(2),
             "max_tokens": 96,

@@ -48,6 +48,7 @@ from east_py_llm._runtime import (
 from east_py_llm._tokenizer import (
     ChatMessage,
     format_chat_segments,
+    opens_reasoning,
     split_atem_output,
 )
 from east_py_llm.types import (
@@ -98,7 +99,25 @@ def _choose_seq_batch_size(lm: GgufCausalLM, max_prompt_len: int, max_tokens: in
     return max(1, min(32, budget // max(1, bytes_per_seq)))
 
 
+def _encode_prompt(
+    lm: GgufCausalLM, messages: list[ChatMessage], protocol: str, config: EastStruct, fn: str, what: str
+) -> list[int]:
+    """The prompt's tokens, refused where ``n_ctx`` does not hold them and ``max_tokens`` more."""
+    segs = format_chat_segments(
+        messages, protocol, parse_reasoning_effort(config["reasoning_effort"]), add_generation_prompt=True
+    )
+    ids = lm.tokenizer.encode_segments(segs, add_bos=True)
+    n_ctx, max_tokens = int(config["n_ctx"]), max(0, int(config["max_tokens"]))
+    if n_ctx > 0 and len(ids) + max_tokens > n_ctx:
+        raise RuntimeError(
+            f"{fn}: {what} is {len(ids)} tokens, which with max_tokens={max_tokens} is over n_ctx={n_ctx} "
+            "(raise config.n_ctx, lower config.max_tokens or shorten the conversation)"
+        )
+    return ids
+
+
 def _run_one_generate(
+    fn: str,
     lm: GgufCausalLM,
     dev_label: str,
     protocol: str,
@@ -109,20 +128,13 @@ def _run_one_generate(
     grammar: JsonSchemaPrefixValidator | None = None,
 ) -> tuple[str, str | None, str, str, EastStruct]:
     t0 = time.perf_counter()
-    effort = parse_reasoning_effort(config["reasoning_effort"])
-    prompt_segs = format_chat_segments(messages, protocol, effort, add_generation_prompt=True)
-    prompt_ids = lm.tokenizer.encode_segments(prompt_segs, add_bos=True)
-
-    n_ctx = int(config["n_ctx"])
-    if n_ctx > 0 and len(prompt_ids) > n_ctx:
-        prompt_ids = prompt_ids[-n_ctx:]
+    prompt_ids = _encode_prompt(lm, messages, protocol, config, fn, "the prompt")
+    reasons = opens_reasoning(protocol, parse_reasoning_effort(config["reasoning_effort"]))
 
     lora_scale = float(config["lora_scale"]) * default_scale
     stop_strings = stop_strings_for_protocol([str(s) for s in config["stop"]], protocol)
 
-    lazy_trigger = (
-        "to=user<|message|>" if (grammar is not None and protocol == "atem" and effort != "none") else None
-    )
+    lazy_trigger = "to=user<|message|>" if (grammar is not None and reasons) else None
 
     gen_ids, raw_out, finish = lm.generate_tokens(
         prompt_ids,
@@ -140,7 +152,7 @@ def _run_one_generate(
         lazy_grammar_trigger=lazy_trigger,
     )
     elapsed = max(1e-6, time.perf_counter() - t0)
-    reasoning, answer = split_atem_output(raw_out, protocol)
+    reasoning, answer = split_atem_output(raw_out, protocol, reasoning_opened=reasons)
     r_tokens = (
         len(lm.tokenizer.encode(reasoning, add_bos=False, parse_special=False)) if reasoning else 0
     )
@@ -149,6 +161,7 @@ def _run_one_generate(
 
 
 def _run_batch_generate(
+    fn: str,
     lm: GgufCausalLM,
     dev_label: str,
     protocol: str,
@@ -164,12 +177,11 @@ def _run_batch_generate(
     if n_items == 1:
         return [
             _run_one_generate(
-                lm, dev_label, protocol, loras, default_scale, message_lists[0], config, grammar
+                fn, lm, dev_label, protocol, loras, default_scale, message_lists[0], config, grammar
             )
         ]
 
-    effort = parse_reasoning_effort(config["reasoning_effort"])
-    n_ctx = int(config["n_ctx"])
+    reasons = opens_reasoning(protocol, parse_reasoning_effort(config["reasoning_effort"]))
     max_tokens = int(config["max_tokens"])
     temperature = float(config["temperature"])
     top_p = float(config["top_p"])
@@ -179,17 +191,12 @@ def _run_batch_generate(
     seed = int(config["seed"])
     lora_scale = float(config["lora_scale"]) * default_scale
     stop_strings = stop_strings_for_protocol([str(s) for s in config["stop"]], protocol)
-    lazy_trigger = (
-        "to=user<|message|>" if (grammar is not None and protocol == "atem" and effort != "none") else None
-    )
+    lazy_trigger = "to=user<|message|>" if (grammar is not None and reasons) else None
 
-    prompt_ids_all: list[list[int]] = []
-    for msgs in message_lists:
-        prompt_segs = format_chat_segments(msgs, protocol, effort, add_generation_prompt=True)
-        pids = lm.tokenizer.encode_segments(prompt_segs, add_bos=True)
-        if n_ctx > 0 and len(pids) > n_ctx:
-            pids = pids[-n_ctx:]
-        prompt_ids_all.append(pids)
+    prompt_ids_all = [
+        _encode_prompt(lm, msgs, protocol, config, fn, f"prompt {at} of the batch")
+        for at, msgs in enumerate(message_lists)
+    ]
 
     max_prompt_len = max(len(p) for p in prompt_ids_all)
     seq_bs = _choose_seq_batch_size(lm, max_prompt_len, max_tokens)
@@ -255,7 +262,7 @@ def _run_batch_generate(
             chunk_orig_indices, chunk_ids, chunk_res, strict=True
         ):
             chunk_toks += len(gen_ids)
-            reasoning, answer = split_atem_output(raw_out, protocol)
+            reasoning, answer = split_atem_output(raw_out, protocol, reasoning_opened=reasons)
             r_tokens = (
                 len(lm.tokenizer.encode(reasoning, add_bos=False, parse_special=False))
                 if reasoning
@@ -349,7 +356,15 @@ def llm_generate(
         )
 
         text, reasoning, raw_out, finish, usage = _run_one_generate(
-            lm, dev_label, protocol, loras, default_scale, parse_messages(messages), config, grammar
+            "llm_generate",
+            lm,
+            dev_label,
+            protocol,
+            loras,
+            default_scale,
+            parse_messages(messages),
+            config,
+            grammar,
         )
     return mk_struct(
         {
@@ -397,6 +412,7 @@ def llm_generate_typed(
             grammar = JsonSchemaPrefixValidator(schema)
 
             raw_json, reasoning, _raw_out, finish, usage = _run_one_generate(
+                "llm_generate_typed",
                 lm,
                 dev_label,
                 protocol,
@@ -457,7 +473,15 @@ def llm_generate_batch(
 
         parsed_batches = [parse_messages(msgs) for msgs in batches]
         batch_out = _run_batch_generate(
-            lm, dev_label, protocol, loras, default_scale, parsed_batches, config, grammar
+            "llm_generate_batch",
+            lm,
+            dev_label,
+            protocol,
+            loras,
+            default_scale,
+            parsed_batches,
+            config,
+            grammar,
         )
     results: list[EastStruct] = []
     for text, reasoning, raw_out, finish, usage in batch_out:
@@ -513,7 +537,15 @@ def llm_generate_batch_typed(
 
             parsed_batches = [parse_messages(msgs) for msgs in batches]
             batch_out = _run_batch_generate(
-                lm, dev_label, protocol, loras, default_scale, parsed_batches, config, grammar
+                "llm_generate_batch_typed",
+                lm,
+                dev_label,
+                protocol,
+                loras,
+                default_scale,
+                parsed_batches,
+                config,
+                grammar,
             )
         results: list[EastStruct] = []
         for raw_json, reasoning, _raw_out, finish, usage in batch_out:
@@ -575,8 +607,11 @@ def llm_score_logprobs(
             return mk_array(FloatType, [])
 
         n_ctx = int(config["n_ctx"])
-        if n_ctx > 1 and len(ids) > n_ctx:
-            ids = ids[:n_ctx]
+        if n_ctx > 0 and len(ids) > n_ctx:
+            raise RuntimeError(
+                f"llm_score_logprobs: the conversation is {len(ids)} tokens, over n_ctx={n_ctx} "
+                "(raise config.n_ctx or shorten the conversation)"
+            )
 
         lora_scale = float(config["lora_scale"]) * default_scale
         with torch.no_grad():

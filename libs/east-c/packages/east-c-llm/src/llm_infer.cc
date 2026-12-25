@@ -400,9 +400,9 @@ struct LlamaRolloutResult {
 LlamaRolloutResult
 llama_generate_rollout(const std::shared_ptr<CachedModel> &cm, const std::string &device_label,
                        const std::string *gguf_lora_bytes, float lora_scale,
-                       const std::vector<PromptSegment> &prompt_segments, int32_t max_prompt_len,
-                       int32_t max_tokens, float temperature, float top_p, int32_t top_k,
-                       float min_p, float repeat_penalty, uint32_t seed,
+                       const std::vector<llama_token> &prompt_ids, int32_t max_tokens,
+                       float temperature, float top_p, int32_t top_k, float min_p,
+                       float repeat_penalty, uint32_t seed,
                        const std::vector<std::string> &stop_strings,
                        const std::string *gbnf_grammar, const std::string *lazy_trigger,
                        int32_t n_ctx, int32_t n_batch, int32_t n_threads, const char *fn);
@@ -419,15 +419,59 @@ struct GenerateCallResult {
     std::string device_used;
 };
 
+/* The prompt's tokens, refused where n_ctx does not hold them and max_tokens
+ * more. */
+std::vector<llama_token> encode_prompt(const std::shared_ptr<CachedModel> &cm,
+                                       const std::vector<ChatMessage> &msgs,
+                                       const std::string &protocol, const ParsedInferCfg &cfg,
+                                       const char *fn, const std::string &what)
+{
+    const struct llama_vocab *vocab = llama_model_get_vocab(cm->model);
+    std::vector<llama_token> ids = tokenize_segments(
+        vocab,
+        format_chat_segments(msgs, protocol, cfg.reasoning_effort, /*add_generation_prompt=*/true),
+        /*add_bos=*/true);
+    int64_t n = static_cast<int64_t>(ids.size());
+    int64_t max_tokens = std::max<int32_t>(0, cfg.max_tokens);
+    if (cfg.n_ctx > 0 && n + max_tokens > cfg.n_ctx) {
+        throw Error(msg(fn, what + " is " + std::to_string(n) +
+                                " tokens, which with max_tokens=" + std::to_string(max_tokens) +
+                                " is over n_ctx=" + std::to_string(cfg.n_ctx) +
+                                " (raise config.n_ctx, lower config.max_tokens or shorten the "
+                                "conversation)"));
+    }
+    if (ids.empty()) {
+        llama_token bos = llama_vocab_bos(vocab);
+        ids.push_back(bos != LLAMA_TOKEN_NULL ? bos : 0);
+    }
+    return ids;
+}
+
+/* Every conversation's prompt, so that one too long is refused before any is
+ * answered. */
+std::vector<std::vector<llama_token> > encode_batch(const std::shared_ptr<CachedModel> &cm,
+                                                    EastValue *batches, const std::string &protocol,
+                                                    const ParsedInferCfg &cfg, const char *fn)
+{
+    size_t n = length(batches, fn);
+    std::vector<std::vector<llama_token> > prompts;
+    prompts.reserve(n);
+    for (size_t i = 0; i < n; i++) {
+        std::string what = n == 1 ? "the prompt" : "prompt " + std::to_string(i) + " of the batch";
+        prompts.push_back(
+            encode_prompt(cm, parse_messages(at(batches, i), fn), protocol, cfg, fn, what));
+    }
+    return prompts;
+}
+
 GenerateCallResult
 run_one_conversation(const std::shared_ptr<CachedModel> &cm, const std::string &device_label,
                      const std::string &protocol, const std::optional<E3LlmAdapter> &adapter,
-                     const std::vector<ChatMessage> &msgs, const ParsedInferCfg &cfg,
+                     const std::vector<llama_token> &prompt_ids, const ParsedInferCfg &cfg,
                      const std::string *gbnf_grammar, const char *fn)
 {
     auto t0 = now();
-    std::vector<PromptSegment> prompt_segments =
-        format_chat_segments(msgs, protocol, cfg.reasoning_effort, /*add_generation_prompt=*/true);
+    bool reasons = opens_reasoning(protocol, cfg.reasoning_effort);
 
     std::vector<std::string> stops = cfg.stop;
     if (protocol == "atem") {
@@ -443,7 +487,7 @@ run_one_conversation(const std::shared_ptr<CachedModel> &cm, const std::string &
 
     std::string lazy_trig;
     const std::string *lazy_ptr = nullptr;
-    if (gbnf_grammar && protocol == "atem" && cfg.reasoning_effort != "none") {
+    if (gbnf_grammar && reasons) {
         lazy_trig = "to=user<|message|>";
         lazy_ptr = &lazy_trig;
     }
@@ -453,12 +497,12 @@ run_one_conversation(const std::shared_ptr<CachedModel> &cm, const std::string &
         cfg.lora_scale * (adapter ? static_cast<float>(adapter->default_lora_scale) : 1.0f);
 
     LlamaRolloutResult rr = llama_generate_rollout(
-        cm, device_label, lora_bytes_ptr, eff_scale, prompt_segments, cfg.n_ctx, cfg.max_tokens,
-        cfg.temperature, cfg.top_p, cfg.top_k, cfg.min_p, cfg.repeat_penalty, cfg.seed, stops,
-        gbnf_grammar, lazy_ptr, cfg.n_ctx, cfg.n_batch, cfg.n_threads, fn);
+        cm, device_label, lora_bytes_ptr, eff_scale, prompt_ids, cfg.max_tokens, cfg.temperature,
+        cfg.top_p, cfg.top_k, cfg.min_p, cfg.repeat_penalty, cfg.seed, stops, gbnf_grammar,
+        lazy_ptr, cfg.n_ctx, cfg.n_batch, cfg.n_threads, fn);
 
     double elapsed = std::max(1e-6, seconds_since(t0));
-    auto [reas, ans] = split_atem_output(rr.raw_output, protocol);
+    auto [reas, ans] = split_atem_output(rr.raw_output, protocol, reasons);
     int64_t r_toks = 0;
     if (reas.has_value() && !reas->empty()) {
         const struct llama_vocab *vocab = llama_model_get_vocab(cm->model);
@@ -643,8 +687,9 @@ EvalResult body_llm_generate(EastValue **args, size_t num_args, EastType *output
     ResolvedDevice dev = resolve_infer_device(cfg.device_tag, cfg.n_gpu_layers, cfg.has_gpu_layers,
                                               cfg.n_threads, fn);
     auto cm = get_or_load_model(path, dev.n_gpu_layers, fn);
+    auto prompt = encode_prompt(cm, msgs, protocol, cfg, fn, "the prompt");
     GenerateCallResult r =
-        run_one_conversation(cm, dev.label, protocol, adapter, msgs, cfg, gbnf_ptr, fn);
+        run_one_conversation(cm, dev.label, protocol, adapter, prompt, cfg, gbnf_ptr, fn);
     return eval_ok(build_text_response(output_type, r, fn));
 }
 
@@ -671,8 +716,9 @@ EvalResult body_llm_generate_typed(EastValue **args, size_t num_args, EastType *
     ResolvedDevice dev = resolve_infer_device(cfg.device_tag, cfg.n_gpu_layers, cfg.has_gpu_layers,
                                               cfg.n_threads, fn);
     auto cm = get_or_load_model(path, dev.n_gpu_layers, fn);
+    auto prompt = encode_prompt(cm, msgs, protocol, cfg, fn, "the prompt");
     GenerateCallResult r =
-        run_one_conversation(cm, dev.label, protocol, adapter, msgs, cfg, &gbnf, fn);
+        run_one_conversation(cm, dev.label, protocol, adapter, prompt, cfg, &gbnf, fn);
     return eval_ok(build_typed_response(output_type, target_type, r, fn));
 }
 
@@ -700,10 +746,9 @@ EvalResult body_llm_generate_batch(EastValue **args, size_t num_args, EastType *
     ResolvedDevice dev = resolve_infer_device(cfg.device_tag, cfg.n_gpu_layers, cfg.has_gpu_layers,
                                               cfg.n_threads, fn);
     auto cm = get_or_load_model(path, dev.n_gpu_layers, fn);
-    for (size_t i = 0; i < n; i++) {
-        auto msgs = parse_messages(at(args[2], i), fn);
+    for (const auto &prompt : encode_batch(cm, args[2], protocol, cfg, fn)) {
         GenerateCallResult r =
-            run_one_conversation(cm, dev.label, protocol, adapter, msgs, cfg, gbnf_ptr, fn);
+            run_one_conversation(cm, dev.label, protocol, adapter, prompt, cfg, gbnf_ptr, fn);
         push(out.get(), build_text_response(elem_type, r, fn));
     }
     return eval_ok(out.release());
@@ -736,10 +781,9 @@ EvalResult body_llm_generate_batch_typed(EastValue **args, size_t num_args, East
     ResolvedDevice dev = resolve_infer_device(cfg.device_tag, cfg.n_gpu_layers, cfg.has_gpu_layers,
                                               cfg.n_threads, fn);
     auto cm = get_or_load_model(path, dev.n_gpu_layers, fn);
-    for (size_t i = 0; i < n; i++) {
-        auto msgs = parse_messages(at(args[2], i), fn);
+    for (const auto &prompt : encode_batch(cm, args[2], protocol, cfg, fn)) {
         GenerateCallResult r =
-            run_one_conversation(cm, dev.label, protocol, adapter, msgs, cfg, &gbnf, fn);
+            run_one_conversation(cm, dev.label, protocol, adapter, prompt, cfg, &gbnf, fn);
         push(out.get(), build_typed_response(elem_type, target_type, r, fn));
     }
     return eval_ok(out.release());
@@ -766,8 +810,10 @@ EvalResult body_llm_score_logprobs(EastValue **args, size_t num_args, EastType *
     if (ids.size() < 2) {
         return eval_ok(array(output_type, fn, 0));
     }
-    if (cfg.n_ctx > 1 && static_cast<int32_t>(ids.size()) > cfg.n_ctx) {
-        ids.resize(static_cast<size_t>(cfg.n_ctx));
+    if (cfg.n_ctx > 0 && static_cast<int32_t>(ids.size()) > cfg.n_ctx) {
+        throw Error(msg(fn, "the conversation is " + std::to_string(ids.size()) +
+                                " tokens, over n_ctx=" + std::to_string(cfg.n_ctx) +
+                                " (raise config.n_ctx or shorten the conversation)"));
     }
 
     int32_t n_batch = std::max<int32_t>(32, std::min<int32_t>(cfg.n_batch > 0 ? cfg.n_batch : 256,
@@ -862,29 +908,19 @@ EvalResult body_llm_score_logprobs(EastValue **args, size_t num_args, EastType *
 LlamaRolloutResult
 llama_generate_rollout(const std::shared_ptr<CachedModel> &cm, const std::string &device_label,
                        const std::string *gguf_lora_bytes, float lora_scale,
-                       const std::vector<PromptSegment> &prompt_segments, int32_t max_prompt_len,
-                       int32_t max_tokens, float temperature, float top_p, int32_t top_k,
-                       float min_p, float repeat_penalty, uint32_t seed,
+                       const std::vector<llama_token> &prompt_ids, int32_t max_tokens,
+                       float temperature, float top_p, int32_t top_k, float min_p,
+                       float repeat_penalty, uint32_t seed,
                        const std::vector<std::string> &stop_strings,
                        const std::string *gbnf_grammar, const std::string *lazy_trigger,
                        int32_t n_ctx, int32_t n_batch, int32_t n_threads, const char *fn)
 {
     const struct llama_vocab *vocab = llama_model_get_vocab(cm->model);
 
-    std::vector<llama_token> prompt_ids =
-        tokenize_segments(vocab, prompt_segments, /*add_bos=*/true);
-    if (prompt_ids.empty()) {
-        llama_token bos = llama_vocab_bos(vocab);
-        prompt_ids.push_back(bos != LLAMA_TOKEN_NULL ? bos : 0);
-    }
-    if (max_prompt_len > 0 && static_cast<int32_t>(prompt_ids.size()) > max_prompt_len) {
-        prompt_ids.erase(prompt_ids.begin(),
-                         prompt_ids.end() - static_cast<ptrdiff_t>(max_prompt_len));
-    }
-
-    int32_t need_ctx =
-        static_cast<int32_t>(prompt_ids.size()) + std::max<int32_t>(max_tokens, 1) + 16;
-    int32_t eff_ctx = std::max<int32_t>(n_ctx > 0 ? n_ctx : 512, need_ctx);
+    // n_ctx holds the prompt and max_tokens (encode_prompt); with none set, what they need
+    int32_t eff_ctx =
+        n_ctx > 0 ? n_ctx
+                  : static_cast<int32_t>(prompt_ids.size()) + std::max<int32_t>(max_tokens, 1);
     int32_t eff_batch = std::max<int32_t>(32, n_batch > 0 ? n_batch : 256);
     int32_t eff_threads =
         n_threads > 0 ? n_threads
@@ -942,8 +978,16 @@ llama_generate_rollout(const std::shared_ptr<CachedModel> &cm, const std::string
     }
 
     if (repeat_penalty != 1.0f) {
-        llama_sampler_chain_add(chain, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64,
-                                                                    repeat_penalty, 0.0f, 0.0f));
+        // The last 64 tokens of the prompt and the answer together. The prompt's are this
+        // sampler's alone: the grammar in the same chain reads the answer.
+        constexpr int32_t PENALTY_LAST_N = 64;
+        struct llama_sampler *penalties = llama_sampler_init_penalties(
+            llama_vocab_n_tokens(vocab), PENALTY_LAST_N, repeat_penalty, 0.0f, 0.0f);
+        size_t held = std::min<size_t>(prompt_ids.size(), PENALTY_LAST_N);
+        for (size_t i = prompt_ids.size() - held; i < prompt_ids.size(); i++) {
+            llama_sampler_accept(penalties, prompt_ids[i]);
+        }
+        llama_sampler_chain_add(chain, penalties);
     }
     if (temperature <= 0.0f) {
         llama_sampler_chain_add(chain, llama_sampler_init_greedy());

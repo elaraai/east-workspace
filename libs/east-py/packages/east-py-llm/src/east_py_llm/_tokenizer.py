@@ -640,9 +640,16 @@ def format_sft_example_tokens(
     return full_ids, labels
 
 
-def split_atem_output(raw_output: str, protocol: str) -> tuple[str | None, str]:
+def opens_reasoning(protocol: str, reasoning_effort: str) -> bool:
+    """Whether the generation prompt leaves the model in its private reasoning, not its answer."""
+    return protocol == "atem" and reasoning_effort != "none"
+
+
+def split_atem_output(raw_output: str, protocol: str, *, reasoning_opened: bool) -> tuple[str | None, str]:
     """Separate ATEM ``to=self`` private reasoning from ``to=user`` final answer.
 
+    A reply that ends before its answer opens is all reasoning where the prompt opened it
+    (:func:`opens_reasoning`), and its answer is empty.
     Byte-identical to ``split_atem_output`` in ``east-c-llm/src/llm_common.h``.
     """
 
@@ -658,13 +665,13 @@ def split_atem_output(raw_output: str, protocol: str) -> tuple[str | None, str]:
 
     user_mk = "to=user<|message|>"
     pos = raw_output.find(user_mk)
-    if pos < 0:
+    if pos < 0 and not reasoning_opened:
         return None, strip_trailing(raw_output)
 
-    reasoning = raw_output[:pos]
+    reasoning = raw_output[:pos] if pos >= 0 else strip_trailing(raw_output)
     for tok in ("<|start|>assistant to=self<|message|>", "<|eom|>", "<|start|>assistant"):
         reasoning = reasoning.replace(tok, "")
     reasoning_clean = reasoning.strip()
     r_opt: str | None = reasoning_clean if reasoning_clean else None
-    answer = strip_trailing(raw_output[pos + len(user_mk) :])
+    answer = strip_trailing(raw_output[pos + len(user_mk) :]) if pos >= 0 else ""
     return r_opt, answer
