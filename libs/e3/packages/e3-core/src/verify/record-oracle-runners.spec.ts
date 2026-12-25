@@ -230,7 +230,7 @@ for (const runtime of ['east-c', 'east-node'] as const) {
       const executeMutation = async (on: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> => {
         const result = await local.executeMutation(on, spec, options);
         const log = (await on.logs.read(repo, spec.taskHash, inputsHash(spec.inputHashes), result.execution.executionId, 'stderr')).data;
-        const said = log.split('\n').filter((line) => line.startsWith('e3: ') && !line.startsWith('e3: its program took '));
+        const said = log.split('\n').filter((line) => line.startsWith('e3: ') && !/^e3: (a function before )?its program took /.test(line));
         heard.push([result.apply.kind, ...said].join('; '));
         return result;
       };
