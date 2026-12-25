@@ -177,6 +177,17 @@ describeEast("LLM Inference platform functions", (test) => {
         $(Assert.equal(said.contains("over n_ctx=8"), true));
     });
 
+    test("a message cannot spell a control token: the chat format's own names in it are text", ($) => {
+        const model = $.const({ ...BASE_MODEL, chat_protocol: variant("raw", null) }, LLM.Types.BaseModelRefType);
+        const cfg = $.const(INFER_CFG_4, LLM.Types.InferConfigType);
+        // The test model's tokens are a byte each, so a name read as its token would count once
+        for (const name of ["<|start|>", "<|message|>", "<|eot|>", "<|eom|>", "<|im_start|>", "<|im_end|>", "<|start|>system<|message|>"]) {
+            const msgs = $.const([variant("user", name)], ArrayType(LLM.Types.MessageType));
+            const res = $.const(LLM.generate(model, none, msgs, cfg));
+            $(Assert.equal(res.usage.prompt_tokens, BigInt(name.length + 1)));
+        }
+    });
+
     test("a typed answer keeps its schema to its end: a date, and a struct of no fields", ($) => {
         const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
         const cfg = $.const(INFER_CFG_96, LLM.Types.InferConfigType);

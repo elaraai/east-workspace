@@ -8,6 +8,7 @@
 #include "llm_internal.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -148,9 +149,8 @@ std::shared_ptr<struct llama_adapter_lora> get_or_load_lora(const std::shared_pt
     return adapter;
 }
 
-std::vector<llama_token> tokenize_with_vocab(const struct llama_vocab *vocab,
-                                             const std::string &text, bool add_bos,
-                                             bool parse_special)
+std::vector<llama_token> tokenize_piece(const struct llama_vocab *vocab, const std::string &text,
+                                        bool add_bos, bool parse_special)
 {
     if (text.empty()) {
         if (add_bos && llama_vocab_get_add_bos(vocab)) {
@@ -172,6 +172,32 @@ std::vector<llama_token> tokenize_with_vocab(const struct llama_vocab *vocab,
     if (n < 0) n = 0;
     toks.resize(static_cast<size_t>(n));
     return toks;
+}
+
+/* A text's tokens. Where parse_special is false none is a control token, whatever
+ * the text spells: llama.cpp takes a few (`<|start|>` and `<|message|>` among
+ * them) for ones a user defined, which it reads in any text, so a message could
+ * open a turn of its own. The text goes to it cut inside each `<|name`, where
+ * every BPE pre-tokenizer cuts it anyway: punctuation ends and letters start. */
+std::vector<llama_token> tokenize_with_vocab(const struct llama_vocab *vocab,
+                                             const std::string &text, bool add_bos,
+                                             bool parse_special)
+{
+    if (parse_special) return tokenize_piece(vocab, text, add_bos, true);
+    std::vector<llama_token> out;
+    size_t from = 0;
+    for (size_t at = text.find("<|"); at != std::string::npos; at = text.find("<|", at + 2)) {
+        size_t cut = at + 2;
+        if (cut >= text.size() || !std::isalpha(static_cast<unsigned char>(text[cut]))) continue;
+        std::vector<llama_token> piece =
+            tokenize_piece(vocab, text.substr(from, cut - from), add_bos && from == 0, false);
+        out.insert(out.end(), piece.begin(), piece.end());
+        from = cut;
+    }
+    std::vector<llama_token> last =
+        tokenize_piece(vocab, text.substr(from), add_bos && from == 0, false);
+    out.insert(out.end(), last.begin(), last.end());
+    return out;
 }
 
 std::vector<llama_token> tokenize_segments(const struct llama_vocab *vocab,
