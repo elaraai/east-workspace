@@ -5,36 +5,18 @@
     "name": "orders",
     "version": "2.0.0"
   },
-  "record": "orders",
-  "state": "5eac26e5ffc9af2b395cdede43953599a311ceaaa25b39e7b4e50cb8982defd4",
-  "head": "1fe1891e61d8265716cb803d2a600e615332e4caaf1499f85bfbb3b78dcba1a9",
-  "history": [
-    "approve",
-    "$reindex",
-    "$migrate:add_status",
-    "place",
-    "$init"
-  ],
-  "rows": [
-    {
-      "id": "o-1",
-      "item": "bolts",
-      "qty": 10,
-      "status": "approved"
-    },
-    {
-      "id": "o-2",
-      "item": "nuts",
-      "qty": 20,
-      "status": "open"
-    },
-    {
-      "id": "o-3",
-      "item": "washers",
-      "qty": 30,
-      "status": "open"
+  "records": {
+    "orders": {
+      "state": "3a5a7fa980dcea3c185d0110d4895c26134c91b4c833349a524020cb89e01fd0",
+      "head": "d44412a2eaef3dbc675b1f1f445fb5eda5ea6fb7df277260d8f49227cdae3674",
+      "history": [
+        "approve",
+        "$reindex",
+        "$migrate:add_status",
+        "place",
+        "$init"
+      ]
     }
-  ],
-  "note": "set in the workspace",
-  "bytes": 45671
+  },
+  "bytes": 52405
 }

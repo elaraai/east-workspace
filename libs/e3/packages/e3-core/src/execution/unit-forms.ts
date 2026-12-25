@@ -11,8 +11,8 @@
  * writes its output by the output's kind, and records a result. This module
  * says what those units are: a task object's `run` unit — its program, its
  * inputs and its output kind, with each function and value the kind folds
- * with staged beside them, and a two-pass program's two functions a step each —
- * the `merge` units that assemble what a split
+ * with staged beside them, and each function that runs before the program a step
+ * of its own — the `merge` units that assemble what a split
  * task's pieces wrote, a function call's `run` unit, an `intake` unit, and the
  * `patch` a mutation's delta is applied by, a step after its program or a unit
  * of its own. It says, too, which file holds what a unit wrote once it has run,
@@ -27,11 +27,8 @@
  */
 
 import { none, some, unitSteps, variant, type Unit, type UnitOutput, type UnitStep, type UnitStepResult } from '@elaraai/east';
-import type { RunnerValue, TaskObject, TaskOutputKind, TwoPassProgram } from '@elaraai/e3-types';
+import type { Before, RunnerValue, TaskObject, TaskOutputKind } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
-import { ObjectCorruptError } from '../errors.js';
-import type { StorageBackend } from '../storage/interfaces.js';
-import { heldTwoPassOf, twoPassOf, type ProgramRead } from './programs.js';
 
 /** A stock runner's wire variant: one that executes units. */
 export type StockRunner = Exclude<RunnerValue, { type: 'custom' }>;
@@ -56,10 +53,6 @@ const OUTPUT_FILE = 'output.beast2';
 /** The file a task's program is placed in. */
 const PROGRAM_FILE = 'program.beast2';
 
-/** The directory what a two-pass program's first function emits is written to,
- *  which its second goes over. */
-const WRITTEN_DIR = 'written';
-
 /** An intake unit's type file, which holds the type its delivery must name,
  *  and the manifest directory it writes the delivery to. */
 export const INTAKE_TYPE_FILE = 'type.beast2';
@@ -71,9 +64,8 @@ export const INTAKE_OUTPUT_FILE = 'output.beast2';
  *
  * @param name - The file's name, relative to the unit's directory
  * @param hash - The object it holds
- * @returns Reads the file it placed: its first bytes, or all of it
  */
-export type UnitStage = (name: string, hash: string) => Promise<ProgramRead>;
+export type UnitStage = (name: string, hash: string) => Promise<void>;
 
 /** A file a unit names, by its name and the object it holds. */
 type UnitObject = readonly [name: string, hash: string];
@@ -104,20 +96,15 @@ function outputOf(kind: TaskOutputKind): { output: UnitOutput; files: UnitObject
 
 /** A Dict emitted into a directory, and the file of the function that makes one
  *  of a repeated key, where there is one. */
-function dictInto(dir: string, file: string, merge: TwoPassProgram['first']['merge']): { output: UnitOutput; files: UnitObject[] } {
+function dictInto(dir: string, file: string, merge: Before[number]['merge']): { output: UnitOutput; files: UnitObject[] } {
   return merge.type === 'some'
     ? { output: variant('dict', { dir, merge: some(file) }), files: [[file, merge.value]] }
     : { output: variant('dict', { dir, merge: none }), files: [] };
 }
 
-/** Places files in the order given, each once the one before it is there. */
-async function placeInTurn(files: readonly UnitObject[], stage: UnitStage): Promise<void> {
-  for (const [name, hash] of files) await stage(name, hash);
-}
-
 /** Places files side by side. A host removes the unit's directory where one
  *  fails, so none is placed on past another's failure. */
-function placeTogether(files: readonly UnitObject[], stage: UnitStage): Promise<void> {
+function place(files: readonly UnitObject[], stage: UnitStage): Promise<void> {
   return eachAtMost(files, OBJECT_CONCURRENCY, ([name, hash]) => stage(name, hash));
 }
 
@@ -127,22 +114,15 @@ function placeTogether(files: readonly UnitObject[], stage: UnitStage): Promise<
  * split task's as its whole task's are.
  *
  * @remarks
- * The program and the files the kind folds with are placed by `stage`, the
- * files the kind folds with first: a dict's `merge` function, or a fold's
- * `zero` and `combine`.
+ * The program, the functions that run before it and the files the kind folds
+ * with — a dict's `merge` function, or a fold's `zero` and `combine` — are
+ * placed by `stage`.
  *
- * A two-pass program (`TwoPassProgramType`), which only a dict's task may name,
- * is two `run` steps of the one unit: its first function over the inputs, whose
- * Dict the runner sorts in the unit's own directory, and then its second, over
- * that Dict and the inputs it names, which writes the task's output.
+ * Each function that runs before the program (`BeforeType`) is a `run` step of
+ * the one unit, over the inputs, whose Dict the runner sorts in the unit's own
+ * directory; and what comes after it, the next of them or the program, is given
+ * that Dict ahead of the inputs. The program's step writes the task's output.
  *
- * Which of the two a program is, the head of the file a host placed says, so no
- * task's program is read from the store again to learn it. A process that knows
- * already ({@link twoPassOf}) places a two-pass program's functions at once,
- * beside what the output folds with.
- *
- * @param storage - Storage backend
- * @param repo - Repository identifier
  * @param task - The task object: an East body, on a stock runner
  * @param inputs - The staged inputs, in the body's parameter order, relative
  *   to the unit's directory
@@ -153,13 +133,8 @@ function placeTogether(files: readonly UnitObject[], stage: UnitStage): Promise<
  * @returns The unit, and its runner
  * @throws {Error} When the task's body is a command, or its runner is the
  *   `custom` runtime, which executes no unit.
- * @throws {ObjectCorruptError} When the program is tagged as a two-pass one and
- *   does not read as one, or names an input the task has not. A host records
- *   the execution `error`.
  */
 export async function runUnitOf(
-  storage: StorageBackend,
-  repo: string,
   task: TaskObject,
   inputs: readonly string[],
   threads: number,
@@ -171,49 +146,30 @@ export async function runUnitOf(
   if (body.type !== 'east' || runner.type === 'custom') {
     throw new Error('a run unit runs an East program on a stock runner');
   }
-  const { program } = body.value;
   const { decode } = runner.value;
   const { output, files } = outputOf(task.output.kind);
-  const unitOf = (work: Unit['work']): UnitForm => ({
-    unit: { work, platforms: runner.value.platforms, threads: BigInt(threads), fetch, result: UNIT_RESULT_FILE },
-    runner,
-  });
+  files.push([PROGRAM_FILE, body.value.program]);
 
-  // Only a program that emits a Dict may be two functions
-  const held = task.output.kind.type === 'dict' ? heldTwoPassOf(storage, repo, program) : null;
-  if (held !== undefined && held !== null) {
-    const passes = passesOf(program, held, inputs, output, decode);
-    await placeTogether([...files, ...passes.files], stage);
-    return unitOf(variant('steps', passes.steps));
+  const steps: UnitStep[] = [];
+  let given: string[] = [];
+  for (const [at, { program, merge }] of body.value.before.entries()) {
+    const dir = `before-${at}`;
+    const emitted = dictInto(dir, `${dir}-merge.beast2`, merge);
+    files.push([`${dir}.beast2`, program], ...emitted.files);
+    steps.push(variant('run', { program: `${dir}.beast2`, inputs: [...given, ...inputs], output: emitted.output, decode }));
+    given = [outputFileOf(emitted.output)];
   }
-  await placeInTurn(files, stage);
-  const placed = await stage(PROGRAM_FILE, program);
-  const found = held === null ? null : await twoPassOf(storage, repo, program, placed);
-  if (found !== null) {
-    const passes = passesOf(program, found, inputs, output, decode);
-    await placeTogether(passes.files, stage);
-    return unitOf(variant('steps', passes.steps));
-  }
-  return unitOf(variant('run', { program: PROGRAM_FILE, inputs: [...inputs], output, decode }));
-}
+  const run = variant('run', { program: PROGRAM_FILE, inputs: [...given, ...inputs], output, decode });
 
-/** A two-pass program as steps: its first function over the task's inputs, and
- *  its second over what that emitted and the inputs it names; and the files the
- *  two name. */
-function passesOf(
-  hash: string, { first, second }: TwoPassProgram, inputs: readonly string[], output: UnitOutput, decode: StockRunner['value']['decode'],
-): { steps: UnitStep[]; files: UnitObject[] } {
-  const taken = second.inputs.map(Number);
-  const missing = taken.find((at) => inputs[at] === undefined);
-  if (missing !== undefined) throw new ObjectCorruptError(hash, `its second function takes input ${missing} of a task that has ${inputs.length}`);
-  const written = dictInto(WRITTEN_DIR, 'first-merge.beast2', first.merge);
-  return {
-    steps: [
-      variant('run', { program: 'first.beast2', inputs: [...inputs], output: written.output, decode }),
-      variant('run', { program: 'second.beast2', inputs: [`${WRITTEN_DIR}/0.beast2`, ...taken.map((at) => inputs[at]!)], output, decode }),
-    ],
-    files: [['first.beast2', first.program], ['second.beast2', second.program], ...written.files],
+  await place(files, stage);
+  const unit: Unit = {
+    work: steps.length === 0 ? run : variant('steps', [...steps, run]),
+    platforms: runner.value.platforms,
+    threads: BigInt(threads),
+    fetch,
+    result: UNIT_RESULT_FILE,
   };
+  return { unit, runner };
 }
 
 /**
@@ -252,7 +208,7 @@ export async function mergeUnitOf(
     throw new Error(`a merge unit assembles a set, dict or fold output, and this task's output is ${kind.type}, whose parts no unit merges`);
   }
   const { output, files } = outputOf(kind);
-  await placeInTurn(files, stage);
+  await place(files, stage);
   const unit: Unit = {
     work: variant('merge', {
       parts: [...parts],
@@ -465,9 +421,9 @@ export function stepsSaid(unit: Unit, steps: readonly UnitStepResult[]): string 
   return steps.map(({ timings }, at) => {
     const { load, compile, execute, output } = timings;
     const phases = Object.entries({ load, compile, execute, output }).map(([phase, ms]) => `${phase} ${ms.toFixed(1)}`);
-    // The one run that follows another is a two-pass program's second function
+    // A run that another follows is a function that runs before the program
     const { type } = work[at]!;
-    const name = type === 'run' && at > 0 ? 'its second pass' : STEP_NAMES[type];
+    const name = type === 'run' && work[at + 1]?.type === 'run' ? 'a function before its program' : STEP_NAMES[type];
     return `${name} took ${said(load + compile + execute + output)} (${phases.join(', ')})`;
   }).join('; ');
 }

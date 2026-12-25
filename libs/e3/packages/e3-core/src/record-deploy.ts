@@ -566,7 +566,7 @@ export async function runRecordMigrations(
       onStep?.(deployment.path, { name, step: i + 1, steps: deployment.steps.length });
       const taskHash = await storage.objects.write(repo, encodeTaskObject({
         kind: TASK_OBJECT_KIND,
-        body: variant('east', { program: object.form.type === 'value' ? object.bodyIr : object.programIr }),
+        body: variant('east', { program: object.form.type === 'value' ? object.bodyIr : object.programIr, before: [] }),
         runner: object.runner,
         inputs: [{ path: [], index: none, source: none, partition: object.form.type === 'value' ? none : some(variant('cut', { by: [] })) }],
         output: { path: [], kind: stepOutput(object) },

@@ -71,7 +71,7 @@ describe('the programs of a stored change, as e3 runs them', () => {
     const input = { path: [], index: none, source: none, partition: none };
     const task = await storage.objects.write(repo, encodeTask({
       kind: TASK_OBJECT_KIND,
-      body: variant('east', { program: await storage.objects.write(repo, program) }),
+      body: variant('east', { program: await storage.objects.write(repo, program), before: [] }),
       runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
       inputs: inputs.map(() => input),
       output: { path: [], kind: variant('dict', { merge: merge === null ? none : some(await storage.objects.write(repo, merge)) }) },

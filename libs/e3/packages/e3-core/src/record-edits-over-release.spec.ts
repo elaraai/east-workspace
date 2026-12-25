@@ -9,8 +9,8 @@
  * the release left, hash for hash (#2100).
  *
  * That release's program of an `edit` or a load is one function, which holds
- * every row it writes. This build's is two, and the runner puts what the first
- * writes in order between them. So the writes are made over both: the package
+ * every row it writes. This build's has a function that runs before it, and the
+ * runner puts what that one writes in order. So the writes are made over both: the package
  * the release exported, whose programs this e3 still runs, and the same package
  * exported by this build, on each stock runner.
  *

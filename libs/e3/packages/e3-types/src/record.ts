@@ -20,13 +20,14 @@
 
 import {
   ArrayType, BooleanType, DateTimeType, DictType, EastTypeType, FloatType, FunctionType, IntegerType, NullType,
-  OptionType, PatchType, RecursiveType, SortedMap, StringType, StructType, VariantType,
-  compareFor, decodeBeast2For, dictPatchOpsType, isTypeValueStructurallyEqual, setPatchOpsType, toEastTypeValue, variant,
+  OptionType, PatchType, RecursiveType, StringType, StructType, VariantType,
+  decodeBeast2For, dictPatchOpsType, isTypeValueStructurallyEqual, setPatchOpsType, toEastTypeValue, variant,
   type EastType, type EastTypeValue, type PatchTypeOf, type ValueTypeOf,
 } from '@elaraai/east';
 import { RunnerType } from './runner.js';
+import { readStored } from './stored.js';
 import { TreePathType } from './structure.js';
-import { TaskPartitionType } from './task.js';
+import { BeforeType, TaskPartitionType } from './task.js';
 
 /**
  * A single commit in a record's history.
@@ -131,34 +132,33 @@ export const MutationObjectType = StructType({
   runner: RunnerType,
   /** Which write form this is — see {@link MutationFormType}. */
   form: MutationFormType,
-  /** Hash of the generated program: the one thing that actually runs, whatever
-   *  the form. An `edit`'s is a two-pass program ({@link TwoPassProgramType}),
-   *  whose first function runs the body and whose second works out what its
-   *  writes change; any other's, and an `edit`'s as an SDK exported it before
-   *  there were two, is one function's IR bundle. For the `patch` form `bodyIr`
+  /** Hash of the generated program's IR bundle: what actually runs, whatever
+   *  the form, after the functions of `before`. For the `patch` form `bodyIr`
    *  names it too, there being no author body. */
   programIr: StringType,
+  /** The functions that run before the program ({@link BeforeType}): an
+   *  `edit`'s is the one that runs its body, whose writes the program works out
+   *  the changes of. Empty for any other form, and for an `edit` an SDK exported
+   *  before there were such functions, whose program does both. */
+  before: BeforeType,
 });
 export type MutationObjectType = typeof MutationObjectType;
 export type MutationObject = ValueTypeOf<typeof MutationObjectType>;
 
-const decodeCurrentMutation = decodeBeast2For(MutationObjectType);
+const readMutation = readStored(MutationObjectType);
 
 /**
- * Decode a `MutationObject`.
- *
- * @remarks
- * A package-borne wire, so it changes by hard cutover: a package exported by
- * an older SDK is re-exported with the current one, and this says so.
+ * Decode a `MutationObject`, whichever release exported it
+ * ({@link readStored}).
  *
  * @param data - the stored bytes
  * @returns the mutation object
- * @throws {Error} When the bytes are not a current mutation object — a package
- *   exported by an older SDK, which is re-exported with the current one.
+ * @throws {Error} When the bytes do not read as a mutation object: one of a
+ *   form too old to, whose package is exported again.
  */
 export function decodeMutationObject(data: Uint8Array): MutationObject {
   try {
-    return decodeCurrentMutation(data);
+    return readMutation(data);
   } catch (err) {
     throw new Error(
       `the mutation object does not decode: the package was exported by an older e3 SDK — re-export it with the current one ` +
@@ -565,26 +565,25 @@ export const RecordIndexObjectType = StructType({
 export type RecordIndexObjectType = typeof RecordIndexObjectType;
 export type RecordIndexObject = ValueTypeOf<typeof RecordIndexObjectType>;
 
-const decodeCurrentRecordIndex = decodeBeast2For(RecordIndexObjectType);
+const readRecordIndex = readStored(RecordIndexObjectType);
 
 /**
- * Decode a `RecordIndexObject`.
+ * Decode a `RecordIndexObject`, whichever release exported it
+ * ({@link readStored}).
  *
  * @remarks
- * A package-borne wire, so it changes by hard cutover: a package exported by
- * an older SDK is re-exported with the current one, and this says so. A
- * record's state names the index object each index was built under, so one an
- * older SDK exported is read until a deploy of the re-exported package
- * rebuilds the index under the current one.
+ * A record's state names the index object each index was built under, so one an
+ * older SDK exported is read until a deploy of a package that declares the
+ * index anew rebuilds it.
  *
  * @param data - the stored bytes
  * @returns the index object
- * @throws {Error} When the bytes are not a current index object — a package
- *   exported by an older SDK, which is re-exported with the current one.
+ * @throws {Error} When the bytes do not read as an index object: one of a form
+ *   too old to, whose package is exported again.
  */
 export function decodeRecordIndexObject(data: Uint8Array): RecordIndexObject {
   try {
-    return decodeCurrentRecordIndex(data);
+    return readRecordIndex(data);
   } catch (err) {
     throw new Error(
       `the index object does not decode: the package was exported by an older e3 SDK — re-export it with the current one ` +
@@ -651,24 +650,20 @@ export const MigrationObjectType = StructType({
 export type MigrationObjectType = typeof MigrationObjectType;
 export type MigrationObject = ValueTypeOf<typeof MigrationObjectType>;
 
-const decodeCurrentMigration = decodeBeast2For(MigrationObjectType);
+const readMigration = readStored(MigrationObjectType);
 
 /**
- * Decode a `MigrationObject`.
- *
- * @remarks
- * A package-borne wire, so it changes by hard cutover: a package exported by
- * an older SDK is re-exported with the current one, and this says so.
+ * Decode a `MigrationObject`, whichever release exported it
+ * ({@link readStored}).
  *
  * @param data - the stored bytes
  * @returns the migration object
- * @throws {Error} When the bytes are not a current migration object — a
- *   package exported by an older SDK, which is re-exported with the current
- *   one.
+ * @throws {Error} When the bytes do not read as a migration object: one of a
+ *   form too old to, whose package is exported again.
  */
 export function decodeMigrationObject(data: Uint8Array): MigrationObject {
   try {
-    return decodeCurrentMigration(data);
+    return readMigration(data);
   } catch (err) {
     throw new Error(
       `the migration object does not decode: the package was exported by an older e3 SDK — re-export it with the current one ` +
@@ -696,15 +691,17 @@ export const COMPOSITE_SOURCE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * @property feed - Dataset path of the upstream dataflow producer (`some(path)`)
  *   for fed sources, or `none` for manual `e3 load` sources
  * @property bodyIr - Hash of the author's pure load function IR bundle
- * @property primaryIr - Hash of the program that writes the source anew, over a
- *   piece of the delivery and of the rows the source holds, emitting
- *   `(variant(source, id), row)` into the per-source primary manifest: a
- *   `source.load`'s is a two-pass program ({@link TwoPassProgramType}), a
- *   `source.loadDiff`'s one function's IR bundle
- * @property deltaIr - Hash of the program that makes a load by its changes, over
- *   the same, emitting a mutation's delta ({@link mutationDeltaType}): a
- *   two-pass program, or one function's IR bundle as an SDK exported it before
- *   there were two; or empty string when unused
+ * @property primaryIr - Hash of the IR bundle of the program that writes the
+ *   source anew, over a piece of the delivery and of the rows the source holds,
+ *   emitting `(variant(source, id), row)` into the per-source primary manifest
+ * @property primaryBefore - The functions that run before it
+ *   ({@link BeforeType}): a `source.load`'s is the one that runs its body, a
+ *   `source.loadDiff` has none
+ * @property deltaIr - Hash of the IR bundle of the program that makes a load by
+ *   its changes, over the same, emitting a mutation's delta
+ *   ({@link mutationDeltaType}); or empty string when unused
+ * @property deltaBefore - The functions that run before it: the one that runs
+ *   the load's body
  * @property partition - Optional `cut` partition specification of both
  *   programs
  * @property runner - Author-chosen runtime the load runs on
@@ -714,7 +711,9 @@ export const RecordSourceLoadType = StructType({
   feed: OptionType(TreePathType),
   bodyIr: StringType,
   primaryIr: StringType,
+  primaryBefore: BeforeType,
   deltaIr: StringType,
+  deltaBefore: BeforeType,
   partition: OptionType(TaskPartitionType),
   runner: RunnerType,
 });
@@ -769,102 +768,26 @@ export const RecordObjectType = StructType({
 export type RecordObjectType = typeof RecordObjectType;
 export type RecordObject = ValueTypeOf<typeof RecordObjectType>;
 
-const decodeCurrentRecord = decodeBeast2For(RecordObjectType);
+const readRecord = readStored(RecordObjectType);
 
 /**
- * Decode a `RecordObject`.
- *
- * @remarks
- * A package-borne wire, so it changes by hard cutover: a package exported by
- * an older SDK is re-exported with the current one, and this says so.
+ * Decode a `RecordObject`, whichever release exported it
+ * ({@link readStored}): one from before composite records has no `sources`, as
+ * a plain record has none.
  *
  * @param data - the stored bytes
  * @returns the record object
- * @throws {Error} When the bytes are not a current record object — a package
- *   exported by an older SDK, which is re-exported with the current one.
+ * @throws {Error} When the bytes do not read as a record object: one of a form
+ *   too old to, whose package is exported again.
  */
 export function decodeRecordObject(data: Uint8Array): RecordObject {
   try {
-    return decodeCurrentRecord(data);
+    return readRecord(data);
   } catch (err) {
     throw new Error(
       `the record object does not decode: the package was exported by an older e3 SDK — re-export it with the current one ` +
       `(${err instanceof Error ? err.message : String(err)})`,
     );
-  }
-}
-
-/**
- * A record object as an SDK exported it before composite records gave it
- * `sources` (#1465): e3 1.0.123 and earlier. The current
- * {@link RecordObjectType} without its last field, frozen.
- *
- * @remarks
- * Only {@link decodeDeployedRecordObject} reads it, where a deploy reads the
- * package a workspace has deployed to carry its records forward. Everything
- * else reads a record object with {@link decodeRecordObject}, which refuses
- * this form, naming the re-export.
- */
-export const RecordObjectBeforeSourcesType = StructType({
-  /** refPath of the record's dataset, e.g. `records/orders`. */
-  path: StringType,
-  /** Mutations by name -> MutationObject hash. */
-  mutations: DictType(StringType, StringType),
-  /** Secondary indexes by name -> RecordIndexObject hash. */
-  indexes: DictType(StringType, StringType),
-  /** The declared migration chain, in order: each step's name and its
-   *  MigrationObject hash. */
-  migrations: ArrayType(StructType({ name: StringType, migration: StringType })),
-});
-export type RecordObjectBeforeSourcesType = typeof RecordObjectBeforeSourcesType;
-export type RecordObjectBeforeSources = ValueTypeOf<typeof RecordObjectBeforeSourcesType>;
-
-const decodeRecordBeforeSources = decodeBeast2For(RecordObjectBeforeSourcesType);
-const compareSourceName = compareFor(StringType);
-
-/**
- * Decode a `RecordObject` of the package a workspace has deployed, as a deploy
- * over the workspace reads it to carry the workspace's records forward: the
- * current form, or the form before `sources`
- * ({@link RecordObjectBeforeSourcesType}), lifted into the current one.
- *
- * @remarks
- * A record object is a package-borne wire, so it changes by hard cutover, and
- * {@link decodeRecordObject} refuses an earlier form: a package is re-exported
- * before anything runs from it. The package a workspace has deployed is the
- * exception. It is not re-exported, since the workspace holds it, and the
- * deploy of a re-exported package over the workspace is what replaces it; that
- * deploy reads it once, to carry its records' states and histories forward.
- * So there, and only there, the form an SDK before composite records exported
- * is read too. Such a record is a plain one, and a plain record's `sources` is
- * empty, so the lift is exact.
- *
- * @param data - the stored bytes
- * @returns the record object, in the current form
- * @throws {Error} When the bytes are neither a current record object nor one
- *   of the form before `sources`.
- *
- * @example
- * ```ts
- * const recordObject = decodeDeployedRecordObject(await storage.objects.read(repo, hash));
- * recordObject.sources.size; // 0 for a record an SDK before sources exported
- * ```
- */
-export function decodeDeployedRecordObject(data: Uint8Array): RecordObject {
-  try {
-    return decodeCurrentRecord(data);
-  } catch (current) {
-    let earlier: RecordObjectBeforeSources;
-    try {
-      earlier = decodeRecordBeforeSources(data);
-    } catch {
-      throw new Error(
-        `the record object does not decode, as the current form or as the form before sources (e3 1.0.123 and earlier): ` +
-        `the package was exported by an e3 SDK this release does not read ` +
-        `(${current instanceof Error ? current.message : String(current)})`,
-      );
-    }
-    return { ...earlier, sources: new SortedMap<string, RecordSourceObject>(undefined, compareSourceName) };
   }
 }
 

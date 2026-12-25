@@ -51,7 +51,7 @@ import {
   type Structure,
 } from '@elaraai/e3-types';
 import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, type CompositeDeltaResult } from './record-apply.js';
-import { deltaMerge, summaryNet } from './record-delta-programs.js';
+import { deltaMerge, deltaTypeOf, summaryNet } from './record-delta-programs.js';
 import { appliedDelta, executeLaunch, launchOver, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
 import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOptions, type SummaryMergeOutcome } from './record-composite.js';
@@ -73,7 +73,6 @@ import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, c
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
-import { twoPassOf } from './execution/programs.js';
 import type { CollectionTarget, MutationTargets, MutationWritten, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 
 /** Maximum UTF-8 byte length accepted for a commit's `actor` string so a
@@ -856,7 +855,7 @@ function programTask(mutObj: MutationObject, argCount: number, merge: option<str
   const whole = mutObj.programIr === '';
   return encodeTaskObject({
     kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: whole ? mutObj.bodyIr : mutObj.programIr }),
+    body: variant('east', { program: whole ? mutObj.bodyIr : mutObj.programIr, before: mutObj.before }),
     runner: mutObj.runner,
     inputs: Array.from({ length: 1 + argCount }, () => ({ path: [], index: none, source: none, partition: none })),
     output: { path: [], kind: whole ? variant('value', null) : variant('dict', { merge }) },
@@ -870,17 +869,16 @@ function programTask(mutObj: MutationObject, argCount: number, merge: option<str
  * one batch.
  *
  * @remarks
- * A program of two functions holds no more than some of a summary's totals at
- * a time, and gives what it has added to them as it goes, so it may change one
- * total more than once: its task folds them ({@link deltaMerge}), as a load's
- * does. One of one function changes each key once, and its task is the one
- * every release has named it by.
+ * A program that functions run before holds no more than some of a summary's
+ * totals at a time, and gives what it has added to them as it goes, so it may
+ * change one total more than once: its task folds them ({@link deltaMerge}), as
+ * a load's does. One that none runs before changes each key once, so its task
+ * folds nothing, and the program is not read here to learn what it changes.
  *
  * @returns The task object's hash, then each argument's
  */
 async function storeProgram(storage: StorageBackend, repo: string, mutObj: MutationObject, args: Uint8Array[]): Promise<string[]> {
-  const passes = mutObj.programIr === '' ? null : await twoPassOf(storage, repo, mutObj.programIr);
-  const merge = passes === null ? null : deltaMerge(passes.type);
+  const merge = mutObj.before.length === 0 ? null : deltaMerge(await deltaTypeOf(storage, repo, mutObj.programIr));
   if (merge === null) return storage.objects.writeMany(repo, [programTask(mutObj, args.length, none), ...args]);
   const { bytes, hash } = named(merge);
   const stored = await storage.objects.writeMany(repo, [programTask(mutObj, args.length, some(hash)), ...args, bytes]);

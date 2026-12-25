@@ -633,15 +633,8 @@ export {
   type UnitStage,
 } from './execution/unit-forms.js';
 
-// A program by the hash that names it: a function's IR, or two functions one
-// unit runs in turn
-export {
-  decodeProgramIR,
-  emittedCollectionType,
-  programObjects,
-  twoPassOf,
-  type ProgramRead,
-} from './execution/programs.js';
+// A program's IR bundle, read
+export { decodeProgramIR, emittedCollectionType } from './execution/programs.js';
 
 // The engine: a task split into pieces, as the stages its units run in, and
 // the driver that runs a task on its own

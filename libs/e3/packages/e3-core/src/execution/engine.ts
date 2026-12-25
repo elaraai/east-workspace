@@ -84,17 +84,14 @@ import {
 import { decodedWeightFor } from '@elaraai/east/internal';
 import {
   UNIT_PLAN_KIND,
-  decodeTwoPassProgram,
   decodeUnitPlan,
   encodeUnitPlan,
-  isTwoPassProgram,
   manifestByteSize,
   pathToString,
   type ExecutionOwner,
   type ExecutionStatus,
   type PartitionProgress,
   type TaskObject,
-  type TwoPassProgram,
   type UnitPlanGroup,
   type UnitPlanStage,
 } from '@elaraai/e3-types';
@@ -761,12 +758,10 @@ export async function piecesWeight(
   return Math.ceil(shared + largest);
 }
 
-/** How a program uses each of its parameters, its inputs the first of them, from
- *  its object — or, of a two-pass program, the functions to ask: one decoder for
+/** How a program uses each of its parameters, from its IR bundle: one decoder for
  *  every program, so what it finds is kept by the program's hash
  *  ({@link keptObject}). */
-function programUses(bytes: Uint8Array): InputUse[] | TwoPassProgram {
-  if (isTwoPassProgram(bytes)) return decodeTwoPassProgram(bytes);
+function programUses(bytes: Uint8Array): InputUse[] {
   const program = decodeProgramIR(bytes);
   return inputUses(program, program.value.parameters.length);
 }
@@ -778,20 +773,16 @@ function bothUses(a: InputUse, b: InputUse): InputUse {
 }
 
 /** How the task's program uses each of its inputs: whole, every one, on a
- *  runner that decodes them so, or when the program cannot be read. Of a
- *  two-pass program, as its two functions use it between them. */
+ *  runner that decodes them so, or when the program cannot be read. Where
+ *  functions run before the program, as they and it use the input between them. */
 async function taskInputUses(storage: StorageBackend, repo: string, task: TaskObject): Promise<InputUse[]> {
   const whole = task.inputs.map((): InputUse => ({ read: 'whole', walked: true }));
   if (task.body.type !== 'east' || task.runner.type === 'custom' || task.runner.value.decode.type === 'whole') return whole;
-  const usesOf = (hash: string): Promise<InputUse[] | TwoPassProgram> => keptObject(storage, repo, hash, programUses);
+  const { program, before } = task.body.value;
   try {
-    const program = await usesOf(task.body.value.program);
-    if (Array.isArray(program)) return program.slice(0, task.inputs.length);
-    const [first, second] = await Promise.all([usesOf(program.first.program), usesOf(program.second.program)]);
-    if (!Array.isArray(first) || !Array.isArray(second)) return whole;
-    // The second is given what the first emitted, and then the inputs it names
-    return task.inputs.map((_, index) => program.second.inputs.reduce(
-      (use, input, at) => Number(input) === index ? bothUses(use, second[at + 1]!) : use, first[index]!));
+    const functions = await Promise.all([...before.map((each) => each.program), program].map((hash) => keptObject(storage, repo, hash, programUses)));
+    // Each after the first is given what the one before it emitted, ahead of the inputs
+    return task.inputs.map((_, index) => functions.map((uses, at) => uses[at === 0 ? index : index + 1]!).reduce(bothUses));
   } catch {
     return whole;
   }

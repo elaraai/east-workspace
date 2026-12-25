@@ -13,4 +13,4 @@
 
 export { toSource, Unprintable, type ToSourceOptions } from "./printer.js";
 export { SPELLINGS, RAW_ONLY, spellingFor, type Spelling } from "./spellings.js";
-export { typeSource, typeKey, TYPE_IMPORTS } from "./types.js";
+export { typeSource, typeKey, TYPE_IMPORTS, isOptionValue } from "./types.js";

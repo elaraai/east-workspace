@@ -15,9 +15,10 @@
  * at the paths the task names.
  */
 
-import { StructType, StringType, ArrayType, IntegerType, NullType, OptionType, VariantType, EastTypeValueType, ValueTypeOf, decodeBeast2For } from '@elaraai/east';
+import { StructType, StringType, ArrayType, IntegerType, NullType, OptionType, VariantType, EastTypeValueType, ValueTypeOf } from '@elaraai/east';
 import { TreePathType } from './structure.js';
 import { RunnerType } from './runner.js';
+import { readStored } from './stored.js';
 
 /** The kind tag every task object carries, which the garbage collector
  *  dispatches on. */
@@ -113,12 +114,46 @@ export type CollectBodyType = typeof CollectBodyType;
 export type CollectBody = ValueTypeOf<typeof CollectBodyType>;
 
 /**
+ * The functions a unit runs before a program, in order: each `(…inputs, emit)
+ * → Null` over the task's inputs, emitting entries of a Dict in any order.
+ *
+ * @remarks
+ * The runner sorts what a function emits, in the unit's own folder, and the
+ * next is given it as a Dict, before the task's inputs: `(emitted, …inputs,
+ * emit) → Null`. So is the program, given what the last of them emitted. A
+ * program that has to take what it makes in key order holds none of it so.
+ * Empty for a program that is given the task's inputs alone.
+ *
+ * @property program - The hash of the function's IR bundle
+ * @property merge - The hash of the `(K, V, V) → V` bundle that makes one of a
+ *   key the function emits again, which is refused where there is none
+ */
+export const BeforeType = ArrayType(StructType({ program: StringType, merge: OptionType(StringType) }));
+export type BeforeType = typeof BeforeType;
+export type Before = ValueTypeOf<typeof BeforeType>;
+
+/**
+ * Every object the functions before a program name: what a package carries,
+ * and what a garbage collection keeps, beside the program.
+ *
+ * @param before - The functions
+ * @returns Their hashes, each function's and then its merge's
+ *
+ * @example
+ * ```ts
+ * const objects = [body.value.program, ...beforeObjects(body.value.before)];
+ * ```
+ */
+export function beforeObjects(before: Before): string[] {
+  return before.flatMap(({ program, merge }) => merge.type === 'some' ? [program, merge.value] : [program]);
+}
+
+/**
  * What a task runs.
  *
  * - `east`: an East program, which a stock runner executes as a unit
- *   (`exec`): `program` is the hash of its IR bundle; or, where the task's
- *   output is a `dict`, it may be the hash of a two-pass program
- *   ({@link TwoPassProgramType}), whose functions the unit runs in turn.
+ *   (`exec`): `program` is the hash of its IR bundle, and `before` the
+ *   functions the unit runs first ({@link BeforeType}).
  * - `command`: a command, which the custom runtime spawns. `commandIr` is the
  *   hash of the IR bundle of the East function that builds its argv,
  *   `(inputs: Array<String>, output: String) -> Array<String>`.
@@ -128,7 +163,7 @@ export type CollectBody = ValueTypeOf<typeof CollectBodyType>;
  *   kind ({@link CollectBodyType}).
  */
 export const TaskBodyType = VariantType({
-  east: StructType({ program: StringType }),
+  east: StructType({ program: StringType, before: BeforeType }),
   command: StructType({ commandIr: StringType }),
   loop: LoopBodyType,
   collect: CollectBodyType,
@@ -261,8 +296,10 @@ export type TaskRole = ValueTypeOf<typeof TaskRoleType>;
  * Task object stored in the object store.
  *
  * @remarks
- * A package-borne wire, so it changes by hard cutover: a package exported by
- * an older SDK is re-exported, and {@link decodeTaskObject} says so.
+ * Its hash is what memoizes the task's executions, and the type is part of the
+ * bytes: a change to the type has every task run once more once its package is
+ * exported again. A task an earlier release exported keeps its bytes, and so
+ * its executions ({@link decodeTaskObject}).
  *
  * @example
  * ```ts
@@ -270,9 +307,9 @@ export type TaskRole = ValueTypeOf<typeof TaskRoleType>;
  *
  * const task: TaskObject = {
  *   kind: TASK_OBJECT_KIND,
- *   body: variant('east', { program: '5e7a3b...' }),
+ *   body: variant('east', { program: '5e7a3b...', before: [] }),
  *   runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
- *   inputs: [{ path: [variant('field', 'inputs'), variant('field', 'sales')], index: none, partition: none }],
+ *   inputs: [{ path: [variant('field', 'inputs'), variant('field', 'sales')], index: none, source: none, partition: none }],
  *   output: { path: [variant('field', 'tasks'), variant('field', 'totals'), variant('field', 'output')], kind: variant('value', null) },
  *   role: variant('data', null),
  *   environment: none,
@@ -301,20 +338,21 @@ export type TaskObjectType = typeof TaskObjectType;
 
 export type TaskObject = ValueTypeOf<typeof TaskObjectType>;
 
-const decodeCurrentTask = decodeBeast2For(TaskObjectType);
+const readTask = readStored(TaskObjectType);
 
 /**
- * Decode a `TaskObject` from BEAST2 bytes.
+ * Decode a `TaskObject` from BEAST2 bytes, whichever release exported it
+ * ({@link readStored}).
  *
  * @param data - the stored bytes
  * @returns the task object
- * @throws {Error} When the bytes are not a current task object — a package
- *   exported by an older SDK, which is re-exported with the current one.
+ * @throws {Error} When the bytes do not read as a task object: one of a form
+ *   too old to, whose package is exported again.
  */
 export function decodeTaskObject(data: Uint8Array): TaskObject {
   let task: TaskObject;
   try {
-    task = decodeCurrentTask(data);
+    task = readTask(data);
   } catch (err) {
     throw new Error(
       `the task object does not decode: the package was exported by an older e3 SDK — re-export it with the current one ` +

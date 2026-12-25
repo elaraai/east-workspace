@@ -4,8 +4,8 @@
  */
 
 import { pythonInstalls } from '@elaraai/e3';
-import { decodeEnvironmentFile, twoPassOf, type DetachedCallRequest, type StorageBackend, type TaskBodyRequest } from '@elaraai/e3-core';
-import { decodeEnvironmentSpec, decodeTaskObject, twoPassProgramObjects, type EnvironmentSpec, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
+import { decodeEnvironmentFile, type DetachedCallRequest, type StorageBackend, type TaskBodyRequest } from '@elaraai/e3-core';
+import { beforeObjects, decodeEnvironmentSpec, decodeTaskObject, type EnvironmentSpec, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
 import { selectTask, type RackComputeSize, type RackPolicy, type TaskSelection } from './policy.js';
 import { rackTierFor, type IneligibleReason, type RackTier } from './tiers.js';
 import { collectPlatformNames, hostCoupledPlatforms, scanProgram } from './host-coupling.js';
@@ -238,11 +238,7 @@ export class EligibilityEvaluator {
       if (!selection.allowHostCoupled) {
         const output = task.output.kind;
         const programs: string[] = [];
-        if (task.body.type === 'east') {
-          const { program } = task.body.value;
-          const passes = output.type === 'dict' ? await twoPassOf(storage, repo, program) : null;
-          programs.push(...(passes === null ? [program] : twoPassProgramObjects(passes)));
-        }
+        if (task.body.type === 'east') programs.push(...beforeObjects(task.body.value.before), task.body.value.program);
         if (output.type === 'dict' && output.value.merge.type === 'some') programs.push(output.value.merge.value);
         if (output.type === 'fold') programs.push(output.value.combine);
         const blocked: string[] = [];

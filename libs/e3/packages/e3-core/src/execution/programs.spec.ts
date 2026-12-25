@@ -4,11 +4,10 @@
  */
 
 /**
- * A program by the hash that names it (`programs.ts`): a function's IR, or two
- * functions one unit runs in turn. Which of them it is, and what learning that
- * reads; what a package that names one carries; and a task of two functions
- * run on each stock runner, whole and in pieces, by a process that knows the
- * program and one that does not, with each way it fails.
+ * A program and the functions that run before it (`BeforeType`): what its IR
+ * says of it (`programs.ts`); what a package that names them carries; and a task
+ * of three functions run on each stock runner, whole and in pieces, with each
+ * way it fails.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
@@ -16,34 +15,32 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import {
   ArrayType, DictType, East, FunctionType, IntegerType, NullType, SortedMap, StringType, StructType, compareFor, encodeBeast2For, encodeEastIR,
-  equalFor, isTypeValueStructurallyEqual, none, some, toEastTypeValue, variant,
+  isTypeValueStructurallyEqual, none, some, toEastTypeValue, variant,
   type ValueTypeOf,
 } from '@elaraai/east';
-import {
-  PROGRAM_HEAD_BYTES, TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType, TwoPassProgramType, encodeTwoPassProgram,
-  type RunnerValue, type TwoPassProgram,
-} from '@elaraai/e3-types';
+import { TASK_OBJECT_KIND, TaskObjectType, type Before, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
 import { taskExecute, type ExecutionResult } from './LocalTaskRunner.js';
-import { decodeProgramIR, emittedCollectionType, heldTwoPassOf, programObjects, twoPassOf } from './programs.js';
-import { storeTwoPassPackage } from '../contract/two-pass-package.js';
-import { ObjectCorruptError } from '../errors.js';
+import { decodeProgramIR, emittedCollectionType } from './programs.js';
+import { storeBeforePackage } from '../contract/before-package.js';
 import { executionReadLog } from '../executions.js';
 import { packageExport, packageImport } from '../package-files.js';
 import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
 import { LocalStorage } from '../storage/local/index.js';
 import type { StorageBackend } from '../storage/interfaces.js';
-import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, seededStream, stockRuntimesOnPath, watchObjects, withEnv } from '../test-helpers.js';
+import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, stockRuntimesOnPath, withEnv } from '../test-helpers.js';
 import { datasetWrite } from '../trees.js';
 import { InProcessUnitRunner } from '../verify/sim-runner.js';
 
 const SalesType = ArrayType(StructType({ account: StringType, amount: IntegerType }));
 const NamesType = DictType(StringType, StringType);
 const AmountsType = DictType(StringType, IntegerType);
-const TotalType = StructType({ name: StringType, total: IntegerType });
+const NamedType = DictType(StringType, StructType({ account: StringType, total: IntegerType }));
+/** An account's total, and how many accounts have a name. */
+const TotalType = StructType({ account: StringType, total: IntegerType, named: IntegerType });
 const TotalsType = DictType(StringType, TotalType);
 
 /** Emits what each sale adds to its account, in the sales' own order. */
-const first = East.function([SalesType, NamesType, FunctionType([StringType, IntegerType], NullType)], NullType, ($, sales, _names, emit) => {
+const amounts = East.function([SalesType, NamesType, FunctionType([StringType, IntegerType], NullType)], NullType, ($, sales, _names, emit) => {
   $.for(sales, ($, sale) => {
     $.if(sale.amount.lessThan(0n), ($) => {
       $.error(East.str`a sale of ${sale.amount}`);
@@ -53,17 +50,26 @@ const first = East.function([SalesType, NamesType, FunctionType([StringType, Int
 });
 /** Makes one of two amounts of an account. */
 const added = East.function([StringType, IntegerType, IntegerType], IntegerType, (_$, _account, a, b) => a.add(b));
-/** Goes over what the first emitted, an account once each, and gives each account's total under its name. */
-const second = East.function([AmountsType, NamesType, FunctionType([StringType, TotalType], NullType)], NullType, ($, amounts, names, emit) => {
-  $.for(amounts, ($, total, account) => {
+/** Goes over what the first emitted, an account once each, and gives each account's total by its name. */
+const named = East.function([AmountsType, SalesType, NamesType, FunctionType([StringType, NamedType.value], NullType)], NullType, ($, totals, _sales, names, emit) => {
+  $.for(totals, ($, total, account) => {
     $.if(names.has(account).not(), ($) => {
       $.error(East.str`no name for ${account}`);
     });
-    $(emit(account, { name: names.get(account), total }));
+    $(emit(names.get(account), { account, total }));
+  });
+});
+/** Goes over what the second emitted, by name, and gives each total beside how many accounts have a name. */
+const program = East.function([NamedType, SalesType, NamesType, FunctionType([StringType, TotalType], NullType)], NullType, ($, totals, _sales, names, emit) => {
+  $.for(totals, ($, { account, total }, name) => {
+    $.if(total.greaterThan(1_000_000n), ($) => {
+      $.error(East.str`${name} comes to ${total}`);
+    });
+    $(emit(name, { account, total, named: names.size() }));
   });
 });
 /** Makes one of the totals two pieces gave an account. */
-const together = East.function([StringType, TotalType, TotalType], TotalType, (_$, _account, a, b) => ({ name: a.name, total: a.total.add(b.total) }));
+const together = East.function([StringType, TotalType, TotalType], TotalType, (_$, _name, a, b) => ({ account: a.account, total: a.total.add(b.total), named: a.named }));
 /** The same in one function, which holds every account's total. */
 const whole = East.function([SalesType, NamesType, FunctionType([StringType, TotalType], NullType)], NullType, ($, sales, names, emit) => {
   const totals = $.let(new Map(), AmountsType);
@@ -71,11 +77,10 @@ const whole = East.function([SalesType, NamesType, FunctionType([StringType, Tot
     $(totals.insertOrUpdate(sale.account, sale.amount, (_$, held) => held.add(sale.amount)));
   });
   $.for(totals, ($, total, account) => {
-    $(emit(account, { name: names.get(account), total }));
+    $(emit(names.get(account), { account, total, named: names.size() }));
   });
 });
 
-const sameProgram = equalFor(TwoPassProgramType);
 const encodeTask = encodeBeast2For(TaskObjectType);
 
 /** A runtime's stock runner, given no platform function. */
@@ -85,27 +90,31 @@ function stock(runtime: 'east-node' | 'east-c' | 'east-py'): RunnerValue {
   return runtime === 'east-py' ? variant('east_py', value) : variant('east_node', value);
 }
 
+const accountOf = (i: number): string => `a${String(i).padStart(3, '0')}`;
+/** An account's name: the names are in the reverse of the accounts' order. */
+const nameOf = (i: number): string => `n${String(999 - i).padStart(3, '0')}`;
+
 /** `n` sales over `accounts` accounts, in no order of them. */
 function salesOf(n: number, accounts: number): ValueTypeOf<typeof SalesType> {
-  return Array.from({ length: n }, (_, i) => ({ account: `a${String((i * 37) % accounts).padStart(3, '0')}`, amount: BigInt(i % 11) }));
+  return Array.from({ length: n }, (_, i) => ({ account: accountOf((i * 37) % accounts), amount: BigInt(i % 11) }));
 }
 
 /** A name for each of `accounts` accounts. */
 function namesOf(accounts: number): ValueTypeOf<typeof NamesType> {
-  return new SortedMap(Array.from({ length: accounts }, (_, i): [string, string] => {
-    const account = `a${String(i).padStart(3, '0')}`;
-    return [account, `Account ${account}`];
-  }), compareFor(StringType));
+  return new SortedMap(Array.from({ length: accounts }, (_, i): [string, string] => [accountOf(i), nameOf(i)]), compareFor(StringType));
 }
 
-/** What the sales come to, by account. */
+/** What the sales come to, by name. */
 function totalsOf(sales: ValueTypeOf<typeof SalesType>, names: ValueTypeOf<typeof NamesType>): ValueTypeOf<typeof TotalsType> {
   const totals = new SortedMap<string, ValueTypeOf<typeof TotalType>>([], compareFor(StringType));
-  for (const { account, amount } of sales) totals.set(account, { name: names.get(account)!, total: (totals.get(account)?.total ?? 0n) + amount });
+  for (const { account, amount } of sales) {
+    const name = names.get(account)!;
+    totals.set(name, { account, total: (totals.get(name)?.total ?? 0n) + amount, named: BigInt(names.size) });
+  }
   return totals;
 }
 
-describe('a program by the hash that names it', () => {
+describe('a program, and the functions that run before it', () => {
   let repo: string;
   let storage: StorageBackend;
 
@@ -120,76 +129,8 @@ describe('a program by the hash that names it', () => {
 
   const put = (bytes: Uint8Array): Promise<string> => storage.objects.write(repo, bytes);
 
-  /** Stores the two functions as one program, with what `more` changes of it. */
-  async function twoPass(more: Partial<TwoPassProgram> = {}): Promise<{ hash: string; program: TwoPassProgram }> {
-    const program: TwoPassProgram = {
-      kind: TWO_PASS_PROGRAM_KIND,
-      first: { program: await put(encodeEastIR(first.toIR())), merge: some(await put(encodeEastIR(added.toIR()))) },
-      second: { program: await put(encodeEastIR(second.toIR())), inputs: [1n] },
-      type: toEastTypeValue(TotalsType),
-      ...more,
-    };
-    return { hash: await put(encodeTwoPassProgram(program)), program };
-  }
-
-  /** Each read of the program's object the store is asked for as `call` runs. */
-  async function readsOf(program: string, call: (storage: StorageBackend) => Promise<unknown>): Promise<string[]> {
-    const asked: string[] = [];
-    await call(watchObjects(storage, (method, hash) => {
-      if (hash === program) asked.push(method);
-    }));
-    return asked;
-  }
-
-  describe('which it is', () => {
-    it('is said by its head, which a process reads once and keeps', async () => {
-      const one = await put(encodeEastIR(whole.toIR()));
-      const { hash: two, program } = await twoPass();
-      for (const hash of [one, two]) assert.equal(heldTwoPassOf(storage, repo, hash), undefined);
-
-      assert.deepEqual(await readsOf(one, async (watched) => assert.equal(await twoPassOf(watched, repo, one), null)), ['readRange']);
-      assert.deepEqual(await readsOf(two, async (watched) => assert.ok(sameProgram((await twoPassOf(watched, repo, two))!, program))), ['readRange']);
-
-      assert.equal(heldTwoPassOf(storage, repo, one), null);
-      assert.ok(sameProgram(heldTwoPassOf(storage, repo, two)!, program));
-      for (const hash of [one, two]) assert.deepEqual(await readsOf(hash, (watched) => twoPassOf(watched, repo, hash)), []);
-    });
-
-    it('is read whole past its head where it is two functions and longer than that', async () => {
-      const next = seededStream(7);
-      const inputs = Array.from({ length: 12_000 }, () => BigInt(Math.floor(next() * 2 ** 50)));
-      const { hash, program } = await twoPass({ second: { program: 'a'.repeat(64), inputs } });
-      assert.ok((await storage.objects.stat(repo, hash)).size > PROGRAM_HEAD_BYTES);
-      assert.deepEqual(await readsOf(hash, async (watched) => assert.ok(sameProgram((await twoPassOf(watched, repo, hash))!, program))), ['readRange', 'read']);
-    });
-
-    it('is what it is made of: itself, or itself, its functions and the first\'s merge', async () => {
-      const one = await put(encodeEastIR(whole.toIR()));
-      assert.deepEqual(await programObjects(storage, repo, one), [one]);
-      const merged = await twoPass();
-      const { first: { program, merge }, second: { program: last } } = merged.program;
-      assert.deepEqual(await programObjects(storage, repo, merged.hash), [merged.hash, program, merge.type === 'some' ? merge.value : '', last]);
-      const unmerged = await twoPass({ first: { program, merge: none } });
-      assert.deepEqual(await programObjects(storage, repo, unmerged.hash), [unmerged.hash, program, last]);
-    });
-
-    it('is refused by name where it says it is two functions and does not read as that', async () => {
-      const { program } = await twoPass();
-      const cut = encodeTwoPassProgram(program);
-      for (const [bytes, why] of [
-        [cut.subarray(0, cut.length - 40), /the program does not decode: the package was exported by another release of the e3 SDK/],
-        [encodeTwoPassProgram({ ...program, kind: '$other' }), /the object is not a program: its kind is '\$other'/],
-      ] as const) {
-        const hash = await put(bytes);
-        await assert.rejects(twoPassOf(storage, repo, hash), (err: unknown) => err instanceof ObjectCorruptError && err.message.includes(hash.slice(0, 8)) && why.test(err.message));
-      }
-    });
-  });
-
-  it('gives the Dict it emits into, whichever it is, and a function\'s IR, async or not', async () => {
-    for (const program of [encodeEastIR(whole.toIR()), encodeTwoPassProgram((await twoPass()).program)]) {
-      assert.ok(isTypeValueStructurallyEqual(emittedCollectionType(program, 'dict'), toEastTypeValue(TotalsType)));
-    }
+  it('says in its IR the collection it emits into, and is read whether async or not', () => {
+    assert.ok(isTypeValueStructurallyEqual(emittedCollectionType(encodeEastIR(program.toIR()), 'dict'), toEastTypeValue(TotalsType)));
 
     const waits = East.asyncFunction([StringType], StringType, (_$, text) => text);
     assert.equal(decodeProgramIR(encodeEastIR(added.toIR())).type, 'Function');
@@ -197,13 +138,13 @@ describe('a program by the hash that names it', () => {
     assert.throws(() => decodeProgramIR(new Uint8Array([1, 2, 3])));
   });
 
-  it('travels with a package that names it, every function of it, to where the package is imported', async () => {
+  it('travel with a package that names them, each with its merge, to where the package is imported', async () => {
     const dir = createTempDir();
     const there = createTestRepo();
     try {
-      const { packageHash, programs } = await storeTwoPassPackage(storage, repo, 'two-pass');
-      const zip = join(dir, 'two-pass.zip');
-      await packageExport(storage, repo, 'two-pass', '1.0.0', zip);
+      const { packageHash, programs } = await storeBeforePackage(storage, repo, 'before');
+      const zip = join(dir, 'before.zip');
+      await packageExport(storage, repo, 'before', '1.0.0', zip);
       assert.equal((await packageImport(storage, there, zip)).packageHash, packageHash);
       for (const hash of programs) assert.ok(await storage.objects.exists(there, hash), `${hash} came with it`);
     } finally {
@@ -213,15 +154,26 @@ describe('a program by the hash that names it', () => {
   });
 
   describe('run as a task', () => {
-    /** Stores a task over the sales and the names that runs `program`; one of `split` sales runs in pieces of them. */
-    async function taskOf(program: string, runner: RunnerValue, split = false): Promise<string> {
+    /** The three functions, stored: the program, and the two that run before it; `merged`, whether the first has its merge. */
+    async function three(merged = true): Promise<{ program: string; before: Before }> {
+      return {
+        program: await put(encodeEastIR(program.toIR())),
+        before: [
+          { program: await put(encodeEastIR(amounts.toIR())), merge: merged ? some(await put(encodeEastIR(added.toIR()))) : none },
+          { program: await put(encodeEastIR(named.toIR())), merge: none },
+        ],
+      };
+    }
+
+    /** Stores a task over the sales and the names; one of `split` sales runs in pieces of them. */
+    async function taskOf(body: { program: string; before: Before }, runner: RunnerValue, more: { split?: boolean; kind?: TaskObject['output']['kind'] } = {}): Promise<string> {
       const input = { path: [], index: none, source: none, partition: none };
       return put(encodeTask({
         kind: TASK_OBJECT_KIND,
-        body: variant('east', { program }),
+        body: variant('east', body),
         runner,
-        inputs: [split ? { ...input, partition: some(variant('cut', { by: [] })) } : input, input],
-        output: { path: [], kind: variant('dict', { merge: some(await put(encodeEastIR(together.toIR()))) }) },
+        inputs: [more.split === true ? { ...input, partition: some(variant('cut', { by: [] })) } : input, input],
+        output: { path: [], kind: more.kind ?? variant('dict', { merge: some(await put(encodeEastIR(together.toIR()))) }) },
         role: variant('data', null),
         environment: none,
       }));
@@ -236,48 +188,44 @@ describe('a program by the hash that names it', () => {
     };
 
     for (const runtime of stockRuntimesOnPath()) {
-      it(`gives on ${runtime} what one function gives, by a process that has not met it and by one that has, and is served from the cache`, async () => {
+      it(`give on ${runtime} what one function gives, each after the first given what the one before it emitted and every input, and are served from the cache`, async () => {
         const sales = salesOf(2_000, 97);
         const names = namesOf(97);
         const expected = totalsOf(sales, names);
         const inputs = await inputsOf(sales, names);
-        await assertOutput(await taskExecute(storage, repo, await taskOf(await put(encodeEastIR(whole.toIR())), stock(runtime)), inputs), expected);
+        await assertOutput(await taskExecute(storage, repo, await taskOf({ program: await put(encodeEastIR(whole.toIR())), before: [] }, stock(runtime)), inputs), expected);
 
-        const { hash } = await twoPass();
-        const task = await taskOf(hash, stock(runtime));
-        const run = (force: boolean) => async (watched: StorageBackend): Promise<void> => {
-          const result = await taskExecute(watched, repo, task, inputs, { force });
-          assert.equal(result.cached, false);
-          await assertOutput(result, expected);
-        };
-        assert.deepEqual(await readsOf(hash, run(false)), ['materialize'], 'it is placed, and its head read where it lies');
-        assert.deepEqual(await readsOf(hash, run(true)), [], 'and not placed once the process knows it');
+        const task = await taskOf(await three(), stock(runtime));
+        const ran = await taskExecute(storage, repo, task, inputs);
+        assert.equal(ran.cached, false);
+        await assertOutput(ran, expected);
         assert.equal((await taskExecute(storage, repo, task, inputs)).cached, true);
-        assert.equal((await taskExecute(storage, repo, task, await inputsOf([], names))).outputHash, await datasetWrite(storage, repo, new SortedMap([], compareFor(StringType)), TotalsType));
+        await assertOutput(await taskExecute(storage, repo, task, await inputsOf([], names)), new SortedMap([], compareFor(StringType)));
       });
 
-      it(`fails on ${runtime} with the words of whichever function failed`, async () => {
-        const task = await taskOf((await twoPass()).hash, stock(runtime));
-        const refunded = await taskExecute(storage, repo, task, await inputsOf([{ account: 'a001', amount: -5n }], namesOf(3)));
-        assert.equal(refunded.state, 'failed');
-        assert.match(refunded.error ?? '', /a sale of -5/);
-        const unnamed = await taskExecute(storage, repo, task, await inputsOf([{ account: 'a009', amount: 5n }], namesOf(3)));
-        assert.equal(unnamed.state, 'failed');
-        assert.match(unnamed.error ?? '', /no name for a009/);
-        // What the first emits is refused as a task's output is: a key again, where nothing makes one of the two
-        const { program } = await twoPass();
-        const { hash } = await twoPass({ first: { ...program.first, merge: none } });
-        const twice = await taskExecute(storage, repo, await taskOf(hash, stock(runtime)), await inputsOf(salesOf(200, 97), namesOf(97)));
+      it(`fail on ${runtime} with the words of whichever function failed`, async () => {
+        const task = await taskOf(await three(), stock(runtime));
+        for (const [account, amount, why] of [
+          [1, -5n, /a sale of -5/],
+          [9, 5n, /no name for a009/],
+          [2, 2_000_000n, /n997 comes to 2000000/],
+        ] as const) {
+          const failed = await taskExecute(storage, repo, task, await inputsOf([{ account: accountOf(account), amount }], namesOf(3)));
+          assert.equal(failed.state, 'failed');
+          assert.match(failed.error ?? '', why);
+        }
+        // What a function emits is refused as a task's output is: a key again, where nothing makes one of the two
+        const twice = await taskExecute(storage, repo, await taskOf(await three(false), stock(runtime)), await inputsOf(salesOf(200, 97), namesOf(97)));
         assert.equal(twice.state, 'failed');
         assert.match(twice.error ?? '', /duplicate Dict key emitted: "a\d{3}"/);
       });
     }
 
-    it('runs in pieces, each both functions over its own, what they give an account made one', async () => {
+    it('run in pieces, each all three over its own, what they give an account made one', async () => {
       const sales = salesOf(20_000, 97);
       const names = namesOf(97);
       const inputs = await inputsOf(sales, names);
-      const task = await taskOf((await twoPass()).hash, stock('east-node'), true);
+      const task = await taskOf(await three(), stock('east-node'), { split: true });
       const result = await withEnv({ E3_TEST_PIECE_BYTES: String(16 * 1024) }, () => taskExecute(storage, repo, task, inputs));
       await assertOutput(result, totalsOf(sales, names));
       const log = (await executionReadLog(storage, repo, task, result.inputsHash, result.executionId, 'stdout')).data;
@@ -285,30 +233,14 @@ describe('a program by the hash that names it', () => {
       assert.match(log, /^merge level /m);
     });
 
-    it('reads of a program of one function what it always has', async () => {
-      const one = await put(encodeEastIR(whole.toIR()));
-      const task = await taskOf(one, stock('east-node'));
-      const inputs = await inputsOf(salesOf(50, 7), namesOf(7));
-      for (const force of [false, true]) {
-        assert.deepEqual(await readsOf(one, (watched) => taskExecute(watched, repo, task, inputs, { force })), ['materialize']);
-      }
+    it('are refused by the custom runtime, which runs one program', async () => {
+      const task = await taskOf(await three(), variant('custom', { command: ['never-run'] }), { kind: variant('value', null) });
+      const refused = await taskExecute(storage, repo, task, await inputsOf(salesOf(5, 3), namesOf(3)));
+      assert.equal(refused.state, 'error');
+      assert.match(refused.error ?? '', /the custom runtime runs one program, and this task has functions to run before its program/);
     });
 
-    it('is recorded an error where it does not read, and where it takes an input the task has not', async () => {
-      const { program } = await twoPass();
-      const inputs = await inputsOf(salesOf(5, 3), namesOf(3));
-      const cut = encodeTwoPassProgram(program);
-      for (const [hash, why] of [
-        [await put(cut.subarray(0, cut.length - 40)), /Failed to read the task's program: .*the program does not decode/],
-        [(await twoPass({ second: { ...program.second, inputs: [1n, 4n] } })).hash, /its second function takes input 4 of a task that has 2/],
-      ] as const) {
-        const result = await taskExecute(storage, repo, await taskOf(hash, stock('east-node')), inputs);
-        assert.equal(result.state, 'error');
-        assert.match(result.error ?? '', why);
-      }
-    });
-
-    it('runs in this process alike, over a store in memory', async () => {
+    it('run in this process alike, over a store in memory', async () => {
       const onDisk = { repo, storage };
       const memory = new InMemoryStorage();
       await memory.repos.create('repo');
@@ -317,17 +249,8 @@ describe('a program by the hash that names it', () => {
         const sales = salesOf(500, 13);
         const names = namesOf(13);
         const inputs = await inputsOf(sales, names);
-        const expected = await datasetWrite(storage, repo, totalsOf(sales, names), TotalsType);
-        const runner = new InProcessUnitRunner({ repo });
-        const task = await taskOf((await twoPass()).hash, stock('east-node'));
-        for (const force of [false, true]) {
-          const result = await runner.execute(storage, task, inputs, { force });
-          assert.equal(result.outputHash, expected, result.error);
-        }
-        const missing = await taskOf((await twoPass({ second: { program: 'a'.repeat(64), inputs: [9n] } })).hash, stock('east-node'));
-        const refused = await runner.execute(storage, missing, inputs);
-        assert.equal(refused.state, 'error');
-        assert.match(refused.error ?? '', /its second function takes input 9 of a task that has 2/);
+        const result = await new InProcessUnitRunner({ repo }).execute(storage, await taskOf(await three(), stock('east-node')), inputs);
+        assert.equal(result.outputHash, await datasetWrite(storage, repo, totalsOf(sales, names), TotalsType), result.error);
       } finally {
         ({ repo, storage } = onDisk);
       }

@@ -55,10 +55,8 @@ import {
 import {
   ExecutionOwnerType,
   TASK_OBJECT_KIND,
-  TWO_PASS_PROGRAM_KIND,
   TaskObjectType,
   decodeTaskObject,
-  encodeTwoPassProgram,
   manifestByteSize,
   manifestElementCount,
   type ExecutionOwner,
@@ -653,7 +651,7 @@ const exiting = East.asyncFunction([], NullType, ($) => {
 /** How many words. */
 const countWords = East.function([WordsType], IntegerType, ($, words) => words.size());
 
-/** The first function of a program of two: emits each word as it comes, once a time it is there. */
+/** Runs before {@link shares}: emits each word as it comes, once a time it is there. */
 const eachWord = East.function([WordsType, FunctionType([StringType, IntegerType], NullType)], NullType, ($, words, emit) => {
   $.for(words, ($, word) => {
     $(emit(word, 1n));
@@ -663,7 +661,7 @@ const eachWord = East.function([WordsType, FunctionType([StringType, IntegerType
 /** Makes one of two counts of a word. */
 const together = East.function([StringType, IntegerType, IntegerType], IntegerType, ($, _word, a, b) => a.add(b));
 
-/** The second: emits each word once, with its share of the words in hundredths. */
+/** Emits each word once, with its share of the words in hundredths, given how many times each is there. */
 const shares = East.function([CountsType, WordsType, FunctionType([StringType, IntegerType], NullType)], NullType, ($, counts, words, emit) => {
   $.for(counts, ($, count, word) => {
     $(emit(word, count.multiply(100n).divide(words.size())));
@@ -748,34 +746,22 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
     },
   },
   {
-    name: 'runs a program of two functions on a worker, the second over what the first emitted, and records one that does not read an error',
+    name: 'runs a function before a task\'s program on a worker, and the program over what it emitted, in order and one of a key',
     run: async (setup) => {
       const runner = setup.runner(setup.pool());
       const { storage, repo } = setup;
       const put = (bytes: Uint8Array): Promise<string> => storage.objects.write(repo, bytes);
-      const program = encodeTwoPassProgram({
-        kind: TWO_PASS_PROGRAM_KIND, first: { program: await put(ir(eachWord)), merge: some(await put(ir(together))) },
-        second: { program: await put(ir(shares)), inputs: [0n] }, type: toEastTypeValue(CountsType),
-      });
-      const taskOf = async (bytes: Uint8Array): Promise<string> => put(encodeBeast2For(TaskObjectType)({
-        kind: TASK_OBJECT_KIND, body: variant('east', { program: await put(bytes) }), runner: PLATFORM_FREE,
+      const taskHash = await put(encodeBeast2For(TaskObjectType)({
+        kind: TASK_OBJECT_KIND, runner: PLATFORM_FREE,
+        body: variant('east', { program: await put(ir(shares)), before: [{ program: await put(ir(eachWord)), merge: some(await put(ir(together))) }] }),
         inputs: [{ path: [], index: none, source: none, partition: none }], output: { path: [], kind: variant('dict', { merge: none }) },
         role: variant('data', null), environment: none,
       }));
       const inputHashes = await datasets(setup, [[WordsType, ['pear', 'fig', 'pear', 'apple']]]);
-      const expected = await datasetWrite(storage, repo, new SortedMap([['apple', 25n], ['fig', 25n], ['pear', 50n]], compareFor(StringType)), CountsType);
-      const taskHash = await taskOf(program);
-      for (const met of [false, true]) {
-        const result = await runner.execute(storage, taskHash, inputHashes, { force: true });
-        equal(result.state, 'success', result.error ?? '');
-        equal(result.outputHash, expected, `each word's share, by a page that has ${met ? 'met' : 'not met'} the program`);
-      }
-
-      const cut = await taskOf(program.subarray(0, program.length - 40));
-      const refused = await runner.execute(storage, cut, inputHashes);
-      equal(refused.state, 'error');
-      ok(/^Failed to read the task's program: .*the program does not decode/.test(refused.error ?? ''), `the error says what does not read: ${refused.error}`);
-      equal((await recordOf(setup, cut, inputHashes, refused.executionId))?.type, 'error');
+      const result = await runner.execute(storage, taskHash, inputHashes);
+      equal(result.state, 'success', result.error ?? '');
+      equal(result.outputHash, await datasetWrite(storage, repo, new SortedMap([['apple', 25n], ['fig', 25n], ['pear', 50n]], compareFor(StringType)), CountsType),
+        'each word\'s share of them');
     },
   },
   {

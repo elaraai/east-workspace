@@ -19,9 +19,9 @@ import * as nodePath from 'node:path';
 import { createHash } from 'node:crypto';
 import yazl from 'yazl';
 import { variant, some, none, BlobType, StringType, compareFor, encodeBeast2For, encodeEastIR, EastIR, AsyncEastIR, printIdentifier, SortedMap, toEastTypeValue, linkImports, type EastType, type FunctionManifest, type LinkedImport } from '@elaraai/east';
-import type { Structure, PackageObject, DatasetRef, DatasetSourceWire, FunctionObject, LoopSource, LoopStepTask, MigrationObject, MutationObject, RecordIndexObject, RecordObject, RecordSourceObject, TaskObject, TaskOutputKind, CollectionManifestEntry } from '@elaraai/e3-types';
-import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, E3_RELEASE, PackageObjectType, TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType, FunctionObjectType, MigrationObjectType, MutationObjectType, RecordIndexObjectType, RecordObjectType, decodeCollectionManifest, encodeCollectionManifest, encodeDatasetBlob, encodeTwoPassProgram, pathToString, treePathToRefPath } from '@elaraai/e3-types';
-import { buildMutationProgram, builtIndex, hasKeyedDelta, indexBuildProgram, isTwoPass, migrationProgram, sourceLoadDeltaProgram, sourceLoadPrimaryProgram, summaryMergeProgram, summed, type GeneratedProgram } from './record-programs.js';
+import type { Before, Structure, PackageObject, DatasetRef, DatasetSourceWire, FunctionObject, LoopSource, LoopStepTask, MigrationObject, MutationObject, RecordIndexObject, RecordObject, RecordSourceObject, TaskObject, TaskOutputKind, CollectionManifestEntry } from '@elaraai/e3-types';
+import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, E3_RELEASE, PackageObjectType, TASK_OBJECT_KIND, TaskObjectType, FunctionObjectType, MigrationObjectType, MutationObjectType, RecordIndexObjectType, RecordObjectType, decodeCollectionManifest, encodeCollectionManifest, encodeDatasetBlob, pathToString, treePathToRefPath } from '@elaraai/e3-types';
+import { buildMutationProgram, builtIndex, hasKeyedDelta, indexBuildProgram, migrationProgram, sourceLoadDeltaProgram, sourceLoadPrimaryProgram, summaryMergeProgram, summed, type GeneratedProgram } from './record-programs.js';
 import { readDatasetFileHeader } from './dataset-file.js';
 import type { AsyncIRBundle, IRBundle, LoopSourceDef, LoopStepTaskDef, PackageDef, PackageItem, TaskDef } from './types.js';
 import { INDEX_PURITY, LOAD_PURITY, MIGRATION_PURITY, MUTATION_PURITY, bundleOf, checkPureIR } from './record-guards.js';
@@ -284,7 +284,7 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
     let body: TaskObject['body'];
     switch (item.body.kind) {
       case 'east':
-        body = variant('east', { program: irObject(item.body.program) });
+        body = variant('east', { program: irObject(item.body.program), before: [] });
         break;
       case 'command':
         // A custom task's command builds an argv and calls no function, so it
@@ -517,19 +517,16 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
     functions.set(fname, fnHash);
   }
 
-  // A program a record's declaration generates: a function's IR, or, where it
-  // is two, an object that names both and what the second emits into (#2100),
-  // each function linked, checked pure and written as any body is.
-  const programObject = (program: GeneratedProgram, owner: string, runner: Runner | undefined, purity: { async: string; platform: string }): string => {
+  // A program a record's declaration generates, and the functions a unit runs
+  // before it, each linked, checked pure and written as any body is.
+  const programObjects = (
+    generated: GeneratedProgram, owner: string, runner: Runner | undefined, purity: { async: string; platform: string },
+  ): { program: string; before: Before } => {
     const irObject = (bundle: IRBundle): string => addObject(zipfile, Buffer.from(encodeEastIR(link(bundle, owner, runner, purity))));
-    if (!isTwoPass(program)) return irObject(program);
-    const { first, merge, second, inputs, output } = program;
-    return addObject(zipfile, Buffer.from(encodeTwoPassProgram({
-      kind: TWO_PASS_PROGRAM_KIND,
-      first: { program: irObject(first), merge: merge === undefined ? none : some(irObject(merge)) },
-      second: { program: irObject(second), inputs: inputs.map((at) => BigInt(at)) },
-      type: toEastTypeValue(output),
-    })));
+    return {
+      program: irObject(generated.program),
+      before: generated.before.map(({ program, merge }) => ({ program: irObject(program), merge: merge === undefined ? none : some(irObject(merge)) })),
+    };
   };
 
   // Write record objects. The record's own dataset (initial state value + ref +
@@ -555,7 +552,9 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
     const mutations = new SortedMap<string, string>(); // name -> MutationObject hash
     for (const [mname, mdef] of Object.entries(rdef.mutations)) {
       const owner = `mutation "${rname}.${mname}"`;
-      const programIr = hasKeyedDelta(rdef.type) ? programObject(buildMutationProgram(rdef, mdef), owner, mdef.runner, MUTATION_PURITY) : '';
+      const { program: programIr, before } = hasKeyedDelta(rdef.type)
+        ? programObjects(buildMutationProgram(rdef, mdef), owner, mdef.runner, MUTATION_PURITY)
+        : { program: '', before: [] };
       if (mdef.body === undefined && programIr === '') {
         throw new Error(`${owner} has neither a body nor a program to run`);
       }
@@ -568,6 +567,7 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
         runner: runnerToVariant(mdef.runner),
         form: variant(mdef.form, null),
         programIr,
+        before,
       };
       const mutHash = addObject(zipfile, Buffer.from(mutationEncoder(mutObject)));
       mutations.set(mname, mutHash);
@@ -631,16 +631,18 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
         } else {
           const owner = `load "${rname}.${sname}"`;
           const bodyIr = addObject(zipfile, Buffer.from(encodeEastIR(link(sdef.body, owner, sdef.runner, LOAD_PURITY))));
-          const primaryIr = programObject(sourceLoadPrimaryProgram(rdef, sdef), owner, sdef.runner, LOAD_PURITY);
-          const deltaIr = programObject(sourceLoadDeltaProgram(rdef, sdef), owner, sdef.runner, LOAD_PURITY);
+          const primary = programObjects(sourceLoadPrimaryProgram(rdef, sdef), owner, sdef.runner, LOAD_PURITY);
+          const delta = programObjects(sourceLoadDeltaProgram(rdef, sdef), owner, sdef.runner, LOAD_PURITY);
           recordSources.set(sname, {
             keyType: toEastTypeValue(sdef.keyType),
             kind: variant('load', {
               deliveryType: toEastTypeValue(sdef.deliveryType),
               feed: sdef.feed === undefined ? none : some(sdef.feed.path),
               bodyIr,
-              primaryIr,
-              deltaIr,
+              primaryIr: primary.program,
+              primaryBefore: primary.before,
+              deltaIr: delta.program,
+              deltaBefore: delta.before,
               partition: sdef.partition === undefined ? none : some({ by: [...sdef.partition.by] }),
               runner: runnerToVariant(sdef.runner),
             }),

@@ -20,8 +20,9 @@
  * non-TS clients) have the types they need to encode arguments.
  */
 
-import { StructType, StringType, ArrayType, EastTypeType, OptionType, ValueTypeOf, decodeBeast2For } from '@elaraai/east';
+import { StructType, StringType, ArrayType, EastTypeType, OptionType, ValueTypeOf } from '@elaraai/east';
 import { RunnerType } from './runner.js';
+import { readStored } from './stored.js';
 import { TreePathType, pathToString } from './structure.js';
 
 /**
@@ -99,24 +100,20 @@ export type FunctionObjectType = typeof FunctionObjectType;
 
 export type FunctionObject = ValueTypeOf<typeof FunctionObjectType>;
 
-const decodeCurrentFunction = decodeBeast2For(FunctionObjectType);
+const readFunction = readStored(FunctionObjectType);
 
 /**
- * Decode a `FunctionObject` from BEAST2 bytes.
- *
- * @remarks
- * A package-borne wire, so it changes by hard cutover: a package exported by
- * an older SDK is re-exported with the current one, and this says so.
+ * Decode a `FunctionObject` from BEAST2 bytes, whichever release exported it
+ * ({@link readStored}).
  *
  * @param data - the stored bytes
  * @returns the function object
- * @throws {Error} When the bytes are not a current function object — a
- *   package exported by an older SDK, which is re-exported with the current
- *   one.
+ * @throws {Error} When the bytes do not read as a function object: one of a
+ *   form too old to, whose package is exported again.
  */
 export function decodeFunctionObject(data: Uint8Array): FunctionObject {
   try {
-    return decodeCurrentFunction(data);
+    return readFunction(data);
   } catch (err) {
     throw new Error(
       `the function object does not decode: the package was exported by an older e3 SDK — re-export it with the current one ` +

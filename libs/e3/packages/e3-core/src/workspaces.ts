@@ -24,7 +24,8 @@
 
 import { compareFor, decodeBeast2For, encodeBeast2For, variant, none, some, StringType, type EastTypeValue } from '@elaraai/east';
 import {
-  E3_RELEASE, ExecutionStatusType, PackageObjectType, WorkspaceRecordType, decodeDeployedRecordObject, decodePackageObject, isCollectionRoot,
+  E3_RELEASE, ExecutionStatusType, PackageObjectType, WorkspaceRecordType, decodeEnvironmentSpec, decodeFunctionObject,
+  decodeMigrationObject, decodeMutationObject, decodePackageObject, decodeRecordIndexObject, decodeRecordObject, isCollectionRoot,
 } from '@elaraai/e3-types';
 import type {
   DatasetRef, DeployProgress, InputPlan, InputPolicy, IntakeFile, IntakeStep, LockStatus, PackageObject, RecordDeployState,
@@ -32,6 +33,8 @@ import type {
 } from '@elaraai/e3-types';
 import type { DatasetAdoptProgress, DatasetTaken, ObjectAdoptResult } from './dataset-adopt.js';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
+import { keptObject } from './memo.js';
+import { taskObjectRead } from './tasks.js';
 import { ZIP_RELEASE_ENTRY, addPackageObjects, packageResolve, packageRead, writePackageZip } from './packages.js';
 import { zipSinkOf } from './zip.js';
 import type { PackageZipCheckpoint } from './transfer/types.js';
@@ -986,9 +989,10 @@ const NO_FILES: DeployFiles = {
  *   the package's, the policy runs none, the package drops it, it turns a
  *   source people wrote rows of into a load, or the workspace's deployment
  *   declares it and the workspace has lost its state
- * @throws {Error} When a garbage collection is running in the repository, the
- *   workspace's deployment does not read, or a migration or an index build
- *   fails
+ * @throws {Error} When a garbage collection is running in the repository, an
+ *   object of the package does not read, since an SDK too old for this release
+ *   exported it, the workspace's deployment does not read, or a migration or an
+ *   index build fails
  */
 export async function workspaceDeploy(
   storage: StorageBackend,
@@ -1039,6 +1043,7 @@ export async function workspaceDeployWith(
       // Resolve package hash and read package object
       const packageHash = await packageResolve(storage, repo, pkgName, pkgVersion);
       const pkg = await packageRead(storage, repo, pkgName, pkgVersion);
+      await checkPackageReads(storage, repo, pkg);
 
       // Decide what happens to each record BEFORE any ref is written, so a
       // refused redeploy leaves the workspace as it was.
@@ -1421,6 +1426,60 @@ function validateDatasetSources(
 }
 
 /**
+ * Reads every object that says what a package's tasks, functions and records
+ * are, so that a deploy of a package an SDK too old for this release exported
+ * is refused before it changes anything.
+ *
+ * @remarks
+ * What a run or a write would read first anyway, through the memory they read
+ * it from. The programs, and the values, are not read.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param pkg - The package
+ * @throws {Error} When one does not read, saying so.
+ */
+async function checkPackageReads(storage: StorageBackend, repo: string, pkg: PackageObject): Promise<void> {
+  const environments = new Set<string>();
+  const readAll = (hashes: Iterable<string>, read: (hash: string) => Promise<void>): Promise<void> =>
+    eachAtMost([...new Set(hashes)], OBJECT_CONCURRENCY, read);
+
+  // A loop's step is tasks of its own, and so is what its condition runs
+  const tasks = new Set(pkg.tasks.values());
+  for (let unread = [...tasks]; unread.length > 0;) {
+    const named: string[] = [];
+    await readAll(unread, async (hash) => {
+      const { body, environment } = await taskObjectRead(storage, repo, hash);
+      if (environment.type === 'some') environments.add(environment.value);
+      if (body.type === 'collect') named.push(body.value.loop);
+      if (body.type !== 'loop') return;
+      named.push(...body.value.tasks.map(({ task }) => task));
+      if (body.value.condition.type === 'some') named.push(body.value.condition.value.task);
+    });
+    unread = named.filter((hash) => !tasks.has(hash));
+    for (const hash of unread) tasks.add(hash);
+  }
+
+  await readAll(pkg.functions.values(), async (hash) => {
+    const { environment } = decodeFunctionObject(await storage.objects.read(repo, hash));
+    if (environment.type === 'some') environments.add(environment.value);
+  });
+  await readAll(environments, async (hash) => { decodeEnvironmentSpec(await storage.objects.read(repo, hash), hash); });
+
+  const records: RecordObject[] = [];
+  await readAll(pkg.records.values(), async (hash) => { records.push(await keptObject(storage, repo, hash, decodeRecordObject)); });
+  await readAll(records.flatMap(({ mutations }) => [...mutations.values()]), async (hash) => {
+    await keptObject(storage, repo, hash, decodeMutationObject);
+  });
+  await readAll(records.flatMap(({ indexes }) => [...indexes.values()]), async (hash) => {
+    await keptObject(storage, repo, hash, decodeRecordIndexObject);
+  });
+  await readAll(records.flatMap(({ migrations }) => migrations.map(({ migration }) => migration)), async (hash) => {
+    decodeMigrationObject(await storage.objects.read(repo, hash));
+  });
+}
+
+/**
  * The workspace's deployment as a deploy over it finds it: the package it has
  * deployed, whose inputs the deploy compares the workspace's with, and each of
  * that package's records with the ref the workspace holds and the type the
@@ -1428,13 +1487,8 @@ function validateDatasetSources(
  *
  * @remarks
  * The deployed package is what the workspace holds, and an SDK older than this
- * release may have exported it: the deploy of a re-exported package over the
- * workspace is what replaces it. So its record objects are read as
- * {@link decodeDeployedRecordObject} reads them — the current form, or the
- * form before composite records' `sources` (e3 1.0.123 and earlier), lifted —
- * and the records of a workspace an earlier release deployed are carried
- * forward. Everything else of the deploy reads the package it deploys, at the
- * current forms alone.
+ * release may have exported it: its objects read as any package's do, so the
+ * records of a workspace an earlier release deployed are carried forward.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -1459,7 +1513,7 @@ async function readPriorDeployment(
   try {
     priorPkg = decodePackageObject(await storage.objects.read(repo, record.value.packageHash));
     for (const recHash of priorPkg.records.values()) {
-      recordObjects.push(decodeDeployedRecordObject(await storage.objects.read(repo, recHash)));
+      recordObjects.push(decodeRecordObject(await storage.objects.read(repo, recHash)));
     }
   } catch (err) {
     throw new Error(

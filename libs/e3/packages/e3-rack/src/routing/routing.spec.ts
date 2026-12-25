@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { BlobType, DictType, East, IntegerType, StringType, encodeBeast2For, encodeEastIR, equalFor, none, some, toEastTypeValue, variant } from '@elaraai/east';
 import { InMemoryStorage, LocalStorage, repoInit, uuidv7, type DetachedCallRequest, type TaskBodyRequest } from '@elaraai/e3-core';
 import {
-  EnvironmentSpecType, TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType, encodeTwoPassProgram, type EnvironmentSpec, type RunnerValue, type TaskObject,
+  EnvironmentSpecType, TASK_OBJECT_KIND, TaskObjectType, type EnvironmentSpec, type RunnerValue, type TaskObject,
 } from '@elaraai/e3-types';
 import { DEFAULT_RACK_POLICY, RACK_SIZES, RackPolicyError, RackPolicyType, loadPolicy, policyPath, removeRule, savePolicy, selectTask, setEnabled, setMode, setRule } from './policy.js';
 import { rackTierFor } from './tiers.js';
@@ -73,7 +73,7 @@ function storeFile(storage: InMemoryStorage, text: string): Promise<string> {
  *  east-py runner that names the platforms and declares the environment. */
 async function taskRequest(storage: InMemoryStorage, program: string, environment: string, platforms: string[], name = 'train'): Promise<TaskBodyRequest> {
   const task: TaskObject = {
-    kind: TASK_OBJECT_KIND, body: variant('east', { program }), runner: variant('east_py', { platforms, decode: variant('lazy', null) }),
+    kind: TASK_OBJECT_KIND, body: variant('east', { program, before: [] }), runner: variant('east_py', { platforms, decode: variant('lazy', null) }),
     inputs: [], output: { path: [], kind: variant('value', null) }, role: variant('data', null), environment: some(environment),
   };
   const hash = await storage.objects.write('repo', encodeBeast2For(TaskObjectType)(task));
@@ -241,7 +241,7 @@ it('checks reducers even when the first request is a merge with cached maps', as
   const program = await storage.objects.write('repo', encodeEastIR(pure.toIR()));
   const reducer = await storage.objects.write('repo', encodeEastIR(sync.toIR()));
   const task: TaskObject = {
-    kind: TASK_OBJECT_KIND, body: variant('east', { program }),
+    kind: TASK_OBJECT_KIND, body: variant('east', { program, before: [] }),
     runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
     inputs: [], output: { path: [], kind: variant('dict', { merge: some(reducer) }) }, role: variant('data', null), environment: none,
   };
@@ -261,22 +261,19 @@ it('checks reducers even when the first request is a merge with cached maps', as
   assert.deepEqual(await limited.evaluate(request), { eligible: true, tier: 'node', size: 'small', timeoutMinutes: 1440, memoryLimit: 8 * 1024 ** 3, gpu: false, environment: null });
   assert.deepEqual(await new EligibilityEvaluator(setRule(policy, 'train', 'rack', { allowHostCoupled: true, gpu: true })).evaluate(request),
     { eligible: false, reason: 'gpu-not-east-py' });
-  const badTask = { ...task, body: variant('east', { program: 'c'.repeat(64) }) };
+  const badTask = { ...task, body: variant('east', { program: 'c'.repeat(64), before: [] }) };
   assert.deepEqual(await new EligibilityEvaluator(policy).evaluate({ ...request, task: badTask }), { eligible: false, reason: 'unscannable' });
 });
 
-it('scans each function of a program that is two, and what makes one of a key its first emits again', async () => {
+it('scans each function that runs before a program, and what makes one of a key it emits again', async () => {
   const storage = new InMemoryStorage();
   await storage.repos.create('repo');
   const pure = await storage.objects.write('repo', encodeEastIR(East.function([IntegerType], IntegerType, ($, value) => value.add(1n)).toIR()));
   const coupled = await storage.objects.write('repo', encodeEastIR(sync.toIR()));
-  /** The verdict of a Dict task whose program is these functions. */
-  const verdict = async (first: string, merge: string, second: string) => {
-    const program = await storage.objects.write('repo', encodeTwoPassProgram({
-      kind: TWO_PASS_PROGRAM_KIND, first: { program: first, merge: some(merge) }, second: { program: second, inputs: [] }, type: toEastTypeValue(DictType(StringType, IntegerType)),
-    }));
+  /** The verdict of a Dict task whose program runs after another, with that one's merge. */
+  const verdict = async (first: string, merge: string, program: string) => {
     const task: TaskObject = {
-      kind: TASK_OBJECT_KIND, body: variant('east', { program }), runner: variant('east_c', { platforms: ['east-c-std'], decode: variant('lazy', null) }),
+      kind: TASK_OBJECT_KIND, body: variant('east', { program, before: [{ program: first, merge: some(merge) }] }), runner: variant('east_c', { platforms: ['east-c-std'], decode: variant('lazy', null) }),
       inputs: [], output: { path: [], kind: variant('dict', { merge: none }) }, role: variant('data', null), environment: none,
     };
     const hash = await storage.objects.write('repo', encodeBeast2For(TaskObjectType)(task));
@@ -463,7 +460,7 @@ it('keeps a split task\'s merge units here when its merges are local, its pieces
   const program = await storage.objects.write('repo', encodeEastIR(East.function([IntegerType], IntegerType, ($, value) => value.add(1n)).toIR()));
   const reducer = await storage.objects.write('repo', encodeEastIR(East.function([IntegerType, IntegerType, IntegerType], IntegerType, ($, _key, a, b) => a.add(b)).toIR()));
   const task: TaskObject = {
-    kind: TASK_OBJECT_KIND, body: variant('east', { program }),
+    kind: TASK_OBJECT_KIND, body: variant('east', { program, before: [] }),
     runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
     inputs: [], output: { path: [], kind: variant('dict', { merge: some(reducer) }) }, role: variant('data', null), environment: none,
   };

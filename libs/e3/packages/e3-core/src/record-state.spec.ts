@@ -109,8 +109,8 @@ describe('a record\'s state', () => {
     const load: RecordSourceObject = {
       keyType: people.keyType,
       kind: variant('load', {
-        deliveryType: toEastTypeValue(StringType), feed: none, bodyIr: hash('0'), primaryIr: hash('0'), deltaIr: hash('0'), partition: none,
-        runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+        deliveryType: toEastTypeValue(StringType), feed: none, bodyIr: hash('0'), primaryIr: hash('0'), primaryBefore: [], deltaIr: hash('0'), deltaBefore: [],
+        partition: none, runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
       }),
     };
     assert.deepEqual([...writableSources(new Map())], [PLAIN_SOURCE]);

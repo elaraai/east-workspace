@@ -330,7 +330,7 @@ export function buildSummaryMergeTask(
   const programHash = computeHash(programBytes);
   const taskBytes = encodeTaskObject({
     kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: programHash }),
+    body: variant('east', { program: programHash, before: [] }),
     runner: indexObj.runner,
     inputs: Array.from({ length: k }, () => ({
       path: [],

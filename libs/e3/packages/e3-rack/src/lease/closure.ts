@@ -11,8 +11,8 @@
  * repository.
  *
  * What e3-core's execution reads over a staged store:
- * - a task or a unit: its task object; its program, with the functions of a
- *   two-pass one, or its command IR (a merge of what a loop's steps added has
+ * - a task or a unit: its task object; its program, with the functions that run
+ *   before it, or its command IR (a merge of what a loop's steps added has
  *   neither); what
  *   its output kind folds with (a dict's merge, a fold's zero and combine);
  *   its environment's spec and the files that names; and each object it
@@ -34,14 +34,13 @@ import {
   OBJECT_CONCURRENCY,
   eachAtMost,
   openDatasetObject,
-  programObjects,
   type DetachedArg,
   type LaunchTargets,
   type MutationSpec,
   type SplitUnit,
   type StorageBackend,
 } from '@elaraai/e3-core';
-import { decodeEnvironmentSpec, environmentSpecObjectHashes, type TaskObject } from '@elaraai/e3-types';
+import { beforeObjects, decodeEnvironmentSpec, environmentSpecObjectHashes, type TaskObject } from '@elaraai/e3-types';
 import type { RackLeaseClosure } from '../protocol/task-envelope.js';
 
 /** The most hashes a lease's event carries inline: past it, the closure is an object. */
@@ -109,11 +108,9 @@ export async function taskClosure(
   const into = new Set<string>([taskHash]);
   const kind = task.output.kind;
   // A loop, and what collects its steps, run no program of their own: a lease
-  // of one is a merge of the parts it stages. A program that emits a Dict may be
-  // two functions, which the guest runs in place of the object that names them
+  // of one is a merge of the parts it stages
   if (task.body.type === 'east') {
-    const { program } = task.body.value;
-    for (const hash of kind.type === 'dict' ? await programObjects(storage, repo, program) : [program]) into.add(hash);
+    for (const hash of [task.body.value.program, ...beforeObjects(task.body.value.before)]) into.add(hash);
   } else if (task.body.type === 'command') into.add(task.body.value.commandIr);
   if (kind.type === 'dict' && kind.value.merge.type === 'some') into.add(kind.value.merge.value);
   if (kind.type === 'fold') {

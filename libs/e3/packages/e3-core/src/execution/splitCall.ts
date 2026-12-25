@@ -356,7 +356,7 @@ export async function splitCallPrepare(
     }
     const task = await storage.objects.write(repo, encodeTaskObject({
       kind: TASK_OBJECT_KIND,
-      body: variant('east', { program }),
+      body: variant('east', { program, before: [] }),
       runner: request.runner,
       inputs: request.args.map(({ partition }) => ({
         path: [],

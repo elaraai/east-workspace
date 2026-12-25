@@ -72,7 +72,7 @@ async function splitTask(t: TestContext, storage: StorageBackend, repo: string):
   const input = await datasetWrite(storage, repo, rows, Rows);
   const task: TaskObject = {
     kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: '0'.repeat(64) }),
+    body: variant('east', { program: '0'.repeat(64), before: [] }),
     runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
     inputs: [{ path: [variant('field', 'inputs'), variant('field', 'rows')], index: none, source: none, partition: some(variant('cut', { by: [] })) }],
     output: { path: [variant('field', 'tasks'), variant('field', 'copy'), variant('field', 'output')], kind: variant('dict', { merge: none }) },
@@ -220,7 +220,7 @@ export function executionCacheTests(setup: BackendSetup): void {
       const { storage, repo } = await setup(t);
       const task: TaskObject = {
         kind: TASK_OBJECT_KIND,
-        body: variant('east', { program: '0'.repeat(64) }),
+        body: variant('east', { program: '0'.repeat(64), before: [] }),
         runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
         inputs: [{ path: [variant('field', 'inputs'), variant('field', 'seeds')], index: none, source: none, partition: some(variant('each', null)) }],
         output: { path: [variant('field', 'tasks'), variant('field', 'sum'), variant('field', 'output')], kind: variant('fold', { zero: '1'.repeat(64), combine: '2'.repeat(64) }) },

@@ -4,7 +4,8 @@
  */
 
 /**
- * Task object wire: the typed task object's round trip and its refusals.
+ * Task object wire: the typed task object's round trip, an earlier release's
+ * read as today's, and its refusals.
  */
 
 import { describe, it } from 'node:test';
@@ -18,6 +19,7 @@ import {
   TaskOutputType,
   TaskPartitionType,
   TaskRoleType,
+  beforeObjects,
   decodeTaskObject,
   type TaskObject,
 } from './task.js';
@@ -31,7 +33,7 @@ describe('TaskObjectType', () => {
   const totals = [variant('field', 'tasks'), variant('field', 'totals'), variant('field', 'output')];
   const base: TaskObject = {
     kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: 'a'.repeat(64) }),
+    body: variant('east', { program: 'a'.repeat(64), before: [] }),
     runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
     inputs: [{ path: sales, index: none, source: none, partition: none }],
     output: { path: totals, kind: variant('value', null) },
@@ -65,6 +67,13 @@ describe('TaskObjectType', () => {
       },
       { ...base, output: { path: totals, kind: variant('fold', { zero: 'e'.repeat(64), combine: 'f'.repeat(64) }) } },
       { ...base, output: { path: totals, kind: variant('set', null) } },
+      // Functions that run before its program
+      {
+        ...base,
+        body: variant('east', {
+          program: 'a'.repeat(64), before: [{ program: '6'.repeat(64), merge: some('7'.repeat(64)) }, { program: '8'.repeat(64), merge: none }],
+        }),
+      },
       { ...base, runner: variant('east_py', { platforms: ['east-py-std'], decode: variant('whole', null) }) },
       { ...base, role: variant('ui', { paths: [sales], functions: ['forecast'], records: ['plans'], pages: [rates] }) },
       // An index of a record, read beside the record itself (and per-source composite index)
@@ -163,7 +172,7 @@ describe('TaskObjectType', () => {
     assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
   });
 
-  it('refuses a task object whose inputs predate the index they may name, saying to re-export the package', () => {
+  it('reads a task object whose inputs predate the index and the source they may name: they name none', () => {
     // An input as a package exported before an input could be an index of a
     // record: its path and its partition alone.
     const older = encodeBeast2For(StructType({
@@ -174,8 +183,9 @@ describe('TaskObjectType', () => {
       output: TaskOutputType,
       role: TaskRoleType,
       environment: OptionType(StringType),
-    }))({ ...base, inputs: [{ path: sales, partition: none }] });
-    assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
+    }))({ ...base, inputs: [{ path: sales, partition: some(variant('each', null)) }] });
+    assert.ok(equalFor(TaskObjectType)(decodeTaskObject(older),
+      { ...base, inputs: [{ path: sales, index: none, source: none, partition: some(variant('each', null)) }] }));
   });
 
   it('refuses a task object whose inputs predate TaskSplitType, saying to re-export the package', () => {
@@ -193,7 +203,12 @@ describe('TaskObjectType', () => {
     assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
   });
 
-  it('refuses a task object whose body predates loops, saying to re-export the package', () => {
+  it('names every function that runs before a program, and its merge, in the order they run', () => {
+    assert.deepEqual(beforeObjects([]), []);
+    assert.deepEqual(beforeObjects([{ program: 'a', merge: some('b') }, { program: 'c', merge: none }]), ['a', 'b', 'c']);
+  });
+
+  it('reads a task object whose body predates loops, and functions that run before a program: none do', () => {
     // A body as a package exported before a task could be a loop or collect
     // one's steps: an East program or a command alone.
     const older = encodeBeast2For(StructType({
@@ -205,7 +220,7 @@ describe('TaskObjectType', () => {
       role: TaskRoleType,
       environment: OptionType(StringType),
     }))({ ...base, body: variant('east', { program: 'a'.repeat(64) }) });
-    assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
+    assert.ok(equalFor(TaskObjectType)(decodeTaskObject(older), base));
   });
 
   it('refuses an object of the task shape that carries another kind tag', () => {

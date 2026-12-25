@@ -46,6 +46,7 @@ import {
   ExecutionStatusType,
   RepositoryRecordType,
   WorkspaceRecordType,
+  beforeObjects,
   decodeCollectionManifest,
   decodeDataflowExecutionState,
   decodePackageObject,
@@ -59,6 +60,7 @@ import {
   type ExecutionStatus,
   type FunctionCallJob,
   type RecordLoadJob,
+  type RecordSourceLoad,
   type RepositoryRecord,
   type TaskObject,
 } from '@elaraai/e3-types';
@@ -80,7 +82,7 @@ import type {
   TaskStatus,
 } from '../dataflow/types.js';
 import { deliveryPiece } from '../delivery-intake.js';
-import { DeliveryRefusedError, ObjectCorruptError, WorkspaceNotDeployedError } from '../errors.js';
+import { DeliveryRefusedError, WorkspaceNotDeployedError } from '../errors.js';
 import { ExecutionAttempt, readTaskObject, toTaskResult } from '../execution/attempt.js';
 import { probeExecutionCache, type ExecutionIds, type ExecutionResult } from '../execution/cache.js';
 import { executeSplitTask, isSplitTask } from '../execution/engine.js';
@@ -102,7 +104,6 @@ import type {
   TaskRunner,
 } from '../execution/interfaces.js';
 import { applyInMemory } from '../execution/mutation-memory.js';
-import { programObjects } from '../execution/programs.js';
 import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
@@ -1353,18 +1354,12 @@ export class InProcessUnitRunner implements TaskRunner {
     const stage: UnitStage = async (name, hash) => {
       const bytes = await storage.objects.read(this.repo, hash);
       files.set(name, bytes);
-      return (most) => Promise.resolve(most === undefined ? bytes : bytes.subarray(0, most));
     };
 
     let form: UnitForm;
     if (merge === null) {
       const inputs = await this.stageDatasets(storage, inputHashes, files);
-      try {
-        form = await runUnitOf(storage, this.repo, task, inputs, 1, false, stage);
-      } catch (err) {
-        if (err instanceof ObjectCorruptError) return attempt.recordError(`Failed to read the task's program: ${err.message}`);
-        throw err;
-      }
+      form = await runUnitOf(task, inputs, 1, false, stage);
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
       form = merge.range === null
@@ -1487,10 +1482,13 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
     return true;
   };
 
-  /** Checks a program, and the functions one that is two names. */
-  const checkProgramExists = async (hash: string, context: string): Promise<void> => {
-    if (!(await checkHashExists(hash, context))) return;
-    for (const named of (await programObjects(raw, repo, hash)).slice(1)) await checkHashExists(named, `${context} function`);
+  /** Checks a load's programs, and the functions that run before each. */
+  const checkLoadPrograms = async (load: RecordSourceLoad, context: string): Promise<void> => {
+    await checkHashExists(load.bodyIr, `${context} bodyIr`);
+    await checkHashExists(load.primaryIr, `${context} primaryIr`);
+    await checkHashExists(load.deltaIr, `${context} deltaIr`);
+    for (const hash of beforeObjects(load.primaryBefore)) await checkHashExists(hash, `${context} primaryBefore`);
+    for (const hash of beforeObjects(load.deltaBefore)) await checkHashExists(hash, `${context} deltaBefore`);
   };
 
   // 1. Walk full GC reachability graph, recording EVERY missing 'node', 'value', or 'leaf' edge!
@@ -1586,11 +1584,7 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
           await checkHashExists(mutHash, `record '${recName}' mutation '${mutName}'`);
         }
         for (const [srcName, srcSpec] of recObj.sources) {
-          if (srcSpec.kind.type === 'load') {
-            await checkHashExists(srcSpec.kind.value.bodyIr, `record '${recName}' source '${srcName}' bodyIr`);
-            await checkProgramExists(srcSpec.kind.value.primaryIr, `record '${recName}' source '${srcName}' primaryIr`);
-            await checkProgramExists(srcSpec.kind.value.deltaIr, `record '${recName}' source '${srcName}' deltaIr`);
-          }
+          if (srcSpec.kind.type === 'load') await checkLoadPrograms(srcSpec.kind.value, `record '${recName}' source '${srcName}'`);
         }
         for (const mig of recObj.migrations) {
           await checkHashExists(mig.migration, `record '${recName}' migration '${mig.name}'`);
@@ -1663,11 +1657,7 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
             await checkHashExists(idxHash, `workspace '${ws}' record '${recName}' index '${idxName}'`);
           }
           for (const [srcName, srcSpec] of recObj.sources) {
-            if (srcSpec.kind.type === 'load') {
-              await checkHashExists(srcSpec.kind.value.bodyIr, `workspace '${ws}' record '${recName}' source '${srcName}' bodyIr`);
-              await checkProgramExists(srcSpec.kind.value.primaryIr, `workspace '${ws}' record '${recName}' source '${srcName}' primaryIr`);
-              await checkProgramExists(srcSpec.kind.value.deltaIr, `workspace '${ws}' record '${recName}' source '${srcName}' deltaIr`);
-            }
+            if (srcSpec.kind.type === 'load') await checkLoadPrograms(srcSpec.kind.value, `workspace '${ws}' record '${recName}' source '${srcName}'`);
           }
         }
       }

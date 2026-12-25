@@ -4,12 +4,10 @@
  */
 
 /**
- * The record wire types' decoders: each reads the current shape, and refuses
- * an older one naming the fix — a commit an older e3 wrote, whose repository
- * is re-created, and a mutation, migration, index or record object an older
- * SDK exported, whose package is re-exported. The one exception is the record
- * object of a package a workspace has deployed, which a deploy over it reads in
- * the form before `sources` too, lifted.
+ * The record wire types' decoders: each reads the current shape. A mutation,
+ * migration, index or record object an older SDK exported reads too, what it
+ * lacks empty; one too old to is refused, naming the re-export, and so is a
+ * commit an older e3 wrote, whose repository is re-created.
  */
 
 import { describe, it } from 'node:test';
@@ -26,11 +24,10 @@ import {
   NestedIdType,
   RecordCommitType,
   RecordIndexObjectType,
-  RecordObjectBeforeSourcesType,
   RecordObjectType,
+  RecordSourceLoadType,
   RecordSummaryOpType,
   RecordSummaryTotalsType,
-  decodeDeployedRecordObject,
   decodeMigrationObject,
   decodeMutationObject,
   decodeRecordCommit,
@@ -46,6 +43,8 @@ import {
   type RecordCommit,
   type RecordIndexObject,
   type RecordObject,
+  type RecordSourceLoad,
+  type RecordSourceObject,
 } from './record.js';
 import { checkPureDataType, containsNever, isValidCollectionKeyType } from './pure-type.js';
 
@@ -88,6 +87,7 @@ describe('decodeMutationObject', () => {
     runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
     form: variant('edit', null),
     programIr: 'b'.repeat(64),
+    before: [{ program: 'c'.repeat(64), merge: some('d'.repeat(64)) }, { program: 'e'.repeat(64), merge: none }],
   };
 
   /** A decoded mutation with its arg types checked off separately: a decoded
@@ -104,6 +104,12 @@ describe('decodeMutationObject', () => {
   it('round-trips a current mutation', () => {
     const { argTypes: _argTypes, ...expected } = mutation;
     assert.deepEqual(read(encodeBeast2For(MutationObjectType)(mutation)), expected);
+  });
+
+  it('reads a mutation an older SDK exported before functions ran before its program: none do', () => {
+    const { before: _before, ...fields } = MutationObjectType.fields;
+    const { argTypes: _argTypes, ...expected } = mutation;
+    assert.deepEqual(read(encodeBeast2For(StructType(fields))(mutation)), { ...expected, before: [] });
   });
 
   it('refuses a mutation an older SDK exported before the delta, naming the fix', () => {
@@ -259,7 +265,7 @@ describe('decodeMigrationObject', () => {
 
   it('refuses the bytes of another object, naming the re-export', () => {
     const mutation: MutationObject = {
-      bodyIr: 'a'.repeat(64), argTypes: [], runner: migration.runner, form: variant('reduce', null), programIr: '',
+      bodyIr: 'a'.repeat(64), argTypes: [], runner: migration.runner, form: variant('reduce', null), programIr: '', before: [],
     };
     assert.throws(
       () => decodeMigrationObject(encodeBeast2For(MutationObjectType)(mutation)),
@@ -309,108 +315,57 @@ describe('decodeRecordObject', () => {
       { path: record.path, mutations: [...record.mutations], indexes: [...record.indexes], migrations: record.migrations, sources: [] });
   });
 
+  /** A composite record of an external source, its load's programs as given, and one its mutations write. */
+  const compositeOf = (programs: Pick<RecordSourceLoad, 'primaryBefore' | 'deltaBefore'>): RecordObject => ({
+    ...record,
+    sources: new Map<string, RecordSourceObject>([
+      ['erp', {
+        keyType: toEastTypeValue(StringType),
+        kind: variant('load', {
+          deliveryType: toEastTypeValue(DictType(StringType, IntegerType)),
+          feed: some([variant('field', 'tasks'), variant('field', 'erp'), variant('field', 'output')]),
+          bodyIr: 'e'.repeat(64),
+          primaryIr: 'f'.repeat(64),
+          deltaIr: '1'.repeat(64),
+          ...programs,
+          partition: some({ by: [] }),
+          runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+        }),
+      }],
+      ['own', { keyType: toEastTypeValue(StringType), kind: variant('mutations', null) }],
+    ]),
+  });
+
   it('round-trips a composite record object with mutation and load sources', () => {
-    const composite: RecordObject = {
-      ...record,
-      sources: new Map([
-        ['erp', {
-          keyType: toEastTypeValue(StringType),
-          kind: variant('load', {
-            deliveryType: toEastTypeValue(DictType(StringType, IntegerType)),
-            feed: some([variant('field', 'tasks'), variant('field', 'erp'), variant('field', 'output')]),
-            bodyIr: 'e'.repeat(64),
-            primaryIr: 'f'.repeat(64),
-            deltaIr: '1'.repeat(64),
-            partition: some({ by: [] }),
-            runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
-          }),
-        }],
-        ['own', { keyType: toEastTypeValue(StringType), kind: variant('mutations', null) }],
-      ]),
-    };
-    const decoded = decodeRecordObject(encodeBeast2For(RecordObjectType)(composite));
-    assert.equal(decoded.sources.size, 2);
-    assert.equal(decoded.sources.get('own')?.kind.type, 'mutations');
-    const erp = decoded.sources.get('erp');
-    assert.equal(erp?.kind.type, 'load');
-    assert.ok(isTypeValueEqual(erp!.keyType, toEastTypeValue(StringType)));
-  });
-
-  it('refuses a record object an older SDK exported before sources, naming the fix', () => {
-    const PreSourcesRecordType = StructType({
-      path: StringType,
-      mutations: DictType(StringType, StringType),
-      indexes: DictType(StringType, StringType),
-      migrations: ArrayType(StructType({ name: StringType, migration: StringType })),
+    const composite = compositeOf({
+      primaryBefore: [{ program: '2'.repeat(64), merge: some('3'.repeat(64)) }], deltaBefore: [{ program: '4'.repeat(64), merge: none }],
     });
-    const { sources: _sources, ...older } = record;
-    assert.throws(
-      () => decodeRecordObject(encodeBeast2For(PreSourcesRecordType)(older)),
-      /^Error: the record object does not decode: the package was exported by an older e3 SDK — re-export it with the current one \(/,
-    );
+    assert.ok(equalFor(RecordObjectType)(decodeRecordObject(encodeBeast2For(RecordObjectType)(composite)), composite));
   });
 
-  it('refuses a record object an older SDK exported before migrations, naming the fix', () => {
-    const IndexesEraRecordType = StructType({
-      path: StringType, mutations: DictType(StringType, StringType), indexes: DictType(StringType, StringType),
+  it('reads a composite record object an older SDK exported before functions ran before its loads\' programs: none do', () => {
+    const { primaryBefore: _primary, deltaBefore: _delta, ...fields } = RecordSourceLoadType.fields;
+    const Older = StructType({
+      ...RecordObjectType.fields,
+      sources: DictType(StringType, StructType({ keyType: EastTypeType, kind: VariantType({ mutations: NullType, load: StructType(fields) }) })),
     });
-    const { migrations: _migrations, sources: _sources, ...older } = record;
+    const composite = compositeOf({ primaryBefore: [], deltaBefore: [] });
+    assert.ok(equalFor(RecordObjectType)(decodeRecordObject(encodeBeast2For(Older)(composite)), composite));
+  });
+
+  it('reads a record object an older SDK exported before sources, and before migrations: it has none', () => {
+    const same = equalFor(RecordObjectType);
+    const { migrations, sources: _sources, ...indexed } = record;
+    const IndexedType = StructType({ path: StringType, mutations: DictType(StringType, StringType), indexes: DictType(StringType, StringType) });
+    const MigratedType = StructType({ ...IndexedType.fields, migrations: ArrayType(StructType({ name: StringType, migration: StringType })) });
+    // The record object the current SDK writes for the same plain record
+    assert.ok(same(decodeRecordObject(encodeBeast2For(MigratedType)({ ...indexed, migrations })), record));
+    assert.ok(same(decodeRecordObject(encodeBeast2For(IndexedType)(indexed)), { ...record, migrations: [] }));
+  });
+
+  it('refuses bytes of no record object, naming the re-export', () => {
     assert.throws(
-      () => decodeRecordObject(encodeBeast2For(IndexesEraRecordType)(older)),
-      /^Error: the record object does not decode: the package was exported by an older e3 SDK — re-export it with the current one \(/,
-    );
-  });
-});
-
-describe('decodeDeployedRecordObject', () => {
-  const record: RecordObject = {
-    path: 'records/orders',
-    mutations: new Map([['approve', 'a'.repeat(64)], ['raise', 'e'.repeat(64)]]),
-    indexes: new Map([['by_line', 'b'.repeat(64)]]),
-    migrations: [{ name: 'add_week', migration: 'c'.repeat(64) }],
-    sources: new Map(),
-  };
-  const { sources: _sources, ...earlier } = record;
-  const sameRecord = equalFor(RecordObjectType);
-
-  it('reads a record object of the form before sources, lifted into the current form with no sources', () => {
-    const lifted = decodeDeployedRecordObject(encodeBeast2For(RecordObjectBeforeSourcesType)(earlier));
-    assert.equal(lifted.sources.size, 0);
-    // The lift is the record object the current SDK writes for the same plain record
-    assert.ok(sameRecord(lifted, decodeRecordObject(encodeBeast2For(RecordObjectType)(record))));
-    // And it is a current record object: it encodes as one, and reads back as itself
-    assert.ok(sameRecord(decodeRecordObject(encodeBeast2For(RecordObjectType)(lifted)), lifted));
-  });
-
-  it('reads a current record object as decodeRecordObject does, a composite record its sources among it', () => {
-    const composite: RecordObject = {
-      ...record,
-      sources: new Map([['own', { keyType: toEastTypeValue(StringType), kind: variant('mutations', null) }]]),
-    };
-    for (const each of [record, composite]) {
-      const bytes = encodeBeast2For(RecordObjectType)(each);
-      assert.ok(sameRecord(decodeDeployedRecordObject(bytes), decodeRecordObject(bytes)));
-    }
-    assert.equal(decodeDeployedRecordObject(encodeBeast2For(RecordObjectType)(composite)).sources.size, 1);
-  });
-
-  it('refuses a record object of neither form, saying which forms it reads', () => {
-    // The form before migrations, which no release this one deploys over wrote
-    const IndexesEraRecordType = StructType({
-      path: StringType, mutations: DictType(StringType, StringType), indexes: DictType(StringType, StringType),
-    });
-    const { migrations: _migrations, ...older } = earlier;
-    for (const bytes of [encodeBeast2For(IndexesEraRecordType)(older), encodeBeast2For(IntegerType)(7n)]) {
-      assert.throws(
-        () => decodeDeployedRecordObject(bytes),
-        /^Error: the record object does not decode, as the current form or as the form before sources \(e3 1\.0\.123 and earlier\): the package was exported by an e3 SDK this release does not read \(/,
-      );
-    }
-  });
-
-  it('leaves decodeRecordObject strict: the form before sources is still refused there, naming the re-export', () => {
-    assert.throws(
-      () => decodeRecordObject(encodeBeast2For(RecordObjectBeforeSourcesType)(earlier)),
+      () => decodeRecordObject(encodeBeast2For(IntegerType)(7n)),
       /^Error: the record object does not decode: the package was exported by an older e3 SDK — re-export it with the current one \(/,
     );
   });

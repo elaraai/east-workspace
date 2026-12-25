@@ -19,8 +19,8 @@ import {
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import {
-  E3_RELEASE, FunctionObjectType, GcResultType, PackageObjectType, StopReasonType, UNIT_PLAN_KIND, WorkspaceRecordType,
-  dataflowForce, decodeCollectionManifest, decodeMigrationObject, decodeRecordObject, encodeUnitPlan,
+  E3_RELEASE, FunctionObjectType, GcResultType, PackageObjectType, RecordObjectType, StopReasonType, UNIT_PLAN_KIND, WorkspaceRecordType,
+  dataflowForce, decodeCollectionManifest, decodeMigrationObject, decodeMutationObject, decodeRecordObject, encodeUnitPlan,
   type DataflowRun, type PackageObject, type StopReason, type WorkspaceState,
 } from '@elaraai/e3-types';
 import { readDatasetWhole } from '../dataset-open.js';
@@ -34,8 +34,8 @@ import { packageRead, packageRemove } from '../packages.js';
 import { packageImport } from '../package-files.js';
 import type { GcObjectEntry, StorageBackend } from '../storage/interfaces.js';
 import { uuidv7, uuidv7Timestamp } from '../uuid.js';
+import { storeBeforePackage } from './before-package.js';
 import type { BackendSetup } from './setup.js';
-import { storeTwoPassPackage } from './two-pass-package.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
@@ -643,15 +643,42 @@ export function gcTests(setup: BackendSetup): void {
         assert.ok((await storage.objects.read(repo, step.programIr)).length > 0, 'the program a split step runs survives');
       });
 
-      it('keeps both functions of a program that is two, whatever names it — a task, a mutation or a load — and deletes them with their package', async (t) => {
+      it('keeps what a package an earlier release exported names, installed and deployed nowhere', async (t) => {
         const { storage, repo } = await setup(t);
-        const { programs } = await storeTwoPassPackage(storage, repo, 'two-pass');
-        assert.equal(programs.length, 16, 'four programs, each itself, its functions and a merge');
+        const Counts = DictType(StringType, IntegerType);
+        const zip = join(zipDir(t), 'earlier-gc.zip');
+        await e3.export(e3.package('earlier-gc', '1.0.0', e3.record('counts', Counts, {
+          initial: new Map(),
+          mutations: (mutation) => ({
+            clear: mutation.reduce(East.function([Counts], Counts, ($, _state) => $.const(new Map(), Counts))),
+          }),
+        })), zip);
+        await packageImport(storage, repo, zip);
+        // The package and its record as e3 exported them before records had sources
+        const pkg = await packageRead(storage, repo, 'earlier-gc', '1.0.0');
+        const { sources: _none, ...record } = decodeRecordObject(await storage.objects.read(repo, pkg.records.get('counts')!));
+        const { sources: _sources, ...fields } = RecordObjectType.fields;
+        const earlier = await storage.objects.write(repo, encodeBeast2For(StructType(fields))(record));
+        await storage.refs.packageWrite(repo, 'earlier-gc', '1.0.0', await storage.objects.write(repo,
+          encodeBeast2For(PackageObjectType)({ ...pkg, records: new Map([['counts', earlier]]) })));
+
+        // The package and record objects it replaced go, and nothing else
+        assert.equal((await repoGc(storage, repo, { minAge: 0 })).deletedObjects, 2);
+        const clear = decodeMutationObject(await storage.objects.read(repo, record.mutations.get('clear')!));
+        for (const hash of [clear.bodyIr, clear.programIr]) {
+          if (hash !== '') assert.ok(await storage.objects.exists(repo, hash), `${hash}, which its mutation names, is still there`);
+        }
+      });
+
+      it('keeps every function that runs before a program, with its merge, whatever names it — a task, a mutation or a load — and deletes them with their package', async (t) => {
+        const { storage, repo } = await setup(t);
+        const { programs } = await storeBeforePackage(storage, repo, 'before');
+        assert.equal(programs.length, 16, 'four programs, each itself, the two functions before it and the merge of one');
 
         assert.equal((await repoGc(storage, repo, { minAge: 0 })).deletedObjects, 0);
         for (const hash of programs) assert.ok(await storage.objects.exists(repo, hash), `${hash} is still there`);
 
-        await packageRemove(storage, repo, 'two-pass', '1.0.0');
+        await packageRemove(storage, repo, 'before', '1.0.0');
         const swept = await repoGc(storage, repo, { minAge: 0 });
         assert.equal(swept.retainedObjects, 0);
         for (const hash of programs) assert.equal(await storage.objects.exists(repo, hash), false, `${hash} went with its package`);

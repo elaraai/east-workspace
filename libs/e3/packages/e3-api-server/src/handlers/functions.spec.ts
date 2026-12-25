@@ -348,7 +348,7 @@ describe('draft access', () => {
     }));
     const ir = await storage.objects.write(REPO, encodeInt(0n)); // stand-in IR: the mock runner reads none
     const reducer = (argTypes: EastTypeValue[]): Promise<string> =>
-      storage.objects.write(REPO, encodeBeast2For(MutationObjectType)({ bodyIr: ir, argTypes, runner: STOCK, form: variant('reduce', null), programIr: '' }));
+      storage.objects.write(REPO, encodeBeast2For(MutationObjectType)({ bodyIr: ir, argTypes, runner: STOCK, form: variant('reduce', null), programIr: '', before: [] }));
     const record = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
       path: 'records/jobs',
       mutations: new Map([['add', await reducer([toEastTypeValue(IntegerType)])], ['reset', await reducer([])]]),

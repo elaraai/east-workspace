@@ -1,0 +1,33 @@
+{
+  "release": "1.0.128",
+  "workspace": "main",
+  "package": {
+    "name": "orders",
+    "version": "2.0.0"
+  },
+  "records": {
+    "orders": {
+      "state": "3a5a7fa980dcea3c185d0110d4895c26134c91b4c833349a524020cb89e01fd0",
+      "head": "7d9063dc5818249c6eec5664ae32496cb71e52235c2bbfcb78f2f1119ec0d6fd",
+      "history": [
+        "approve",
+        "$reindex",
+        "$migrate:add_status",
+        "place",
+        "$init"
+      ]
+    },
+    "stock": {
+      "state": "5b48d1d743fab8f941402c27fea75c381652bbf61eb2854e92ea7003de82f9cd",
+      "head": "e38a18daa622af136afed29c948d1369b5d30d621e1044c05a5f843249f1fdcc",
+      "history": [
+        "count",
+        "$load:loaded",
+        "$load:fed",
+        "$reindex",
+        "$init"
+      ]
+    }
+  },
+  "bytes": 118036
+}

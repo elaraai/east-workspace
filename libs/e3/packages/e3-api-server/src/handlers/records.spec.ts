@@ -79,6 +79,7 @@ async function seedDeployedRecord(storage: InMemoryStorage): Promise<void> {
     runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
     form: variant('reduce', null),
     programIr: '',
+    before: [],
   }));
   const recHash = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
     path: 'records/counter',

@@ -4,7 +4,7 @@
  */
 
 /**
- * The two-pass programs gate (#2100): it is applied once to a repository an
+ * The gate for programs that functions run before (#2100): it is applied once to a repository an
  * earlier release wrote, rewriting nothing, and keeps out a release that does
  * not know it.
  */

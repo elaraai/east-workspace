@@ -588,7 +588,7 @@ export class FakeApi implements Api {
             return {
                 name: t.name,
                 hash: sha256(new TextEncoder().encode(t.name)),
-                body: variant('east', { program: '' }),
+                body: variant('east', { program: '', before: [] }),
                 runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
                 inputs,
                 output,

@@ -4,8 +4,8 @@
  */
 
 /**
- * An edit and a load made by its changes, which are programs of two functions
- * the runner sorts between (#2100), on every stock runner: what a value-level
+ * An edit and a load made by its changes, each a program with a function that
+ * runs before it, whose writes the runner sorts (#2100), on every stock runner: what a value-level
  * comparison with an earlier release (`record-edits-over-release.spec.ts`) does
  * not show. A row is stored as it was when the body set it, whatever the body
  * does to the value after. A row that holds one list in two places has the index
@@ -137,7 +137,7 @@ function recordsOf({ runner }: StockRunner) {
 const { runtimes } = stockRunners();
 
 for (const runtime of runtimes) {
-  describe(`a program of two functions, on ${runtime.ws}: an edit, and a load made by its changes`, () => {
+  describe(`an edit, and a load made by its changes, on ${runtime.ws}`, () => {
     let repo: string;
     let dir: string;
     let storage: LocalStorage;

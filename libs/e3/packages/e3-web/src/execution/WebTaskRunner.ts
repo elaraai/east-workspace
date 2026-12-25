@@ -61,7 +61,6 @@ import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
   OBJECT_CONCURRENCY,
-  ObjectCorruptError,
   applyInMemory,
   callUnitOf,
   deliveryPiece,
@@ -571,19 +570,11 @@ export class WebTaskRunner implements TaskRunner {
     // their hashes, and its inputs.
     const files = new Map<string, Uint8Array>();
     const stage: UnitStage = async (name, hash) => {
-      const bytes = await storage.objects.read(this.repo, hash);
-      files.set(name, bytes);
-      return (most) => Promise.resolve(most === undefined ? bytes : bytes.subarray(0, most));
+      files.set(name, await storage.objects.read(this.repo, hash));
     };
     let form: UnitForm;
     if (merge === null) {
-      const inputs = await this.stageDatasets(storage, inputHashes, files);
-      try {
-        form = await runUnitOf(storage, this.repo, task, inputs, UNIT_THREADS, false, stage);
-      } catch (err) {
-        if (err instanceof ObjectCorruptError) return attempt.recordError(`Failed to read the task's program: ${err.message}`);
-        throw err;
-      }
+      form = await runUnitOf(task, await this.stageDatasets(storage, inputHashes, files), UNIT_THREADS, false, stage);
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
       form = merge.range === null

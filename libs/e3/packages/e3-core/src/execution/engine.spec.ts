@@ -17,12 +17,12 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import {
-  ArrayType, BooleanType, DictType, FunctionType, IntegerType, SetType, StringType, StructType,
-  East, SortedMap, SortedSet, compareFor, equalFor, linkImports, parseFor, some, variant,
+  ArrayType, BooleanType, DictType, FunctionType, IntegerType, NullType, SetType, StringType, StructType,
+  East, SortedMap, SortedSet, compareFor, encodeBeast2For, encodeEastIR, equalFor, linkImports, none, parseFor, some, variant,
   type EastType,
 } from '@elaraai/east';
 import e3, { type TaskDef } from '@elaraai/e3';
-import { StopReasonType, decodeTaskObject, decodeUnitPlan, type PartitionProgress, type TaskObject } from '@elaraai/e3-types';
+import { StopReasonType, TaskObjectType, decodeTaskObject, decodeUnitPlan, type PartitionProgress, type TaskObject } from '@elaraai/e3-types';
 import { executeSplitTask, probeExecutionCache, taskExecute, taskExecuteBody, type ExecuteOptions, type ExecutionResult } from './LocalTaskRunner.js';
 import { SplitTask, inputReads, inputUses, isMergeUnitInputs } from './engine.js';
 import { processOwner } from './processHelpers.js';
@@ -362,6 +362,46 @@ describe('a task split into pieces', () => {
     await assertOutput(many, TextType, new SortedMap<bigint, string>([...rows, ...expected], compareFor(IntegerType)));
     assert.ok((await unitLines(both, many)).filter((line) => line.startsWith('piece ')).length > 4);
     assert.match((await logLines(both, many))[0]!, /^plan pieces=\d+ over=\.inputs\.table /);
+  });
+
+  it('cuts pieces over an input only a function that runs before the program goes over', async () => {
+    const TextType = DictType(IntegerType, StringType);
+    const added = e3.input('added', SalesType);
+    const texts = e3.input('texts', TextType);
+    const EmitType = FunctionType([IntegerType, IntegerType], NullType);
+    const plain = await deploy(e3.streamTask('lengths_of', {
+      inputs: [e3.partition(added), e3.partition(texts)],
+      output: e3.output.dict(IntegerType, IntegerType),
+    }, ($, changes, table, emit) => {
+      $.for(changes, ($, amount, key) => {
+        $(emit(key, amount.add(table.get(key).length())));
+      });
+    }));
+    // The same rows, where the lengths are worked out by a function before the program
+    const lengths = East.function([SalesType, TextType, EmitType], NullType, ($, _changes, table, emit) => {
+      $.for(table, ($, text, key) => { $(emit(key, text.length())); });
+    });
+    const joined = East.function([CountsType, SalesType, TextType, EmitType], NullType, ($, lengths, changes, _table, emit) => {
+      $.for(changes, ($, amount, key) => { $(emit(key, amount.add(lengths.get(key)))); });
+    });
+    const task = decodeTaskObject(await storage.objects.read(repo, plain));
+    const program = await storage.objects.write(repo, encodeEastIR(joined.toIR()));
+    const before = [{ program: await storage.objects.write(repo, encodeEastIR(lengths.toIR())), merge: none }];
+    const after = await storage.objects.write(repo, encodeBeast2For(TaskObjectType)({ ...task, body: variant('east', { program, before }) }));
+
+    const rows = new SortedMap<bigint, string>(
+      Array.from({ length: 8000 }, (_, i) => [BigInt(i), `row-${i}`] as [bigint, string]), compareFor(IntegerType));
+    const changed = new SortedMap<bigint, bigint>([[7n, 1n], [4000n, 2n], [7999n, 3n]], compareFor(IntegerType));
+    const expected = new SortedMap<bigint, bigint>([[7n, 6n], [4000n, 10n], [7999n, 11n]], compareFor(IntegerType));
+
+    const one = await run(plain, [[SalesType, changed], [TextType, rows]]);
+    await assertOutput(one, CountsType, expected);
+    assert.deepEqual(await unitLines(plain, one), [], 'a program that only looks keys up in the table is one unit');
+
+    const many = await run(after, [[SalesType, changed], [TextType, rows]]);
+    await assertOutput(many, CountsType, expected);
+    assert.ok((await unitLines(after, many)).filter((line) => line.startsWith('piece ')).length > 4);
+    assert.match((await logLines(after, many))[0]!, /^plan pieces=\d+ over=\.inputs\.texts /);
   });
 
   it('re-runs only the pieces an insertion touches', async () => {
