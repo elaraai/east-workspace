@@ -130,6 +130,9 @@ export {
   environmentSpecObjectHashes,
 } from './environment.js';
 
+// Reading what a package is made of, whichever release exported it
+export { readStored, readsAsStored } from './stored.js';
+
 // Data structure and paths
 export {
   StructureType,
@@ -209,9 +212,6 @@ export {
   RecordObjectType,
   type RecordObject,
   decodeRecordObject,
-  RecordObjectBeforeSourcesType,
-  type RecordObjectBeforeSources,
-  decodeDeployedRecordObject,
   RecordIndexObjectType,
   type RecordIndexObject,
   decodeRecordIndexObject,

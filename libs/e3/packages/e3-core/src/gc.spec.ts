@@ -13,8 +13,8 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import { existsSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { DictType, IntegerType, StringType, StructType, SEGMENT_RULE_KEYED, encodeBeast2For, fromEastTypeValue, variant, some, none, toEastTypeValue } from '@elaraai/east';
-import { PackageObjectType, PackageDataType, TASK_OBJECT_KIND, TaskObjectType, DataRefType, RecordCommitType, RecordIndexObjectType, RecordObjectType, MigrationObjectType, MutationObjectType, EnvironmentSpecType, COLLECTION_MANIFEST_KIND, CollectionManifestType, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, RECORD_STATE_KIND, RecordStateType, UNIT_PLAN_KIND, UnitPlanType, WorkspaceRecordType, encodeCollectionManifest, encodeLoopItems, encodeLoopStep, encodeLoopSteps, encodeUnitPlan } from '@elaraai/e3-types';
+import { ArrayType, DictType, IntegerType, OptionType, StringType, StructType, VariantType, SEGMENT_RULE_KEYED, encodeBeast2For, fromEastTypeValue, variant, some, none, toEastTypeValue } from '@elaraai/east';
+import { FunctionObjectType, PackageObjectType, TASK_OBJECT_KIND, TaskBodyType, TaskInputType, TaskObjectType, DataRefType, RecordCommitType, RecordIndexObjectType, RecordObjectType, MigrationObjectType, MutationObjectType, EnvironmentSpecType, COLLECTION_MANIFEST_KIND, CollectionManifestType, COMPOSITE_RECORD_STATE_KIND, CompositeRecordStateType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, RECORD_STATE_KIND, RecordStateType, UNIT_PLAN_KIND, UnitPlanType, WorkspaceRecordType, encodeCollectionManifest, encodeLoopItems, encodeLoopStep, encodeLoopSteps, encodeUnitPlan } from '@elaraai/e3-types';
 import type { PackageObject, TaskObject } from '@elaraai/e3-types';
 import { gcTests } from './contract/index.js';
 import { GcReadError } from './errors.js';
@@ -32,6 +32,10 @@ import { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
 import { LocalStorage } from './storage/local/index.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import type { GcObjectEntry } from './storage/interfaces.js';
+import { computeHash } from './objects.js';
+
+/** A hash that stands for an object, by a name that says which. */
+const hashOf = (name: string): string => computeHash(new TextEncoder().encode(name));
 
 describe('over a local repository', () => {
   // Without the directory the repositories are in: gc needs none.
@@ -849,8 +853,8 @@ describe('gc', () => {
     });
 
     it('a genuine RecordObject IS traversed: each migration, its function and a split step\'s program stay reachable', async () => {
-      const VALUE_STEP = 'a-value-step'.padEnd(64, '0');
-      const ROWS_STEP = 'a-rows-step'.padEnd(64, '0');
+      const VALUE_STEP = hashOf('a-value-step');
+      const ROWS_STEP = hashOf('a-rows-step');
       const VALUE_BODY = '5'.repeat(64);
       const ROWS_BODY = '6'.repeat(64);
       const ROWS_PROGRAM = '7'.repeat(64);
@@ -1027,9 +1031,9 @@ describe('gc', () => {
       // A loop runs no program of its own: unwalked, its step's tasks would be
       // swept, and with them the programs every step runs.
       const loop = 'a-loop-task'.padEnd(64, '0');
-      const prepare = 'a-step-task'.padEnd(64, '0');
-      const commit = 'another-step-task'.padEnd(64, '0');
-      const condition = 'a-condition-task'.padEnd(64, '0');
+      const prepare = hashOf('a-step-task');
+      const commit = hashOf('another-step-task');
+      const condition = hashOf('a-condition-task');
       const CONDITION_PROGRAM = '7'.repeat(64);
       const COMMIT_PROGRAM = '8'.repeat(64);
       const plain: TaskObject = { ...task, inputs: [], output: { path: [], kind: variant('value', null) }, environment: none };
@@ -1069,8 +1073,8 @@ describe('gc', () => {
 
     it('keeps the loop whose steps a task collects, and what its output merges with, reachable', async () => {
       const collect = 'a-collect-task'.padEnd(64, '0');
-      const loop = 'the-loop-it-collects'.padEnd(64, '0');
-      const step = 'its-step-task'.padEnd(64, '0');
+      const loop = hashOf('the-loop-it-collects');
+      const step = hashOf('its-step-task');
       const plain: TaskObject = { ...task, inputs: [], output: { path: [], kind: variant('value', null) }, environment: none };
       const objects = new Map([
         [collect, encodeBeast2For(TaskObjectType)({
@@ -1137,7 +1141,7 @@ describe('gc', () => {
       // walked when it is a manifest: marked and not walked, the manifest
       // would survive a sweep that took its header and every segment.
       const tree = 'tree'.padEnd(64, '0');
-      const manifest = 'manifest'.padEnd(64, '0');
+      const manifest = hashOf('manifest');
       const objects = new Map([
         [tree, encodeBeast2For(StructType({ rows: DataRefType }))({ rows: variant('value', manifest) })],
         [manifest, manifestOf(0n, 2)],
@@ -1317,10 +1321,10 @@ describe('gc', () => {
     });
 
     it('keeps the loop\'s task and the steps before reachable from the last list of a loop\'s steps, as its success names it', async () => {
-      const loop = 'the-loop'.padEnd(64, '0');
-      const step = 'its-step-task'.padEnd(64, '0');
+      const loop = hashOf('the-loop');
+      const step = hashOf('its-step-task');
       const PROGRAM = '5'.repeat(64);
-      const first = 'the-first-steps'.padEnd(64, '0');
+      const first = hashOf('the-first-steps');
       const last = 'the-last-steps'.padEnd(64, '0');
       const runner = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
       const objects = new Map([
@@ -1358,17 +1362,17 @@ describe('gc', () => {
     });
 
     it('keeps every item a loop in flight runs over, and the index its step in flight reads, reachable from the list its plan pointer names', async () => {
-      const loop = 'a-loop-in-flight'.padEnd(64, '0');
+      const loop = hashOf('a-loop-in-flight');
       const PROGRAM = '5'.repeat(64);
-      const steps = 'its-steps'.padEnd(64, '0');
-      const earlier = 'its-first-items'.padEnd(64, '0');
-      const later = 'its-last-items'.padEnd(64, '0');
+      const steps = hashOf('its-steps');
+      const earlier = hashOf('its-first-items');
+      const later = hashOf('its-last-items');
       const INDEX = '4'.repeat(64);
       // An item that is itself a collection is a manifest, whose header and
       // segment stay too
       const HEADER = 'f'.repeat(64);
       const SEGMENT = '3'.repeat(64);
-      const nested = 'an-item-that-is-a-collection'.padEnd(64, '0');
+      const nested = hashOf('an-item-that-is-a-collection');
       const [ITEM_1, ITEM_2] = ['1'.repeat(64), '2'.repeat(64)];
       const objects = new Map([
         [steps, encodeLoopSteps({
@@ -1410,30 +1414,78 @@ describe('gc', () => {
     });
   });
 
-  // An object without a tag is recognised by its current shape alone: one of
-  // an earlier shape is an older e3's, whose repository is re-created
-  // (WIRE_MIGRATION.md), and gc walks nothing it names.
-  describe('an untagged object of an earlier shape', () => {
-    const trace = (objects: Map<string, Uint8Array>) =>
-      async (h: string): Promise<Uint8Array | null> => objects.get(h) ?? null;
+  // A package an earlier release exported is stored as that release wrote it,
+  // each object of the type it had then (WIRE_MIGRATION.md): gc keeps what it
+  // names as it does today's, whether the package is deployed or only installed.
+  describe('an object of an earlier shape', () => {
+    /** The mark's readers over a map of objects, with head reads and without. */
+    const marks = async (objects: Map<string, Uint8Array>, root: string): Promise<string[]> => {
+      const readObject = async (hash: string) => objects.get(hash) ?? null;
+      const readHead = async (hash: string, length: number) => objects.get(hash)?.subarray(0, length) ?? null;
+      const whole = [...await markReachable(readObject, new Set([root]))].sort();
+      assert.deepStrictEqual([...await markReachable(readObject, new Set([root]), { readHead })].sort(), whole, 'the same with head reads');
+      return whole;
+    };
+    const Names = DictType(StringType, StringType);
+    const runner = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
 
-    it('is a leaf: a package from before sources names nothing gc walks', async () => {
-      const value = '1'.repeat(64);
-      const root = 'a-records-era-package'.padEnd(64, '0');
-      const objects = new Map([[root, encodeBeast2For(StructType({
-        tasks: DictType(StringType, StringType),
-        data: PackageDataType,
-        functions: DictType(StringType, StringType),
-        records: DictType(StringType, StringType),
-      }))({
-        tasks: new Map(),
-        data: { structure: variant('struct', new Map()), refs: new Map([['inputs/x', variant('value', { hash: value, versions: new Map() })]]) },
-        functions: new Map(),
-        records: new Map(),
+    it('is walked as today\'s: a package from before sources, to all it names', async () => {
+      const [root, value, body, reads, mutates, program, migrates, key, build, tool] =
+        ['package', 'value', 'body', 'reads', 'mutates', 'program', 'migrates', 'key', 'build', 'tool'].map(hashOf) as [string, string, string, string, string, string, string, string, string, string];
+      const [task, fn, record, mutation, index, migration, environment] =
+        ['task', 'function', 'record', 'mutation', 'index', 'migration', 'environment'].map(hashOf) as [string, string, string, string, string, string, string];
+      const { sources: _packageSources, ...packageFields } = PackageObjectType.fields;
+      const { sources: _recordSources, ...recordFields } = RecordObjectType.fields;
+      const { path, partition } = TaskInputType.fields;
+      const { workspace_python: _workspacePython, ...environmentCases } = EnvironmentSpecType.cases;
+      const { loop: _loop, collect: _collect, ...bodies } = TaskBodyType.cases;
+      const at = [variant('field', 'inputs'), variant('field', 'x')];
+      const objects = new Map([
+        [root, encodeBeast2For(StructType(packageFields))({
+          tasks: new Map([['t', task]]),
+          data: { structure: variant('struct', new Map()), refs: new Map([['inputs/x', variant('value', { hash: value, versions: new Map() })]]) },
+          functions: new Map([['f', fn]]),
+          records: new Map([['r', record]]),
+        })],
+        // A task whose body predates loops, and whose inputs predate the index they may name
+        [task, encodeBeast2For(StructType({ ...TaskObjectType.fields, body: VariantType(bodies), inputs: ArrayType(StructType({ path, partition })) }))({
+          kind: TASK_OBJECT_KIND, body: variant('east', { program: body }), runner, inputs: [{ path: at, partition: none }],
+          output: { path: at, kind: variant('value', null) }, role: variant('data', null), environment: some(environment),
+        })],
+        [environment, encodeBeast2For(VariantType(environmentCases))(variant('tools', { files: [{ path: 'bin/solver', hash: tool }] }))],
+        [fn, encodeBeast2For(StructType({ ...FunctionObjectType.fields, inputs: ArrayType(StructType({ path, index: OptionType(StringType) })) }))({
+          bodyIr: reads, inputs: [{ path: at, index: none }], drafts: [], argTypes: [], outputType: toEastTypeValue(IntegerType), runner, environment: none,
+        })],
+        [record, encodeBeast2For(StructType(recordFields))({
+          path: 'records/r', mutations: new Map([['m', mutation]]), indexes: new Map([['i', index]]), migrations: [{ name: 's', migration }],
+        })],
+        [mutation, encodeBeast2For(MutationObjectType)({ bodyIr: mutates, argTypes: [], runner, form: variant('reduce', null), programIr: program })],
+        [index, encodeBeast2For(RecordIndexObjectType)({
+          keyIr: key, multi: false, valueIr: none, keyType: toEastTypeValue(StringType), valueType: toEastTypeValue(StringType),
+          buildIr: build, runner, form: variant('entries', null),
+        })],
+        [migration, encodeBeast2For(MigrationObjectType)({
+          form: variant('value', null), from: toEastTypeValue(IntegerType), to: toEastTypeValue(IntegerType), bodyIr: migrates, programIr: '', runner,
+        })],
+      ]);
+
+      assert.deepStrictEqual(await marks(objects, root),
+        [root, value, body, reads, mutates, program, migrates, key, build, tool, task, fn, record, mutation, index, migration, environment].sort());
+    });
+
+    it('is a leaf when it is a user\'s own value of such a shape, whose text names no object', async () => {
+      const root = hashOf('a-user-value');
+      const objects = new Map([[root, encodeBeast2For(StructType({ path: StringType, mutations: Names }))({
+        path: 'records/plans', mutations: new Map([['a', 'not a hash'], ['b', '']]),
       })]]);
+      assert.deepStrictEqual(await marks(objects, root), [root]);
+    });
 
-      const reachable = await markReachable(trace(objects), new Set([root]));
-      assert.deepStrictEqual([...reachable], [root]);
+    it('is a leaf when it lacks a field with no empty value', async () => {
+      const root = hashOf('no-mutation');
+      const { form: _form, ...fields } = MutationObjectType.fields;
+      const objects = new Map([[root, encodeBeast2For(StructType(fields))({ bodyIr: hashOf('body'), argTypes: [], runner, programIr: hashOf('program') })]]);
+      assert.deepStrictEqual(await marks(objects, root), [root]);
     });
   });
 

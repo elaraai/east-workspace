@@ -621,31 +621,27 @@ describe('decodePackageObject', () => {
     assert.strictEqual(source?.type === 'file' ? source.value.path : undefined, '/deliveries/TABLE.beast2');
   });
 
-  it('refuses a package of an earlier shape, saying to re-export it', () => {
-    const refused = /the package object does not decode: the package was exported by an older e3 SDK — re-export it with the current one \(/;
+  it('reads a package of an earlier shape, which has none of what it lacks', () => {
+    const tasks = new Map([['t', 'a'.repeat(64)]]);
+    const functions = new Map([['f', 'b'.repeat(64)]]);
+    const records = new Map([['r', 'c'.repeat(64)]]);
+    const data = { structure: variant('struct', new Map()), refs: new Map() };
+    const none = new Map<string, string>();
+    const same = equalFor(PackageObjectType);
+    const Names = DictType(StringType, StringType);
     // Before functions, before records, and before sources.
-    const earlier = [
-      encodeBeast2For(StructType({ tasks: DictType(StringType, StringType), data: PackageDataType }))({
-        tasks: new Map([['t', 'a'.repeat(64)]]),
-        data: { structure: variant('struct', new Map()), refs: new Map() },
-      }),
-      encodeBeast2For(StructType({
-        tasks: DictType(StringType, StringType), data: PackageDataType, functions: DictType(StringType, StringType),
-      }))({
-        tasks: new Map([['t', 'a'.repeat(64)]]),
-        data: { structure: variant('struct', new Map()), refs: new Map() },
-        functions: new Map([['f', 'b'.repeat(64)]]),
-      }),
-      encodeBeast2For(StructType({
-        tasks: DictType(StringType, StringType), data: PackageDataType,
-        functions: DictType(StringType, StringType), records: DictType(StringType, StringType),
-      }))({
-        tasks: new Map([['t', 'a'.repeat(64)]]),
-        data: { structure: variant('struct', new Map()), refs: new Map() },
-        functions: new Map([['f', 'b'.repeat(64)]]),
-        records: new Map([['r', 'c'.repeat(64)]]),
-      }),
+    const [tasksAlone, withFunctions, withRecords] = [
+      encodeBeast2For(StructType({ tasks: Names, data: PackageDataType }))({ tasks, data }),
+      encodeBeast2For(StructType({ tasks: Names, data: PackageDataType, functions: Names }))({ tasks, data, functions }),
+      encodeBeast2For(StructType({ tasks: Names, data: PackageDataType, functions: Names, records: Names }))({ tasks, data, functions, records }),
     ];
-    for (const bytes of earlier) assert.throws(() => decodePackageObject(bytes), refused);
+    assert.ok(same(decodePackageObject(tasksAlone), { tasks, data, functions: none, records: none, sources: new Map() }));
+    assert.ok(same(decodePackageObject(withFunctions), { tasks, data, functions, records: none, sources: new Map() }));
+    assert.ok(same(decodePackageObject(withRecords), { tasks, data, functions, records, sources: new Map() }));
+  });
+
+  it('refuses a package of a shape that is none, saying to re-export it', () => {
+    assert.throws(() => decodePackageObject(encodeBeast2For(StructType({ tasks: DictType(StringType, StringType) }))({ tasks: new Map() })),
+      /the package object does not decode: the package was exported by an older e3 SDK — re-export it with the current one \(/);
   });
 });

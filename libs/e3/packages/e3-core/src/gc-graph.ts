@@ -14,9 +14,10 @@
  */
 
 import { decodeBeast2, isTypeValueStructurallyEqual, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue, type ValueTypeOf } from '@elaraai/east';
-import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType, TwoPassProgramType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, twoPassProgramObjects, type DataRef, type EnvironmentSpec, type FunctionObject, type MigrationObject, type MutationObject, type PackageObject, type RecordCommit, type RecordIndexObject, type RecordObject } from '@elaraai/e3-types';
+import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType, TwoPassProgramType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, readStored, readsAsStored, twoPassProgramObjects, type DataRef } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
 import { GcReadError, ObjectNotFoundError } from './errors.js';
+import { isObjectHash } from './objects.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
 /** Head read sizes the header-first mark tries, in order — the sequence
@@ -105,7 +106,8 @@ export type GcChildKind =
  * hashes by what the object is: a kind-tagged object by its tag (a manifest, a
  * record state, a task object, a two-pass program, a unit plan, a loop's step
  * or the list of its steps), any other by its shape (a
- * package, a tree, a commit…). Objects known to be leaves (IR blobs, segment
+ * package, a tree, a commit…), and one an earlier release wrote as today's of
+ * its kind. Objects known to be leaves (IR blobs, segment
  * objects) are marked reachable without reading; see {@link GcChildKind} for
  * how a dataset value is treated.
  *
@@ -211,10 +213,9 @@ export async function markFrom(
     // A shape that names other objects is decoded to find them. One that does
     // not decode names objects that cannot be known, which a sweep would then
     // delete: the mark stops instead.
-    let children: { hash: string; kind: GcChildKind }[];
+    let children: GcChild[];
     try {
-      const decoded = decodeBeast2(data);
-      children = extractChildren(decoded.type, decoded.value);
+      children = childrenOf(data);
     } catch (err) {
       throw new GcReadError(hash, messageOf(err), true);
     }
@@ -321,122 +322,74 @@ function messageOf(err: unknown): string {
 // Type Detection Helpers
 // =============================================================================
 
-// EastTypeValue is a variant object: { type: string, value: any }
-// For Struct: type.type === "Struct", type.value is Array<{ name: string, type: EastTypeValue }>
-// For Variant: type.type === "Variant", type.value is Array<{ name: string, type: EastTypeValue }>
+/** What an object names, and how it is treated. */
+type GcChild = { hash: string; kind: GcChildKind };
 
-type StructFieldSpec = { readonly name: string; readonly type: EastTypeValue };
-
-/** A struct type's field names and East types, in wire order. */
-function structFieldsOf(type: EastType): readonly StructFieldSpec[] {
-  return toEastTypeValue(type).value as readonly StructFieldSpec[];
-}
-
-/** A variant type's case names, in wire order. */
-function variantNamesOf(type: EastType): readonly string[] {
-  return (toEastTypeValue(type).value as { name: string }[]).map((c) => c.name);
-}
-
-/**
- * Whether a decoded type is a struct whose fields match `expected` in exact
- * wire order AND structural East field type: prevents benign or crafted user
- * structs that merely share field names from crashing GC traversal.
- */
-function isStructOf(type: EastTypeValue, expected: readonly StructFieldSpec[]): boolean {
-  if (type.type !== 'Struct') return false;
-  if (type.value.length !== expected.length) return false;
-  for (let i = 0; i < expected.length; i++) {
-    const actual = type.value[i]!;
-    const spec = expected[i]!;
-    if (actual.name !== spec.name || !isTypeValueStructurallyEqual(actual.type, spec.type)) return false;
-  }
-  return true;
-}
-
-/** Whether `type` is a struct whose leading fields match `prefix` in exact name AND structural type. */
-function hasStructPrefix(type: EastTypeValue, prefix: readonly StructFieldSpec[]): boolean {
-  if (type.type !== 'Struct' || type.value.length < prefix.length) return false;
-  for (let i = 0; i < prefix.length; i++) {
-    const actual = type.value[i]!;
-    const spec = prefix[i]!;
-    if (actual.name !== spec.name || !isTypeValueStructurallyEqual(actual.type, spec.type)) return false;
-  }
-  return true;
-}
-
-const PACKAGE_OBJECT_FIELDS = structFieldsOf(PackageObjectType);
-const FUNCTION_OBJECT_FIELDS = structFieldsOf(FunctionObjectType);
-const RECORD_OBJECT_FIELDS = structFieldsOf(RecordObjectType);
-const RECORD_INDEX_OBJECT_FIELDS = structFieldsOf(RecordIndexObjectType);
-const MUTATION_OBJECT_FIELDS = structFieldsOf(MutationObjectType);
-const MIGRATION_OBJECT_FIELDS = structFieldsOf(MigrationObjectType);
-const RECORD_COMMIT_FIELDS = structFieldsOf(RecordCommitType);
-const ENVIRONMENT_SPEC_CASES = variantNamesOf(EnvironmentSpecType);
-
-/** Whether a decoded type is an EnvironmentSpec: a variant of exactly its
- *  cases, in order. */
-function isEnvironmentSpecShape(type: EastTypeValue): boolean {
-  if (type.type !== 'Variant') return false;
-  const names = type.value.map((c) => c.name);
-  return names.length === ENVIRONMENT_SPEC_CASES.length && names.every((name, i) => name === ENVIRONMENT_SPEC_CASES[i]);
-}
-
-/** A kind of object that names other objects and carries a `kind` tag. */
-interface TaggedKind {
-  /** The kind's field descriptors (name + structural type), in wire order.
-   *  A later version appends fields, so its prefix matches these. */
-  readonly fields: readonly StructFieldSpec[];
+/** A kind of object that names other objects. */
+interface NamingKind {
+  /** The kind's type, as this release writes it. */
+  readonly type: EastTypeValue;
+  /** Reads an object of the kind, whichever release wrote it. */
+  readonly read: (data: Uint8Array) => unknown;
   /** The objects a value of the kind names, and how each is treated. */
-  readonly children: (value: unknown) => { hash: string; kind: GcChildKind }[];
+  readonly children: (value: unknown) => GcChild[];
 }
 
 /**
- * A tagged kind, from its type and what a value of it names.
+ * A kind of object that names others, from its type and what a value of it
+ * names.
  *
- * @param type - The kind's type, whose field names and types a value's begin with
+ * @param type - The kind's type
  * @param children - What a value of the kind names
  * @returns The kind
  */
-function taggedKind<T extends EastType>(type: T, children: (value: ValueTypeOf<T>) => { hash: string; kind: GcChildKind }[]): TaggedKind {
-  // The mark gives a kind only a value decoded under a type whose leading
-  // fields match both the kind's names and structural East types, and whose
-  // `kind` is its tag.
-  return { fields: structFieldsOf(type), children: (value) => children(value as ValueTypeOf<T>) };
+function namingKind<T extends EastType>(type: T, children: (value: ValueTypeOf<T>) => GcChild[]): NamingKind {
+  return { type: toEastTypeValue(type), read: readStored(type), children: (value) => children(value as ValueTypeOf<T>) };
+}
+
+/** Whether a type is a struct that begins with the fields of `now`, each of
+ *  the same name and type, as a later version of a tagged kind's does. */
+function isLaterForm(type: EastTypeValue, now: EastTypeValue): boolean {
+  if (type.type !== 'Struct' || now.type !== 'Struct') return false;
+  return now.value.every((field, i) => {
+    const held = type.value[i];
+    return held !== undefined && held.name === field.name && isTypeValueStructurallyEqual(held.type, field.type);
+  });
 }
 
 /**
  * Every kind-tagged object, by its tag: the mark dispatches on the tag.
  *
  * @remarks
- * An object is walked as a kind when its fields begin with the kind's and its
- * `kind` is the kind's tag. A struct of that shape carrying another tag is a
- * user value, and a leaf. A later version appends fields, so it is walked for
- * the fields this build knows. A new kind is one more entry here, with its
- * tests.
+ * An object is walked as a kind when its type reads as the kind's
+ * ({@link readsAsStored}) and its `kind` is the kind's tag. A struct of that
+ * shape carrying another tag is a user value, and a leaf. A later version
+ * appends fields, so it is walked for the fields this build knows
+ * ({@link isLaterForm}). A new kind is one more entry here, with its tests.
  *
  * A tagged object this does not recognise is a leaf: what it names goes
  * unmarked, and the next sweep deletes it.
  */
-const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind>([
-  [COLLECTION_MANIFEST_KIND, taggedKind(CollectionManifestType, (manifest) => [
+const TAGGED_KINDS: ReadonlyMap<string, NamingKind> = new Map<string, NamingKind>([
+  [COLLECTION_MANIFEST_KIND, namingKind(CollectionManifestType, (manifest) => [
       // The header bytes every segment is written under — what makes a splice
       // possible, and the one object an empty collection still names.
       { hash: manifest.header, kind: 'leaf' },
       // Level 0 entries are segment objects; above it they are child
       // manifests, which name objects of their own.
-      ...manifest.entries.map((entry): { hash: string; kind: GcChildKind } => ({ hash: entry.hash, kind: manifest.level === 0n ? 'leaf' : 'node' })),
+      ...manifest.entries.map((entry): GcChild => ({ hash: entry.hash, kind: manifest.level === 0n ? 'leaf' : 'node' })),
     ])],
-  [RECORD_STATE_KIND, taggedKind(RecordStateType, (state) => [
+  [RECORD_STATE_KIND, namingKind(RecordStateType, (state) => [
       { hash: state.primary, kind: 'value' },
       // The declaration an index was built under must outlive the package
       // that declared it: a state read at an older commit names it.
-      ...[...state.indexes.values()].flatMap((entry): { hash: string; kind: GcChildKind }[] => [
+      ...[...state.indexes.values()].flatMap((entry): GcChild[] => [
         { hash: entry.manifest, kind: 'value' },
         { hash: entry.index, kind: 'node' },
       ]),
     ])],
-  [COMPOSITE_RECORD_STATE_KIND, taggedKind(CompositeRecordStateType, (state) => {
-      const children: { hash: string; kind: GcChildKind }[] = [
+  [COMPOSITE_RECORD_STATE_KIND, namingKind(CompositeRecordStateType, (state) => {
+      const children: GcChild[] = [
         { hash: state.primary, kind: 'value' },
       ];
       for (const sourceHash of state.sources.values()) {
@@ -453,13 +406,13 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
       }
       return children;
     })],
-  [TASK_OBJECT_KIND, taggedKind(TaskObjectType, (task) => {
+  [TASK_OBJECT_KIND, namingKind(TaskObjectType, (task) => {
       // The program or the command IR, and what the output folds with: every
       // one an IR blob or a value, which name nothing — but a program that
       // emits a Dict, which may be two functions' names. A loop names its
       // step's tasks, and its condition's, each a task object of its own; what
       // collects a loop's steps names the loop's.
-      const children: { hash: string; kind: GcChildKind }[] = [];
+      const children: GcChild[] = [];
       const body = task.body;
       switch (body.type) {
         case 'east': children.push({ hash: body.value.program, kind: task.output.kind.type === 'dict' ? 'value' : 'leaf' }); break;
@@ -483,14 +436,14 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
       return children;
     })],
   // Its functions, and the first's merge: IR blobs
-  [TWO_PASS_PROGRAM_KIND, taggedKind(TwoPassProgramType, (program) => twoPassProgramObjects(program).map((hash) => ({ hash, kind: 'leaf' })))],
-  [UNIT_PLAN_KIND, taggedKind(UnitPlanType, (plan) => {
+  [TWO_PASS_PROGRAM_KIND, namingKind(TwoPassProgramType, (program) => twoPassProgramObjects(program).map((hash) => ({ hash, kind: 'leaf' })))],
+  [UNIT_PLAN_KIND, namingKind(UnitPlanType, (plan) => {
       // The task, whose program the units run. A piece's inputs and a merge's
       // parts are dataset values, which may be manifests naming segment
       // objects; a merge's key range is a small value that names nothing. The
       // plan of the stage before is walked too: a success names only its last,
       // and gc finds the task's units through the plans it names.
-      const children: { hash: string; kind: GcChildKind }[] = [{ hash: plan.task, kind: 'node' }];
+      const children: GcChild[] = [{ hash: plan.task, kind: 'node' }];
       if (plan.previous.type === 'some') children.push({ hash: plan.previous.value, kind: 'node' });
       if (plan.stage.type === 'pieces') {
         for (const inputs of plan.stage.value) {
@@ -504,53 +457,101 @@ const TAGGED_KINDS: ReadonlyMap<string, TaggedKind> = new Map<string, TaggedKind
       }
       return children;
     })],
-  [LOOP_STEP_KIND, taggedKind(LoopStepType, (step) => {
+  [LOOP_STEP_KIND, namingKind(LoopStepType, (step) => {
       // The state the step left and what it adds to the collected output are
       // dataset values, which may be manifests naming segment objects. The
       // executions of its tasks are records, not objects: the history's prune
       // keeps them beside the step.
-      const children: { hash: string; kind: GcChildKind }[] = [{ hash: step.state, kind: 'value' }];
+      const children: GcChild[] = [{ hash: step.state, kind: 'value' }];
       if (step.part.type === 'some') children.push({ hash: step.part.value, kind: 'value' });
       return children;
     })],
-  [LOOP_STEPS_KIND, taggedKind(LoopStepsType, (steps) => {
+  [LOOP_STEPS_KIND, namingKind(LoopStepsType, (steps) => {
       // The loop's task, whose step tasks' programs its steps ran, and the
       // steps before these: a success names only the last. Each step listed,
       // and each execution the last has started, is an execution, by its
       // inputs hash and a task the loop's task names, which names no object.
       // The items the loop runs over, a list of their own, and the index the
       // step in flight reads are objects nothing else names.
-      const children: { hash: string; kind: GcChildKind }[] = [{ hash: steps.task, kind: 'node' }];
+      const children: GcChild[] = [{ hash: steps.task, kind: 'node' }];
       if (steps.previous.type === 'some') children.push({ hash: steps.previous.value, kind: 'node' });
       if (steps.items.type === 'some') children.push({ hash: steps.items.value, kind: 'node' });
       if (steps.index.type === 'some') children.push({ hash: steps.index.value, kind: 'value' });
       return children;
     })],
-  [LOOP_ITEMS_KIND, taggedKind(LoopItemsType, (list) => {
+  [LOOP_ITEMS_KIND, namingKind(LoopItemsType, (list) => {
       // Each item a step reads is a dataset value, which may be a manifest
       // naming segment objects, as an `e3.forEach` unit's item is; and the
       // items before these.
-      const children: { hash: string; kind: GcChildKind }[] = list.items.map((item) => ({ hash: item, kind: 'value' }));
+      const children: GcChild[] = list.items.map((item) => ({ hash: item, kind: 'value' }));
       if (list.previous.type === 'some') children.push({ hash: list.previous.value, kind: 'node' });
       return children;
     })],
 ]);
 
 /**
- * Whether a decoded struct type begins with the field list of any registered
- * tagged kind. Used on the header probe to decide whether the object must be
- * read whole; once decoded, {@link extractChildren} dispatches strictly by
- * `(value as { kind?: unknown }).kind` and verifies that kind's field prefix
- * so tagged kinds whose field names share a prefix (such as `$record` and
- * `$composite_record`) can never collide.
+ * Every object without a tag that names others, which the mark tells by its
+ * type: one that reads as the kind's ({@link readsAsStored}), so a package an
+ * earlier release exported keeps what it names as today's does.
  */
-function hasTaggedKindShape(type: EastTypeValue): boolean {
-  if (type.type !== 'Struct') return false;
-  for (const kind of TAGGED_KINDS.values()) {
-    if (hasStructPrefix(type, kind.fields)) return true;
-  }
-  return false;
-}
+const SHAPED_KINDS: readonly NamingKind[] = [
+  namingKind(PackageObjectType, (pkg) => [
+    ...[...pkg.tasks.values(), ...pkg.functions.values(), ...pkg.records.values()].map((hash): GcChild => ({ hash, kind: 'node' })),
+    // The value each inline dataset ref names. A collection's value is a
+    // manifest naming other objects, so the ref's root is a `value`: it is
+    // marked whatever happens to it, and walked only far enough to find the
+    // segments it names.
+    ...[...pkg.data.refs.values()].flatMap((ref): GcChild[] => ref.type === 'value' ? [{ hash: ref.value.hash, kind: 'value' }] : []),
+  ]),
+  namingKind(FunctionObjectType, (fn) => {
+    const children: GcChild[] = [{ hash: fn.bodyIr, kind: 'leaf' }]; // IR is a leaf
+    if (fn.environment.type === 'some') children.push({ hash: fn.environment.value, kind: 'node' }); // walk the spec's blobs
+    return children;
+  }),
+  namingKind(RecordObjectType, (record) => {
+    const children: GcChild[] = [
+      ...[...record.mutations.values(), ...record.indexes.values(), ...record.migrations.map((step) => step.migration)]
+        .map((hash): GcChild => ({ hash, kind: 'node' })),
+    ];
+    for (const { kind } of record.sources.values()) {
+      if (kind.type !== 'load') continue;
+      // Each program may be two functions' names
+      children.push(
+        { hash: kind.value.bodyIr, kind: 'leaf' },
+        { hash: kind.value.primaryIr, kind: 'value' },
+        { hash: kind.value.deltaIr, kind: 'value' },
+      );
+    }
+    return children;
+  }),
+  namingKind(RecordIndexObjectType, (index) => {
+    const children: GcChild[] = [{ hash: index.keyIr, kind: 'leaf' }, { hash: index.buildIr, kind: 'leaf' }];
+    if (index.valueIr.type === 'some') children.push({ hash: index.valueIr.value, kind: 'leaf' });
+    // A summary's build sums its pieces by its merge (#1039), an IR blob: a
+    // reindex at any commit the state is read at runs it.
+    if (index.form.type === 'summary') children.push({ hash: index.form.value.mergeIr, kind: 'leaf' });
+    return children;
+  }),
+  // A record with no delta addressed by key runs its reducer whole, and its
+  // mutations name no program. One that is named may be two functions' names.
+  namingKind(MutationObjectType, (mutation) => [{ hash: mutation.bodyIr, kind: 'leaf' }, { hash: mutation.programIr, kind: 'value' }]),
+  // A value step runs its own function, and names no program.
+  namingKind(MigrationObjectType, (step) => [{ hash: step.bodyIr, kind: 'leaf' }, { hash: step.programIr, kind: 'leaf' }]),
+  // Every file the spec names is a Blob that names nothing; an image names no
+  // object at all.
+  namingKind(EnvironmentSpecType, (spec) => environmentSpecObjectHashes(spec).map((hash) => ({ hash, kind: 'leaf' }))),
+  namingKind(RecordCommitType, (commit) => {
+    // The state may be a manifest naming segment objects, so it is marked and
+    // then classified; a plain value blob is never read.
+    const children: GcChild[] = [{ hash: commit.state, kind: 'value' }];
+    if (commit.parent.type === 'some') children.push({ hash: commit.parent.value, kind: 'node' }); // walk the chain
+    if (commit.args.type === 'some') children.push({ hash: commit.args.value, kind: 'leaf' }); // args tuple is a leaf
+    // The delta is a collection like any other, so it may be a manifest naming
+    // segment objects: marked, then classified, never read as a value.
+    if (commit.delta.type === 'some') children.push({ hash: commit.delta.value, kind: 'value' });
+    return children;
+  }),
+];
 
 /**
  * Check if a field type is a DataRef (Variant with cases: unassigned, null, value, tree).
@@ -572,163 +573,52 @@ function isTreeObjectShape(type: EastTypeValue): boolean {
 
 /**
  * Whether an object of this type names other objects, so the mark must read
- * it whole: every shape {@link extractChildren} traverses.
+ * it whole: every shape {@link childrenOf} traverses.
  */
-function isStructuralShape(t: EastTypeValue): boolean {
-  return hasTaggedKindShape(t) || isStructOf(t, PACKAGE_OBJECT_FIELDS) || isStructOf(t, FUNCTION_OBJECT_FIELDS)
-    || isStructOf(t, RECORD_OBJECT_FIELDS) || isStructOf(t, MUTATION_OBJECT_FIELDS) || isEnvironmentSpecShape(t)
-    || isStructOf(t, RECORD_COMMIT_FIELDS) || isTreeObjectShape(t) || isStructOf(t, RECORD_INDEX_OBJECT_FIELDS)
-    || isStructOf(t, MIGRATION_OBJECT_FIELDS);
+function isStructuralShape(type: EastTypeValue): boolean {
+  return [...TAGGED_KINDS.values()].some((kind) => readsAsStored(type, kind.type) || isLaterForm(type, kind.type))
+    || SHAPED_KINDS.some((kind) => readsAsStored(type, kind.type)) || isTreeObjectShape(type);
 }
 
 /**
- * Extract child hashes from a decoded BEAST2 object based on its type.
- * Returns each child with the {@link GcChildKind} that decides whether it is
- * marked, read, or both.
+ * What an object of a structural shape names ({@link isStructuralShape}), each
+ * with the {@link GcChildKind} that decides whether it is marked, read, or
+ * both.
+ *
+ * @remarks
+ * A name that is no object's hash names nothing, and is passed over: a
+ * mutation with no program says so with an empty one, and a user value whose
+ * type happens to be a kind's holds text of its own.
+ *
+ * @param data - The object
+ * @returns What it names
+ * @throws {Error} When the object does not decode.
  */
-function extractChildren(
-  t: EastTypeValue,
-  value: unknown
-): { hash: string; kind: GcChildKind }[] {
-  const children: { hash: string; kind: GcChildKind }[] = [];
+function childrenOf(data: Uint8Array): GcChild[] {
+  return namedBy(readBeast2Type(data), data).filter(({ hash }) => isObjectHash(hash));
+}
 
-  // A kind-tagged object dispatches directly on its `kind` tag and validates
-  // that its struct fields begin with that kind's declared fields. A struct of
-  // a tagged kind's shape carrying another tag is a user value, and a leaf.
-  if (t.type === 'Struct') {
-    const tag = (value as { kind?: unknown }).kind;
-    if (typeof tag === 'string') {
-      const kind = TAGGED_KINDS.get(tag);
-      if (kind !== undefined && hasStructPrefix(t, kind.fields)) {
-        return kind.children(value);
-      }
-    }
+/** What an object of a type names, as its kind says. */
+function namedBy(type: EastTypeValue, data: Uint8Array): GcChild[] {
+  // A kind-tagged object is of the kind whose shape and tag it carries. A
+  // struct of a tagged kind's shape carrying another tag is a user value.
+  for (const [tag, kind] of TAGGED_KINDS) {
+    const reads = readsAsStored(type, kind.type);
+    if (!reads && !isLaterForm(type, kind.type)) continue;
+    const value = reads ? kind.read(data) : decodeBeast2(data).value;
+    if ((value as { kind: unknown }).kind === tag) return kind.children(value);
   }
 
-  if (isStructOf(t, PACKAGE_OBJECT_FIELDS)) {
-    const pkg = value as PackageObject;
-    for (const taskHash of pkg.tasks.values()) {
-      children.push({ hash: taskHash, kind: 'node' });
-    }
-    for (const fnHash of pkg.functions.values()) {
-      children.push({ hash: fnHash, kind: 'node' });
-    }
-    for (const recHash of pkg.records.values()) {
-      children.push({ hash: recHash, kind: 'node' });
-    }
-    // Extract value hashes from inline per-dataset refs. A collection's value
-    // is a manifest naming other objects, so the ref's root is a `value`: it
-    // is marked whatever happens to it, and walked only far enough to find
-    // the segments it names.
-    for (const ref of pkg.data.refs.values()) {
-      if (ref.type === 'value') children.push({ hash: ref.value.hash, kind: 'value' });
-    }
-    return children;
-  }
+  const shaped = SHAPED_KINDS.find((kind) => readsAsStored(type, kind.type));
+  if (shaped !== undefined) return shaped.children(shaped.read(data));
 
-  if (isStructOf(t, FUNCTION_OBJECT_FIELDS)) {
-    const fn = value as FunctionObject;
-    children.push({ hash: fn.bodyIr, kind: 'leaf' }); // IR is a leaf
-    if (fn.environment.type === 'some') {
-      children.push({ hash: fn.environment.value, kind: 'node' }); // walk the spec's blobs
-    }
-    return children;
-  }
-
-  if (isStructOf(t, RECORD_OBJECT_FIELDS)) {
-    const rec = value as RecordObject;
-    for (const mutHash of rec.mutations.values()) {
-      children.push({ hash: mutHash, kind: 'node' });
-    }
-    for (const indexHash of rec.indexes.values()) {
-      children.push({ hash: indexHash, kind: 'node' });
-    }
-    for (const step of rec.migrations) {
-      children.push({ hash: step.migration, kind: 'node' });
-    }
-    for (const source of rec.sources.values()) {
-      if (source.kind.type === 'load') {
-        // Each program may be two functions' names
-        children.push(
-          { hash: source.kind.value.bodyIr, kind: 'leaf' },
-          { hash: source.kind.value.primaryIr, kind: 'value' },
-        );
-        if (source.kind.value.deltaIr !== '') {
-          children.push({ hash: source.kind.value.deltaIr, kind: 'value' });
-        }
-      }
-    }
-    return children;
-  }
-
-  if (isStructOf(t, RECORD_INDEX_OBJECT_FIELDS)) {
-    const index = value as RecordIndexObject;
-    children.push(
-      { hash: index.keyIr, kind: 'leaf' },
-      { hash: index.buildIr, kind: 'leaf' },
-    );
-    if (index.valueIr.type === 'some') children.push({ hash: index.valueIr.value, kind: 'leaf' });
-    // A summary's build sums its pieces by its merge (#1039), an IR blob: a
-    // reindex at any commit the state is read at runs it.
-    if (index.form.type === 'summary') children.push({ hash: index.form.value.mergeIr, kind: 'leaf' });
-    return children;
-  }
-
-  if (isStructOf(t, MUTATION_OBJECT_FIELDS)) {
-    const mut = value as MutationObject;
-    children.push({ hash: mut.bodyIr, kind: 'leaf' }); // IR is a leaf
-    // A record with no delta addressed by key runs its reducer whole, and its
-    // mutations name no program. One that is named may be two functions' names.
-    if (mut.programIr !== '') children.push({ hash: mut.programIr, kind: 'value' });
-    return children;
-  }
-
-  if (isStructOf(t, MIGRATION_OBJECT_FIELDS)) {
-    const step = value as MigrationObject;
-    children.push({ hash: step.bodyIr, kind: 'leaf' }); // IR is a leaf
-    // A value step runs its own function, and names no program.
-    if (step.programIr !== '') children.push({ hash: step.programIr, kind: 'leaf' });
-    return children;
-  }
-
-  if (isEnvironmentSpecShape(t)) {
-    // Every file the spec names is a Blob that names nothing; an image names
-    // no object at all.
-    for (const hash of environmentSpecObjectHashes(value as EnvironmentSpec)) children.push({ hash, kind: 'leaf' });
-    return children;
-  }
-
-  if (isStructOf(t, RECORD_COMMIT_FIELDS)) {
-    const commit = value as RecordCommit;
-    // The state may be a manifest naming segment objects, so it is marked and
-    // then classified; a plain value blob is never read.
-    children.push({ hash: commit.state, kind: 'value' });
-    if (commit.parent.type === 'some') {
-      children.push({ hash: commit.parent.value, kind: 'node' }); // walk the chain
-    }
-    if (commit.args.type === 'some') {
-      children.push({ hash: commit.args.value, kind: 'leaf' }); // args tuple is a leaf
-    }
-    // The delta is a collection like any other, so it may be a manifest naming
-    // segment objects: marked, then classified, never read as a value.
-    if (commit.delta.type === 'some') {
-      children.push({ hash: commit.delta.value, kind: 'value' });
-    }
-    return children;
-  }
-
-  if (isTreeObjectShape(t)) {
-    // Every field a DataRef, as the shape says.
-    const tree = value as Record<string, DataRef>;
-    for (const ref of Object.values(tree)) {
-      if (ref.type === 'tree') {
-        children.push({ hash: ref.value, kind: 'node' }); // subtree needs traversal
-      } else if (ref.type === 'value') {
-        children.push({ hash: ref.value, kind: 'value' }); // may be a manifest
-      }
-      // 'unassigned' and 'null': no hash to follow
-    }
-    return children;
+  if (isTreeObjectShape(type)) {
+    // Every field a DataRef, as the shape says. An unassigned and a null one
+    // name nothing.
+    return Object.values(decodeBeast2(data).value as Record<string, DataRef>).flatMap((ref): GcChild[] =>
+      ref.type === 'tree' ? [{ hash: ref.value, kind: 'node' }] // subtree needs traversal
+        : ref.type === 'value' ? [{ hash: ref.value, kind: 'value' }] // may be a manifest
+        : []);
   }
 
   return []; // Unknown type: leaf, no children
@@ -842,9 +732,9 @@ export async function touchReachable(storage: StorageBackend, repo: string, root
   const { readObject, readHead } = gcObjectReaders(storage, repo);
   const touched = await markReachable(readObject, new Set(options.held), { readHead });
   const walk = { gone: false };
-  let level: { hash: string; kind: GcChildKind }[] = [...roots].map((hash) => ({ hash, kind: 'value' }));
+  let level: GcChild[] = [...roots].map((hash) => ({ hash, kind: 'value' }));
   while (level.length > 0) {
-    const fresh: { hash: string; kind: GcChildKind }[] = [];
+    const fresh: GcChild[] = [];
     for (const object of level) {
       if (touched.has(object.hash)) continue;
       touched.add(object.hash);
@@ -864,7 +754,7 @@ export async function touchReachable(storage: StorageBackend, repo: string, root
 
     // What the ones that may name others name: a leaf names nothing, and is
     // never read
-    const next: { hash: string; kind: GcChildKind }[] = [];
+    const next: GcChild[] = [];
     await eachAtMost(fresh.filter(({ kind }) => kind !== 'leaf'), OBJECT_CONCURRENCY, async ({ hash }) => {
       if (walk.gone) return;
       const head = await readTouched(() => readHeadType(readHead, hash), (read) => read.missing);
@@ -878,10 +768,9 @@ export async function touchReachable(storage: StorageBackend, repo: string, root
         walk.gone = true;
         return;
       }
-      let children: { hash: string; kind: GcChildKind }[];
+      let children: GcChild[];
       try {
-        const decoded = decodeBeast2(data);
-        children = extractChildren(decoded.type, decoded.value);
+        children = childrenOf(data);
       } catch (err) {
         throw new GcReadError(hash, messageOf(err), true);
       }

@@ -15,8 +15,9 @@
  * - **Task**: A computation with input/output paths (stored separately)
  */
 
-import { StructType, StringType, IntegerType, VariantType, NullType, DictType, ValueTypeOf, decodeBeast2For } from '@elaraai/east';
+import { StructType, StringType, IntegerType, VariantType, NullType, DictType, ValueTypeOf } from '@elaraai/east';
 import { DatasetRefType } from './dataset-ref.js';
+import { readStored } from './stored.js';
 import { StructureType } from './structure.js';
 
 /**
@@ -101,23 +102,20 @@ export type PackageObjectType = typeof PackageObjectType;
 
 export type PackageObject = ValueTypeOf<typeof PackageObjectType>;
 
-const decodeCurrent = decodeBeast2For(PackageObjectType);
+const readPackage = readStored(PackageObjectType);
 
 /**
- * Decode a `PackageObject` from BEAST2 bytes.
- *
- * @remarks
- * A package-borne wire, so it changes by hard cutover: a package exported by
- * an older SDK is re-exported with the current one, and this says so.
+ * Decode a `PackageObject` from BEAST2 bytes, whichever release exported it
+ * ({@link readStored}).
  *
  * @param data - the stored bytes
  * @returns the package object
- * @throws {Error} When the bytes are not a current package object — a package
- *   exported by an older SDK, which is re-exported with the current one.
+ * @throws {Error} When the bytes do not read as a package object: one of a
+ *   form too old to, whose package is exported again.
  */
 export function decodePackageObject(data: Uint8Array): PackageObject {
   try {
-    return decodeCurrent(data);
+    return readPackage(data);
   } catch (err) {
     throw new Error(
       `the package object does not decode: the package was exported by an older e3 SDK — re-export it with the current one ` +

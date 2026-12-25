@@ -28,7 +28,7 @@ import {
 } from '@elaraai/east';
 import e3, { type IndexBuilder, type MigrationBuilder, type MigrationDraft, type MutationBuilder, type PackageDef } from '@elaraai/e3';
 import {
-  PackageObjectType, RecordMigrationAppliedType, RecordObjectBeforeSourcesType, WorkspaceRecordType, decodeDeployedRecordObject, decodePackageObject,
+  PackageObjectType, RecordMigrationAppliedType, RecordObjectType, WorkspaceRecordType, decodePackageObject,
   decodeRecordObject, type DeployProgress, type RecordIndexPlan, type RecordMigrationApplied, type RecordPlan, type Structure, type TreePath,
 } from '@elaraai/e3-types';
 import { readRecordState } from './record-state.js';
@@ -291,15 +291,11 @@ describe('a deploy\'s record migrations', () => {
     for (const [name, hash] of pkg.records) {
       const { sources, ...earlier } = decodeRecordObject(await storage.objects.read(repo, hash));
       assert.equal(sources.size, 0, 'a plain record, as every record before sources was');
-      records.set(name, await storage.objects.write(repo, encodeBeast2For(RecordObjectBeforeSourcesType)(earlier)));
+      const { sources: _sources, ...fields } = RecordObjectType.fields;
+      records.set(name, await storage.objects.write(repo, encodeBeast2For(StructType(fields))(earlier)));
     }
     const packageHash = await storage.objects.write(repo, encodeBeast2For(PackageObjectType)({ ...pkg, records }));
     await storage.refs.workspaceWrite(repo, workspace, encodeBeast2For(WorkspaceRecordType)(some({ ...state, packageHash })));
-    for (const hash of records.values()) {
-      const bytes = await storage.objects.read(repo, hash);
-      assert.throws(() => decodeRecordObject(bytes), /the package was exported by an older e3 SDK/,
-        'the deployed record object reads only where a deploy carries the workspace forward');
-    }
   }
 
   it('keeps the records of a workspace whose package an SDK before sources exported: its state, slots and history, with a $deploy commit', async () => {
@@ -308,10 +304,11 @@ describe('a deploy\'s record migrations', () => {
     const [first, second] = ['2.0.0', '2.1.0'].map((version) =>
       e3.package('planning', version, plansV2(), e3.input('note', StringType, variant('value', version))));
     await deploy(first!);
+    await deployedBeforeSources();
+    // It is written as it is, with no deploy of a package exported since
     const added = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('a')], { actor: 'cli:test', idempotencyKey: 'k1' });
     assert.equal(added.kind, 'committed', JSON.stringify(added));
     const before = { ref: await ref(), history: await history() };
-    await deployedBeforeSources();
 
     const plans: RecordPlan[] = [];
     const indexes: RecordIndexPlan[] = [];
@@ -355,17 +352,15 @@ describe('a deploy\'s record migrations', () => {
     await deployedBeforeSources();
     await workspaceDeploymentReads(storage, repo, ws);
 
-    // A record object of neither form: the one before migrations
+    // A record object of a form this build does not read: its migrations named alone
     const state = await workspaceGetState(storage, repo, ws);
     assert.ok(state !== null);
     const pkg = decodePackageObject(await storage.objects.read(repo, state.packageHash));
-    const IndexesEraRecordType = StructType({
-      path: StringType, mutations: DictType(StringType, StringType), indexes: DictType(StringType, StringType),
-    });
+    const UnreadRecordType = StructType({ ...RecordObjectType.fields, migrations: ArrayType(StringType) });
     const records = new SortedMap<string, string>(undefined, compareFor(StringType));
     for (const [name, hash] of pkg.records) {
-      const { migrations: _migrations, sources: _sources, ...older } = decodeDeployedRecordObject(await storage.objects.read(repo, hash));
-      records.set(name, await storage.objects.write(repo, encodeBeast2For(IndexesEraRecordType)(older)));
+      const record = decodeRecordObject(await storage.objects.read(repo, hash));
+      records.set(name, await storage.objects.write(repo, encodeBeast2For(UnreadRecordType)({ ...record, migrations: [] })));
     }
     const packageHash = await storage.objects.write(repo, encodeBeast2For(PackageObjectType)({ ...pkg, records }));
     await storage.refs.workspaceWrite(repo, ws, encodeBeast2For(WorkspaceRecordType)(some({ ...state, packageHash })));
@@ -374,7 +369,7 @@ describe('a deploy\'s record migrations', () => {
     const checked = await workspaceDeploymentReads(storage, repo, ws).then(() => null, (err: unknown) => err);
     assert.ok(checked instanceof Error);
     assert.match(checked.message,
-      /^workspace 'main' has a deployment that does not read, so its records cannot be carried forward \(the record object does not decode, as the current form or as the form before sources/);
+      /^workspace 'main' has a deployment that does not read, so its records cannot be carried forward \(the record object does not decode: the package was exported by an older e3 SDK/);
     assert.deepEqual({ record: await storage.refs.workspaceRead(repo, ws), ref: await ref() }, before, 'it wrote nothing');
     assert.equal(await workspaceLockStatus(storage, repo, ws), null, 'and holds no lock');
     const deployed = await deploy(v2()).then(() => null, (err: unknown) => err);

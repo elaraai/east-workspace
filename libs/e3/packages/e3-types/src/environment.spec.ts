@@ -5,13 +5,13 @@
 
 /**
  * Encode/decode contract for {@link EnvironmentSpecType}: every case round
- * trips through {@link decodeEnvironmentSpec}, which reads a spec at this
- * release's type alone.
+ * trips through {@link decodeEnvironmentSpec}, which reads a spec an earlier
+ * release exported too, and says of any other what to do.
  */
 
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert';
-import { StringType, VariantType, encodeBeast2For, variant, some, none } from '@elaraai/east';
+import { ArrayType, StringType, StructType, VariantType, encodeBeast2For, variant, some, none } from '@elaraai/east';
 import {
   EnvironmentSpecType,
   ImageEnvironmentType,
@@ -30,14 +30,21 @@ const decodeCurrent = (bytes: Uint8Array): EnvironmentSpec => decodeEnvironmentS
 const H = (c: string): string => c.repeat(64); // stand-in 64-hex object hash
 
 describe('decodeEnvironmentSpec', () => {
-  it('refuses a spec an earlier release exported, which decodes at this type, naming the re-export; a later release\'s, naming the upgrade; and what is no spec', () => {
-    // The type before its `workspace_python` case: its values decode at today's, and are refused by their type
+  const tools = variant('tools', { files: [{ path: 'bin/my-runner', hash: H('1') }] });
+
+  it('reads a spec an earlier release exported, of a type with fewer cases', () => {
+    // The type before its `workspace_python` case
     const Earlier = VariantType({
       python: PythonEnvironmentType, node: NodeEnvironmentType, image: ImageEnvironmentType, tools: ToolsEnvironmentType,
       workspace_node: WorkspaceNodeEnvironmentType,
     });
-    const tools = variant('tools', { files: [{ path: 'bin/my-runner', hash: H('1') }] });
-    assert.throws(() => decodeEnvironmentSpec(encodeBeast2For(Earlier)(tools), H('a')),
+    assert.deepStrictEqual(decodeEnvironmentSpec(encodeBeast2For(Earlier)(tools), H('a')), tools);
+  });
+
+  it('refuses a spec of a form too old to read, naming the re-export; a later release\'s, naming the upgrade; and what is no spec', () => {
+    // A case whose files were paths alone
+    const Earlier = VariantType({ ...EnvironmentSpecType.cases, tools: StructType({ files: ArrayType(StringType) }) });
+    assert.throws(() => decodeEnvironmentSpec(encodeBeast2For(Earlier)(variant('tools', { files: ['bin/my-runner'] })), H('a')),
       { message: `the environment ${H('a')} was exported by an older e3 SDK — re-export its package with the current one` });
     // A later release's, with a case this one does not know: re-exporting with this one cannot help
     const Later = VariantType({ ...EnvironmentSpecType.cases, conda: StringType });

@@ -20,9 +20,10 @@
  */
 
 import {
-  ArrayType, OptionType, StringType, StructType, ValueTypeOf, VariantType, decodeBeast2For, isTypeValueEqual, readBeast2Type, toEastTypeValue,
+  ArrayType, OptionType, StringType, StructType, ValueTypeOf, VariantType, readBeast2Type, toEastTypeValue,
   type EastTypeValue,
 } from '@elaraai/east';
+import { readStored, readsAsStored } from './stored.js';
 
 /**
  * A Python (uv) project environment.
@@ -219,11 +220,9 @@ export type WorkspacePythonEnvironment = ValueTypeOf<typeof WorkspacePythonEnvir
  *
  * @remarks
  * A spec is package-borne: an export writes it, at the type of the e3 that
- * exported the package. It is read at this type alone
- * ({@link decodeEnvironmentSpec}): a spec an earlier release wrote, of a type
- * with other cases, is refused, and its package exported again
- * (`docs/conventions/WIRE_MIGRATION.md`). So a case added here changes the
- * bytes, and the hash, of every spec an export writes after it.
+ * exported the package, and it is read whichever release that was
+ * ({@link decodeEnvironmentSpec}). A case added here changes the bytes, and the
+ * hash, of every spec an export writes after it.
  */
 export const EnvironmentSpecType = VariantType({
   /** Python (uv) project environment */
@@ -243,21 +242,22 @@ export type EnvironmentSpecType = typeof EnvironmentSpecType;
 export type EnvironmentSpec = ValueTypeOf<typeof EnvironmentSpecType>;
 
 const ENVIRONMENT_SPEC_TYPE = toEastTypeValue(EnvironmentSpecType);
-const decodeSpec = decodeBeast2For(EnvironmentSpecType);
+const readSpec = readStored(EnvironmentSpecType);
 
 /** The names of this release's cases of a spec. */
 const SPEC_CASES: ReadonlySet<string> = new Set(Object.keys(EnvironmentSpecType.cases));
 
 /**
- * Decodes an environment's spec object, as this release writes it.
+ * Decodes an environment's spec object, whichever release exported it
+ * ({@link readStored}).
  *
  * @remarks
- * Whatever reads a spec reads it here, so a spec of another type is refused in
- * one set of words wherever it is read, by its type, before it is read. The
- * spec's type grows by cases, so the refusal names the fix by its cases:
- * - each a case this release names: an earlier SDK wrote it, of a type with
- *   fewer cases, which would decode at this one still; its package is
- *   exported again, as one whose file an older SDK stored raw is;
+ * Whatever reads a spec reads it here, so a spec that does not read is refused
+ * in one set of words wherever it is read, by its type, before it is read. The
+ * refusal names the fix by the cases of the spec's type:
+ * - each a case this release names: an earlier SDK wrote it, one of its cases
+ *   of a form too old to read; its package is exported again, as one whose file
+ *   an older SDK stored raw is;
  * - a case this release does not name: a later SDK wrote it, which this
  *   release cannot read; e3 is upgraded to the release that exported it;
  * - no variant at all, or no beast2: it is no spec.
@@ -265,8 +265,8 @@ const SPEC_CASES: ReadonlySet<string> = new Set(Object.keys(EnvironmentSpecType.
  * @param data - The object's bytes
  * @param hash - The object's hash, which a refusal names
  * @returns The spec
- * @throws {Error} When the object is not a spec of this release's type, saying
- *   which of the three it is
+ * @throws {Error} When the object does not read as a spec, saying which of the
+ *   three it is
  * @example
  * ```ts
  * const spec = decodeEnvironmentSpec(await storage.objects.read(repo, envHash), envHash);
@@ -279,10 +279,10 @@ export function decodeEnvironmentSpec(data: Uint8Array, hash: string): Environme
   } catch {
     // Not beast2 at all
   }
-  if (type !== null && isTypeValueEqual(type, ENVIRONMENT_SPEC_TYPE)) return decodeSpec(data);
   if (type === null || type.type !== 'Variant' || type.value.length === 0) {
     throw new Error(`the object ${hash} is not an environment's spec`);
   }
+  if (readsAsStored(type, ENVIRONMENT_SPEC_TYPE)) return readSpec(data);
   if (type.value.every(({ name }) => SPEC_CASES.has(name))) {
     throw new Error(`the environment ${hash} was exported by an older e3 SDK — re-export its package with the current one`);
   }

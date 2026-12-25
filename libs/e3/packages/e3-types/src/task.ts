@@ -15,9 +15,10 @@
  * at the paths the task names.
  */
 
-import { StructType, StringType, ArrayType, IntegerType, NullType, OptionType, VariantType, EastTypeValueType, ValueTypeOf, decodeBeast2For } from '@elaraai/east';
+import { StructType, StringType, ArrayType, IntegerType, NullType, OptionType, VariantType, EastTypeValueType, ValueTypeOf } from '@elaraai/east';
 import { TreePathType } from './structure.js';
 import { RunnerType } from './runner.js';
+import { readStored } from './stored.js';
 
 /** The kind tag every task object carries, which the garbage collector
  *  dispatches on. */
@@ -261,8 +262,10 @@ export type TaskRole = ValueTypeOf<typeof TaskRoleType>;
  * Task object stored in the object store.
  *
  * @remarks
- * A package-borne wire, so it changes by hard cutover: a package exported by
- * an older SDK is re-exported, and {@link decodeTaskObject} says so.
+ * Its hash is what memoizes the task's executions, and the type is part of the
+ * bytes: a change to the type has every task run once more once its package is
+ * exported again. A task an earlier release exported keeps its bytes, and so
+ * its executions ({@link decodeTaskObject}).
  *
  * @example
  * ```ts
@@ -301,20 +304,21 @@ export type TaskObjectType = typeof TaskObjectType;
 
 export type TaskObject = ValueTypeOf<typeof TaskObjectType>;
 
-const decodeCurrentTask = decodeBeast2For(TaskObjectType);
+const readTask = readStored(TaskObjectType);
 
 /**
- * Decode a `TaskObject` from BEAST2 bytes.
+ * Decode a `TaskObject` from BEAST2 bytes, whichever release exported it
+ * ({@link readStored}).
  *
  * @param data - the stored bytes
  * @returns the task object
- * @throws {Error} When the bytes are not a current task object — a package
- *   exported by an older SDK, which is re-exported with the current one.
+ * @throws {Error} When the bytes do not read as a task object: one of a form
+ *   too old to, whose package is exported again.
  */
 export function decodeTaskObject(data: Uint8Array): TaskObject {
   let task: TaskObject;
   try {
-    task = decodeCurrentTask(data);
+    task = readTask(data);
   } catch (err) {
     throw new Error(
       `the task object does not decode: the package was exported by an older e3 SDK — re-export it with the current one ` +

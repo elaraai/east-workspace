@@ -470,11 +470,11 @@ async function importZip(
         const type = readBeast2Type(data, { maxTypeSectionBytes: 4096 });
         if (type.type !== 'Struct') return;
         const fields = type.value;
-        // Retain only PackageObject, RecordObject (with sources), and $composite_record
-        // bytes already read from the zip so validation needs zero storage read-backs.
+        // Retain only PackageObject, RecordObject, and $composite_record bytes
+        // already read from the zip so validation needs zero storage read-backs.
         const isPkg = fields.some((f) => f.name === 'records') && fields.some((f) => f.name === 'data');
-        const isRecWithSources = fields.some((f) => f.name === 'sources') && fields.some((f) => f.name === 'mutations');
-        if (isPkg || isRecWithSources || isCompositeRecordStateType(type)) {
+        const isRecord = fields.some((f) => f.name === 'path') && fields.some((f) => f.name === 'mutations');
+        if (isPkg || isRecord || isCompositeRecordStateType(type)) {
           metaBytes.set(hash, data);
         }
       } catch {
@@ -608,16 +608,6 @@ async function validateImportedPackageCompositeRecords(
   for (const [recName, recHash] of pkg.records) {
     const recBytes = await readFromZip(recHash);
     if (recBytes === null) continue;
-    // Older-SDK packages exported before composite records lack the `sources` field;
-    // leave them for deploy to refuse with its standard older-SDK diagnostic so
-    // legacy zip import tests remain compatible.
-    let recType;
-    try {
-      recType = readBeast2Type(recBytes);
-    } catch (err) {
-      throw new PackageInvalidError(`cannot decode record '${recName}' (${recHash}): ${err instanceof Error ? err.message : String(err)}`);
-    }
-    if (recType.type === 'Struct' && !recType.value.some((f) => f.name === 'sources')) continue;
     let recObj;
     try {
       recObj = decodeRecordObject(recBytes);

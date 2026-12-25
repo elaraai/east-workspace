@@ -5,7 +5,8 @@
 
 /**
  * Function object wire: the function object's round trip, with an input that
- * is an index of a record, and its refusal of the form before it.
+ * is an index of a record; the form before an input named a source, which
+ * reads; and the refusal of the form before an input was more than a path.
  */
 
 import { describe, it } from 'node:test';
@@ -47,6 +48,15 @@ describe('FunctionObjectType', () => {
     for (const original of functions) {
       assert.ok(same(decodeFunctionObject(encode(original)), original), `a function with ${original.inputs.length} inputs decodes as it was encoded`);
     }
+  });
+
+  it('reads a function object whose inputs predate the source of a record they may name: they name none', () => {
+    const older = encodeBeast2For(StructType({
+      ...FunctionObjectType.fields,
+      inputs: ArrayType(StructType({ path: TreePathType, index: OptionType(StringType) })),
+    }))({ ...base, inputs: [{ path: jobs, index: some('jobs_by_press') }, { path: presses, index: none }] });
+    assert.ok(equalFor(FunctionObjectType)(decodeFunctionObject(older),
+      { ...base, inputs: [{ path: jobs, index: some('jobs_by_press'), source: none }, { path: presses, index: none, source: none }] }));
   });
 
   it('refuses a function object whose inputs predate the index they may name, saying to re-export the package', () => {
