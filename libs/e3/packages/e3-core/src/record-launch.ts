@@ -7,8 +7,8 @@
  * A mutation's delta applied in the launch that ran its program: which
  * collections of the record the launch is given, and what it answers (#1990).
  *
- * A launch is one unit (#2100). The program runs, a step for each of its
- * functions (`execution/programs.ts`), and leaves its delta in the launch's
+ * A launch is one unit (#2100). The program runs, after a step for each function
+ * that runs before it (`BeforeType`), and leaves its delta in the launch's
  * directory; then a `patch` applies it, in the same process, a job for each
  * collection of the record the write may change. The jobs are named before the
  * program runs ({@link planLaunch}), since which of them it changes is known
@@ -550,7 +550,7 @@ async function launched(
 export function launchTask(program: Uint8Array, inputs: number): Uint8Array {
   return encodeTask({
     kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: computeHash(program) }),
+    body: variant('east', { program: computeHash(program), before: [] }),
     runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
     inputs: Array.from({ length: inputs }, () => ({ path: [], index: none, source: none, partition: none })),
     output: { path: [], kind: variant('dict', { merge: none }) },

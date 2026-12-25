@@ -23,11 +23,10 @@
  * expression tree would be re-evaluated per reference and could capture the
  * wrong bindings.
  *
- * A program that needs what an author's body writes in key order is two
- * functions, which one unit runs in turn ({@link TwoPassFunctions}, #2100): the
- * body's, which emits each write as the body makes it, and the generated one
- * over those writes, which the runner has put in order between the two. So a
- * write of any number of rows holds one of them.
+ * A program that needs what an author's body writes in key order has a function
+ * run before it ({@link GeneratedProgram}, #2100): the body's, which emits each
+ * write as the body makes it. The runner puts the writes in order, and the
+ * program goes over them. So a write of any number of rows holds one of them.
  *
  * @packageDocumentation
  */
@@ -42,7 +41,7 @@ import {
   type DeltaTarget,
 } from '@elaraai/e3-types';
 import { functionAt, sameEastType, signatureOf, type IndexFunction } from './record-guards.js';
-import { argumentsType, callWithArguments, programOverArguments } from './record-arguments.js';
+import { argumentsType, callWithArguments, programOverArguments, programOverWrites } from './record-arguments.js';
 import { emptiedRow } from './record-index.js';
 import { NestedPatchedType, NestedTouchedType } from './record-nested-programs.js';
 import type { RowType } from './record-keys.js';
@@ -53,38 +52,20 @@ import { lazyBuilds, withoutLocation } from './lazy-build.js';
 
 const compareString = compareFor(StringType);
 
-/**
- * A program of two functions, which one unit runs in turn: what an export
- * writes as a `TwoPassProgramType` object.
- *
- * @remarks
- * The first emits what it makes as it makes it, in any order. The runner sorts
- * it, and the second goes over it in key order, beside the program's inputs.
- */
-export interface TwoPassFunctions {
-  /** `(…inputs, emit) → Null`. */
-  readonly first: IRBundle;
-  /** `(K, V, V) → V`, which makes one of two values the first emitted under one key, the earlier first. With none, a key it emits again is refused. */
+/** A function a unit runs before a program, which emits entries of a Dict in any order: what an export writes as one of `BeforeType`'s. */
+export interface GeneratedBefore {
+  /** `(…inputs, emit) → Null`; one that is not the first is given what the one before it emitted, ahead of the inputs. */
+  readonly program: IRBundle;
+  /** `(K, V, V) → V`, which makes one of two values it emitted under one key, the earlier first. With none, a key it emits again is refused. */
   readonly merge?: IRBundle;
-  /** `(emitted, …inputs, emit) → Null`, over the Dict the first emitted. */
-  readonly second: IRBundle;
-  /** Which of the program's inputs the second takes after that Dict, by their places. */
-  readonly inputs: readonly number[];
-  /** The Dict the second emits into, which is what the program gives. */
-  readonly output: EastType;
 }
 
-/** What a declaration generates: a function, or two that one unit runs in turn. */
-export type GeneratedProgram = IRBundle | TwoPassFunctions;
-
-/**
- * Whether a generated program is two functions.
- *
- * @param program - The program
- * @returns Whether it is, and not one
- */
-export function isTwoPass(program: GeneratedProgram): program is TwoPassFunctions {
-  return 'second' in program;
+/** What a declaration generates: a program, and the functions a unit runs before it, in order. */
+export interface GeneratedProgram {
+  /** `(…inputs, emit) → Null`; where functions run before it, `(emitted, …inputs, emit) → Null`, over the Dict the last of them emitted. */
+  readonly program: IRBundle;
+  /** None for most. */
+  readonly before: readonly GeneratedBefore[];
 }
 
 /**
@@ -1284,9 +1265,9 @@ function summedRow(index: RecordIndexDef, types: DictWrite, most?: bigint) {
 }
 
 /**
- * The most totals of one summary a program of two functions sums at once, but for
- * what one row moves. Where a write moves more, it gives them a table at a time,
- * and its output's merge makes one of what was given of each.
+ * The most totals of one summary a program with a function before it sums at
+ * once, but for what one row moves. Where a write moves more, it gives them a
+ * table at a time, and its output's merge makes one of what was given of each.
  */
 const TOTALS_HELD = 16_384n;
 
@@ -1309,8 +1290,8 @@ const TABLES_UNSUMMED = 32n;
  * begun again; or, where it made few of its moves one ({@link MOVES_A_TOTAL}),
  * what the next rows move is given as it comes first ({@link TABLES_UNSUMMED}). A
  * total may so be given again, which only an output whose kind names the merge
- * that sums them takes (e3-core's `deltaMerge`), as that of a program of two
- * functions does.
+ * that sums them takes (e3-core's `deltaMerge`), as that of a program with a
+ * function before it does.
  */
 function summedMoves(index: RecordIndexDef, types: SummariesWrite, most?: bigint) {
   const inputs = [summaryTableType(index), summaryMovesType(index), types.emitType] as const;
@@ -1570,9 +1551,9 @@ function settledRow(types: DictWrite, step: ReturnType<typeof indexedRowStep>) {
 }
 
 /**
- * The first function of an `edit`: `(State, Args, Emit) → Null`, the author's
- * body run against a capability that emits each write as the body makes it,
- * under its row and how many came before it.
+ * The function an `edit` runs before its program: `(State, Args, Emit) → Null`,
+ * the author's body run against a capability that emits each write as the body
+ * makes it, under its row and how many came before it.
  *
  * @remarks
  * A row is taken as it is when it is handed over: the runner writes an entry as
@@ -1639,7 +1620,7 @@ function editWrites(fn: IndexFunction, argTypes: readonly EastType[], types: Dic
 }
 
 /**
- * The second function of an `edit`: `(Writes, State, Emit, Tables) → Null`, over
+ * What an `edit`'s program does: `(Writes, State, Emit, Tables) → Null`, over
  * what the body wrote ({@link editWrites}), a row at a time in key order: the
  * writes of a row made one as they come ({@link foldedWrite}), and what that
  * changes of the record and of each index written out at the row's end
@@ -1830,8 +1811,8 @@ function reduceOps(fn: IndexFunction, argTypes: readonly EastType[], steps: Writ
  * what they become, but for one that reads none of what the row's patch changes
  * ({@link indexChange}).
  *
- * An `edit` is two functions ({@link TwoPassFunctions}): the body, which emits
- * its writes as it makes them ({@link editWrites}), and what goes over them
+ * An `edit` runs its body before its program: the body emits its writes as it
+ * makes them ({@link editWrites}), and the program goes over them
  * ({@link editDelta}). So it holds one row of the record however many it
  * changes. A `patch` holds the patch, which is the client's, and a reducer the
  * state it returns.
@@ -1844,7 +1825,7 @@ function reduceOps(fn: IndexFunction, argTypes: readonly EastType[], steps: Writ
  *
  * @param rec - the record, carrying its indexes
  * @param mut - the mutation declaration
- * @returns the program, one function or an `edit`'s two
+ * @returns the program, and an `edit`'s body before it
  * @throws {Error} When the record's collection has no keyed delta, an `edit`
  *   mutation writes a Set, or an `edit` / `reduce` mutation has no body.
  */
@@ -1860,7 +1841,7 @@ export function buildMutationProgram(rec: RecordDef, mut: MutationDef): Generate
     throw new Error(`e3.record '${rec.name}': mutation.edit '${mut.name}' writes a Dict record, and the record holds a Set`);
   }
   if (mut.form !== 'patch') bodyOf(mut);
-  return mut.form === 'edit' ? editProgram(rec, mut) : locationFree(() => writeProgram(rec, mut));
+  return mut.form === 'edit' ? editProgram(rec, mut) : { program: locationFree(() => writeProgram(rec, mut)), before: [] };
 }
 
 /** A record's indexes as they are built ({@link builtIndex}), in the order of their names. */
@@ -1885,28 +1866,24 @@ function mutationWrite(rec: RecordDef, indexes: readonly RecordIndexDef[]): Dict
   return dictWrite(keyType, valueType, indexes, { externalSources, solutionCases });
 }
 
-/** The Dict an emit's entries make. */
-function emittedInto(emitType: FunctionType<[EastType, EastType], NullType>): EastType {
-  return DictType(emitType.inputs[0], emitType.inputs[1]);
-}
-
-/** An `edit`'s program (see {@link buildMutationProgram}): its body's writes, and what they change. */
-function editProgram(rec: RecordDef, mut: MutationDef): TwoPassFunctions {
+/** An `edit`'s program (see {@link buildMutationProgram}): what its body's writes change, and the body before it. */
+function editProgram(rec: RecordDef, mut: MutationDef): GeneratedProgram {
   const indexes = builtIndexes(rec);
   const types = withoutLocation(() => mutationWrite(rec, indexes));
   const { keyType, valueType, stateType, rows, emitType } = types;
   const writesType = rowWritesType(keyType, valueType, rows);
   return {
-    first: locationFree(() => programOverArguments(
-      stateType, mut.argTypes, FunctionType([writesType.key, writesType.value], NullType), editWrites(bodyOf(mut), mut.argTypes, types))),
-    second: locationFree(() => withTables(writesType, stateType, editDelta(indexes, types), indexes, types)),
-    inputs: [0],
-    output: emittedInto(emitType),
+    program: locationFree(() => programOverWrites(
+      writesType, stateType, mut.argTypes, emitType, withTables(writesType, stateType, editDelta(indexes, types), indexes, types))),
+    before: [{
+      program: locationFree(() => programOverArguments(
+        stateType, mut.argTypes, FunctionType([writesType.key, writesType.value], NullType), editWrites(bodyOf(mut), mut.argTypes, types))),
+    }],
   };
 }
 
 /**
- * A write's program of one function (see {@link buildMutationProgram}): its
+ * The program of a `patch` or a reducer (see {@link buildMutationProgram}): its
  * record's steps, its form's ops, and the program the runner calls.
  */
 function writeProgram(rec: RecordDef, mut: MutationDef): FunctionExpr<EastType[], NullType> {
@@ -1944,9 +1921,9 @@ function writeProgram(rec: RecordDef, mut: MutationDef): FunctionExpr<EastType[]
 }
 
 /**
- * The first function of a `source.load`: `(delivery, oldSource, emit) → Null`,
- * its body run against a capability that emits each row it sets under its id as
- * it sets it, and `none` for one it deletes.
+ * The function a `source.load` runs before its programs: `(delivery, oldSource,
+ * emit) → Null`, its body run against a capability that emits each row it sets
+ * under its id as it sets it, and `none` for one it deletes.
  */
 function loadWrites(source: RecordSourceLoadDef, oldSourceType: EastType, rowType: EastType) {
   const loadEmit = sourceLoadEmitType(source.keyType, rowType);
@@ -1973,19 +1950,34 @@ function lastWrite(source: RecordSourceLoadDef, rowType: EastType) {
 }
 
 /**
- * A `source.load`'s program over what its body writes: the body, whose writes
- * of one id come to the last of them, and `second` over those and the rows the
- * source holds, `(Dict<Id, Option<Row>>, oldSource, emit) → Null`.
+ * A load's program as the runner calls it, over what its body gave: `(given,
+ * delivery, oldSource, emit) → Null`, of which `over` takes what was given and
+ * the rows the source holds, `(given, oldSource, emit) → Null`.
+ */
+function programOverGiven(
+  source: RecordSourceLoadDef, givenType: EastType, oldSourceType: EastType, emitType: EastType, over: FunctionExpr<[EastType, EastType, EastType], NullType>,
+): FunctionExpr<[EastType, EastType, EastType, EastType], NullType> {
+  return East.function([givenType, source.deliveryType, oldSourceType, emitType], NullType, ($, given, _delivery, oldSource, emit) => {
+    const overFn = $.const(over);
+    $(overFn(given, oldSource, emit));
+  });
+}
+
+/**
+ * A `source.load`'s program over what its body writes, the body before it: its
+ * writes of one id come to the last of them, and `over` takes those and the
+ * rows the source holds, `(Dict<Id, Option<Row>>, oldSource, emit) → Null`.
  */
 function overWrites(
-  source: RecordSourceLoadDef, oldSourceType: EastType, rowType: EastType, second: () => FunctionExpr<[EastType, EastType, EastType], NullType>, output: EastType,
-): TwoPassFunctions {
+  source: RecordSourceLoadDef, oldSourceType: EastType, rowType: EastType, emitType: EastType,
+  over: () => FunctionExpr<[EastType, EastType, EastType], NullType>,
+): GeneratedProgram {
   return {
-    first: locationFree(() => loadWrites(source, oldSourceType, rowType)),
-    merge: locationFree(() => lastWrite(source, rowType)),
-    second: locationFree(second),
-    inputs: [1],
-    output,
+    program: locationFree(() => programOverGiven(source, DictType(source.keyType, OptionType(rowType)), oldSourceType, emitType, over())),
+    before: [{
+      program: locationFree(() => loadWrites(source, oldSourceType, rowType)),
+      merge: locationFree(() => lastWrite(source, rowType)),
+    }],
   };
 }
 
@@ -1995,19 +1987,18 @@ function overWrites(
  * directly into the per-source `CollectionManifest`.
  *
  * @remarks
- * A `loadDiff`'s emits each row as its body gives it. A `load`'s is two
- * functions ({@link TwoPassFunctions}): its body, and what goes over the rows
- * the source holds and the ones the body wrote.
+ * A `loadDiff`'s emits each row as its body gives it. A `load`'s goes over the
+ * rows the source holds and the ones its body wrote, the body run before it.
  *
  * @param rec - The record
  * @param source - The source
- * @returns The program
+ * @returns The program, and a `load`'s body before it
  */
 export function sourceLoadPrimaryProgram(rec: RecordDef, source: RecordSourceLoadDef): GeneratedProgram {
   const { keyType: compositeKeyType, valueType: rowType } = dictEntry(rec.type, `composite source '${rec.name}.${source.name}'`);
-  if (source.mode === 'replace') return locationFree(() => deliveredRows(source, compositeKeyType, rowType));
+  if (source.mode === 'replace') return { program: locationFree(() => deliveredRows(source, compositeKeyType, rowType)), before: [] };
   const oldSourceType = DictType(compositeKeyType, rowType);
-  return overWrites(source, oldSourceType, rowType, () => rewrittenRows(source, compositeKeyType, rowType), oldSourceType);
+  return overWrites(source, oldSourceType, rowType, FunctionType([compositeKeyType, rowType], NullType), () => rewrittenRows(source, compositeKeyType, rowType));
 }
 
 /** The rows of a `loadDiff`'s source, from its delivery alone: `(delivery, _oldSource, emit) → Null`. */
@@ -2085,40 +2076,39 @@ function loadedRow(types: DictWrite, indexes: readonly RecordIndexDef[]) {
 
 /**
  * The program that emits what a composite external source's load changes:
- * `(delivery, oldSource, emit) => Null`, the composite delta a record's Save
- * emits, of the source's rows and of every index of them.
+ * `(given, delivery, oldSource, emit) => Null`, the composite delta a record's
+ * Save emits, of the source's rows and of every index of them.
  *
  * @remarks
- * It is two functions ({@link TwoPassFunctions}): the body, and what goes over
- * the rows it gave, each beside the row held. A `loadDiff` reads every row the
- * source holds, to find those the delivery leaves out; a `load` reads the rows
- * its body asks for and those it writes, so it costs what it changes.
+ * It goes over the rows the load's body gave, the body run before it, each
+ * beside the row held. A `loadDiff` reads every row the source holds, to find
+ * those the delivery leaves out; a `load` reads the rows its body asks for and
+ * those it writes, so it costs what it changes.
  *
  * @param rec - The record
  * @param source - The source
- * @returns The program
+ * @returns The program, and the load's body before it
  */
-export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadDef): TwoPassFunctions {
+export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadDef): GeneratedProgram {
   const { keyType: compositeKeyType, valueType: rowType } = dictEntry(rec.type, `composite source '${rec.name}.${source.name}'`);
   const indexes = builtIndexes(rec);
   // A load writes its own source: nothing it changes is refused as an external source's
   const types = withoutLocation(() => dictWrite(compositeKeyType, rowType, indexes, { externalSources: [] }));
   const { stateType: oldSourceType, emitType } = types;
-  const output = emittedInto(emitType);
   if (source.mode === 'replace') {
+    const rowsType = DictType(source.keyType, rowType);
     return {
-      first: locationFree(() => diffRows(source, oldSourceType, rowType)),
-      second: locationFree(() => withTables(DictType(source.keyType, rowType), oldSourceType, diffChanges(source, indexes, types), indexes, types)),
-      inputs: [1],
-      output,
+      program: locationFree(() => programOverGiven(source, rowsType, oldSourceType, emitType,
+        withTables(rowsType, oldSourceType, diffChanges(source, indexes, types), indexes, types))),
+      before: [{ program: locationFree(() => diffRows(source, oldSourceType, rowType)) }],
     };
   }
   const writesType = DictType(source.keyType, OptionType(rowType));
-  return overWrites(source, oldSourceType, rowType,
-    () => withTables(writesType, oldSourceType, loadChanges(source, indexes, types), indexes, types), output);
+  return overWrites(source, oldSourceType, rowType, emitType,
+    () => withTables(writesType, oldSourceType, loadChanges(source, indexes, types), indexes, types));
 }
 
-/** The first function of a `loadDiff` made by its changes: `(delivery, _oldSource, emit) → Null`, its body, whose emit is the program's. An id it gives twice is refused, as what it writes anew is. */
+/** The function a `loadDiff` made by its changes runs before its program: `(delivery, _oldSource, emit) → Null`, its body, whose emit is the function's. An id it gives twice is refused, as what it writes anew is. */
 function diffRows(source: RecordSourceLoadDef, oldSourceType: EastType, rowType: EastType) {
   const rowEmit = FunctionType([source.keyType, rowType], NullType);
   const body = functionAt(source.fn, [source.deliveryType, rowEmit], NullType);

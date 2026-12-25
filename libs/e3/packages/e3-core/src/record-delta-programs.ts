@@ -58,8 +58,10 @@ import {
   type option,
 } from '@elaraai/east';
 import { RecordSummaryOpType, RecordSummaryTotalsType } from '@elaraai/e3-types';
-import { hashMemo } from './memo.js';
+import { emittedCollectionType } from './execution/programs.js';
+import { hashMemo, keptObject } from './memo.js';
 import { computeHash } from './objects.js';
+import type { StorageBackend } from './storage/interfaces.js';
 
 /** The largest and the smallest Integer: East's addition wraps past either. */
 const INTEGER_MAX = (1n << 63n) - 1n;
@@ -116,6 +118,25 @@ function armsOf(deltaType: EastTypeValue): { readonly key: Arms; readonly op: Ar
     throw new Error(`a record's delta is a Dict keyed by what it changes, not ${printType(delta)}`);
   }
   return { key: delta.key as Arms, op: delta.value as Arms };
+}
+
+/** The delta a program emits, from its IR bundle: one decoder for every program,
+ *  so what it finds is kept by the program's hash ({@link keptObject}). */
+function emittedDelta(program: Uint8Array): EastTypeValue {
+  return emittedCollectionType(program, 'dict');
+}
+
+/**
+ * The type of the delta a record's program emits, which its IR says: read once
+ * for each program, and kept.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param program - The program's hash: a mutation's, or a load's by its changes
+ * @returns The delta's type
+ */
+export function deltaTypeOf(storage: StorageBackend, repo: string, program: string): Promise<EastTypeValue> {
+  return keptObject(storage, repo, program, emittedDelta);
 }
 
 /** A program's IR, built with no source locations: one program a type,

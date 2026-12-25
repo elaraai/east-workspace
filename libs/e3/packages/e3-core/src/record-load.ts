@@ -104,13 +104,12 @@ import {
   checkName,
 } from './errors.js';
 import type { SplitScope, TaskExecuteOptions, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
-import { emittedCollectionType } from './execution/programs.js';
 import { runTogether, type SharedOptions } from './execution/together.js';
 import { inputsHash, resolveLoadExecutionById } from './executions.js';
 import { touchReachable } from './gc-graph.js';
 import { computeHash, isObjectHash } from './objects.js';
 import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, type CompositeDeltaResult } from './record-apply.js';
-import { deltaMerge } from './record-delta-programs.js';
+import { deltaMerge, deltaTypeOf } from './record-delta-programs.js';
 import {
   LOAD_PENDING_SLOT,
   deliveryDue,
@@ -232,7 +231,7 @@ export function buildLoadStage1TaskObject(
 ): TaskObject {
   return {
     kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: load.primaryIr }),
+    body: variant('east', { program: load.primaryIr, before: load.primaryBefore }),
     runner: load.runner,
     inputs: loadTaskInputs(sourceName, load.partition, mode),
     output: { path: [], kind: variant('dict', { merge: none }) },
@@ -273,7 +272,7 @@ export function buildLoadDeltaTaskObject(
   if (load.deltaIr === '') return null;
   return {
     kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: load.deltaIr }),
+    body: variant('east', { program: load.deltaIr, before: load.deltaBefore }),
     runner: load.runner,
     inputs: loadTaskInputs(sourceName, mode === 'replace' ? none : load.partition, mode),
     output: { path: [], kind: variant('dict', { merge: merge === null ? none : some(merge) }) },
@@ -306,11 +305,6 @@ export interface LoadDeltaTask {
   readonly merge: Uint8Array | null;
 }
 
-/** Module-level decoder so `keptObject` keeps a delta program's type across calls. */
-function decodeDeltaType(bytes: Uint8Array): EastTypeValue {
-  return emittedCollectionType(bytes, 'dict');
-}
-
 /** Computes the deterministic `deltaIr` `TaskObject` and its SHA-256 hash
  *  without writing to storage, or `null` when `deltaIr === ''`. */
 export async function resolveLoadDeltaTask(
@@ -321,7 +315,7 @@ export async function resolveLoadDeltaTask(
 ): Promise<LoadDeltaTask | null> {
   if (load.deltaIr === '') return null;
   const mode = await loadSourceMode(storage, repo, load);
-  const deltaType = await keptObject(storage, repo, load.deltaIr, decodeDeltaType);
+  const deltaType = await deltaTypeOf(storage, repo, load.deltaIr);
   const merge = deltaMerge(deltaType);
   const task = buildLoadDeltaTaskObject(sourceName, load, mode, merge === null ? null : computeHash(merge))!;
   return { taskHash: computeHash(encodeTaskObject(task)), task, deltaType, merge };

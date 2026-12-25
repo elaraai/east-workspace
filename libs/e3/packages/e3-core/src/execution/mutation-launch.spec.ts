@@ -29,8 +29,8 @@ import {
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import {
-  DELTA_CONFLICT, DELTA_EXTERNAL, RecordIndexObjectType, RecordSummaryTotalsType, TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType,
-  encodeDatasetBlob, encodeTwoPassProgram, mutationDeltaType, type DeltaTarget,
+  DELTA_CONFLICT, DELTA_EXTERNAL, RecordIndexObjectType, RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, encodeDatasetBlob, mutationDeltaType,
+  type DeltaTarget,
 } from '@elaraai/e3-types';
 import { DatasetSegments } from '../dataset-open.js';
 import { inputsHash } from '../executions.js';
@@ -39,7 +39,7 @@ import { packageRead } from '../packages.js';
 import { executeLaunch } from '../record-launch.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { LocalStorage } from '../storage/local/index.js';
-import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, stockRuntimesOnPath, watchObjects } from '../test-helpers.js';
+import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, stockRuntimesOnPath } from '../test-helpers.js';
 import { datasetWrite } from '../trees.js';
 import { modelApplied } from '../verify/delta-model.js';
 import type { MutationResult, MutationTargets, TaskExecuteOptions } from './interfaces.js';
@@ -483,8 +483,8 @@ describe('a mutation\'s program and its apply in one launch', {
     assert.deepEqual([sent, calls()], [[emits], []]);
   });
 
-  it('runs a program of two functions and applies what the second emits, all in one process, looking at the program beside its inputs', async () => {
-    // The first emits what is added to each press's load, a change at a time; the second gives each press's once, in order
+  it('runs the function before a program, the program, and the patch of what it emits, all in one process', async () => {
+    // The first emits what is added to each press's load, a change at a time; the program gives each press's once, in order
     const HoursType = ArrayType(StructType({ press: StringType, jobs: IntegerType }));
     const first = East.function([HoursType, FunctionType([StringType, IntegerType], NullType)], NullType, ($, hours, emit) => {
       $.for(hours, ($, { press, jobs }) => {
@@ -492,33 +492,24 @@ describe('a mutation\'s program and its apply in one launch', {
       });
     });
     const sum = East.function([StringType, IntegerType, IntegerType], IntegerType, (_$, _press, a, b) => a.add(b));
-    const second = East.function([DictType(StringType, IntegerType), FunctionType([DeltaType.key, DeltaType.value], NullType)], NullType, ($, loads, emit) => {
+    const program = East.function([DictType(StringType, IntegerType), HoursType, FunctionType([DeltaType.key, DeltaType.value], NullType)], NullType, ($, loads, _hours, emit) => {
       $.for(loads, ($, jobs, press) => {
         $(emit(variant('run_load', { ik: { press }, k: null }), variant('run_load', variant('add', { count: jobs, ms: 0n }))));
       });
     });
     const put = (bytes: Uint8Array): Promise<string> => storage.objects.write(repo, bytes);
-    const program = await put(encodeTwoPassProgram({
-      kind: TWO_PASS_PROGRAM_KIND, first: { program: await put(encodeEastIR(first.toIR())), merge: some(await put(encodeEastIR(sum.toIR()))) },
-      second: { program: await put(encodeEastIR(second.toIR())), inputs: [] }, type: toEastTypeValue(DeltaType),
-    }));
+    const before = [{ program: await put(encodeEastIR(first.toIR())), merge: some(await put(encodeEastIR(sum.toIR()))) }];
     const task = await put(encodeBeast2For(TaskObjectType)({
-      kind: TASK_OBJECT_KIND, body: variant('east', { program }), runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+      kind: TASK_OBJECT_KIND, body: variant('east', { program: await put(encodeEastIR(program.toIR())), before }), runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
       inputs: [{ path: [], index: none, source: none, partition: none }], output: { path: [], kind: variant('dict', { merge: none }) }, role: variant('data', null), environment: none,
     }));
     const hours = await datasetWrite(storage, repo, [[9, 1n], [3, -1n], [9, 2n], [5, 4n], [3, -1n]].map(([press, jobs]) => ({ press: pressOf(Number(press)), jobs: BigInt(jobs!) })), HoursType);
     const delta = await deltaOf([['run_load', loadKey(pressOf(3)), add(-2n)], ['run_load', loadKey(pressOf(5)), add(4n)], ['run_load', loadKey(pressOf(9)), add(3n)]]);
 
-    for (const [met, reads] of [['not met it', ['readRange']], ['met it', []]] as const) {
-      const asked: string[] = [];
-      const result = await launch(new LocalTaskRunner(repo), hours, {}, watchObjects(storage, (method, hash) => {
-        if (hash === program) asked.push(method);
-      }), targets, task);
-      await assertApplied(result, delta);
-      assert.deepEqual(asked, reads, `a process that has ${met} asks the store for the program's own object no more than that, and never waits on it alone`);
-      assert.deepEqual(calls(), ['east-c']);
-      assert.match(result.log, /^e3: its program took .*; its second pass took .*; the patch took .*\n$/);
-    }
+    const result = await launch(new LocalTaskRunner(repo), hours, {}, storage, targets, task);
+    await assertApplied(result, delta);
+    assert.deepEqual(calls(), ['east-c']);
+    assert.match(result.log, /^e3: a function before its program took .*; its program took .*; the patch took .*\n$/);
   });
 
   it('is cancelled as any execution is, and applies nothing', async () => {

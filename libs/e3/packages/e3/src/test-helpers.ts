@@ -24,7 +24,7 @@ import {
 import { decodePackageObject, decodeTaskObject, type PackageObject, type TaskObject } from '@elaraai/e3-types';
 import { export_ } from './export.js';
 import { package_ } from './package.js';
-import { buildMutationProgram, indexBuildProgram, isTwoPass, type GeneratedProgram } from './record-programs.js';
+import { buildMutationProgram, indexBuildProgram, type GeneratedBefore, type GeneratedProgram } from './record-programs.js';
 import type { MutationDef, RecordDef, RecordIndexDef } from './types.js';
 
 // A seeded stream of numbers in [0, 1) (mulberry32), the same rows on every
@@ -161,42 +161,50 @@ export function indexEntries(recordType: EastType, def: RecordIndexDef, rows: un
 }
 
 /**
- * A generated program as its unit runs it, in this process: one function, or
- * two in turn.
+ * A generated program as its unit runs it, in this process: the functions
+ * before it in turn, and then the program.
  *
- * What the first of two emits is written as it is emitted, so a value changed
- * afterwards is read as it was then, and put in the order of its keys. A key
- * emitted again is made one by the program's merge, the earlier first, or
- * refused, in the runner's words, where the program has none. The runners' own
- * are held to the same in e3-core's specs.
- *
- * @param program - The program
+ * @param generated - The program
  * @returns It, called with its inputs and the emit its output is given to
  */
-export function compiledProgram(program: GeneratedProgram): (...inputsAndEmit: unknown[]) => unknown {
-  if (!isTwoPass(program)) return program.compile([]) as (...inputsAndEmit: unknown[]) => unknown;
-  const first = program.first.compile([]) as (...inputsAndEmit: unknown[]) => unknown;
-  const merge = program.merge?.compile([]) as ((key: unknown, earlier: unknown, later: unknown) => unknown) | undefined;
-  const second = program.second.compile([]) as (...inputsAndEmit: unknown[]) => unknown;
-  const { inputs: parameters } = program.first.ir.value.type.value as { inputs: EastTypeValue[] };
+export function compiledProgram({ program, before }: GeneratedProgram): (...inputsAndEmit: unknown[]) => unknown {
+  const run = program.compile([]) as (...inputsAndEmit: unknown[]) => unknown;
+  const steps = before.map(compiledBefore);
+  return (...inputsAndEmit) => {
+    const inputs = inputsAndEmit.slice(0, -1);
+    const emitted = steps.reduce<unknown[]>((given, step) => [step(...given, ...inputs)], []);
+    return run(...emitted, ...inputsAndEmit);
+  };
+}
+
+/**
+ * A function that runs before a program, called with what its unit gives it:
+ * the Dict of what it emits. Each entry is written as it is emitted, so a value
+ * changed afterwards is read as it was then, and put in the order of its keys.
+ * A key emitted again is made one by the function's merge, the earlier first,
+ * or refused, in the runner's words, where it has none. The runners' own are
+ * held to the same in e3-core's specs.
+ */
+function compiledBefore({ program, merge }: GeneratedBefore): (...inputs: unknown[]) => SortedMap<unknown, unknown> {
+  const run = program.compile([]) as (...inputsAndEmit: unknown[]) => unknown;
+  const merged = merge?.compile([]) as ((key: unknown, earlier: unknown, later: unknown) => unknown) | undefined;
+  const { inputs: parameters } = program.ir.value.type.value as { inputs: EastTypeValue[] };
   const { inputs: [keyType, valueType] } = parameters.at(-1)!.value as { inputs: [EastTypeValue, EastTypeValue] };
   const order = compareFor(keyType) as (a: unknown, b: unknown) => 1 | 0 | -1;
   const encode = encodeBeast2For(valueType) as (value: unknown) => Uint8Array;
   const decode = decodeBeast2For(valueType) as (bytes: Uint8Array) => unknown;
-  return (...inputsAndEmit) => {
-    const inputs = inputsAndEmit.slice(0, -1);
+  return (...inputs) => {
     const written = new SortedMap<unknown, Uint8Array>(undefined, order);
-    first(...inputs, (key: unknown, value: unknown) => {
+    run(...inputs, (key: unknown, value: unknown) => {
       const bytes = encode(value);
       const held = written.get(key);
-      if (held !== undefined && merge === undefined) {
+      if (held !== undefined && merged === undefined) {
         throw new Error(`beast2 v5: duplicate Dict key emitted: ${(printFor(keyType) as (key: unknown) => string)(key)} — Dict keys must be unique`);
       }
-      written.set(key, held === undefined ? bytes : encode(merge!(key, decode(held), decode(bytes))));
+      written.set(key, held === undefined ? bytes : encode(merged!(key, decode(held), decode(bytes))));
       return null;
     });
-    const emitted = new SortedMap([...written].map(([key, bytes]) => [key, decode(bytes)] as const), order);
-    return second(emitted, ...program.inputs.map((at) => inputs[at]), inputsAndEmit.at(-1));
+    return new SortedMap([...written].map(([key, bytes]) => [key, decode(bytes)] as const), order);
   };
 }
 

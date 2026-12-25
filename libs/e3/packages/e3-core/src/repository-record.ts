@@ -69,7 +69,7 @@ import { twoPassProgramsGate } from './upgrades/two-pass-programs-gate.js';
  * - `record-load-places`: a kept manual load holds its place among its
  *   workspace's ({@link recordLoadPlaces}).
  * - `two-pass-programs-gate`: gates older e3 releases from opening or running
- *   GC over repositories that hold a program of two functions
+ *   GC over repositories whose packages name functions to run before a program
  *   ({@link twoPassProgramsGate}).
  *
  * A release that changes a stored form appends its step, and never edits,

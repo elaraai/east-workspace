@@ -185,7 +185,7 @@ describe('an app mounted from the portable entry alone', () => {
     const program = await storage.objects.write(REPO, new Uint8Array([0]));
     const countTask = await storage.objects.write(REPO, encodeBeast2For(TaskObjectType)({
       kind: TASK_OBJECT_KIND,
-      body: variant('east', { program }),
+      body: variant('east', { program, before: [] }),
       runner: freeRunner,
       inputs: [{ path: rowsPath, index: none, source: none, partition: none }],
       output: { path: countPath, kind: variant('value', null) },

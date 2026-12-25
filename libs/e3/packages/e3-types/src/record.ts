@@ -27,7 +27,7 @@ import {
 import { RunnerType } from './runner.js';
 import { readStored } from './stored.js';
 import { TreePathType } from './structure.js';
-import { TaskPartitionType } from './task.js';
+import { BeforeType, TaskPartitionType } from './task.js';
 
 /**
  * A single commit in a record's history.
@@ -132,13 +132,15 @@ export const MutationObjectType = StructType({
   runner: RunnerType,
   /** Which write form this is — see {@link MutationFormType}. */
   form: MutationFormType,
-  /** Hash of the generated program: the one thing that actually runs, whatever
-   *  the form. An `edit`'s is a two-pass program ({@link TwoPassProgramType}),
-   *  whose first function runs the body and whose second works out what its
-   *  writes change; any other's, and an `edit`'s as an SDK exported it before
-   *  there were two, is one function's IR bundle. For the `patch` form `bodyIr`
+  /** Hash of the generated program's IR bundle: what actually runs, whatever
+   *  the form, after the functions of `before`. For the `patch` form `bodyIr`
    *  names it too, there being no author body. */
   programIr: StringType,
+  /** The functions that run before the program ({@link BeforeType}): an
+   *  `edit`'s is the one that runs its body, whose writes the program works out
+   *  the changes of. Empty for any other form, and for an `edit` an SDK exported
+   *  before there were such functions, whose program does both. */
+  before: BeforeType,
 });
 export type MutationObjectType = typeof MutationObjectType;
 export type MutationObject = ValueTypeOf<typeof MutationObjectType>;
@@ -689,15 +691,17 @@ export const COMPOSITE_SOURCE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * @property feed - Dataset path of the upstream dataflow producer (`some(path)`)
  *   for fed sources, or `none` for manual `e3 load` sources
  * @property bodyIr - Hash of the author's pure load function IR bundle
- * @property primaryIr - Hash of the program that writes the source anew, over a
- *   piece of the delivery and of the rows the source holds, emitting
- *   `(variant(source, id), row)` into the per-source primary manifest: a
- *   `source.load`'s is a two-pass program ({@link TwoPassProgramType}), a
- *   `source.loadDiff`'s one function's IR bundle
- * @property deltaIr - Hash of the program that makes a load by its changes, over
- *   the same, emitting a mutation's delta ({@link mutationDeltaType}): a
- *   two-pass program, or one function's IR bundle as an SDK exported it before
- *   there were two; or empty string when unused
+ * @property primaryIr - Hash of the IR bundle of the program that writes the
+ *   source anew, over a piece of the delivery and of the rows the source holds,
+ *   emitting `(variant(source, id), row)` into the per-source primary manifest
+ * @property primaryBefore - The functions that run before it
+ *   ({@link BeforeType}): a `source.load`'s is the one that runs its body, a
+ *   `source.loadDiff` has none
+ * @property deltaIr - Hash of the IR bundle of the program that makes a load by
+ *   its changes, over the same, emitting a mutation's delta
+ *   ({@link mutationDeltaType}); or empty string when unused
+ * @property deltaBefore - The functions that run before it: the one that runs
+ *   the load's body
  * @property partition - Optional `cut` partition specification of both
  *   programs
  * @property runner - Author-chosen runtime the load runs on
@@ -707,7 +711,9 @@ export const RecordSourceLoadType = StructType({
   feed: OptionType(TreePathType),
   bodyIr: StringType,
   primaryIr: StringType,
+  primaryBefore: BeforeType,
   deltaIr: StringType,
+  deltaBefore: BeforeType,
   partition: OptionType(TaskPartitionType),
   runner: RunnerType,
 });

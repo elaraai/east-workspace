@@ -832,21 +832,24 @@ describe('gc', () => {
       assert.ok(reachable.has(STATE), 'a real commit must keep its state blob reachable');
     });
 
-    it('a genuine MutationObject IS traversed: its body and its program stay reachable', async () => {
+    it('a genuine MutationObject IS traversed: its body, its program and what runs before it stay reachable', async () => {
       const BODY = 'c'.repeat(64);
       const PROGRAM = 'd'.repeat(64);
+      const [FIRST, MERGE, SECOND] = ['1'.repeat(64), '2'.repeat(64), '3'.repeat(64)];
       const root = 'real-mutation'.padEnd(64, '0');
-      const objects = new Map([[root, encodeBeast2For(MutationObjectType)({ bodyIr: BODY, argTypes: [toEastTypeValue(IntegerType)], runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }), form: variant('reduce', null), programIr: PROGRAM })]]);
+      const objects = new Map([[root, encodeBeast2For(MutationObjectType)({
+        bodyIr: BODY, argTypes: [toEastTypeValue(IntegerType)], runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
+        form: variant('reduce', null), programIr: PROGRAM, before: [{ program: FIRST, merge: some(MERGE) }, { program: SECOND, merge: none }],
+      })]]);
 
       const reachable = await markReachable(trace(objects), new Set([root]));
-      assert.ok(reachable.has(BODY), 'a real mutation must keep its bodyIr reachable');
-      assert.ok(reachable.has(PROGRAM), 'a real mutation must keep its program reachable');
+      assert.deepStrictEqual([...reachable].sort(), [root, BODY, PROGRAM, FIRST, MERGE, SECOND].sort());
     });
 
     it('a MutationObject that names no program marks its body alone: no empty name is reachable', async () => {
       const BODY = 'e'.repeat(64);
       const root = 'reducer-only'.padEnd(64, '0');
-      const objects = new Map([[root, encodeBeast2For(MutationObjectType)({ bodyIr: BODY, argTypes: [], runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }), form: variant('reduce', null), programIr: '' })]]);
+      const objects = new Map([[root, encodeBeast2For(MutationObjectType)({ bodyIr: BODY, argTypes: [], runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }), form: variant('reduce', null), programIr: '', before: [] })]]);
 
       const reachable = await markReachable(trace(objects), new Set([root]));
       assert.deepStrictEqual([...reachable].sort(), [root, BODY].sort());
@@ -973,13 +976,14 @@ describe('gc', () => {
     const COMBINE = '4'.repeat(64);
     const ENV = '5'.repeat(64);
     const TOOL = '6'.repeat(64);
+    const [FIRST, FIRST_MERGE, SECOND] = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)];
     // The environment is read to find the files it names, so it must exist.
     const environment: [string, Uint8Array] = [ENV, encodeBeast2For(EnvironmentSpecType)(variant('tools', {
       files: [{ path: 'bin/solver', hash: TOOL }],
     }))];
     const task: TaskObject = {
       kind: TASK_OBJECT_KIND,
-      body: variant('east', { program: PROGRAM }),
+      body: variant('east', { program: PROGRAM, before: [{ program: FIRST, merge: some(FIRST_MERGE) }, { program: SECOND, merge: none }] }),
       runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
       inputs: [{ path: [variant('field', 'x')], index: none, source: none, partition: some(variant('cut', { by: ['k'] })) }],
       output: { path: [variant('field', 'y')], kind: variant('fold', { zero: ZERO, combine: COMBINE }) },
@@ -987,7 +991,7 @@ describe('gc', () => {
       environment: some(ENV),
     };
 
-    it('keeps the program, what the output folds with, and the environment reachable', async () => {
+    it('keeps the program, what runs before it, what the output folds with, and the environment reachable', async () => {
       const folds = 'a-fold-task'.padEnd(64, '0');
       const merges = 'a-dict-task'.padEnd(64, '0');
       const objects = new Map([
@@ -998,8 +1002,8 @@ describe('gc', () => {
 
       const reachable = await markReachable(trace(objects), new Set([folds, merges]));
       for (const [label, hash] of [
-        ['the program', PROGRAM], ['the dict merge', MERGE], ['the fold zero', ZERO],
-        ['the fold combine', COMBINE], ['the environment', ENV], ['the environment\'s file', TOOL],
+        ['the program', PROGRAM], ['the first function before it', FIRST], ['that one\'s merge', FIRST_MERGE], ['the second', SECOND],
+        ['the dict merge', MERGE], ['the fold zero', ZERO], ['the fold combine', COMBINE], ['the environment', ENV], ['the environment\'s file', TOOL],
       ] as const) {
         assert.ok(reachable.has(hash), `${label} must survive`);
       }
@@ -1056,8 +1060,8 @@ describe('gc', () => {
         })],
         // A step task as any task: its program, what its output folds with, its environment
         [prepare, encodeBeast2For(TaskObjectType)({ ...task, inputs: [], output: { path: [], kind: variant('fold', { zero: ZERO, combine: COMBINE }) } })],
-        [commit, encodeBeast2For(TaskObjectType)({ ...plain, body: variant('east', { program: COMMIT_PROGRAM }) })],
-        [condition, encodeBeast2For(TaskObjectType)({ ...plain, body: variant('east', { program: CONDITION_PROGRAM }) })],
+        [commit, encodeBeast2For(TaskObjectType)({ ...plain, body: variant('east', { program: COMMIT_PROGRAM, before: [] }) })],
+        [condition, encodeBeast2For(TaskObjectType)({ ...plain, body: variant('east', { program: CONDITION_PROGRAM, before: [] }) })],
         environment,
       ]);
 
@@ -1348,7 +1352,7 @@ describe('gc', () => {
         })],
         [step, encodeBeast2For(TaskObjectType)({
           kind: TASK_OBJECT_KIND,
-          body: variant('east', { program: PROGRAM }),
+          body: variant('east', { program: PROGRAM, before: [] }),
           runner,
           inputs: [],
           output: { path: [], kind: variant('value', null) },
@@ -1391,7 +1395,7 @@ describe('gc', () => {
         })],
         [loop, encodeBeast2For(TaskObjectType)({
           kind: TASK_OBJECT_KIND,
-          body: variant('east', { program: PROGRAM }),
+          body: variant('east', { program: PROGRAM, before: [] }),
           runner: variant('custom', { command: [] }),
           inputs: [],
           output: { path: [variant('field', 'y')], kind: variant('value', null) },
@@ -1439,6 +1443,8 @@ describe('gc', () => {
       const { path, partition } = TaskInputType.fields;
       const { workspace_python: _workspacePython, ...environmentCases } = EnvironmentSpecType.cases;
       const { loop: _loop, collect: _collect, ...bodies } = TaskBodyType.cases;
+      const { before: _taskBefore, ...bodyFields } = bodies.east.fields;
+      const { before: _mutationBefore, ...mutationFields } = MutationObjectType.fields;
       const at = [variant('field', 'inputs'), variant('field', 'x')];
       const objects = new Map([
         [root, encodeBeast2For(StructType(packageFields))({
@@ -1447,8 +1453,8 @@ describe('gc', () => {
           functions: new Map([['f', fn]]),
           records: new Map([['r', record]]),
         })],
-        // A task whose body predates loops, and whose inputs predate the index they may name
-        [task, encodeBeast2For(StructType({ ...TaskObjectType.fields, body: VariantType(bodies), inputs: ArrayType(StructType({ path, partition })) }))({
+        // A task whose body predates loops and what runs before a program, and whose inputs predate the index they may name
+        [task, encodeBeast2For(StructType({ ...TaskObjectType.fields, body: VariantType({ ...bodies, east: StructType(bodyFields) }), inputs: ArrayType(StructType({ path, partition })) }))({
           kind: TASK_OBJECT_KIND, body: variant('east', { program: body }), runner, inputs: [{ path: at, partition: none }],
           output: { path: at, kind: variant('value', null) }, role: variant('data', null), environment: some(environment),
         })],
@@ -1459,7 +1465,7 @@ describe('gc', () => {
         [record, encodeBeast2For(StructType(recordFields))({
           path: 'records/r', mutations: new Map([['m', mutation]]), indexes: new Map([['i', index]]), migrations: [{ name: 's', migration }],
         })],
-        [mutation, encodeBeast2For(MutationObjectType)({ bodyIr: mutates, argTypes: [], runner, form: variant('reduce', null), programIr: program })],
+        [mutation, encodeBeast2For(StructType(mutationFields))({ bodyIr: mutates, argTypes: [], runner, form: variant('reduce', null), programIr: program })],
         [index, encodeBeast2For(RecordIndexObjectType)({
           keyIr: key, multi: false, valueIr: none, keyType: toEastTypeValue(StringType), valueType: toEastTypeValue(StringType),
           buildIr: build, runner, form: variant('entries', null),
@@ -1484,7 +1490,7 @@ describe('gc', () => {
     it('is a leaf when it lacks a field with no empty value', async () => {
       const root = hashOf('no-mutation');
       const { form: _form, ...fields } = MutationObjectType.fields;
-      const objects = new Map([[root, encodeBeast2For(StructType(fields))({ bodyIr: hashOf('body'), argTypes: [], runner, programIr: hashOf('program') })]]);
+      const objects = new Map([[root, encodeBeast2For(StructType(fields))({ bodyIr: hashOf('body'), argTypes: [], runner, programIr: hashOf('program'), before: [] })]]);
       assert.deepStrictEqual(await marks(objects, root), [root]);
     });
   });
@@ -1561,6 +1567,7 @@ describe('gc', () => {
       const LOAD_BODY = '8'.repeat(64);
       const LOAD_PRIMARY = '9'.repeat(64);
       const LOAD_DELTA = 'a'.repeat(64);
+      const [BEFORE_PRIMARY, BEFORE_DELTA, BEFORE_DELTA_MERGE] = ['d'.repeat(64), 'e'.repeat(64), 'f'.repeat(64)];
       const STATE_ROOT = 'b'.repeat(64);
       const REC_ROOT = 'c'.repeat(64);
       const runner = variant('east_node', { platforms: [], decode: variant('lazy', null) });
@@ -1599,7 +1606,9 @@ describe('gc', () => {
                 feed: none,
                 bodyIr: LOAD_BODY,
                 primaryIr: LOAD_PRIMARY,
+                primaryBefore: [{ program: BEFORE_PRIMARY, merge: none }],
                 deltaIr: LOAD_DELTA,
+                deltaBefore: [{ program: BEFORE_DELTA, merge: some(BEFORE_DELTA_MERGE) }],
                 partition: none,
                 runner,
               }),
@@ -1615,7 +1624,7 @@ describe('gc', () => {
       }
 
       const recReachable = await markReachable(trace(objects), new Set([REC_ROOT]));
-      for (const h of [REC_ROOT, LOAD_BODY, LOAD_PRIMARY, LOAD_DELTA]) {
+      for (const h of [REC_ROOT, LOAD_BODY, LOAD_PRIMARY, BEFORE_PRIMARY, LOAD_DELTA, BEFORE_DELTA, BEFORE_DELTA_MERGE]) {
         assert.ok(recReachable.has(h), `RecordObject.sources must keep ${h} reachable`);
       }
     });

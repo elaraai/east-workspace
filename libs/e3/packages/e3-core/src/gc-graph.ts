@@ -14,7 +14,7 @@
  */
 
 import { decodeBeast2, isTypeValueStructurallyEqual, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue, type ValueTypeOf } from '@elaraai/east';
-import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType, TwoPassProgramType, UNIT_PLAN_KIND, UnitPlanType, environmentSpecObjectHashes, readStored, readsAsStored, twoPassProgramObjects, type DataRef } from '@elaraai/e3-types';
+import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, beforeObjects, environmentSpecObjectHashes, readStored, readsAsStored, type Before, type DataRef } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
 import { GcReadError, ObjectNotFoundError } from './errors.js';
 import { isObjectHash } from './objects.js';
@@ -85,9 +85,7 @@ export type GcChildKind =
    * A dataset value: marked reachable **unconditionally**, so a ref whose
    * object is missing or unreadable is never swept out from under itself, and
    * then visited, because a collection manifest names segment objects that
-   * nothing else keeps alive. A program that may be a two-pass one is treated
-   * so too: it is kept whatever it reads as, and one that is two functions
-   * names them.
+   * nothing else keeps alive.
    *
    * @remarks
    * Marking blind is what keeps a partially transferred repository sound.
@@ -104,7 +102,7 @@ export type GcChildKind =
  *
  * Decodes each object using BEAST2 self-describing format and extracts child
  * hashes by what the object is: a kind-tagged object by its tag (a manifest, a
- * record state, a task object, a two-pass program, a unit plan, a loop's step
+ * record state, a task object, a unit plan, a loop's step
  * or the list of its steps), any other by its shape (a
  * package, a tree, a commit…), and one an earlier release wrote as today's of
  * its kind. Objects known to be leaves (IR blobs, segment
@@ -325,6 +323,12 @@ function messageOf(err: unknown): string {
 /** What an object names, and how it is treated. */
 type GcChild = { hash: string; kind: GcChildKind };
 
+/** A program and the functions that run before it, each with its merge: IR
+ *  blobs, which name nothing. */
+function programChildren(program: string, before: Before): GcChild[] {
+  return [program, ...beforeObjects(before)].map((hash) => ({ hash, kind: 'leaf' }));
+}
+
 /** A kind of object that names other objects. */
 interface NamingKind {
   /** The kind's type, as this release writes it. */
@@ -407,15 +411,15 @@ const TAGGED_KINDS: ReadonlyMap<string, NamingKind> = new Map<string, NamingKind
       return children;
     })],
   [TASK_OBJECT_KIND, namingKind(TaskObjectType, (task) => {
-      // The program or the command IR, and what the output folds with: every
-      // one an IR blob or a value, which name nothing — but a program that
-      // emits a Dict, which may be two functions' names. A loop names its
-      // step's tasks, and its condition's, each a task object of its own; what
-      // collects a loop's steps names the loop's.
+      // The program, with the functions that run before it, or the command IR,
+      // and what the output folds with: every one an IR blob or a value, which
+      // name nothing. A loop names its step's tasks, and its condition's, each
+      // a task object of its own; what collects a loop's steps names the
+      // loop's.
       const children: GcChild[] = [];
       const body = task.body;
       switch (body.type) {
-        case 'east': children.push({ hash: body.value.program, kind: task.output.kind.type === 'dict' ? 'value' : 'leaf' }); break;
+        case 'east': children.push(...programChildren(body.value.program, body.value.before)); break;
         case 'command': children.push({ hash: body.value.commandIr, kind: 'leaf' }); break;
         case 'loop':
           for (const step of body.value.tasks) children.push({ hash: step.task, kind: 'node' });
@@ -435,8 +439,6 @@ const TAGGED_KINDS: ReadonlyMap<string, NamingKind> = new Map<string, NamingKind
       }
       return children;
     })],
-  // Its functions, and the first's merge: IR blobs
-  [TWO_PASS_PROGRAM_KIND, namingKind(TwoPassProgramType, (program) => twoPassProgramObjects(program).map((hash) => ({ hash, kind: 'leaf' })))],
   [UNIT_PLAN_KIND, namingKind(UnitPlanType, (plan) => {
       // The task, whose program the units run. A piece's inputs and a merge's
       // parts are dataset values, which may be manifests naming segment
@@ -515,12 +517,8 @@ const SHAPED_KINDS: readonly NamingKind[] = [
     ];
     for (const { kind } of record.sources.values()) {
       if (kind.type !== 'load') continue;
-      // Each program may be two functions' names
-      children.push(
-        { hash: kind.value.bodyIr, kind: 'leaf' },
-        { hash: kind.value.primaryIr, kind: 'value' },
-        { hash: kind.value.deltaIr, kind: 'value' },
-      );
+      const { bodyIr, primaryIr, primaryBefore, deltaIr, deltaBefore } = kind.value;
+      children.push({ hash: bodyIr, kind: 'leaf' }, ...programChildren(primaryIr, primaryBefore), ...programChildren(deltaIr, deltaBefore));
     }
     return children;
   }),
@@ -533,8 +531,8 @@ const SHAPED_KINDS: readonly NamingKind[] = [
     return children;
   }),
   // A record with no delta addressed by key runs its reducer whole, and its
-  // mutations name no program. One that is named may be two functions' names.
-  namingKind(MutationObjectType, (mutation) => [{ hash: mutation.bodyIr, kind: 'leaf' }, { hash: mutation.programIr, kind: 'value' }]),
+  // mutations name no program.
+  namingKind(MutationObjectType, (mutation) => [{ hash: mutation.bodyIr, kind: 'leaf' }, ...programChildren(mutation.programIr, mutation.before)]),
   // A value step runs its own function, and names no program.
   namingKind(MigrationObjectType, (step) => [{ hash: step.bodyIr, kind: 'leaf' }, { hash: step.programIr, kind: 'leaf' }]),
   // Every file the spec names is a Blob that names nothing; an image names no

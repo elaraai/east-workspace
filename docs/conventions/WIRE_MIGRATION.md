@@ -19,7 +19,7 @@ e3-types' `E3_RELEASE` with them (`scripts/set-npm-version.mjs`, guarded by
 
 | Kind | Examples | At a change |
 |---|---|---|
-| **Package-borne** — written by the SDK at export and carried in a package | task objects, package objects, function objects, record, mutation and index objects, IR bundles, programs of two functions, environment specs and the files they name (each a Blob), and the package zip's package ref and release (each a String) | A package an older SDK exported keeps working, as it was written: what its objects lack reads as empty ([A field added to a package's object](#a-field-added-to-a-packages-object)). Any other change to an object's type is one an older package does not read under: it fails with an error that says to re-export it. An import refuses a zip a newer release exported, naming that release. |
+| **Package-borne** — written by the SDK at export and carried in a package | task objects, package objects, function objects, record, mutation and index objects, IR bundles, environment specs and the files they name (each a Blob), and the package zip's package ref and release (each a String) | A package an older SDK exported keeps working, as it was written: what its objects lack reads as empty ([A field added to a package's object](#a-field-added-to-a-packages-object)). Any other change to an object's type is one an older package does not read under: it fails with an error that says to re-export it. An import refuses a zip a newer release exported, naming that release. |
 | **Stored state** — written by e3 as it runs and kept in a repository | datasets and their segment manifests, record states, commits and deltas, execution status, the dataflow's execution state and its events, unit plans, kept function calls, and the repository's own records: its repository record and the upgrade under way, package refs, workspace state, dataset refs, execution owners and plan pointers, the adoption memo, locks and run records | The release that changes a stored form ships a repository upgrade step, and a repository an older release wrote is upgraded in place when that release first opens it: its records keep their states and histories. A reader refuses a stored form no step carried forward, naming the release that wrote it. A repository from before repositories recorded their upgrades is re-created: deployed again, and its data imported again. |
 
 No reader keeps an earlier type, or a decoder for one. Readers read the current
@@ -2834,33 +2834,38 @@ Each wire changed under this rule, with the kind it is.
   east-c's and east-py's CLI tests are generated again. What a unit writes into
   a repository is what the Writer writes, so no stored form changes and no
   repository upgrade step ships.
-- **A program may be two functions, `$two_pass`, and a record's edits and loads
-  are (#2100)** — package-borne, a new object kind, gated by the repository
-  upgrade step `two-pass-programs-gate`.
-  - A program's hash, which a task object's `east` body, a mutation object's
-    `programIr` and a load's `primaryIr` and `deltaIr` each hold, names a
-    function's IR bundle, or a `TwoPassProgramType` object (e3-types
-    `program.ts`): the two functions one unit runs in turn, the merge of what the
-    first emits, the inputs the second takes and the type of what it emits. The
-    type a program's bytes begin with says which it is. Both forms are current,
-    and stay: a program of one function is not an earlier form, and a package an
-    earlier SDK exported deploys and runs as it did.
-  - The SDK writes two for a `mutation.edit`, for both of a `source.load`'s
-    programs and for a `source.loadDiff`'s `deltaIr`, and one for every other.
-    Each emits the delta, or the rows, it emitted, at its type, though a delta
-    may leave out a total it moves by nothing, or hold one the other form left
-    out. So a package re-exported changes each such mutation's object and each
+- **A program names the functions that run before it, and a record's edits and
+  loads have one (#2100)** — package-borne: a field added to three objects, each
+  empty in an object an earlier SDK wrote, gated by the repository upgrade step
+  `two-pass-programs-gate`.
+  - A task object's `east` body and a mutation object gain `before`, and a
+    load's `primaryIr` and `deltaIr` gain `primaryBefore` and `deltaBefore`
+    beside them, each a `BeforeType` (e3-types `task.ts`): the functions one
+    unit runs in order before the program, each with the merge that makes one of
+    a key it emits again. Each after the first, and the program, is given what
+    the one before it emitted, sorted, and then the task's inputs. Empty, the
+    program runs alone, as every program did.
+  - The SDK writes one for a `mutation.edit`, for both of a `source.load`'s
+    programs and for a `source.loadDiff`'s `deltaIr`, and none for every other.
+    Each program emits the delta, or the rows, it emitted, at its type, though a
+    delta may leave out a total it moves by nothing, or hold one it left out
+    before. So a package re-exported changes each such mutation's object and each
     fed source's: a deploy of it keeps every record's state and history, with a
     `$deploy` commit. No source is given its last delivery again, since a load
     is told by its body, its pieces and its runner, which are as they were; and
-    an index's build program does not change, so no index is rebuilt.
-  - The object is tagged, and gc walks it for its functions and its merge. An
-    earlier release would take one for a value that names nothing, hand it to a
-    runner as a function's IR, and sweep what it names. So a repository this
-    release has opened is refused by every earlier one, naming this release, and
-    a host of several instances drains the older ones first, as for
-    `composite-records-gate`. No repository an earlier release wrote holds one,
-    so the step rewrites nothing.
+    an index's object does not change, so no index is rebuilt.
+  - A package an earlier SDK exported runs as it did, by the programs and the
+    task objects it was exported with, and every execution its tasks made is
+    found again. A task object this SDK exports, or this e3 makes, holds the
+    field, so its hash is another: the first deploy of a package exported again
+    runs each of its tasks once more. A manual load or a migration an earlier
+    release stopped part way through starts over, and a load's list of its
+    earlier runs starts with the first one this release makes.
+  - gc keeps the functions and their merges. An earlier release's would pass over
+    the field and sweep what it names, so a repository this release has opened is
+    refused by every earlier one, naming this release, and a host of several
+    instances drains the older ones first, as for `composite-records-gate`. No
+    repository an earlier release wrote names one, so the step rewrites nothing.
 - **A runner container's event for a record's write names each index's object
   (#2100)** — neither package-borne nor stored: JSON between a launcher and the
   container it starts (e3-rack's `runner-event.ts`), whose `targets` for a plain

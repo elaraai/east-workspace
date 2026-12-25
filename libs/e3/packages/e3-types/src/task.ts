@@ -114,12 +114,46 @@ export type CollectBodyType = typeof CollectBodyType;
 export type CollectBody = ValueTypeOf<typeof CollectBodyType>;
 
 /**
+ * The functions a unit runs before a program, in order: each `(…inputs, emit)
+ * → Null` over the task's inputs, emitting entries of a Dict in any order.
+ *
+ * @remarks
+ * The runner sorts what a function emits, in the unit's own folder, and the
+ * next is given it as a Dict, before the task's inputs: `(emitted, …inputs,
+ * emit) → Null`. So is the program, given what the last of them emitted. A
+ * program that has to take what it makes in key order holds none of it so.
+ * Empty for a program that is given the task's inputs alone.
+ *
+ * @property program - The hash of the function's IR bundle
+ * @property merge - The hash of the `(K, V, V) → V` bundle that makes one of a
+ *   key the function emits again, which is refused where there is none
+ */
+export const BeforeType = ArrayType(StructType({ program: StringType, merge: OptionType(StringType) }));
+export type BeforeType = typeof BeforeType;
+export type Before = ValueTypeOf<typeof BeforeType>;
+
+/**
+ * Every object the functions before a program name: what a package carries,
+ * and what a garbage collection keeps, beside the program.
+ *
+ * @param before - The functions
+ * @returns Their hashes, each function's and then its merge's
+ *
+ * @example
+ * ```ts
+ * const objects = [body.value.program, ...beforeObjects(body.value.before)];
+ * ```
+ */
+export function beforeObjects(before: Before): string[] {
+  return before.flatMap(({ program, merge }) => merge.type === 'some' ? [program, merge.value] : [program]);
+}
+
+/**
  * What a task runs.
  *
  * - `east`: an East program, which a stock runner executes as a unit
- *   (`exec`): `program` is the hash of its IR bundle; or, where the task's
- *   output is a `dict`, it may be the hash of a two-pass program
- *   ({@link TwoPassProgramType}), whose functions the unit runs in turn.
+ *   (`exec`): `program` is the hash of its IR bundle, and `before` the
+ *   functions the unit runs first ({@link BeforeType}).
  * - `command`: a command, which the custom runtime spawns. `commandIr` is the
  *   hash of the IR bundle of the East function that builds its argv,
  *   `(inputs: Array<String>, output: String) -> Array<String>`.
@@ -129,7 +163,7 @@ export type CollectBody = ValueTypeOf<typeof CollectBodyType>;
  *   kind ({@link CollectBodyType}).
  */
 export const TaskBodyType = VariantType({
-  east: StructType({ program: StringType }),
+  east: StructType({ program: StringType, before: BeforeType }),
   command: StructType({ commandIr: StringType }),
   loop: LoopBodyType,
   collect: CollectBodyType,
@@ -273,9 +307,9 @@ export type TaskRole = ValueTypeOf<typeof TaskRoleType>;
  *
  * const task: TaskObject = {
  *   kind: TASK_OBJECT_KIND,
- *   body: variant('east', { program: '5e7a3b...' }),
+ *   body: variant('east', { program: '5e7a3b...', before: [] }),
  *   runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
- *   inputs: [{ path: [variant('field', 'inputs'), variant('field', 'sales')], index: none, partition: none }],
+ *   inputs: [{ path: [variant('field', 'inputs'), variant('field', 'sales')], index: none, source: none, partition: none }],
  *   output: { path: [variant('field', 'tasks'), variant('field', 'totals'), variant('field', 'output')], kind: variant('value', null) },
  *   role: variant('data', null),
  *   environment: none,

@@ -49,7 +49,7 @@ const encodeTaskObject = encodeBeast2For(TaskObjectType);
 export function indexBuildTask(index: RecordIndexObject): TaskObject {
   return {
     kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: index.buildIr }),
+    body: variant('east', { program: index.buildIr, before: [] }),
     runner: index.runner,
     inputs: [{ path: [], index: none, source: none, partition: some(variant('cut', { by: [] })) }],
     output: { path: [], kind: variant('dict', { merge: index.form.type === 'summary' ? some(index.form.value.mergeIr) : none }) },

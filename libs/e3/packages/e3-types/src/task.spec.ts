@@ -19,6 +19,7 @@ import {
   TaskOutputType,
   TaskPartitionType,
   TaskRoleType,
+  beforeObjects,
   decodeTaskObject,
   type TaskObject,
 } from './task.js';
@@ -32,7 +33,7 @@ describe('TaskObjectType', () => {
   const totals = [variant('field', 'tasks'), variant('field', 'totals'), variant('field', 'output')];
   const base: TaskObject = {
     kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: 'a'.repeat(64) }),
+    body: variant('east', { program: 'a'.repeat(64), before: [] }),
     runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
     inputs: [{ path: sales, index: none, source: none, partition: none }],
     output: { path: totals, kind: variant('value', null) },
@@ -66,6 +67,13 @@ describe('TaskObjectType', () => {
       },
       { ...base, output: { path: totals, kind: variant('fold', { zero: 'e'.repeat(64), combine: 'f'.repeat(64) }) } },
       { ...base, output: { path: totals, kind: variant('set', null) } },
+      // Functions that run before its program
+      {
+        ...base,
+        body: variant('east', {
+          program: 'a'.repeat(64), before: [{ program: '6'.repeat(64), merge: some('7'.repeat(64)) }, { program: '8'.repeat(64), merge: none }],
+        }),
+      },
       { ...base, runner: variant('east_py', { platforms: ['east-py-std'], decode: variant('whole', null) }) },
       { ...base, role: variant('ui', { paths: [sales], functions: ['forecast'], records: ['plans'], pages: [rates] }) },
       // An index of a record, read beside the record itself (and per-source composite index)
@@ -195,7 +203,12 @@ describe('TaskObjectType', () => {
     assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
   });
 
-  it('reads a task object whose body predates loops', () => {
+  it('names every function that runs before a program, and its merge, in the order they run', () => {
+    assert.deepEqual(beforeObjects([]), []);
+    assert.deepEqual(beforeObjects([{ program: 'a', merge: some('b') }, { program: 'c', merge: none }]), ['a', 'b', 'c']);
+  });
+
+  it('reads a task object whose body predates loops, and functions that run before a program: none do', () => {
     // A body as a package exported before a task could be a loop or collect
     // one's steps: an East program or a command alone.
     const older = encodeBeast2For(StructType({

@@ -18,7 +18,6 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { unitSteps, variant, type UnitResult } from '@elaraai/east';
 import type { TaskObject } from '@elaraai/e3-types';
-import { ObjectCorruptError } from '../errors.js';
 import { inputsHash, evaluateCommandIr } from '../executions.js';
 import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
@@ -44,7 +43,6 @@ import {
   type StagedUnit, type StockRunner, type TaskUnit,
 } from './units.js';
 import { stepsSaid } from './unit-forms.js';
-import { twoPassOf } from './programs.js';
 import { MutationPatch } from './mutation-launch.js';
 import { executeSplitTask as runSplitTask, isSplitTask, type SplitTaskDriver as SharedSplitTaskDriver, type UnitExecutor } from './engine.js';
 import { executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, type StepTaskExecutor } from './loop.js';
@@ -926,19 +924,15 @@ export async function taskExecuteBody(
     // a hard link would rewrite the object itself — so it gets copies, and a
     // collection spliced into one file.
     const staged = merge === null ? inputHashes : [...(merge.range === null ? [] : [merge.range]), ...merge.parts];
-    // The collections a mutation may change are staged beside them, and what its
-    // program is looked at meanwhile: a process that has not run it would else
-    // wait for the store once more, to learn whether it is two functions. None
-    // runs on past another's failure, into a directory being removed.
+    // The collections a mutation may change are staged beside them. Neither runs
+    // on past the other's failure, into a directory being removed.
     const marshalling = marshalInputsToDir(storage, repo, scratchDir, staged, {
       link: stock,
       manifests: stock,
       ...(fetcher !== null && { fetcher, owner: options }),
     });
     const patchStaging = mutation === undefined ? Promise.resolve(null) : MutationPatch.stage(storage, repo, scratchDir, mutation.targets, options);
-    // Staging the unit asks again, and says what is wrong with one that does not read
-    const looking = mutation === undefined || task.body.type !== 'east' ? undefined : twoPassOf(storage, repo, task.body.value.program);
-    await Promise.allSettled([marshalling, patchStaging, looking]);
+    await Promise.allSettled([marshalling, patchStaging]);
     const patch = patching = await patchStaging;
     const inputPaths = await marshalling;
     const fetching = fetcher !== null && fetcher.size > 0;
@@ -980,17 +974,14 @@ export async function taskExecuteBody(
       if (task.output.kind.type !== 'value') {
         return await errorResult(`the custom runtime runs a program that returns its output, and this task's output is ${task.output.kind.type}, which is emitted`);
       }
+      if (task.body.value.before.length > 0) {
+        return await errorResult('the custom runtime runs one program, and this task has functions to run before its program');
+      }
       const program = path.join(scratchDir, 'program.beast2');
       await storage.objects.materialize(repo, task.body.value.program, program, { link: false });
       args = [...task.runner.value.command, ...inputPaths.flatMap((input) => ['-i', input]), '-o', outputPath, program];
     } else {
-      let unit: TaskUnit;
-      try {
-        unit = await stageRunUnit(storage, repo, scratchDir, task, inputPaths, unitThreads(options.budget), fetching, patch?.jobs);
-      } catch (err) {
-        if (err instanceof ObjectCorruptError) return await errorResult(`Failed to read the task's program: ${err.message}`);
-        throw err;
-      }
+      const unit = await stageRunUnit(storage, repo, scratchDir, task, inputPaths, unitThreads(options.budget), fetching, patch?.jobs);
       toRun = { unit, runner: unitRunnerHere(unit.runner, task, repo, options) };
     }
 

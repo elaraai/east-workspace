@@ -884,7 +884,7 @@ export async function verifyRecordInvariants<K, V>(
     if (idxObj.form.type === 'summary') await copyObj(idxObj.form.value.mergeIr);
     const buildTaskHash = await scratch.objects.write(repo, encodeTaskObject({
       kind: TASK_OBJECT_KIND,
-      body: variant('east', { program: idxObj.buildIr }),
+      body: variant('east', { program: idxObj.buildIr, before: [] }),
       runner: idxObj.runner,
       inputs: [{ path: [], index: none, source: none, partition: some(variant('cut', { by: [] })) }],
       output: {

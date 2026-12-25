@@ -47,6 +47,9 @@ export {
   decodeTaskObject,
   TaskBodyType,
   type TaskBody,
+  BeforeType,
+  type Before,
+  beforeObjects,
   LoopSourceType,
   type LoopSource,
   LoopStepTaskType,
@@ -72,18 +75,6 @@ export {
   TaskRoleType,
   type TaskRole,
 } from './task.js';
-
-// What a program's hash names: a function's IR, or two functions a unit runs in turn
-export {
-  TWO_PASS_PROGRAM_KIND,
-  TwoPassProgramType,
-  type TwoPassProgram,
-  encodeTwoPassProgram,
-  decodeTwoPassProgram,
-  isTwoPassProgram,
-  twoPassProgramObjects,
-  PROGRAM_HEAD_BYTES,
-} from './program.js';
 
 // What a loop's execution writes: each step's result, and the steps it ran
 export {
