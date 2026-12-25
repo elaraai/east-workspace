@@ -55,15 +55,25 @@ if(WIN32)
 endif()
 
 # libcurl for fetch. On Windows it's vendored statically (Schannel) via the
-# top-level CMakeLists FetchContent; elsewhere use the system libcurl.
+# top-level CMakeLists FetchContent; elsewhere it is the system's. macOS always
+# has one, and links it. On Linux a machine may have none (a slim Docker image),
+# and a program linked to it would not start there: it is built with libcurl's
+# headers alone, and the first request opens the library (src/fetch.c).
 if(WIN32 AND TARGET CURL::libcurl)
     target_link_libraries(east-c-std PRIVATE CURL::libcurl)
     target_compile_definitions(east-c-std PRIVATE EAST_HAS_CURL=1)
 else()
     find_package(CURL QUIET)
     if(CURL_FOUND)
-        target_link_libraries(east-c-std PRIVATE CURL::libcurl)
         target_compile_definitions(east-c-std PRIVATE EAST_HAS_CURL=1)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_compile_definitions(east-c-std PRIVATE EAST_CURL_AT_FETCH=1)
+            target_include_directories(east-c-std PRIVATE
+                $<TARGET_PROPERTY:CURL::libcurl,INTERFACE_INCLUDE_DIRECTORIES>)
+            target_link_libraries(east-c-std PRIVATE ${CMAKE_DL_LIBS})
+        else()
+            target_link_libraries(east-c-std PRIVATE CURL::libcurl)
+        endif()
     endif()
 endif()
 
@@ -124,6 +134,18 @@ if(NOT WIN32 AND CURL_FOUND)
     target_link_libraries(test_fetch east-c-std Threads::Threads)
     add_test(NAME std_fetch COMMAND test_fetch)
     set_tests_properties(std_fetch PROPERTIES TIMEOUT 120)
+endif()
+
+# Fetch gate where libcurl does not open: the program starts all the same, and
+# a request says what to install. The loader takes the empty libcurl.so.4 of
+# this folder before the system's.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CURL_FOUND)
+    add_executable(test_fetch_no_curl tests/test_fetch_no_curl.c)
+    target_link_libraries(test_fetch_no_curl east-c-std)
+    set(_no_curl "${CMAKE_CURRENT_BINARY_DIR}/no-curl")
+    file(WRITE "${_no_curl}/libcurl.so.4" "")
+    add_test(NAME std_fetch_no_curl COMMAND test_fetch_no_curl)
+    set_tests_properties(std_fetch_no_curl PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=${_no_curl}")
 endif()
 
 # Hardened as east-c is (east_c_harden, packages/east-c/CMakeLists.txt).

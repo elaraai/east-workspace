@@ -14,7 +14,7 @@
 - **Crypto** — `uuid`, `random`, `sha256`
 - **Time** — `now`, `add`, `diff`, `format`
 - **Random** — `next`, `between`, distributions
-- **Fetch** — HTTP GET / POST (libcurl-backed)
+- **Fetch** — HTTP requests, by libcurl. On Linux it is the system's, opened by the first request: a program that makes none needs no libcurl, and one that does needs `libcurl4` and `ca-certificates` installed (Debian, Ubuntu; `node:22-slim` has neither)
 - **Test** — `testPass`, `testFail` (compliance harness)
 
 ## Build

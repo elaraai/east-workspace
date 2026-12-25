@@ -26,8 +26,10 @@
  *   - a failure is an error worded as Node words it ("Failed to fetch <url>:
  *     ...", "Failed to post to <url>: ...", "HTTP <status>: <statusText>").
  *
- * Without libcurl (EAST_HAS_CURL unset) every request fails, after the same
- * checks of what it was asked.
+ * On Linux libcurl is opened by the first request (EAST_CURL_AT_FETCH), so a
+ * program that makes none runs on a machine that has no libcurl. There, and in
+ * a build without it (EAST_HAS_CURL unset), every request fails, after the
+ * same checks of what it was asked.
  */
 
 #include "east_std/east_std.h"
@@ -45,8 +47,98 @@
 
 #ifdef EAST_HAS_CURL
 #define CURL_DISABLE_TYPECHECK
+/* CURLOPT_PROTOCOLS, which every libcurl knows: the one this was built with
+ * may be newer than the one it runs with. */
+#define CURL_DISABLE_DEPRECATION
 #include <curl/curl.h>
 #endif
+
+#ifdef EAST_CURL_AT_FETCH
+
+/* ========================================================================
+ * libcurl, opened by the first request
+ * ======================================================================== */
+
+#include <dlfcn.h>
+#include <pthread.h>
+
+/* Every function of libcurl this file calls. */
+#define CURL_FUNCTIONS(F)                                                                          \
+    F(curl_easy_init)                                                                              \
+    F(curl_easy_setopt)                                                                            \
+    F(curl_easy_perform)                                                                           \
+    F(curl_easy_getinfo)                                                                           \
+    F(curl_easy_strerror)                                                                          \
+    F(curl_easy_cleanup)                                                                           \
+    F(curl_slist_append)                                                                           \
+    F(curl_slist_free_all)                                                                         \
+    F(curl_url)                                                                                    \
+    F(curl_url_set)                                                                                \
+    F(curl_url_get)                                                                                \
+    F(curl_url_cleanup)                                                                            \
+    F(curl_free)
+
+static struct {
+#define F(name) __typeof__(name) *name;
+    CURL_FUNCTIONS(F)
+#undef F
+} libcurl;
+
+static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
+static char curl_refusal[512]; /* why it did not open; empty when it did */
+
+static void open_curl_once(void)
+{
+    void *lib = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
+    bool found = lib != NULL;
+    /* dlsym answers an object pointer; through uintptr_t is the conversion C
+     * allows. */
+#define F(name)                                                                                    \
+    if (found) libcurl.name = (__typeof__(name) *)(uintptr_t)dlsym(lib, #name);                    \
+    found = found && libcurl.name;
+    CURL_FUNCTIONS(F)
+#undef F
+    if (found) return;
+    const char *reason = dlerror();
+    snprintf(curl_refusal, sizeof curl_refusal,
+             "a request needs libcurl, which did not open (%s). On Debian and Ubuntu: "
+             "apt install libcurl4 ca-certificates",
+             reason ? reason : "no reason given");
+}
+
+/* Opens libcurl, the first time: why it cannot be called, or NULL when it can. */
+static const char *open_curl(void)
+{
+    pthread_once(&curl_once, open_curl_once);
+    return curl_refusal[0] ? curl_refusal : NULL;
+}
+
+/* From here on a call of one is a call through what was opened. */
+#undef curl_easy_setopt
+#undef curl_easy_getinfo
+#define curl_easy_init libcurl.curl_easy_init
+#define curl_easy_setopt libcurl.curl_easy_setopt
+#define curl_easy_perform libcurl.curl_easy_perform
+#define curl_easy_getinfo libcurl.curl_easy_getinfo
+#define curl_easy_strerror libcurl.curl_easy_strerror
+#define curl_easy_cleanup libcurl.curl_easy_cleanup
+#define curl_slist_append libcurl.curl_slist_append
+#define curl_slist_free_all libcurl.curl_slist_free_all
+#define curl_url libcurl.curl_url
+#define curl_url_set libcurl.curl_url_set
+#define curl_url_get libcurl.curl_url_get
+#define curl_url_cleanup libcurl.curl_url_cleanup
+#define curl_free libcurl.curl_free
+
+#elif defined(EAST_HAS_CURL)
+
+/* Linked: there is nothing to open. */
+static const char *open_curl(void)
+{
+    return NULL;
+}
+
+#endif /* EAST_CURL_AT_FETCH */
 
 /* ========================================================================
  * What a request is
@@ -457,13 +549,8 @@ static CURLcode fetch_once(const FetchRequest *rq, FetchResponse *rs, char *errb
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, east_std_fetch_idle_seconds);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-#if LIBCURL_VERSION_NUM >= 0x075500
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
-#else
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
-#endif
     /* HTTP/1.1, as Node's fetch speaks it: its responses carry a reason. */
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
 
@@ -540,6 +627,8 @@ static EvalResult unpack_body(const FetchRequest *rq, FetchResponse *rs)
  * the last answer in *rs. An error result when it cannot be answered. */
 static EvalResult fetch_perform(FetchRequest *rq, FetchResponse *rs)
 {
+    const char *unopened = open_curl();
+    if (unopened) return fetch_failed(rq, unopened);
     char errbuf[CURL_ERROR_SIZE];
     for (int redirects = 0;; redirects++) {
         fetch_response_free(rs);

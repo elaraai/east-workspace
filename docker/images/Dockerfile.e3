@@ -65,10 +65,9 @@ ENV EAST_C_CLI_VERSION=${EAST_C_CLI_VERSION:-latest}
 ENV EAST_PY_VERSION=${EAST_PY_VERSION:-latest}
 
 # Install system dependencies: a C compiler for Cython extensions. Python is
-# not the system's (below). libcurl4 is a runtime link dependency of the
-# prebuilt east-c binary, which node:22-slim does not ship (see
-# Dockerfile.east-c); it came with the curl command line tool, which nothing
-# here uses. The base's own packages are brought up to date first.
+# not the system's (below). libcurl4 is what east-c opens at a program's first
+# fetch, which node:22-slim does not ship (see Dockerfile.east-c). The base's
+# own packages are brought up to date first.
 RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \
     ca-certificates \
     git \
