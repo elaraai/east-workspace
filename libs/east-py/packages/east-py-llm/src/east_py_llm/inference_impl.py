@@ -30,7 +30,6 @@ from east_py_llm._gguf import GgufFile
 from east_py_llm._grammar import (
     JsonSchemaPrefixValidator,
     decode_east_json_strict,
-    schema_for_east_type,
 )
 from east_py_llm._runtime import (
     get_cached_model,
@@ -38,12 +37,13 @@ from east_py_llm._runtime import (
     make_usage,
     mk_array,
     mk_struct,
-    parse_json_schema_override,
+    parse_grammar_override,
     parse_messages,
     parse_reasoning_effort,
     resolve_gguf_path,
     stop_strings_for_protocol,
     torch_threads,
+    typed_grammar,
 )
 from east_py_llm._tokenizer import (
     ChatMessage,
@@ -347,13 +347,11 @@ def llm_generate(
     """Generate an unconstrained text completion."""
     _check_llm_support()
 
+    grammar = parse_grammar_override(config, "llm_generate")
     with torch_threads(config):
         lm, dev_label = get_cached_model(model, config["device"], "llm_generate")
         loras, default_scale = load_optional_lora(lm, model, adapter, "llm_generate")
         protocol = str(model["chat_protocol"].type)
-        grammar = parse_json_schema_override(
-            config["grammar_override"].unwrap_or(None), "grammar_override", "llm_generate"
-        )
 
         text, reasoning, raw_out, finish, usage = _run_one_generate(
             "llm_generate",
@@ -403,13 +401,11 @@ def llm_generate_typed(
     ) -> EastStruct:
         _check_llm_support()
 
+        grammar = typed_grammar(T, config, "llm_generate_typed")
         with torch_threads(config):
             lm, dev_label = get_cached_model(model, config["device"], "llm_generate_typed")
             loras, default_scale = load_optional_lora(lm, model, adapter, "llm_generate_typed")
             protocol = str(model["chat_protocol"].type)
-            override = config["grammar_override"].unwrap_or(None)
-            schema = schema_for_east_type(T, None if override is None else str(override))
-            grammar = JsonSchemaPrefixValidator(schema)
 
             raw_json, reasoning, _raw_out, finish, usage = _run_one_generate(
                 "llm_generate_typed",
@@ -463,13 +459,11 @@ def llm_generate_batch(
     """Generate unconstrained completions for a batch of conversations."""
     _check_llm_support()
 
+    grammar = parse_grammar_override(config, "llm_generate_batch")
     with torch_threads(config):
         lm, dev_label = get_cached_model(model, config["device"], "llm_generate_batch")
         loras, default_scale = load_optional_lora(lm, model, adapter, "llm_generate_batch")
         protocol = str(model["chat_protocol"].type)
-        grammar = parse_json_schema_override(
-            config["grammar_override"].unwrap_or(None), "grammar_override", "llm_generate_batch"
-        )
 
         parsed_batches = [parse_messages(msgs) for msgs in batches]
         batch_out = _run_batch_generate(
@@ -525,15 +519,13 @@ def llm_generate_batch_typed(
     ) -> EastArray:
         _check_llm_support()
 
+        grammar = typed_grammar(T, config, "llm_generate_batch_typed")
         with torch_threads(config):
             lm, dev_label = get_cached_model(model, config["device"], "llm_generate_batch_typed")
             loras, default_scale = load_optional_lora(
                 lm, model, adapter, "llm_generate_batch_typed"
             )
             protocol = str(model["chat_protocol"].type)
-            override = config["grammar_override"].unwrap_or(None)
-            schema = schema_for_east_type(T, None if override is None else str(override))
-            grammar = JsonSchemaPrefixValidator(schema)
 
             parsed_batches = [parse_messages(msgs) for msgs in batches]
             batch_out = _run_batch_generate(

@@ -114,6 +114,9 @@ export const LlmModelBlobType = VariantType({
  *   not hold is an error that gives its count, never cut; `0` sets no limit.
  * - `repeat_penalty` counts the last 64 tokens of the prompt and the answer
  *   together; `1.0` is none.
+ * - `grammar_override` is a JSON Schema that the answer is held to in place of
+ *   its type's own. `east-py-llm` refuses one with a keyword that it does not
+ *   hold an answer to as it is written, such as `maximum` or `pattern`.
  */
 export const LlmInferConfigType = StructType({
     device: NnDeviceType,

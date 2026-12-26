@@ -2,7 +2,11 @@
 # Copyright (c) 2025 Elara AI Pty Ltd
 # Licensed under the Business Source License 1.1. See LICENSE.md for details.
 #
-"""GGUF-native BPE/SPM tokenizer and chat-protocol formatting (ATEM, ChatML, Llama3, Raw).
+"""GGUF-native BPE tokenizer and chat-protocol formatting (ATEM, ChatML, Llama3, Raw).
+
+A vocabulary is read as llama.cpp reads it, or refused: a splitting rule
+(``tokenizer.ggml.pre``) is one of :data:`_PRE_TOKENIZERS`, each held to where
+llama.cpp cuts a text by ``tests/test_llm_models.py``.
 
 Mirrors the chat formatting and ATEM ``to=self`` / ``to=user`` response
 separation in ``east-c-llm/src/llm_common.h``.
@@ -10,11 +14,15 @@ separation in ``east-c-llm/src/llm_common.h``.
 
 from __future__ import annotations
 
+import functools
+import itertools
 import re
+import sys
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from east_py_llm._gguf import GgufFile
+from east_py_llm._gguf import GgufFile, refusal
 
 # GGUF token_type constants (llama.h llama_token_type)
 _TOKEN_TYPE_NORMAL = 1
@@ -44,56 +52,119 @@ _BYTE_TO_UNI = _gpt2_bytes_to_unicode()
 _UNI_TO_BYTE = {v: k for k, v in _BYTE_TO_UNI.items()}
 
 
-# Pre-tokenizer regexes matching llama.cpp `tokenizer.ggml.pre` dispatch (full Unicode via `\w`/`\d`)
-_PRE_GPT4O_RE = re.compile(
-    r"""(?:[^\r\n\w]|_)?[A-ZÀ-ÖØ-Þ]*(?:[a-zß-öø-ÿ]|[^\W\d_A-Za-zÀ-ÖØ-öø-ÿ])+(?:'[sStTdDmM]|'[rR][eE]|'[vV][eE]|'[lL][lL])?"""
-    r"""|(?:[^\r\n\w]|_)?[A-ZÀ-ÖØ-Þ]+(?:[a-zß-öø-ÿ]|[^\W\d_A-Za-zÀ-ÖØ-öø-ÿ])*(?:'[sStTdDmM]|'[rR][eE]|'[vV][eE]|'[lL][lL])?"""
-    r"""|\d{1,3}"""
-    r"""| ?(?:[^\s\w]|_)+[\r\n/]*"""
-    r"""|\s*[\r\n]+"""
-    r"""|\s+(?!\S)"""
-    r"""|\s+"""
+# White space as Unicode has it. Python's ``\s`` has four control characters more.
+_SPACE = r"\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+
+
+@functools.cache
+def _split_rules() -> dict[str, tuple[re.Pattern[str], ...]]:
+    """How a text is cut into the pieces that are merged alone, by the name of the rule.
+
+    The patterns of ``llama_vocab_get_bpe_pre`` in llama.cpp's ``llama-vocab.cpp``. Each cuts
+    what the one before it left, and what it does not match is a piece as well.
+    """
+    # Every character outside ASCII whose Unicode category starts with the letter, as a class's ranges
+    ranges: dict[str, str] = {}
+    codes = range(0x80, sys.maxunicode + 1)
+    for kind, run in itertools.groupby(codes, key=lambda code: unicodedata.category(chr(code))[0]):
+        members = list(run)
+        ranges[kind] = ranges.get(kind, "") + f"\\U{members[0]:08x}-\\U{members[-1]:08x}"
+    letter = "A-Za-z" + ranges["L"]
+    number = "0-9" + ranges["N"]
+    punctuation = r"!-#%-*,-/:;?@\[-\]_{}" + ranges["P"]
+    # Only the ASCII letters have a case, and a mark goes with its letter
+    upper, lower = (ascii_ + ranges["L"] + ranges["M"] for ascii_ in ("A-Z", "a-z"))
+
+    short = "'s|'t|'re|'ve|'m|'ll|'d"
+    before = rf"[^\r\n{letter}{number}]?"
+    other = rf" ?[^{_SPACE}{letter}{number}]+"
+    spaces = rf"[{_SPACE}]+(?![^{_SPACE}])|[{_SPACE}]+"
+    lines = rf"[{_SPACE}]*[\r\n]+|{spaces}"
+    gpt2 = rf"{short}| ?[{letter}]+| ?[{number}]+|{other}|{spaces}"
+    patterns: dict[str, tuple[str, ...]] = {
+        "default": (rf"[{punctuation}$+<=>^~|]+", gpt2, rf"[{number}]+", "[0-9]{3}"),
+        "gpt-2": (gpt2,),
+        "smollm": (rf"[{number}]", gpt2),
+        "qwen2": (rf"(?i:{short})|{before}[{letter}]+|[{number}]|{other}[\r\n]*|{lines}",),
+        "llama3": (rf"(?i:{short})|{before}[{letter}]+|[{number}]{{1,3}}|{other}[\r\n]*|{lines}",),
+        "gpt-4o": (
+            rf"{before}[{upper}]*[{lower}]+(?i:{short})?|{before}[{upper}]+[{lower}]*(?i:{short})?"
+            rf"|[{number}]{{1,3}}|{other}[\r\n/]*|{lines}",
+        ),
+    }
+    return {name: tuple(re.compile(pattern) for pattern in each) for name, each in patterns.items()}
+
+
+def split_text(text: str, rule: str) -> list[str]:
+    """The pieces of ``text`` under one of :func:`_split_rules`, which joined are the text again."""
+    pieces = [text]
+    for pattern in _split_rules()[rule]:
+        cut: list[str] = []
+        for piece in pieces:
+            at = 0
+            for match in pattern.finditer(piece):
+                cut += [piece[at : match.start()], match[0]]
+                at = match.end()
+            cut.append(piece[at:])
+        pieces = [piece for piece in cut if piece]
+    return pieces
+
+
+@dataclass(frozen=True)
+class _PreTokenizer:
+    """What llama.cpp takes a ``tokenizer.ggml.pre`` to say."""
+
+    rule: str
+    # A piece that is a token itself is that token, whatever its letters merge to
+    whole_pieces: bool = False
+    # Where the header does not say whether a text opens with the start token, and which it is
+    add_bos: bool = False
+    bos_id: int = 11
+
+
+_LLAMA3 = _PreTokenizer("llama3", whole_pieces=True, add_bos=True)
+
+_PRE_TOKENIZERS: dict[str, _PreTokenizer] = {
+    "default": _PreTokenizer("default"),
+    "gpt-2": _PreTokenizer("gpt-2"),
+    "smollm": _PreTokenizer("smollm"),
+    "qwen2": _PreTokenizer("qwen2"),
+    "deepseek-r1-qwen": _PreTokenizer("qwen2"),
+    "llama-bpe": _LLAMA3,
+    "llama3": _LLAMA3,
+    "llama-v3": _LLAMA3,
+    "smaug-bpe": _PreTokenizer("llama3"),
+    "gpt-4o": _PreTokenizer("gpt-4o"),
+    "llama4": _PreTokenizer("gpt-4o"),
+    "inkling2": _PreTokenizer("gpt-4o", whole_pieces=True, bos_id=-1),
+}
+
+# The tokenizer.* headers that are read below, and then those that say nothing of the tokens a
+# prompt or an answer is: what a chat protocol or a BPE vocabulary leaves unused.
+_TOKENIZER_KEYS: frozenset[str] = frozenset(
+    f"tokenizer.ggml.{name}"
+    for name in (
+        *("model", "pre", "tokens", "token_type", "merges", "add_bos_token"),
+        *("bos_token_id", "eos_token_id", "eot_token_id", "eom_token_id"),
+        *("fim_pad_token_id", "fim_rep_token_id", "fim_sep_token_id"),
+        *("fim_pre_token_id", "fim_suf_token_id", "fim_mid_token_id"),
+        *("prefix_token_id", "suffix_token_id", "middle_token_id"),
+        *("unknown_token_id", "seperator_token_id", "padding_token_id", "cls_token_id", "mask_token_id"),
+        *("add_eos_token", "add_sep_token", "add_space_prefix", "token_type_count", "scores"),
+    )
+) | {"tokenizer.chat_template", "tokenizer.chat_templates", "tokenizer.huggingface.json"}
+
+# The tokens that end a reply wherever a vocabulary has them, as llama.cpp finds them by their text
+_END_TOKENS: frozenset[str] = frozenset(
+    {
+        *("<|eot_id|>", "<|eot|>", "<|im_end|>", "<|end|>", "<|return|>", "<|call|>", "<|flush|>"),
+        *("<|calls|>", "<end_of_turn>", "<|endoftext|>", "</s>", "<|eom_id|>", "<EOT>", "_<EOT>"),
+        *("[EOT]", "[EOS]", "<|end_of_text|>", "<end_of_utterance>", "<eos>", "<turn|>"),
+        *("<|tool_response>", "<｜end▁of▁sentence｜>"),
+        *("<|fim_pad|>", "<fim-pad>", "<fim_pad>", "<PAD>", "[PAD]"),
+        *("<|fim_repo|>", "<|repo_name|>", "<fim-repo>", "<REPO>", "<reponame>", "<|file_sep|>"),
+    }
 )
-
-_PRE_LLAMA3_RE = re.compile(
-    r"""(?:'[sStTdDmM]|'[rR][eE]|'[vV][eE]|'[lL][lL])"""
-    r"""|(?:[^\r\n\w]|_)?[^\W\d_]+"""
-    r"""|\d{1,3}"""
-    r"""| ?(?:[^\s\w]|_)+[\r\n]*"""
-    r"""|\s*[\r\n]+"""
-    r"""|\s+(?!\S)"""
-    r"""|\s+"""
-)
-
-_PRE_QWEN2_RE = re.compile(
-    r"""(?:'[sStTdDmM]|'[rR][eE]|'[vV][eE]|'[lL][lL])"""
-    r"""|(?:[^\r\n\w]|_)?[^\W\d_]+"""
-    r"""|\d"""
-    r"""| ?(?:[^\s\w]|_)+[\r\n]*"""
-    r"""|\s*[\r\n]+"""
-    r"""|\s+(?!\S)"""
-    r"""|\s+"""
-)
-
-_PRE_GPT2_RE = re.compile(
-    r"""'s|'t|'re|'ve|'m|'ll|'d"""
-    r"""| ?[^\W\d_]+"""
-    r"""| ?\d+"""
-    r"""| ?(?:[^\s\w]|_)+"""
-    r"""|\s+(?!\S)"""
-    r"""|\s+"""
-)
-
-
-def _select_pre_tokenizer(pre_type: str) -> re.Pattern[str]:
-    p = pre_type.lower()
-    if p in ("gpt-2", "gpt2", "mpt", "falcon", "default"):
-        return _PRE_GPT2_RE
-    if p in ("llama3", "llama-bpe", "smollm", "bpe", "dbrx"):
-        return _PRE_LLAMA3_RE
-    if p in ("qwen2", "deepseek-llm", "deepseek-coder"):
-        return _PRE_QWEN2_RE
-    return _PRE_GPT4O_RE
 
 # Official Muse Glimmer 1.5 ATEM reasoning_effort -> integer reasoning strength mapping
 _ATEM_STRENGTH_MAP: dict[str, int] = {
@@ -117,16 +188,27 @@ class GgufTokenizer:
         self.vocab_size: int = len(self.tokens)
         self.tok_to_id: dict[str, int] = {t: i for i, t in enumerate(self.tokens)}
 
-        self.model_type: str = str(kv.get("tokenizer.ggml.model", "gpt2"))
-        self.pre_type: str = str(kv.get("tokenizer.ggml.pre", ""))
-        self._pre_re: re.Pattern[str] = _select_pre_tokenizer(self.pre_type)
-        self.ignore_merges: bool = self.pre_type in ("inkling2", "granite-embed-multi-97m")
-        self.bos_id: int = int(kv.get("tokenizer.ggml.bos_token_id", 1))
-        self.eos_id: int = int(kv.get("tokenizer.ggml.eos_token_id", 2))
-        self.add_bos: bool = bool(kv.get("tokenizer.ggml.add_bos_token", True))
-        self.add_space_prefix: bool = bool(kv.get("tokenizer.ggml.add_space_prefix", True))
+        model_type = str(kv.get("tokenizer.ggml.model", ""))
+        if model_type != "gpt2":
+            raise refusal(gf.path, f"has a {model_type!r} vocabulary (tokenizer.ggml.model), not a 'gpt2' one")
+        name = str(kv.get("tokenizer.ggml.pre", ""))
+        pre = _PRE_TOKENIZERS.get(name)
+        if pre is None:
+            raise refusal(
+                gf.path,
+                f"splits text by a rule the engine does not have: tokenizer.ggml.pre is {name!r}, "
+                f"and it has {', '.join(_PRE_TOKENIZERS)}",
+            )
+        for key in kv:
+            if key.startswith("tokenizer.") and key not in _TOKENIZER_KEYS:
+                raise refusal(gf.path, f"has a header the engine does not know: {key}")
+        if "tokenizer.ggml.eos_token_id" not in kv:
+            raise refusal(gf.path, "does not say what ends a reply: it has no tokenizer.ggml.eos_token_id")
+        self._pre = pre
+        self.bos_id: int = int(kv.get("tokenizer.ggml.bos_token_id", pre.bos_id))
+        self.add_bos: bool = bool(kv.get("tokenizer.ggml.add_bos_token", pre.add_bos))
         self._bpe_cache: dict[str, list[int]] = {}
-        self._seg_cache: OrderedDict[tuple[str, bool, bool], list[int]] = OrderedDict()
+        self._seg_cache: OrderedDict[tuple[str, bool], list[int]] = OrderedDict()
 
         raw_types = kv.get("tokenizer.ggml.token_type")
         self.token_types: list[int] = (
@@ -135,28 +217,22 @@ class GgufTokenizer:
             else [_TOKEN_TYPE_NORMAL] * self.vocab_size
         )
 
-        raw_scores = kv.get("tokenizer.ggml.scores")
-        self.scores: list[float] = (
-            [float(x) for x in raw_scores]
-            if isinstance(raw_scores, list) and len(raw_scores) == self.vocab_size
-            else [0.0] * self.vocab_size
-        )
+        # What ends a reply: the tokens the header names, and those named so by their text
+        self.eos_ids: set[int] = {
+            int(kv[key])
+            for key in (f"tokenizer.ggml.{name}_token_id" for name in ("eos", "eot", "eom", "fim_pad", "fim_rep", "fim_sep"))
+            if key in kv
+        }
+        for text in _END_TOKENS & self.tok_to_id.keys():
+            self.eos_ids.add(self.tok_to_id[text])
+            self.token_types[self.tok_to_id[text]] = _TOKEN_TYPE_CONTROL
 
-        # Special/control token regex for atomic matching + GGUF EOG detection
-        specials: list[str] = []
-        self.eos_ids: set[int] = {self.eos_id}
-        eot_id = kv.get("tokenizer.ggml.eot_token_id")
-        if isinstance(eot_id, int) and 0 <= eot_id < self.vocab_size:
-            self.eos_ids.add(eot_id)
-        max_spm_len = 1
-        for i, (tok, ttype) in enumerate(zip(self.tokens, self.token_types, strict=True)):
-            if ttype == _TOKEN_TYPE_NORMAL and len(tok) > max_spm_len:
-                max_spm_len = len(tok)
-            if ttype in (_TOKEN_TYPE_CONTROL, _TOKEN_TYPE_USER_DEFINED) and tok:
-                specials.append(tok)
-                if tok in ("<|eot|>", "<|eot_id|>", "<|im_end|>", "</s>", "<|endoftext|>"):
-                    self.eos_ids.add(i)
-        self._max_spm_len = min(max_spm_len, 64)
+        # Special/control token regex for atomic matching
+        specials = [
+            tok
+            for tok, ttype in zip(self.tokens, self.token_types, strict=True)
+            if ttype in (_TOKEN_TYPE_CONTROL, _TOKEN_TYPE_USER_DEFINED) and tok
+        ]
         specials.sort(key=len, reverse=True)
         self._special_re = (
             re.compile("|".join(re.escape(s) for s in specials)) if specials else None
@@ -170,15 +246,6 @@ class GgufTokenizer:
                 parts = str(m).split(" ", 1)
                 if len(parts) == 2:
                     self._merges[(parts[0], parts[1])] = rank
-
-        # Byte fallback lookup (`<0xHH>` for SPM, byte-unicode for GPT-2 BPE)
-        self._byte_tokens: dict[int, int] = {}
-        for b in range(256):
-            hex_tok = f"<0x{b:02X}>"
-            if hex_tok in self.tok_to_id:
-                self._byte_tokens[b] = self.tok_to_id[hex_tok]
-            elif _BYTE_TO_UNI[b] in self.tok_to_id:
-                self._byte_tokens[b] = self.tok_to_id[_BYTE_TO_UNI[b]]
 
         # Pre-computed raw piece bytes & strings for fast decoding and byte-aware grammar masking
         self.piece_bytes: list[bytes] = [self._piece_to_bytes(i) for i in range(self.vocab_size)]
@@ -196,17 +263,14 @@ class GgufTokenizer:
                 return bytes([int(tok[3:5], 16)])
             except ValueError:
                 return b""
-        if self.model_type == "gpt2":
-            bs = bytearray()
-            for ch in tok:
-                bv = _UNI_TO_BYTE.get(ch)
-                if bv is not None:
-                    bs.append(bv)
-                else:
-                    bs.extend(ch.encode("utf-8"))
-            return bytes(bs)
-        # SentencePiece uses U+2581 (▁) for space
-        return tok.replace("\u2581", " ").encode("utf-8")
+        bs = bytearray()
+        for ch in tok:
+            bv = _UNI_TO_BYTE.get(ch)
+            if bv is not None:
+                bs.append(bv)
+            else:
+                bs.extend(ch.encode("utf-8"))
+        return bytes(bs)
 
     def token_bytes(self, tid: int, *, skip_special: bool = True) -> bytes:
         """Return exact raw bytes for one token (including control token text when ``skip_special=False``)."""
@@ -225,7 +289,7 @@ class GgufTokenizer:
             return cached
         raw_bytes = piece.encode("utf-8")
         encoded_str = "".join(_BYTE_TO_UNI[b] for b in raw_bytes)
-        if self.ignore_merges:
+        if self._pre.whole_pieces:
             direct = self.tok_to_id.get(encoded_str)
             if direct is not None:
                 res = [direct]
@@ -252,82 +316,14 @@ class GgufTokenizer:
             tid = self.tok_to_id.get(s)
             if tid is not None:
                 ids.append(tid)
-            else:
-                for b in s.encode("utf-8"):
-                    if b in self._byte_tokens:
-                        ids.append(self._byte_tokens[b])
+            else:  # its ASCII characters alone, as llama.cpp has it
+                ids.extend(self.tok_to_id[ch] for ch in s if ch.isascii() and ch in self.tok_to_id)
         if len(self._bpe_cache) < 65536:
             self._bpe_cache[piece] = ids
         return ids
 
-    def _encode_spm_viterbi(self, text: str, *, is_start: bool) -> list[int]:
-        """SentencePiece Unigram Viterbi DP using ``self.scores`` with byte fallback."""
-        has_sp = "\u2581" in self.tok_to_id
-        if has_sp:
-            norm = text.replace(" ", "\u2581")
-            if is_start and self.add_space_prefix and not norm.startswith("\u2581"):
-                norm = "\u2581" + norm
-        else:
-            norm = text
-
-        n = len(norm)
-        if n == 0:
-            return []
-        neg_inf = float("-inf")
-        dp = [neg_inf] * (n + 1)
-        dp[0] = 0.0
-        back: list[tuple[int, list[int]] | None] = [None] * (n + 1)
-        max_len = self._max_spm_len
-
-        for i in range(n):
-            cur = dp[i]
-            if cur == neg_inf:
-                continue
-            limit = min(n, i + max_len)
-            matched_single = False
-            for end in range(i + 1, limit + 1):
-                tid = self.tok_to_id.get(norm[i:end])
-                if tid is not None and self.token_types[tid] == _TOKEN_TYPE_NORMAL:
-                    if end == i + 1:
-                        matched_single = True
-                    sc = cur + self.scores[tid]
-                    if sc > dp[end]:
-                        dp[end] = sc
-                        back[end] = (i, [tid])
-            if not matched_single:
-                byte_ids = [
-                    self._byte_tokens[b]
-                    for b in norm[i].encode("utf-8")
-                    if b in self._byte_tokens
-                ]
-                fb_sc = cur - 100.0 * max(1, len(byte_ids))
-                if fb_sc > dp[i + 1]:
-                    dp[i + 1] = fb_sc
-                    back[i + 1] = (i, byte_ids)
-
-        rev: list[list[int]] = []
-        pos = n
-        while pos > 0:
-            step = back[pos]
-            if step is None:
-                break
-            prev, toks = step
-            rev.append(toks)
-            pos = prev
-        out: list[int] = []
-        for chunk in reversed(rev):
-            out.extend(chunk)
-        return out
-
-    def _encode_bpe_chunk(self, text: str, *, is_start: bool = False) -> list[int]:
-        if not text:
-            return []
-        if self.model_type == "gpt2":
-            ids: list[int] = []
-            for m in self._pre_re.finditer(text):
-                ids.extend(self._encode_bpe_piece(m.group(0)))
-            return ids
-        return self._encode_spm_viterbi(text, is_start=is_start)
+    def _encode_plain(self, text: str) -> list[int]:
+        return [tid for piece in split_text(text, self._pre.rule) for tid in self._encode_bpe_piece(piece)]
 
     def encode(
         self,
@@ -335,7 +331,6 @@ class GgufTokenizer:
         *,
         add_bos: bool = True,
         parse_special: bool = True,
-        is_start: bool = True,
     ) -> list[int]:
         """Encode ``text`` into token IDs, matching special/control tokens only when ``parse_special=True``."""
         ids: list[int] = []
@@ -344,34 +339,23 @@ class GgufTokenizer:
         if not text:
             return ids
         if not parse_special or self._special_re is None:
-            ids.extend(self._encode_bpe_chunk(text, is_start=is_start))
+            ids.extend(self._encode_plain(text))
             return ids
         pos = 0
         for m in self._special_re.finditer(text):
-            if m.start() > pos:
-                ids.extend(
-                    self._encode_bpe_chunk(
-                        text[pos : m.start()], is_start=(is_start and pos == 0)
-                    )
-                )
+            ids.extend(self._encode_plain(text[pos : m.start()]))
             ids.append(self.tok_to_id[m.group(0)])
             pos = m.end()
-        if pos < len(text):
-            ids.extend(self._encode_bpe_chunk(text[pos:], is_start=(is_start and pos == 0)))
+        ids.extend(self._encode_plain(text[pos:]))
         return ids
 
-    def _encode_segment(self, seg_text: str, allow_special: bool, is_start: bool) -> list[int]:
-        key = (seg_text, allow_special, is_start)
+    def _encode_segment(self, seg_text: str, allow_special: bool) -> list[int]:
+        key = (seg_text, allow_special)
         cached = self._seg_cache.get(key)
         if cached is not None:
             self._seg_cache.move_to_end(key)
             return cached
-        seg_ids = self.encode(
-            seg_text,
-            add_bos=False,
-            parse_special=allow_special,
-            is_start=is_start,
-        )
+        seg_ids = self.encode(seg_text, add_bos=False, parse_special=allow_special)
         if len(seg_text) <= 65536:
             self._seg_cache[key] = seg_ids
             if len(self._seg_cache) > 1024:
@@ -383,18 +367,13 @@ class GgufTokenizer:
         segments: list[tuple[str, bool]],
         *,
         add_bos: bool = True,
-        is_start: bool = True,
     ) -> list[int]:
         """Encode typed ``(text, allow_special)`` prompt segments so message text cannot forge control tokens."""
         ids: list[int] = []
         if add_bos and self.add_bos and 0 <= self.bos_id < self.vocab_size:
             ids.append(self.bos_id)
-        seen_any = not is_start
         for seg_text, allow_special in segments:
-            if not seg_text:
-                continue
-            ids.extend(self._encode_segment(seg_text, allow_special, is_start=(not seen_any)))
-            seen_any = True
+            ids.extend(self._encode_segment(seg_text, allow_special))
         return ids
 
     def decode_bytes(self, ids: list[int], *, skip_special: bool = True) -> bytes:
@@ -617,10 +596,7 @@ def format_sft_example_tokens(
             )
         # Single-pass encoding: tokenize shared prefix once, then continue with assistant completion.
         prefix_ids = tokenizer.encode_segments(prefix_segs, add_bos=True)
-        prefix_nonempty = any(bool(seg_text) for seg_text, _ in prefix_segs)
-        suffix_ids = tokenizer.encode_segments(
-            full_segs[n_prefix:], add_bos=False, is_start=(not prefix_nonempty)
-        )
+        suffix_ids = tokenizer.encode_segments(full_segs[n_prefix:], add_bos=False)
         full_ids = prefix_ids + suffix_ids
     else:
         full_ids = tokenizer.encode_segments(full_segs, add_bos=True)

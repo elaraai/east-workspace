@@ -26,7 +26,7 @@ from east_py_llm._gguf import (
     decode_e3llm_blob,
     encode_e3llm_blob,
 )
-from east_py_llm._grammar import JsonSchemaPrefixValidator
+from east_py_llm._grammar import JsonSchemaPrefixValidator, schema_for_east_type
 from east_py_llm._tokenizer import ChatMessage
 from east_py_llm.types import LlmModelBlobType, LlmUsageType
 
@@ -237,18 +237,26 @@ def stop_strings_for_protocol(extra_stops: list[str], protocol: str) -> list[str
     return stop_strings
 
 
-def parse_json_schema_override(
-    raw_opt: Any, field_name: str, fn: str
-) -> JsonSchemaPrefixValidator | None:
-    if raw_opt is None or not str(raw_opt).strip():
+def parse_grammar_override(config: EastStruct, fn: str) -> JsonSchemaPrefixValidator | None:
+    """What holds an answer to ``config.grammar_override``, refused where the engine would pass some of it over."""
+    raw = config["grammar_override"].unwrap_or(None)
+    if raw is None or not str(raw).strip():
         return None
     try:
-        parsed = json.loads(str(raw_opt))
+        parsed = json.loads(str(raw))
     except json.JSONDecodeError as err:
-        raise RuntimeError(f"{fn}: {field_name} is not valid JSON: {err}") from err
+        raise RuntimeError(f"{fn}: grammar_override is not valid JSON: {err}") from err
     if not isinstance(parsed, dict):
-        raise RuntimeError(f"{fn}: {field_name} must be a JSON Schema object")
-    return JsonSchemaPrefixValidator(parsed)
+        raise RuntimeError(f"{fn}: grammar_override must be a JSON Schema object")
+    try:
+        return JsonSchemaPrefixValidator(parsed)
+    except ValueError as err:
+        raise RuntimeError(f"{fn}: grammar_override has {err}. The C runtime (east-c-llm) may") from err
+
+
+def typed_grammar(target: EastType, config: EastStruct, fn: str) -> JsonSchemaPrefixValidator:
+    """What holds an answer to an East type, or to ``config.grammar_override`` in its place."""
+    return parse_grammar_override(config, fn) or JsonSchemaPrefixValidator(schema_for_east_type(target))
 
 
 def cosine_lr(

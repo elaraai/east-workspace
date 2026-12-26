@@ -29,11 +29,7 @@ from east_py_llm._gguf import (
     encode_e3llm_blob,
     read_gguf_lora,
 )
-from east_py_llm._grammar import (
-    JsonSchemaPrefixValidator,
-    decode_east_json_strict,
-    schema_for_east_type,
-)
+from east_py_llm._grammar import decode_east_json_strict, schema_for_east_type
 from east_py_llm._runtime import (
     cosine_lr,
     get_cached_model,
@@ -44,6 +40,7 @@ from east_py_llm._runtime import (
     parse_messages,
     parse_reasoning_effort,
     stop_strings_for_protocol,
+    typed_grammar,
     validate_adapter_for_model,
 )
 from east_py_llm._tokenizer import (
@@ -120,7 +117,7 @@ def llm_finetune_sft(
 ) -> Callable[[EastStruct, EastVariant, EastArray, EastArray, EastStruct], EastStruct]:
     """Run generic supervised LoRA fine-tuning (SFT) over typed East ``T`` targets."""
     # Validate T has a canonical JSON form up front (before loading model weights)
-    schema_for_east_type(T, None)
+    schema_for_east_type(T)
     encode_target = encode_json_for(T)
 
     def _impl(
@@ -457,7 +454,7 @@ def llm_finetune_grpo(
     """Run generic GRPO over East output type ``T`` and verifier context ``C``."""
     _ = C
     # Validate T has a JSON form up front before loading model weights
-    default_schema = schema_for_east_type(T, None)
+    schema_for_east_type(T)
     cand_type = llm_typed_candidate_type(T)
 
     def _impl(
@@ -472,6 +469,7 @@ def llm_finetune_grpo(
 
         if len(prompts) == 0:
             raise RuntimeError("llm_finetune_grpo: prompts must be non-empty")
+        grammar = typed_grammar(T, config, "llm_finetune_grpo") if bool(config["guided_decoding"]) else None
 
         t_start = time.perf_counter()
         lm, _dev_label = get_cached_model(
@@ -527,16 +525,6 @@ def llm_finetune_grpo(
         top_p = float(config["top_p"])
         effort = parse_reasoning_effort(config["reasoning_effort"])
         grad_ckpt = bool(config["gradient_checkpointing"])
-        guided_decoding = bool(config["guided_decoding"])
-        override_raw = config["grammar_override"].unwrap_or(None)
-        grammar: JsonSchemaPrefixValidator | None = None
-        if guided_decoding:
-            schema = (
-                schema_for_east_type(T, str(override_raw))
-                if override_raw is not None
-                else default_schema
-            )
-            grammar = JsonSchemaPrefixValidator(schema)
         stop_strings = stop_strings_for_protocol([], protocol)
         reasons = opens_reasoning(protocol, effort)
         lazy_trigger = "to=user<|message|>" if (grammar is not None and reasons) else None

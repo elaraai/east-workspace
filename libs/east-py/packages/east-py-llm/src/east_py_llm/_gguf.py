@@ -85,6 +85,11 @@ _SCALAR_STRUCTS: dict[int, struct.Struct] = {
 }
 
 
+def refusal(path: str, why: str) -> RuntimeError:
+    """The error for a model this engine does not run: it runs what it is tested on, and never guesses."""
+    return RuntimeError(f"GGUF model '{path}' {why}. The C runtime (east-c-llm) may run it")
+
+
 @dataclass(frozen=True)
 class GgufTensorInfo:
     """Descriptor for one tensor inside a GGUF file."""
@@ -211,6 +216,8 @@ class GgufFile:
             for _ in range(n_dims):
                 d, pos = self._read_u64(pos)
                 dims.append(d)
+            while len(dims) > 2 and dims[-1] == 1:  # some writers fill a matrix's shape up to four
+                dims.pop()
             ggml_type, pos = self._read_u32(pos)
             offset, pos = self._read_u64(pos)
             self.tensors[name] = GgufTensorInfo(
