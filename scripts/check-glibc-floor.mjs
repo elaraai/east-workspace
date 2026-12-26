@@ -28,12 +28,13 @@
 // -----
 //   node scripts/check-glibc-floor.mjs <file-or-dir>... [--max 2.34] [--max-glibcxx 3.4.29] [--max-cxxabi 1.3.13]
 //
-// A directory means every ELF file in it. The default floor is what east-c
-// has always shipped (glibc 2.34, through v1.0.76) and the libstdc++ beside
-// it (GCC 11's: GLIBCXX_3.4.29, CXXABI_1.3.13 — AlmaLinux 9, where the
-// datascience libraries are built). Raising it is a deployment decision, not
-// a build detail: every target that runs these files — the Docker base images
-// above all — has to provide the new minimum first.
+// A directory means every ELF file in it. The default floor is the libraries'
+// (glibc 2.34 and GCC 11's libstdc++: GLIBCXX_3.4.29, CXXABI_1.3.13 —
+// AlmaLinux 9, where they are built). The runner itself is held to 2.28, the
+// glibc Node 22 needs, by `--max` (AlmaLinux 8, where it is built:
+// libs/east-c/scripts/build-linux.sh). Raising either is a deployment
+// decision, not a build detail: every target that runs these files — the
+// Docker base images above all — has to provide the new minimum first.
 
 import fs from 'node:fs';
 import path from 'node:path';

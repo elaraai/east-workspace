@@ -722,7 +722,7 @@ jobs:
       - name: Install build deps
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ cmake make git tar gzip xz unzip python3 binutils findutils which
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which
           dnf clean all
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -981,7 +981,7 @@ jobs:
       - name: Install build deps
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ cmake make git tar gzip xz unzip python3 binutils findutils which
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which
           dnf clean all
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

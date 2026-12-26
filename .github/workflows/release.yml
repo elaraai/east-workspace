@@ -232,7 +232,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
-          packages: cmake build-essential libcurl4-openssl-dev
+          packages: cmake build-essential
       - name: Install build deps (macOS)
         if: runner.os == 'macOS'
         run: brew install cmake || true
@@ -678,10 +678,10 @@ jobs:
           - { os: windows-latest,   target: win32-x64   }
     runs-on: ${{ matrix.os }}
     env:
-      # The macOS binaries load on macOS 14 and later, as the ones built on
-      # macos-14 did; built on a newer image, the SDK would otherwise set the
-      # floor at its own version. Linux and Windows builds ignore it.
-      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      # The macOS binaries load on macOS 11 and later, as Node 22's do; built on
+      # a newer image, the SDK would otherwise set the floor at its own version.
+      # Linux and Windows builds ignore it.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     defaults:
       run:
         # Git Bash on Windows so the mkdir/cp/tar build + stage steps run on every OS.
@@ -692,18 +692,19 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: version-bump }
-      - name: Install build deps (Linux)
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/apt-install
-        with:
-          packages: cmake build-essential libcurl4-openssl-dev
       - name: Install build deps (macOS)
         if: runner.os == 'macOS'
         run: brew install cmake || true
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      # In AlmaLinux 8, so the binary starts wherever Node 22 does.
+      # test-east-c.yml builds it the same way and runs it on older images.
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: docker run --rm -v "$PWD:/src" -w /src almalinux:8 libs/east-c/scripts/build-linux.sh
       - name: Build
+        if: runner.os != 'Linux'
         working-directory: libs/east-c
         env:
           MATRIX_CMAKE_ARCH: ${{ matrix.cmake_arch }}
@@ -718,27 +719,35 @@ jobs:
             # The architecture flag where the matrix row names one, else none
             ARCH_FLAG=()
             if [ -n "$MATRIX_CMAKE_ARCH" ]; then ARCH_FLAG=("-DCMAKE_OSX_ARCHITECTURES=$MATRIX_CMAKE_ARCH"); fi
-            # Release, as on Windows: built with no type, the published CLI ran
+            # Release, as everywhere: built with no type, the published CLI ran
             # unoptimised (-O0) on Linux and macOS through v1.0.101.
             cmake .. "${ARCH_FLAG[@]}" -DCMAKE_BUILD_TYPE=Release
-            cmake --build . -j$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
+            cmake --build . -j$(sysctl -n hw.logicalcpu)
           fi
-      # These binaries are built on the CI image but have to LOAD on older
-      # ones — the published Docker tier is node:22-slim (Debian bookworm,
-      # glibc 2.36). A unit that defines _GNU_SOURCE also gets _ISOC2X_SOURCE,
-      # and glibc 2.38+ then rebinds sscanf/strtol to their __isoc23_* twins,
-      # lifting the whole binary's floor with no build-time sign of it. That
-      # shipped v1.0.77 and v1.0.78 with no Docker images at all. Hold the
-      # floor here, where the offending symbol still has a name.
+      # A binary built against a newer glibc than a machine has does not start
+      # there, and nothing in the build says so: v1.0.77 and v1.0.78 shipped
+      # with no Docker images at all. Held here at the glibc Node 22 needs,
+      # where the offending symbol still has a name.
       - name: glibc floor (Linux)
         if: runner.os == 'Linux'
-        run: node scripts/check-glibc-floor.mjs libs/east-c/build/packages/east-c-cli/east-c
+        run: node scripts/check-glibc-floor.mjs libs/east-c/build/packages/east-c-cli/east-c --max 2.28
       # The hardening east_c_harden states — PIE, RELRO, BIND_NOW, a stack that
       # is not executable, the stack protector, _FORTIFY_SOURCE — held on the
       # binary that ships, which runs the same without any of it.
       - name: hardening (Linux)
         if: runner.os == 'Linux'
         run: node scripts/check-hardening.mjs libs/east-c/build/packages/east-c-cli/east-c
+      # As test-east-c.yml holds it: the C runtime is linked in, so the program
+      # starts on a Windows without the Visual C++ redistributable.
+      - name: Windows' own libraries alone (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          IMPORTS="$(dumpbin -nologo -dependents libs/east-c/build/packages/east-c-cli/east-c.exe)"
+          echo "$IMPORTS"
+          echo "$IMPORTS" | grep -qi 'kernel32\.dll'
+          if echo "$IMPORTS" | grep -iE 'vcruntime|msvcp|ucrtbase|api-ms-win-crt'; then
+            echo "::error::east-c.exe needs the Visual C++ redistributable"; exit 1
+          fi
       - name: Stage tarball
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -831,7 +840,7 @@ jobs:
       - name: Install build deps
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which
           dnf clean all
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -921,7 +930,7 @@ jobs:
       - name: Install build deps
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which
           dnf clean all
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

@@ -19,7 +19,7 @@ targets=("$@")
 if [ ${#targets[@]} -eq 0 ]; then targets=(east-c-cli east-c east-c-std); fi
 
 dnf install -y -q --setopt=install_weak_deps=False \
-    gcc-toolset-13-gcc gcc-toolset-13-binutils cmake make tar gzip xz
+    gcc-toolset-13-gcc gcc-toolset-13-binutils cmake make
 
 # The toolset's script reads variables that may not be set
 set +u
