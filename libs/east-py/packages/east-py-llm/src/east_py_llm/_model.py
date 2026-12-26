@@ -686,13 +686,8 @@ class GgufCausalLM:
         target_modules: list[str],
         use_rslora: bool,
         seed: int,
-        init_gguf_bytes: bytes | None = None,
     ) -> dict[str, _LoraParam]:
-        """Initialize (or warm-start from GGUF LoRA bytes) trainable LoRA parameters."""
-        init_map: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        if init_gguf_bytes is not None:
-            _arch, _init_alpha, init_map = read_gguf_lora(init_gguf_bytes)
-
+        """Initialize trainable LoRA parameters, which change nothing until they are trained."""
         gen = torch.Generator(device=self.device)
         gen.manual_seed(int(seed) & 0x7FFFFFFF)
         suffixes = [TARGET_MODULE_TO_GGUF.get(m, m) for m in target_modules]
@@ -726,12 +721,6 @@ class GgufCausalLM:
                     dtype=torch.float32,
                     gen=gen,
                 )
-                if lw.gguf_name in init_map:
-                    a_np, b_np = init_map[lw.gguf_name]
-                    if a_np.shape == tuple(lp.a.shape) and b_np.shape == tuple(lp.b.shape):
-                        with torch.no_grad():
-                            lp.a.copy_(torch.from_numpy(a_np).to(device=self.device, dtype=torch.float32))
-                            lp.b.copy_(torch.from_numpy(b_np).to(device=self.device, dtype=torch.float32))
                 out[lw.gguf_name] = lp
 
         if not out:
@@ -1344,12 +1333,15 @@ class GgufCausalLM:
         shared_prefix_len: int = 0,
         shared_prefix_kv: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
         shared_prefix_last_hidden: torch.Tensor | None = None,
+        keep_end: bool = False,
     ) -> list[tuple[list[int], str, str]]:
         """Batched autoregressive generation with static KV cache, zero-GQA-expansion decode,
         active-row compaction, and optional shared prefix reuse.
 
         All active prompts share one GPU forward sweep per decode step while preserving
         exact per-sequence RoPE positions, SWA windows, and grammar constraints.
+
+        ``keep_end`` leaves the token a reply ended itself with among its tokens; its text never has it.
         """
         bsz = len(prompt_ids_list)
         if bsz == 0:
@@ -1520,6 +1512,8 @@ class GgufCausalLM:
 
                 tok_id = self._sample_token(logits, temperature, top_p, top_k, min_p, gens[orig])
                 if tok_id in eos_ids:
+                    if keep_end:
+                        generated[orig].append(tok_id)
                     finish_reason[orig] = "stop"
                     done[orig] = True
                     continue

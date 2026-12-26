@@ -47,6 +47,7 @@ from east_py_llm._runtime import (
 )
 from east_py_llm._tokenizer import (
     ChatMessage,
+    check_reasoning,
     format_chat_segments,
     opens_reasoning,
     split_atem_output,
@@ -103,6 +104,7 @@ def _encode_prompt(
     lm: GgufCausalLM, messages: list[ChatMessage], protocol: str, config: EastStruct, fn: str, what: str
 ) -> list[int]:
     """The prompt's tokens, refused where ``n_ctx`` does not hold them and ``max_tokens`` more."""
+    check_reasoning(messages, protocol, fn, what)
     segs = format_chat_segments(
         messages, protocol, parse_reasoning_effort(config["reasoning_effort"]), add_generation_prompt=True
     )
@@ -591,9 +593,9 @@ def llm_score_logprobs(
         loras, default_scale = load_optional_lora(lm, model, adapter, "llm_score_logprobs")
         protocol = str(model["chat_protocol"].type)
         effort = parse_reasoning_effort(config["reasoning_effort"])
-        segs = format_chat_segments(
-            parse_messages(messages), protocol, effort, add_generation_prompt=False
-        )
+        parsed = parse_messages(messages)
+        check_reasoning(parsed, protocol, "llm_score_logprobs", "the conversation")
+        segs = format_chat_segments(parsed, protocol, effort, add_generation_prompt=False)
         ids = lm.tokenizer.encode_segments(segs, add_bos=True)
         if len(ids) < 2:
             return mk_array(FloatType, [])

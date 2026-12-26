@@ -188,6 +188,30 @@ describeEast("LLM Inference platform functions", (test) => {
         }
     });
 
+    test("reasoning is refused by a chat protocol that has no place for it, and never left out", ($) => {
+        const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
+        const cfg = $.const(INFER_CFG_4, LLM.Types.InferConfigType);
+        const msgs = $.const([
+            variant("user", "Hi"),
+            variant("assistant", { content: "Hello", reasoning: some("They greet me.") }),
+            variant("user", "Again"),
+        ], ArrayType(LLM.Types.MessageType));
+        const said = $.let("");
+        $.try(($) => {
+            $(LLM.generate(model, none, msgs, cfg));
+        }).catch(($, message) => {
+            $.assign(said, message);
+        });
+        $(Assert.equal(said.contains("message 1 of the prompt has reasoning, which the 'chatml' chat protocol has no place for"), true));
+        $.assign(said, "");
+        $.try(($) => {
+            $(LLM.scoreLogprobs(model, none, msgs, cfg));
+        }).catch(($, message) => {
+            $.assign(said, message);
+        });
+        $(Assert.equal(said.contains("message 1 of the conversation has reasoning"), true));
+    });
+
     test("a typed answer keeps its schema to its end: a date, and a struct of no fields", ($) => {
         const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
         const cfg = $.const(INFER_CFG_96, LLM.Types.InferConfigType);

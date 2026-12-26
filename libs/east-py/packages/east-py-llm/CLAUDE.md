@@ -18,6 +18,9 @@
   schema, and is otherwise an error that names it: never passed over.
   `tests/test_llm_models.py` has the refusals, and `tests/test_llm_interchange.py`
   the C runtime beside this one, on every vocabulary and architecture here.
+- **Training says what it did.** A run goes on from what it was given or refuses it,
+  `best_step` is the step of the weights returned, and `seed` is all its chance:
+  `tests/test_llm_finetuning.py`.
 - **`torch` is optional** and pinned in the extras, at the version datascience
   pins: [`PYTHON_OPTIONAL_DEPS.md`](../../../../docs/conventions/PYTHON_OPTIONAL_DEPS.md).
 

@@ -39,7 +39,7 @@ import { NnDeviceType } from "@elaraai/east-py-datascience";
  * - `atem`: Meta Muse Glimmer ATEM protocol (`to=self` private reasoning channel + `to=user` final channel)
  * - `chatml`: ChatML (`<|im_start|>` / `<|im_end|>`)
  * - `llama3`: Llama 3 header template (`<|start_header_id|>` / `<|eot_id|>`)
- * - `raw`: pass message contents directly without chat-template wrapping
+ * - `raw`: pass message contents directly without chat-template wrapping, a line to a message
  */
 export const LlmChatProtocolType = VariantType({
     atem: NullType,
@@ -69,7 +69,8 @@ export const LlmReasoningType = StructType({
 /**
  * One chat turn. Only `assistant` turns can carry a private reasoning trace,
  * making illegal states (such as a `user` or `system` message with reasoning)
- * unrepresentable.
+ * unrepresentable. `atem` alone has a place for one: another chat protocol
+ * refuses the conversation.
  */
 export const LlmMessageType = VariantType({
     system: StringType,
@@ -199,7 +200,12 @@ export const LlmModelInfoType = StructType({
 // Fine-Tuning Configuration & Telemetry (east-py-llm only)
 // ============================================================================
 
-/** LoRA adapter architecture hyperparameters. */
+/**
+ * LoRA adapter architecture hyperparameters. Training that starts from an
+ * adapter goes on at that adapter's rank, alpha, target modules and scaling: a
+ * config that says otherwise is refused. `dropout` is of the run, and is drawn
+ * from the config's `seed`.
+ */
 export const LlmLoraConfigType = StructType({
     rank: IntegerType,
     alpha: FloatType,
@@ -215,7 +221,8 @@ export const LlmLoraConfigType = StructType({
  *
  * `reasoning` is `none` for direct answers or `some({ effort, text })` when
  * training private reasoning traces, keeping effort and trace text strictly
- * coupled so mismatched states cannot be represented.
+ * coupled so mismatched states cannot be represented. `atem` alone has a place
+ * for it: another chat protocol refuses the example.
  */
 export function llmSftExampleType<T extends EastType>(T: T) {
     return StructType({
@@ -301,7 +308,12 @@ export const LlmGrpoConfigType = StructType({
     seed: IntegerType,
 });
 
-/** Per-step training metric entry recorded by `llm_finetune_sft` and `llm_finetune_grpo`. */
+/**
+ * Per-step training metric entry recorded by `llm_finetune_sft` and `llm_finetune_grpo`.
+ *
+ * A GRPO step's `mean_reward` is of replies made before it, by the weights that
+ * the steps before left.
+ */
 export const LlmTrainStepMetricType = StructType({
     step: IntegerType,
     epoch: FloatType,
@@ -314,7 +326,15 @@ export const LlmTrainStepMetricType = StructType({
     tokens_per_sec: FloatType,
 });
 
-/** Return value of `llm_finetune_sft` and `llm_finetune_grpo`. */
+/**
+ * Return value of `llm_finetune_sft` and `llm_finetune_grpo`.
+ *
+ * `best_step` is how many steps the weights returned have taken. SFT returns
+ * those of the least evaluation loss, and the last where nothing is evaluated.
+ * GRPO scores the weights it starts from and those each step leaves, the last
+ * step's by one more round of replies, and returns those of the best mean
+ * reward, the later of two as good: `0` is the ones it started from.
+ */
 export const LlmTrainResultType = StructType({
     adapter: LlmModelBlobType,
     history: ArrayType(LlmTrainStepMetricType),

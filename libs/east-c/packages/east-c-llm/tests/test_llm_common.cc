@@ -3,13 +3,16 @@
  * Licensed under the Business Source License 1.1. See LICENSE.md for details.
  */
 /* What llm_common.h makes of a model's text, with no model: a reply split into
- * its reasoning and its answer, and an answer decoded as a type. The python
- * twin of each case is in east-py-llm's tests/test_llm_answers.py. */
+ * its reasoning and its answer, an answer decoded as a type, and a conversation
+ * as text. The python twin of each case is in east-py-llm's
+ * tests/test_llm_answers.py. */
 #include "llm_common.h"
 
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -73,10 +76,55 @@ void check_decodes()
     }
 }
 
+void check_raw()
+{
+    using Texts = std::vector<std::string>;
+    const std::pair<std::vector<east_ds::llm::ChatMessage>, Texts> cases[] = {
+        {{{"user", "What?", {}}}, {"What?"}},
+        {{{"system", "Be brief.", {}}, {"user", "What?", {}}}, {"Be brief.\nWhat?"}},
+        // An answer is a text of its own, as it is where it is written
+        {{{"user", "What?", {}}, {"assistant", "This.", {}}}, {"What?", "\nThis."}},
+        {{{"user", "a", {}}, {"assistant", "b", {}}, {"user", "c", {}}, {"assistant", "d", {}}},
+         {"a", "\nb\nc", "\nd"}},
+        {{{"user", "", {}}, {"assistant", "b", {}}}, {"\nb"}},
+    };
+    for (const auto &[messages, texts] : cases) {
+        Texts got;
+        for (const auto &seg : east_ds::llm::format_chat_segments(messages, "raw", "none", true)) {
+            CHECK(!seg.allow_special, "a raw text spells no control token");
+            got.push_back(seg.text);
+        }
+        CHECK(got == texts, "%zu raw messages are %zu texts, not %zu", messages.size(), got.size(),
+              texts.size());
+    }
+}
+
+void check_reasoning_has_a_place()
+{
+    const std::vector<east_ds::llm::ChatMessage> told = {{"user", "a", {}},
+                                                         {"assistant", "b", "why"}};
+    const std::vector<east_ds::llm::ChatMessage> empty = {{"assistant", "b", ""}};
+    for (const char *protocol : {"chatml", "llama3", "raw"}) {
+        std::string said;
+        try {
+            east_ds::llm::check_reasoning(told, protocol, "llm_generate", "the prompt");
+        } catch (const east_ds::Error &err) {
+            said = err.what();
+        }
+        CHECK(said == "llm_generate: message 1 of the prompt has reasoning, which the '" +
+                          std::string(protocol) + "' chat protocol has no place for",
+              "%s says '%s'", protocol, said.c_str());
+        east_ds::llm::check_reasoning(empty, protocol, "llm_generate", "the prompt");
+    }
+    east_ds::llm::check_reasoning(told, "atem", "llm_generate", "the prompt");
+}
+
 } // namespace
 
 int main()
 {
+    check_raw();
+    check_reasoning_has_a_place();
     check_splits();
     check_decodes();
     if (failures == 0) std::printf("llm_common: all checks hold\n");
