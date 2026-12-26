@@ -14,7 +14,7 @@
 - **Crypto** — `uuid`, `random`, `sha256`
 - **Time** — `now`, `add`, `diff`, `format`
 - **Random** — `next`, `between`, distributions
-- **Fetch** — HTTP requests, by libcurl. On Linux it is the system's, opened by the first request: a program that makes none needs no libcurl, and one that does needs `libcurl4` and `ca-certificates` installed (Debian, Ubuntu; `node:22-slim` has neither)
+- **Fetch** — HTTP requests, by libcurl. On Linux it is the system's, opened by the first request: a program that makes none needs no libcurl, and one that does needs `libcurl4` and `ca-certificates` installed (Debian, Ubuntu; `node:22-slim` has neither). A request says of itself what Node's `fetch` does. It trusts the system's certificates, and those the file `NODE_EXTRA_CA_CERTS` names holds; it goes by the proxy `http_proxy`, `https_proxy` and `no_proxy` name, which Node's does not
 - **Test** — `testPass`, `testFail` (compliance harness)
 
 ## Build
