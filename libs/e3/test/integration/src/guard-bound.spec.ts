@@ -50,9 +50,11 @@ import { LocalStorage, workspaceGetDatasetHash } from '@elaraai/e3-core';
 import { createTestDir, removeTestDir, runE3Command, spawnE3Command, waitFor, type CliResult, type RunningCliProcess } from './helpers.js';
 
 const RowsType = DictType(IntegerType, IntegerType);
-/** The integers each piece holds while it emits: a few hundred MiB of an
- *  east-node runner's heap. */
-const HELD = 4_000_000n;
+/** The integers each piece holds while it emits: some 270 MiB on east-c, twice
+ *  what a piece reserves of the budget before it has run (128 MiB: the
+ *  runner's own and its sorter's), so a budget of one and a half held pieces
+ *  starts two. */
+const HELD = 12_000_000n;
 /** Pieces of 16 to 256 stored bytes: a piece a segment, so each task runs as
  *  a few pieces. */
 const PIECES = { E3_TEST_PIECE_BYTES: '64' };

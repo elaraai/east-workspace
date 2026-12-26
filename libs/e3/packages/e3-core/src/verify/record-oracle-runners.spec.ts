@@ -9,7 +9,8 @@
  * `record-oracle.spec.ts` runs its schemas on the portable runner, whose units
  * are this process's. Here each write's program and its apply are processes of
  * one stock runtime, over a repository on disk, as a local e3's are: on
- * east-c, and on east-node where no east-c runs. The records, one plain and one
+ * east-c, where a record's writes run when its mutations name no runner, and
+ * on east-node, which these then name. The records, one plain and one
  * composite, have every index kind between them, and are held after every
  * write to a rebuild the portable runner makes, byte for byte. Each launch's
  * answer is heard, so a delta its program's launch quietly left to one of its
@@ -18,14 +19,14 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, PatchType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
   compareFor, diffFor, encodeBeast2For, isVariant, none, some, toEastTypeValue, variant, type ValueTypeOf,
 } from '@elaraai/east';
 import { randomStream } from '@elaraai/east/internal';
-import e3 from '@elaraai/e3';
+import e3, { type PartRunner } from '@elaraai/e3';
+import { decodeTaskObject } from '@elaraai/e3-types';
 import { readManifest } from '../dataset-open.js';
 import type { MutationResult, MutationSpec, TaskExecuteOptions, TaskRunner } from '../execution/interfaces.js';
 import { LocalTaskRunner } from '../execution/LocalTaskRunner.js';
@@ -37,7 +38,7 @@ import { recordMutate, recordSystemCommit } from '../records.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { LocalStorage } from '../storage/local/index.js';
 import { repoInit } from '../storage/local/repository.js';
-import { createTempDir, removeTempDir, stockRuntimesOnPath } from '../test-helpers.js';
+import { createTempDir, removeTempDir } from '../test-helpers.js';
 import { datasetWrite } from '../trees.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { workspaceCreate } from '../workspaces.js';
@@ -113,9 +114,9 @@ function changeRow(row: Row, next: () => number): Row {
 // The records
 // =============================================================================
 
-/** A plain record, with an index of each kind but entries, which no record has
- *  beside a nested series. */
-const jobs = e3.record('jobs', RowsType, {
+/** A plain record whose mutations run as `on` says, with an index of each kind
+ *  but entries, which no record has beside a nested series. */
+const jobsOn = (on: PartRunner) => e3.record('jobs', RowsType, {
   initial: new Map(),
   indexes: (index) => ({
     by_hall: index.on(['hall']),
@@ -132,12 +133,13 @@ const jobs = e3.record('jobs', RowsType, {
     }),
   }),
   mutations: (mutation) => ({
-    patch: mutation.patch(),
+    patch: mutation.patch(on),
     bump_priority: mutation.edit(
       East.function([RowsType, StringType, IntegerType, e3.mutation.editType(RowsType)], NullType, ($, state, key, delta, edit) => {
         const row = $.let(state.get(key));
         $(edit.set(key, { ...row, priority: row.priority.add(delta) }));
       }),
+      on,
     ),
   }),
 });
@@ -147,7 +149,7 @@ type ShiftKey = ValueTypeOf<typeof ShiftKeyType>;
 
 /** A composite one, a source of which no mutation writes, with an index of each
  *  kind but a nested series. */
-const shifts = e3.recordComposite('shifts', RowType, {
+const shiftsOn = (on: PartRunner) => e3.recordComposite('shifts', RowType, {
   sources: (source) => ({
     erp: source.load(StringType, RowType, () => {}),
     own: source.mutations(StringType),
@@ -164,15 +166,13 @@ const shifts = e3.recordComposite('shifts', RowType, {
     by_totals: index.totals({ on: ['hall'], from: 'start', to: 'end', tile: 'month' }),
     by_metric: index.entries('metrics'),
   }),
-  mutations: (mutation) => ({ patch: mutation.patch() }),
+  mutations: (mutation) => ({ patch: mutation.patch(on) }),
 });
 const ShiftsType = DictType(ShiftKeyType, RowType);
 
 // =============================================================================
 // The runs
 // =============================================================================
-
-const onPath = stockRuntimesOnPath();
 
 // Where the store cuts a collection goes by its keys: a few hundred of these,
 // the even ones of the first, make two segments, where most would make one
@@ -186,19 +186,17 @@ const SMALL_TIER = {
   compactProb: 0.1, reindexProb: 0.07, rollbackProb: 0.1, gcProb: 0.1, staleConflictProb: 0.1, idempotentRetryProb: 0.3,
 } as const;
 
-for (const runtime of ['east-c', 'east-node'] as const) {
-  // Without an east-c, the east-node run is what a local e3 does anyway
-  const skip = runtime === 'east-c'
-    ? (onPath.includes('east-c') ? false : 'no east-c on PATH')
-    : (process.platform === 'win32' ? 'the east-c that does not run is a POSIX shell script' : false);
-
-  describe(`the record oracle on ${runtime}`, { skip }, () => {
+for (const [runtime, on] of [
+  ['east_c', {}],
+  ['east_node', { runner: { runtime: 'east-node', platforms: [] } }],
+] as const satisfies ReadonlyArray<readonly [string, PartRunner]>) {
+  describe(`the record oracle on ${runtime}`, () => {
     let home: string;
     let repo: string;
     let storage: StorageBackend;
     let runner: TaskRunner;
-    /** How each launch's delta was applied, and what e3 said of it in its log
-     *  besides where its time went. */
+    /** The runtime of each launch, how its delta was applied, and what e3 said
+     *  of it in its log besides where its time went. */
     let heard: string[];
 
     beforeEach(async () => {
@@ -208,15 +206,9 @@ for (const runtime of ['east-c', 'east-node'] as const) {
       repo = made.repoPath;
       storage = new LocalStorage(home);
       heard = [];
-      if (runtime === 'east-node') {
-        // Found ahead of any other: an east-c whose platform has no binary
-        const bin = join(home, 'node_modules', '.bin');
-        mkdirSync(bin, { recursive: true });
-        writeFileSync(join(bin, 'east-c'), `#!/bin/sh\necho tried >> ${JSON.stringify(join(home, 'tried'))}\nexit 1\n`, { mode: 0o755 });
-      }
       runner = hearing(new LocalTaskRunner(repo));
       const zip = join(home, 'oracle.zip');
-      await e3.export(e3.package('oracle', '1.0.0', jobs, shifts), zip);
+      await e3.export(e3.package('oracle', '1.0.0', jobsOn(on), shiftsOn(on)), zip);
       await packageImport(storage, repo, zip);
       await workspaceCreate(storage, repo, 'ws');
       await workspaceDeploy(storage, repo, 'ws', 'oracle', '1.0.0', { runner });
@@ -227,11 +219,12 @@ for (const runtime of ['east-c', 'east-node'] as const) {
 
     /** A local runner, with each mutation's launch heard. */
     function hearing(local: LocalTaskRunner): TaskRunner {
-      const executeMutation = async (on: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> => {
-        const result = await local.executeMutation(on, spec, options);
-        const log = (await on.logs.read(repo, spec.taskHash, inputsHash(spec.inputHashes), result.execution.executionId, 'stderr')).data;
+      const executeMutation = async (at: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> => {
+        const result = await local.executeMutation(at, spec, options);
+        const ran = decodeTaskObject(await at.objects.read(repo, spec.taskHash)).runner.type;
+        const log = (await at.logs.read(repo, spec.taskHash, inputsHash(spec.inputHashes), result.execution.executionId, 'stderr')).data;
         const said = log.split('\n').filter((line) => line.startsWith('e3: ') && !/^e3: (a function before )?its program took /.test(line));
-        heard.push([result.apply.kind, ...said].join('; '));
+        heard.push([`${ran} ${result.apply.kind}`, ...said].join('; '));
         return result;
       };
       return Object.create(local, { executeMutation: { value: executeMutation } }) as TaskRunner;
@@ -249,10 +242,8 @@ for (const runtime of ['east-c', 'east-node'] as const) {
         committed: report.committedMutations, conflicts: report.conflictsVerified, replays: report.idempotentHitsVerified,
         compactions: report.compactions, reindexes: report.reindexes, rollbacks: report.rollbacks, sweeps: report.gcSweeps,
       })) assert.ok(count > 0, `the run has ${made}`);
-      // Word for word: a launch that left its delta, or that ran anything
-      // elsewhere than its runtime, says so in its log
-      assert.deepEqual([...new Set(heard)].sort(), ['applied', 'refused']);
-      assert.equal(existsSync(join(home, 'tried')), runtime === 'east-node', 'the east-c that does not run was tried where there is one');
+      // Word for word: a launch that left its delta says so
+      assert.deepEqual([...new Set(heard)].sort(), [`${runtime} applied`, `${runtime} refused`]);
     }
 
     it('holds a plain record to a rebuild after every write', async () => {

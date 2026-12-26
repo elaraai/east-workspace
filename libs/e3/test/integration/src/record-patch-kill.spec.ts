@@ -8,10 +8,11 @@
  *
  * A Save of a record is made on a real east-c over a repository on disk, and
  * `SIGKILL` is sent at random instants from the moment its launch starts: to
- * the runner, with e3 looking on, and to the `e3 mutate` process that
- * started it, which can tidy nothing. After each the record is exactly the
- * state before the write or the state after it, the write is made again, and
- * at the end a sweep leaves nothing of what was abandoned.
+ * the runner, with e3 looking on, which says so and makes no Save of it unless
+ * the runner was done; and to the `e3 mutate` process that started it, which
+ * can tidy nothing. After each the record is exactly the state before the
+ * write or the state after it, the write is made again, and at the end a sweep
+ * leaves nothing of what was abandoned.
  *
  * Each write is made to a second workspace too, with nothing killed, so the
  * state after it is known by its hash.
@@ -27,15 +28,16 @@ import {
   type MutationOutcome,
 } from '@elaraai/e3-core';
 import { alive, createTestDir, exitsWithin, removeTestDir, spawnE3Command } from './helpers.js';
-import { eastCIn, firstJobs, importJobs, jobId, jobOf, jobsOf, noEastC, patchOf, pidTo, stateOf, type Jobs } from './record-jobs.js';
+import { eastCDoing, firstJobs, importJobs, jobId, jobOf, jobsOf, noScripts, patchOf, pidTo, stateOf, type Jobs } from './record-jobs.js';
 
 const ROWS = 20_000;
 const KILLS = 10;
 
-describe('a Save whose processes are killed in its launch', { skip: noEastC }, () => {
+describe('a Save whose processes are killed in its launch', { skip: noScripts }, () => {
   let dir: string;
   let repo: string;
   let storage: LocalStorage;
+  let eastCAsBefore: () => void;
   /** Where a runner writes its pid as it starts. */
   let started: string;
   let rows: Jobs;
@@ -47,7 +49,7 @@ describe('a Save whose processes are killed in its launch', { skip: noEastC }, (
     mkdirSync(dir, { recursive: true });
     assert.ok(repoInit(repo).success);
     storage = new LocalStorage();
-    eastCIn(dir, pidTo(started));
+    eastCAsBefore = eastCDoing(dir, pidTo(started));
     await importJobs(storage, repo, dir, 1);
     rows = firstJobs(ROWS);
     for (const workspace of ['ws', 'control']) {
@@ -58,6 +60,7 @@ describe('a Save whose processes are killed in its launch', { skip: noEastC }, (
     rmSync(started, { force: true });
   });
   afterEach(() => {
+    eastCAsBefore();
     removeTestDir(dir);
   });
 
@@ -130,22 +133,30 @@ describe('a Save whose processes are killed in its launch', { skip: noEastC }, (
     assert.deepEqual(report.issues.map((issue) => issue.message), [], 'each index is what a rebuild holds');
   }
 
-  it('commits a Save whose runner is killed at any instant, its unit run again on another unless it was done', async (t) => {
+  it('fails a Save whose runner is killed at any instant before it is done, saying so, the record as it was, and the Save is made again', async (t) => {
     const span = await launchTakes();
-    let hits = 0;
+    let failed = 0;
     for (let k = 0; k < KILLS; k++) {
       const { patch, next } = nextSave(k + 2);
+      const was = await stateOf(storage, repo, 'ws');
       const saving = save('ws', patch);
       const pid = await launchStarts();
       await delay(instant(k, span));
-      if (killed(pid)) hits++;
-      const outcome = await saving;
+      killed(pid);
+      let outcome = await saving;
+      if (outcome.kind !== 'committed') {
+        failed++;
+        assert.ok(outcome.kind === 'failed' && outcome.stderr.endsWith('e3: runner killed by SIGKILL\n'), JSON.stringify(outcome));
+        assert.equal(await stateOf(storage, repo, 'ws'), was, 'the record is as it was');
+        outcome = await save('ws', patch);
+        rmSync(started, { force: true });
+      }
       assert.ok(outcome.kind === 'committed', JSON.stringify(outcome));
       assert.equal(outcome.stateHash, await unharmed(patch), 'to the bytes of a Save with nothing killed');
       rows = next;
     }
-    t.diagnostic(`${hits} of ${KILLS} kills reached a launch, which runs about ${Math.round(span)} ms`);
-    assert.ok(hits > 0, 'the kill made as the launch starts reaches it');
+    t.diagnostic(`${failed} of ${KILLS} kills came before a launch was done, which runs about ${Math.round(span)} ms`);
+    assert.ok(failed > 0, 'the kill made as the launch starts does');
     await assertSwept();
   });
 

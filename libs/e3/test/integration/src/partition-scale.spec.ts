@@ -17,7 +17,7 @@
  * the repository under `--max-old-space-size=128`, over datasets many times
  * its heap.
  *
- * Runs only with `E3_PARTITION_SCALE=1` and east-c on PATH. It writes about
+ * Runs only with `E3_PARTITION_SCALE=1`. It writes about
  * 25 GB into its repository, scratch directories included, which it creates
  * under the temp directory, so point `TMPDIR` at a disk — a tmpfs `/tmp` would
  * hold the run in memory:
@@ -27,7 +27,6 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import e3 from '@elaraai/e3';
@@ -85,9 +84,8 @@ function row(i: number): ValueTypeOf<typeof RowType> {
 }
 
 const optedIn = process.env.E3_PARTITION_SCALE === '1';
-const eastC = optedIn && spawnSync('east-c', ['version'], { stdio: 'ignore' }).status === 0;
 
-describe('partition assembly at scale', { skip: !optedIn ? 'opt-in: set E3_PARTITION_SCALE=1' : !eastC ? 'east-c not on PATH' : false }, () => {
+describe('partition assembly at scale', { skip: optedIn ? false : 'opt-in: set E3_PARTITION_SCALE=1' }, () => {
   let dir: string;
   let repo: string;
   const storage = new LocalStorage();

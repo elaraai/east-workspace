@@ -6,8 +6,8 @@
 /**
  * Record mutation + history test suite.
  *
- * Exercises the record write path end-to-end against a real server + real
- * east-node runner: describe, deploy genesis, committed mutations (with the
+ * Exercises the record write path end-to-end against a real server and the
+ * runner it runs a record's programs on: describe, deploy genesis, committed mutations (with the
  * state readable back), arity/unknown rejection, a reducer that aborts, and
  * the commit history, each commit with its arguments previewed.
  */

@@ -75,6 +75,9 @@ const manifests = {
   // `npm install`. `east-c*` covers both `east-c` (POSIX) and `east-c.exe`
   // (Windows) without having to vary `files` per target.
   files: ['east-c*', 'README.md', 'LICENSE.md'],
+  // Yarn's Plug'n'Play keeps a package zipped, and the system cannot start a
+  // program in a zip: this one is unpacked.
+  preferUnplugged: true,
   },
   datascience: {
     name: `@elaraai/east-c-datascience-${target}`,

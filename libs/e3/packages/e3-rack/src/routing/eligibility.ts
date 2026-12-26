@@ -5,7 +5,7 @@
 
 import { pythonInstalls } from '@elaraai/e3';
 import { decodeEnvironmentFile, type DetachedCallRequest, type StorageBackend, type TaskBodyRequest } from '@elaraai/e3-core';
-import { beforeObjects, decodeEnvironmentSpec, decodeTaskObject, type EnvironmentSpec, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
+import { beforeObjects, decodeEnvironmentSpec, decodeTaskObject, type EnvironmentSpec, type ProgramRunnerValue, type TaskObject } from '@elaraai/e3-types';
 import { selectTask, type RackComputeSize, type RackPolicy, type TaskSelection } from './policy.js';
 import { rackTierFor, type IneligibleReason, type RackTier } from './tiers.js';
 import { collectPlatformNames, hostCoupledPlatforms, scanProgram } from './host-coupling.js';
@@ -205,7 +205,7 @@ export class EligibilityEvaluator {
    * the slim python image to the one that holds it, and once for a run
    * ({@link readInstalls}).
    */
-  private async route(storage: StorageBackend, repo: string, runner: RunnerValue, environment: string | null, gpu: boolean):
+  private async route(storage: StorageBackend, repo: string, runner: ProgramRunnerValue, environment: string | null, gpu: boolean):
     Promise<{ tier: RackTier } | { ineligible: IneligibleReason }> {
     const spec = environment === null ? null : decodeEnvironmentSpec(await storage.objects.read(repo, environment), environment);
     const refused = spec === null ? null : environmentRefusal(spec);

@@ -134,8 +134,9 @@ export interface OrchestratorStartOptions {
    * and the rest once it has settled; or, with `estimate`, every unit at once,
    * each reserving an estimate (`ExecuteOptions.firstWave`). A host opts in
    * where its runner stops a unit that outgrows its share: the root entry's
-   * `LocalOrchestrator` does for a local runner under a guarded budget. A
-   * runtime setting like {@link signal}: never persisted.
+   * `LocalOrchestrator` takes what the run's runner says
+   * (`TaskRunner.firstWave`). A runtime setting like {@link signal}: never
+   * persisted.
    */
   firstWave?: 'measure' | 'estimate';
   /** Callback when a task starts */

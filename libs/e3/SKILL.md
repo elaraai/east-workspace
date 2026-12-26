@@ -135,8 +135,8 @@ A `file` source:
   naming the input and the first differing field) and again at deploy, before
   the workspace is touched;
 - is hashed first, so a delivery the store already holds costs that one read;
-- is taken in without being read whole or modified. A collection is taken in on the runners —
-  east-c, or east-node where there is no east-c — in pieces of its segments, as
+- is taken in without being read whole or modified. A collection is taken in on
+  east-c in pieces of its segments, as
   many at once as the budget allows: each row is walked, the bytes the Writer
   writes for it kept as they stand and any other row written again, so the
   delivery is stored as the Writer's value whichever writer wrote it, and a new
@@ -185,7 +185,7 @@ anything a task should react to is an input.
 
 | `config.runner` | Runs on |
 |---|---|
-| omitted | `{ runtime: 'east-node', platforms: ['@elaraai/east-node-std'] }` — every project has Node |
+| omitted | the runtime of the e3 that runs it, with its standard library: east-c with `east-c-std`, which is installed with e3 — on your machine, a server or a rack — and `@elaraai/east-web-std` in a browser |
 | `{ runtime: 'east-py', platforms: ['east-py-std', 'east-py-io', 'east-py-datascience'] }` | Python; `'east-py-llm'` adds language models, inference and fine-tuning (**east-llm**) |
 | `{ runtime: 'east-c', platforms: ['east-c-std'] }` | native, the lowest overhead; `'east-c-datascience'` adds 10 native families of east-py-datascience — OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS (NOMAD 4), Optuna TPE, and NeuralNet on libtorch (CPU or CUDA), via `@elaraai/east-c-datascience` installed beside `@elaraai/east-c-cli` or the `east-c-datascience` Docker tier; only `causal_*` remains Python-only and is refused at export for this runner. `'east-c-llm'` adds language-model inference on llama.cpp, via `@elaraai/east-c-llm` |
 | `{ runtime: 'custom', command: ['uv', 'run', 'east-py', 'run', '-p', 'east-py-std'] }` | any command: e3 appends `run`'s arguments (`-i <input>` each, `-o <output>`, the program's file) |
@@ -532,8 +532,7 @@ part, and the record carries each by its name — `plans.mutations.add_plan`,
 Every form commits a delta addressed by key, rewriting only the segments it
 touches (a `reduce` of a record that is not a Dict or Set writes it whole), and
 takes `{ runner? }`: with none, its program — and an index's, which takes one
-too — runs on east-c, naming no platform, since it calls none; a local e3 whose
-east-c cannot run (none found, or no native binary) runs it on east-node. In an `edit`, repeated edits of one key fold, a `set` of the
+too — runs on east-c, naming no platform, since it calls none. In an `edit`, repeated edits of one key fold, a `set` of the
 value a row already holds changes nothing, and a `delete` or `update` of a key
 the record does not hold is a conflict naming the key: the caller's view of the
 record is stale. A row is taken as it is when it is handed to `edit.set`:

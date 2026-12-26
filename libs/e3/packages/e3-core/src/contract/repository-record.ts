@@ -40,6 +40,7 @@ import { DATAFLOW_EVENTS_APART, dataflowEventsApart } from '../upgrades/dataflow
 import { DATAFLOW_FORCE_TASKS, DataflowStateBeforeForceTasksType, DataflowStateWithForceTasksType, dataflowForceTasks } from '../upgrades/dataflow-force-tasks.js';
 import { DATAFLOW_GRAPH_LOADS, dataflowGraphLoads } from '../upgrades/dataflow-graph-loads.js';
 import { EXECUTION_STOP_REASONS, ExecutionStatusBeforeReasonsType, executionStopReasons } from '../upgrades/execution-stop-reasons.js';
+import { FUNCTION_CALL_DEFAULT_RUNNER, functionCallDefaultRunner } from '../upgrades/function-call-default-runner.js';
 import { FUNCTION_CALL_DRAFTS, FunctionCallJobBeforeDraftsType, FunctionCallJobWithDraftsType, functionCallDrafts } from '../upgrades/function-call-drafts.js';
 import { FUNCTION_CALL_INDEX_INPUTS, functionCallIndexInputs } from '../upgrades/function-call-index-inputs.js';
 import { RECORD_LOAD_PLACES, RecordLoadBeforePlacesType, recordLoadPlaces } from '../upgrades/record-load-places.js';
@@ -186,10 +187,11 @@ function callBeforeDrafts(
   };
 }
 
-/** A call a release before `function-call-drafts` kept, as that step and
- *  `function-call-index-inputs` after it carry it: it passed no draft, holds
- *  none, and none ended it; and each of its inputs was a dataset itself, and
- *  names no index. */
+/** A call a release before `function-call-drafts` kept, as that step,
+ *  `function-call-index-inputs` and `function-call-default-runner` after it
+ *  carry it: it passed no draft, holds none, and none ended it; each of its
+ *  inputs was a dataset itself, and names no index; and it keeps the runner it
+ *  named. */
 function withNoDrafts(job: CallBeforeDrafts): FunctionCallJob {
   return {
     ...job,
@@ -1333,20 +1335,19 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       }
     });
 
-    it('carries every function call an earlier release kept into the form in which a call holds its drafts and its inputs name the indexes they read, whatever its state and though its lifetime has ended, and leaves the rest as they are', async (t) => {
+    it('carries every function call an earlier release kept into the form in which a call holds its drafts, its inputs name the indexes they read and its runner may be the default, whatever its state and though its lifetime has ended, and leaves the rest as they are', async (t) => {
       const { storage, repo } = await setup(t);
       const record = await repositoryOpen(storage, repo);
-      // A repository an earlier release wrote, which has had neither upgrade
-      // of a kept call's form.
-      const before = {
-        release: '1.0.107',
-        upgrades: record.upgrades.filter(({ name }) => name !== FUNCTION_CALL_DRAFTS && name !== FUNCTION_CALL_INDEX_INPUTS),
-      };
+      // A repository an earlier release wrote, which has had no upgrade of a
+      // kept call's form.
+      const steps = [FUNCTION_CALL_DRAFTS, FUNCTION_CALL_INDEX_INPUTS, FUNCTION_CALL_DEFAULT_RUNNER];
+      const before = { release: '1.0.107', upgrades: record.upgrades.filter(({ name }) => !steps.includes(name)) };
       await storage.refs.repositoryWrite(repo, before);
 
       // Calls as an earlier release kept them: one running, one that
       // succeeded, and one whose lifetime has ended; one in the current form,
-      // which drafts a record; and one in neither form, which a crash left.
+      // which drafts a record and whose function names no runner; and one in
+      // no form, which a crash left.
       const running = callBeforeDrafts('earlier', variant('running', null));
       const succeeded = callBeforeDrafts('earlier', variant('succeeded', { value: 'c'.repeat(64) }));
       const expired = callBeforeDrafts('expired', variant('failed', { exitCode: 2n }), new Date(Date.now() - 1));
@@ -1355,6 +1356,7 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       const undrafted = withNoDrafts(callBeforeDrafts('current', variant('running', null)));
       const current: FunctionCallJob = {
         ...undrafted,
+        runner: variant('default', null),
         call: { ...undrafted.call, drafts: [{ record: 'jobs', mutation: 'patch', args: some('d'.repeat(64)) }] },
         drafted: [{
           record: 'jobs', path: [variant('field', 'records'), variant('field', 'jobs')], base: '1'.repeat(64),
@@ -1371,13 +1373,11 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       const { replaced, stop } = watchCallReplaces(storage);
       try {
         const opened = await repositoryOpen(storage, repo);
-        assert.deepEqual(opened.upgrades, [
-          ...before.upgrades, { name: FUNCTION_CALL_DRAFTS, release: E3_RELEASE }, { name: FUNCTION_CALL_INDEX_INPUTS, release: E3_RELEASE },
-        ]);
+        assert.deepEqual(opened.upgrades, [...before.upgrades, ...steps.map((name) => ({ name, release: E3_RELEASE }))]);
         // Each step rewrites a call once: the first gives it its drafts, the
-        // second each input's index
-        const twice = [running, succeeded, expired].map(callKey);
-        assert.deepEqual([...replaced].sort(), [...twice, ...twice].sort(),
+        // second each input's index, the third a runner that may be the default
+        const keys = [running, succeeded, expired].map(callKey);
+        assert.deepEqual([...replaced].sort(), steps.flatMap(() => keys).sort(),
           'every call in the earlier form is rewritten by each step, whatever its state and though its lifetime has ended, and no other');
 
         const equal = equalFor(FunctionCallJobType);
@@ -1393,7 +1393,7 @@ export function repositoryRecordTests(setup: BackendSetup): void {
         assert.equal(await storage.calls.get(repo, expired.workspace, expired.call.id), null,
           'a call whose lifetime has ended is forgotten at its next read, as it would have been');
         assert.deepEqual(await storedCallBytes(storage, repo, current), currentBytes, 'a call in the current form is left as it is');
-        assert.deepEqual(await storedCallBytes(storage, repo, crashed), new TextEncoder().encode('not a call'), 'a call in neither form is left as it is');
+        assert.deepEqual(await storedCallBytes(storage, repo, crashed), new TextEncoder().encode('not a call'), 'a call in no form is left as it is');
 
         // Cut short by a crash, the upgrade runs again whole, and rewrites
         // nothing it carried.
@@ -1437,20 +1437,23 @@ export function repositoryRecordTests(setup: BackendSetup): void {
         assert.equal(await functionCallDrafts.apply(storage, repo, null, Date.now() + 60_000), null);
         assert.deepEqual(replaced, []);
 
-        // The step after it carries them on in parts the same way, into the
-        // form this release reads.
-        const next = await functionCallIndexInputs.apply(storage, repo, null, 0);
-        assert.equal(next, keys[15]);
-        assert.deepEqual([...replaced].sort(), keys.slice(0, 16));
-        replaced.length = 0;
-        assert.equal(await functionCallIndexInputs.apply(storage, repo, next, 0), null, 'the part that carries the last unit is that step\'s last');
-        assert.deepEqual(replaced, [keys[16]]);
+        // The steps after it carry them on in parts the same way, the last of
+        // them into the form this release reads.
+        for (const step of [functionCallIndexInputs, functionCallDefaultRunner]) {
+          replaced.length = 0;
+          const next = await step.apply(storage, repo, null, 0);
+          assert.equal(next, keys[15], step.name);
+          assert.deepEqual([...replaced].sort(), keys.slice(0, 16));
+          replaced.length = 0;
+          assert.equal(await step.apply(storage, repo, next, 0), null, `the part that carries the last unit is the last of ${step.name}`);
+          assert.deepEqual(replaced, [keys[16]]);
+          replaced.length = 0;
+          assert.equal(await step.apply(storage, repo, null, Date.now() + 60_000), null);
+          assert.deepEqual(replaced, [], `${step.name} rewrites none it carried`);
+        }
         for (const call of calls) {
           assert.notEqual(await storage.calls.get(repo, call.workspace, call.call.id), null, 'every call reads, in the current form');
         }
-        replaced.length = 0;
-        assert.equal(await functionCallIndexInputs.apply(storage, repo, null, Date.now() + 60_000), null);
-        assert.deepEqual(replaced, [], 'and it rewrites none it carried');
       } finally {
         stop();
       }

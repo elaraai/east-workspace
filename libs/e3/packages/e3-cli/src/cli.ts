@@ -383,8 +383,8 @@ program
   )
   .option('-v, --verbose', "Pass -v to the runner (timing/perf to stderr; local or remote)")
   .option('--ir <file>', "Call the function an IR file holds (.beast2, or .json / .east as a runner reads one), its signature read from the IR; through a server, a workspace's one-shot call (needs -w)")
-  .option('--runner <runtime>', "The runtime an --ir function runs on: east-node (the default), east-c or east-py, with that runtime's standard platform package")
-  .option('--platform <package>', "A platform package an --ir function's runtime loads, in place of its standard one; repeat it for each, or name none for none",
+  .option('--runner <runtime>', "The runtime an --ir function runs on: east-c (the default), east-node or east-py, with that runtime's standard platform package")
+  .option('--platform <package>', "A platform package an --ir function's runtime loads, in place of its standard one, given with --runner; repeat it for each, or name none for none",
     (name: string, names: string[] | undefined): string[] => [...(names ?? []), name])
   .option(...JOBS)
   .option(...MEMORY)

@@ -14,8 +14,7 @@
  * delivery it already holds, which then costs nothing more. A collection is
  * then taken in by intake units on the runners, a piece of its segments each,
  * and moves forward as each piece finishes. The live line says which a file is
- * doing. A runner that fell back to another says why once, on the line of the
- * first file it took in.
+ * doing.
  *
  * Against a server, a delivery is hashed here first, saying how far the read
  * has got, and the rest shows as the server says it: what its commit of the
@@ -88,7 +87,6 @@ export function intakeReporter(progress: Progress, now: () => number = Date.now)
   let finished = 0;
   let finishedBytes = 0;
   let drawn = 0;
-  let fellBack = false;
 
   /** Bytes taken in so far: every finished file's, and the in-flight files'
    *  past their hash. */
@@ -143,10 +141,7 @@ export function intakeReporter(progress: Progress, now: () => number = Date.now)
         const way = p.taken ?? 'carried';
         taken[way]++;
         const seconds = (now() - (file?.since ?? now())) / 1000;
-        // Why a runner fell back is said once, on the first file it touched.
-        const why = p.fallback !== undefined && !fellBack ? `, since ${p.fallback}` : '';
-        if (p.fallback !== undefined) fellBack = true;
-        progress.phase(`${name} ${formatBytes(p.total)} in ${formatSeconds(seconds)}${rateOf(p.total, seconds)}, ${takenText(p)}${why}`);
+        progress.phase(`${name} ${formatBytes(p.total)} in ${formatSeconds(seconds)}${rateOf(p.total, seconds)}, ${takenText(p)}`);
         if (finished === p.sources.count) {
           step.done(summary(p.sources));
         } else {
@@ -206,7 +201,6 @@ export async function adoptFileReported(
   intake.report({
     path, file, sources, phase: 'done', bytes: adopted.size, total: adopted.size, taken: adopted.taken,
     ...(adopted.runners !== undefined && { runners: adopted.runners }),
-    ...(adopted.fallback !== undefined && { fallback: adopted.fallback }),
   });
   return adopted;
 }

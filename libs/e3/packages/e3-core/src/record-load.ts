@@ -944,7 +944,6 @@ export async function recordLoad(
         ...(effectiveForce !== undefined && { force: effectiveForce }),
         ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
         ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
-        anyRuntime: true,
       });
       /** Runs a stage under the load's cancellation and its budget. */
       const bounded = async <T>(stage: (shared: SharedOptions, timedOut: () => boolean) => Promise<T>): Promise<T> => {

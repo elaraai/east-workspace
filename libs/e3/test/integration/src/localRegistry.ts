@@ -124,13 +124,12 @@ const server = createServer((req, res) => {
     }));
     return;
   }
-  if (name.startsWith('@elaraai/') && !releaseConsumed(name)) {
+  if (name.startsWith('@elaraai/')) {
     // Fail closed: never let a first-party package resolve from npmjs — that
     // would test the released version, not this tree. A hit here means the
-    // stand-in's pack list is missing a package the scaffold depends on:
-    // either add it to localStack's NPM_PACKAGES (buildable TS packages) or,
-    // if it is genuinely a release artifact, add it to RELEASE_CONSUMED below
-    // with the justification.
+    // stand-in's pack list is missing a package the scaffold depends on: add
+    // it to localStack's NPM_PACKAGES. (east-c's packages for other machines
+    // are asked for too, optional dependencies an install goes on without.)
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
       error: `'${name}' is not served by the stand-in registry — add it to localStack's NPM_PACKAGES (first-party packages must come from this tree, never npmjs)`,
@@ -140,21 +139,6 @@ const server = createServer((req, res) => {
   res.writeHead(302, { location: `https://registry.npmjs.org${url}` });
   res.end();
 });
-
-/**
- * `@elaraai` names allowed to resolve from npmjs — each one a deliberate,
- * justified exception to the fail-closed rule, not a convenience:
- *
- * - `east-c-cli` (+ its `east-c-cli-<target>` per-platform packages): the npm
- *   tarballs are native-binary launchers GENERATED AT RELEASE TIME from the
- *   CMake build — they cannot be `pnpm pack`ed from this tree. Consuming the
- *   released binaries means the e2e's C leg exercises env MATERIALIZATION
- *   against a released C runtime, not this tree's; the local C runtime is
- *   covered directly by east-c's own gates + compliance suites.
- */
-function releaseConsumed(name: string): boolean {
-  return name === '@elaraai/east-c-cli' || name.startsWith('@elaraai/east-c-cli-');
-}
 
 server.listen(0, '127.0.0.1', () => {
   const address = server.address();

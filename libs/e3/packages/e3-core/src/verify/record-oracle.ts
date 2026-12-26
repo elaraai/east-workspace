@@ -914,7 +914,7 @@ export async function verifyRecordInvariants<K, V>(
         totalSegs += verifiedSrcIdx.segmentCount;
         await copyManifestTree(srcIdxHash);
 
-        const rebuilt = await scratchRunner.execute(scratch, buildTaskHash, [srcPrimaryHash], { force: true, anyRuntime: true });
+        const rebuilt = await scratchRunner.execute(scratch, buildTaskHash, [srcPrimaryHash], { force: true });
         if (rebuilt.state !== 'success' || rebuilt.outputHash === undefined) {
           throw new Error(`${recordName}.${idxName}[${srcName}]: forced reference rebuild failed: ${rebuilt.error ?? rebuilt.state}`);
         }
@@ -961,7 +961,7 @@ export async function verifyRecordInvariants<K, V>(
             `${recordName}.${idxName}: maintained merged manifest ${held.merged.value} != fresh mergeSummaryManifests ${freshMerged.merged}`,
           );
         }
-        const rebuiltWhole = await scratchRunner.execute(scratch, buildTaskHash, [state.primary], { force: true, anyRuntime: true });
+        const rebuiltWhole = await scratchRunner.execute(scratch, buildTaskHash, [state.primary], { force: true });
         if (rebuiltWhole.state !== 'success' || rebuiltWhole.outputHash === undefined) {
           throw new Error(`${recordName}.${idxName}: forced whole-primary rebuild failed: ${rebuiltWhole.error ?? rebuiltWhole.state}`);
         }
@@ -992,7 +992,7 @@ export async function verifyRecordInvariants<K, V>(
       const verifiedIdx = await verifyCollectionManifest(storage, repo, heldManifest, `${recordName}.${idxName}`);
       indexSegments.set(idxName, verifiedIdx.segmentCount);
 
-      const rebuilt = await scratchRunner.execute(scratch, buildTaskHash, [state.primary], { force: true, anyRuntime: true });
+      const rebuilt = await scratchRunner.execute(scratch, buildTaskHash, [state.primary], { force: true });
       if (rebuilt.state !== 'success' || rebuilt.outputHash === undefined) {
         throw new Error(`${recordName}.${idxName}: forced reference rebuild failed: ${rebuilt.error ?? rebuilt.state}`);
       }

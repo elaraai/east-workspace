@@ -774,11 +774,13 @@ function bothUses(a: InputUse, b: InputUse): InputUse {
 
 /** How the task's program uses each of its inputs: whole, every one, on a
  *  runner that decodes them so, or when the program cannot be read. Where
- *  functions run before the program, as they and it use the input between them. */
+ *  functions run before the program, as they and it use the input between them.
+ *  A task that names no runner has its inputs opened lazily, whatever runs it. */
 async function taskInputUses(storage: StorageBackend, repo: string, task: TaskObject): Promise<InputUse[]> {
   const whole = task.inputs.map((): InputUse => ({ read: 'whole', walked: true }));
-  if (task.body.type !== 'east' || task.runner.type === 'custom' || task.runner.value.decode.type === 'whole') return whole;
-  const { program, before } = task.body.value;
+  const { body, runner } = task;
+  if (body.type !== 'east' || runner.type === 'custom' || (runner.type !== 'default' && runner.value.decode.type === 'whole')) return whole;
+  const { program, before } = body.value;
   try {
     const functions = await Promise.all([...before.map((each) => each.program), program].map((hash) => keptObject(storage, repo, hash, programUses)));
     // Each after the first is given what the one before it emitted, ahead of the inputs

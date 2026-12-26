@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { pack as tarPack } from 'tar-stream';
@@ -28,9 +28,11 @@ import {
   COLLECTION_MANIFEST_KIND, encodeCollectionManifest, type CollectionManifestEntry, type ExecutionStatus, type Structure,
 } from '@elaraai/e3-types';
 import type { BackendDamage } from './contract/index.js';
-import { checkHash, checkId } from './errors.js';
+import { RunnerNotFoundError, checkHash, checkId } from './errors.js';
 import type { ExecutionResult } from './execution/cache.js';
 import type { DetachedResult } from './execution/interfaces.js';
+import { findOnPath, runnerPath } from './execution/processExec.js';
+import { runnerProgram } from './execution/runner-program.js';
 import { openZip } from './package-files.js';
 import type { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
 import { executionPath } from './storage/local/localHelpers.js';
@@ -472,6 +474,27 @@ export function handedBackResult(ids: { readonly inHash: string; readonly execut
     inputsHash: ids.inHash, executionId: ids.executionId, cached: false, state: 'error', outputHash: null, exitCode: null,
     duration: 0, error: reason, cancelled: false, handedBack: reason,
   };
+}
+
+/**
+ * The file a local e3 runs for a stock runner that names no platform package,
+ * found as e3 finds it ({@link runnerProgram}), from this process's working
+ * directory.
+ *
+ * @param runtime - The runner
+ * @param repo - The repository's directory, which need not be there
+ * @returns The file, or `null` where e3 finds none
+ */
+export function runnerFile(runtime: 'east-node' | 'east-c' | 'east-py', repo: string): string | null {
+  const search = { searchDirs: [dirname(resolve(repo)), process.cwd()] };
+  const types = { 'east-node': 'east_node', 'east-c': 'east_c', 'east-py': 'east_py' } as const;
+  try {
+    const program = runnerProgram(variant(types[runtime], { platforms: [], decode: variant('lazy', null) }), search);
+    return isAbsolute(program) ? program : findOnPath(program, runnerPath(search));
+  } catch (err) {
+    if (err instanceof RunnerNotFoundError) return null;
+    throw err;
+  }
 }
 
 /**

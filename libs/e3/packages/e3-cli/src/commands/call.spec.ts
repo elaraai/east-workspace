@@ -130,16 +130,20 @@ const runnerEqual = equalFor(RunnerType);
 const stock = (type: 'east_node' | 'east_c' | 'east_py', platforms: string[]) => variant(type, { platforms, decode: variant('lazy', null) });
 
 describe('irRunner', () => {
-  it('runs on east-node with its standard package unless told otherwise, on a runtime it names with that runtime\'s, and on the packages named in its place', () => {
-    assert.ok(runnerEqual(irRunner(), stock('east_node', ['@elaraai/east-node-std'])));
+  it('runs on east-c with its standard package unless told otherwise, on a runtime it names with that runtime\'s, and on the packages named in its place', () => {
+    assert.ok(runnerEqual(irRunner(), stock('east_c', ['east-c-std'])));
     assert.ok(runnerEqual(irRunner('east-c'), stock('east_c', ['east-c-std'])));
+    assert.ok(runnerEqual(irRunner('east-node'), stock('east_node', ['@elaraai/east-node-std'])));
     assert.ok(runnerEqual(irRunner('east-py'), stock('east_py', ['east-py-std'])));
     assert.ok(runnerEqual(irRunner('east-node', ['@elaraai/east-node-std', '@elaraai/east-node-io']), stock('east_node', ['@elaraai/east-node-std', '@elaraai/east-node-io'])));
     assert.ok(runnerEqual(irRunner('east-c', ['none']), stock('east_c', [])), 'none loads none: a platform-free call');
+    assert.ok(runnerEqual(irRunner(undefined, ['none']), stock('east_c', [])), 'and needs no runtime named');
   });
 
-  it('refuses a runtime that is no stock one, and none named beside a package', () => {
+  it('refuses a runtime that is no stock one, a package named with no runtime, and none named beside a package', () => {
     assert.throws(() => irRunner('julia'), /--runner names east-node, east-c or east-py, not 'julia'/);
+    assert.throws(() => irRunner(undefined, ['@elaraai/east-node-io']),
+      /^Error: --platform names a package of one runtime: name the runtime too, with --runner east-node, east-c or east-py$/);
     assert.throws(() => irRunner('east-node', ['none', '@elaraai/east-node-std']), /--platform none loads no package, and is named alone/);
   });
 });

@@ -6,11 +6,12 @@
 import { ArrayType, StringType, compareFor, none, some, variant } from '@elaraai/east';
 import type { ExecutionStatus } from '@elaraai/e3-types';
 import {
+  programRuntime,
   workspaceListTaskObjects,
   workspaceFindTask,
   workspaceResolveTaskHashes,
 } from '@elaraai/e3-core/portable';
-import type { StorageBackend } from '@elaraai/e3-core/portable';
+import type { DefaultRunner, StorageBackend } from '@elaraai/e3-core/portable';
 import { sendSuccess, sendError } from '../beast2.js';
 import { errorToVariant } from '../errors.js';
 import { TaskListItemType, TaskDetailsType, ExecutionListItemType, type ExecutionListItem } from '../types.js';
@@ -46,13 +47,16 @@ export async function listTasks(
  * @param repoPath - Repository identifier
  * @param workspace - Workspace name
  * @param taskName - The task
+ * @param byDefault - What the repository's runner runs a task on whose author
+ *   named no runner, which the details' `runtime` names
  * @returns The response: the task's details, or the error
  */
 export async function getTask(
   storage: StorageBackend,
   repoPath: string,
   workspace: string,
-  taskName: string
+  taskName: string,
+  byDefault: DefaultRunner,
 ): Promise<Response> {
   try {
     const { hash, task } = await workspaceFindTask(storage, repoPath, workspace, taskName);
@@ -62,6 +66,7 @@ export async function getTask(
       hash,
       body: task.body,
       runner: task.runner,
+      runtime: programRuntime(task.runner, byDefault),
       inputs: task.inputs,
       output: task.output,
       role: task.role,

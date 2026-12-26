@@ -202,8 +202,8 @@ export function createWebApp(seams: WebAppSeams): WebApp {
   // Tasks, functions and their kept calls, one-shot and its split calls, and
   // records. The record routes admit each caller to every mutation, so each
   // may pass a draft of any.
-  app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, repositoryOf));
-  app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, repositoryOf, transfer, {
+  app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, repositoryOf, getRunner));
+  app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, repositoryOf, transfer, getRunner, {
     access,
     draftAccess: allowEveryDraft,
   }));

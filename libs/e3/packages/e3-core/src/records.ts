@@ -965,8 +965,6 @@ async function withinLimit<T>(run: RunContext, launch: (options: TaskExecuteOpti
     return await launch({
       signal: run.signal === undefined ? deadline.signal : AbortSignal.any([run.signal, deadline.signal]),
       ...(run.verbose !== undefined && { verbose: run.verbose }),
-      // A record's program is pure: any runtime runs it alike (#1573)
-      anyRuntime: true,
     });
   } finally {
     clearTimeout(timer);

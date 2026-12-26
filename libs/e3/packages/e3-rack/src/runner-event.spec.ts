@@ -13,6 +13,8 @@
  * made again on this machine over a workspace of its own, its delta applied
  * in a launch apart from its program's, which the cache answers, and the two
  * states are held to one hash.
+ *
+ * And the runner a function's call is sent with.
  */
 
 import { after, afterEach, before, describe, it } from 'node:test';
@@ -23,9 +25,9 @@ import {
   compareFor, diffFor, encodeBeast2For, equalFor, none, some, variant, type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import { CompositeRecordIndexStateType, decodeTaskObject } from '@elaraai/e3-types';
+import { CompositeRecordIndexStateType, RunnerType, decodeTaskObject, type ProgramRunnerValue, type RunnerValue } from '@elaraai/e3-types';
 import {
-  LocalStorage, LocalTaskRunner, ObjectNotFoundError, datasetWrite, launchMutation, packageImport, recordLoad, recordMutate, taskExecute, toTaskResult, uuidv7,
+  LocalStorage, LocalTaskRunner, ObjectNotFoundError, datasetWrite, launchMutation, localRunnerOf, packageImport, recordLoad, recordMutate, taskExecute, toTaskResult, uuidv7,
   verifyRecord, workspaceCreate, workspaceDeploy,
   type LaunchTargets, type MutationOutcome, type MutationResult, type MutationSpec, type ObjectStore, type StorageBackend, type TaskExecuteOptions, type TaskRunner,
 } from '@elaraai/e3-core';
@@ -34,7 +36,7 @@ import { closeAll, event, fixture } from './hub/hub.test-utils.js';
 import { mutationClosure } from './lease/closure.js';
 import type { RackLeaseEvent } from './protocol/task-envelope.js';
 import {
-  decodeRunnerEvent, mutationResultFromWire, mutationResultToWire, mutationTargetsFromWire, mutationTargetsToWire,
+  decodeRunnerEvent, detachedSpecFromWire, detachedSpecToWire, mutationResultFromWire, mutationResultToWire, mutationTargetsFromWire, mutationTargetsToWire,
   type RunnerMutationEvent, type RunnerMutationResponse,
 } from './runner-event.js';
 
@@ -155,7 +157,7 @@ describe('a mutation\'s launch in a runner container', () => {
     assert(sent.mode === 'mutation');
     const spec: MutationSpec = { taskHash: sent.taskHash, inputHashes: [...sent.inputHashes], targets: mutationTargetsFromWire(sent.targets) };
     return JSON.stringify(mutationResultToWire(await launchMutation(spec, async (mutation) => toTaskResult(
-      await taskExecute(store, sent.repo, spec.taskHash, spec.inputHashes, { mutation, anyRuntime: true, timeout: sent.timeoutMs, ...(signal !== undefined && { signal }) }),
+      await taskExecute(store, sent.repo, spec.taskHash, spec.inputHashes, { mutation, timeout: sent.timeoutMs, ...(signal !== undefined && { signal }) }),
     ))));
   }
 
@@ -333,6 +335,23 @@ describe('a mutation\'s launch in a runner container', () => {
     // A lease's type admits no such event: a caller that sends one is refused all the same
     const lease = { ...event([HASH]), runnerEvent: eventOf({ kind: 'plain', targets: new Map([['primary', HASH]]), indexes: new Map() }) } as unknown as RackLeaseEvent;
     await assert.rejects(session.create(lease), /a mutation runs where its record is/);
+  });
+});
+
+describe('a function\'s call in a runner container', () => {
+  it('is sent with the runner a container runs it on, one its author left out included, so no event says none was named', () => {
+    const sent = (runner: ProgramRunnerValue): RunnerValue => {
+      const spec = detachedSpecToWire({ bodyIr: new Uint8Array([1]), args: [], runner, limits: { timeoutMs: 1_000, maxResultBytes: 1_024, maxLogBytes: 1_024 } });
+      const event = decodeRunnerEvent(JSON.parse(JSON.stringify({ mode: 'run-detached', launchId: uuidv7(), repo: 'repo', timeoutMs: 1_000, spec })));
+      assert(event.mode === 'run-detached');
+      const read = detachedSpecFromWire(event.spec).runner;
+      assert(read.type !== 'default');
+      return read;
+    };
+    const same = equalFor(RunnerType);
+    assert(same(sent(variant('default', null)), localRunnerOf(variant('default', null))));
+    const named = variant('east_node', { platforms: ['@elaraai/east-node-io'], decode: variant('whole', null) });
+    assert(same(sent(named), named), 'one its author named is sent as it is');
   });
 });
 

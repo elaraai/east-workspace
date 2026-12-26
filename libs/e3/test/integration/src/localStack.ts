@@ -56,13 +56,16 @@
  * (404 naming the gap) rather than falling through to npmjs — a fall-through
  * silently resolves the published release, which surfaces only when the
  * public version drifts (a peer-range conflict at best, a stale-runtime
- * regression suite at worst). The only exceptions are the explicit
- * RELEASE_CONSUMED names in `localRegistry.ts`, each justified there.
+ * regression suite at worst).
+ *
+ * east-c is among them, which e3-core depends on: this tree's launcher, and
+ * the binary this tree built for this machine.
  */
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /** The workspace `libs/` directory (…/libs/e3/test/integration/dist → …/libs). */
 const WORKSPACE_LIBS = join(import.meta.dirname, '..', '..', '..', '..');
@@ -177,12 +180,42 @@ function buildPythonWheels(): void {
  * pnpm, never npm: `east-node-cli` carries `"@elaraai/east": "workspace:*"` in
  * peerDependencies, which npm cannot parse.
  */
-function buildNpmTarballs(): string[] {
+function buildNpmTarballs(): void {
   mkdirSync(NPM_DIR, { recursive: true });
   for (const rel of NPM_PACKAGES) {
     run('pnpm', ['pack', '--pack-destination', NPM_DIR], join(WORKSPACE_LIBS, rel));
   }
-  return readdirSync(NPM_DIR).filter(f => f.endsWith('.tgz'));
+}
+
+/**
+ * Pack east-c into the stack dir as the release publishes it, by the release's
+ * own scripts: this machine's binary in its platform package, and the launcher
+ * from a copy whose manifest the platform packages are written into. The other
+ * platforms' are served by nothing, and npm leaves out an optional dependency
+ * it does not find.
+ *
+ * @throws {Error} When this checkout has built no east-c, saying how to.
+ */
+async function packEastC(): Promise<void> {
+  const launcher = join(WORKSPACE_LIBS, 'east-c', 'packages', 'east-c-cli');
+  const { EAST_C_TARGET, eastCBinary } = await import(pathToFileURL(join(launcher, 'bin', 'binary.mjs')).href) as
+    { EAST_C_TARGET: string; eastCBinary: () => string };
+  const { version } = JSON.parse(readFileSync(join(launcher, 'package.json'), 'utf-8')) as { version: string };
+  const script = (name: string, args: string[]): void => run('node', [join(WORKSPACE_LIBS, '..', 'scripts', name), '--version', version, ...args]);
+  const stage = join(STACK_DIR, 'east-c');
+  rmSync(stage, { recursive: true, force: true });
+
+  const binary = eastCBinary();
+  const platform = join(stage, EAST_C_TARGET);
+  mkdirSync(platform, { recursive: true });
+  copyFileSync(binary, join(platform, basename(binary)));
+  script('emit-east-c-platform-manifest.mjs', ['--target', EAST_C_TARGET, '--out', join(platform, 'package.json')]);
+
+  const copy = join(stage, 'launcher');
+  cpSync(launcher, copy, { recursive: true, filter: (from) => basename(from) !== 'node_modules' });
+  script('inject-east-c-platform-deps.mjs', ['--file', join(copy, 'package.json')]);
+
+  for (const dir of [platform, copy]) run('npm', ['pack', '--pack-destination', NPM_DIR], dir);
 }
 
 /**
@@ -266,7 +299,10 @@ export async function ensureLocalStack(): Promise<LocalStack | null> {
     step = 'building east-py wheels (uv build)';
     buildPythonWheels();
     step = 'packing @elaraai npm tarballs (pnpm pack)';
-    const tarballs = buildNpmTarballs();
+    buildNpmTarballs();
+    step = 'packing east-c (npm pack)';
+    await packEastC();
+    const tarballs = readdirSync(NPM_DIR).filter(f => f.endsWith('.tgz'));
     step = 'starting the stand-in registry';
     const npmRegistryUrl = await startNpmRegistry();
     step = 'reading packed manifests (tar)';

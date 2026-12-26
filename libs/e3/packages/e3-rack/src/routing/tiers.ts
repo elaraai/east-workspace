@@ -4,7 +4,8 @@
  */
 
 import { STOCK_PLATFORMS_BY_RUNNER, canonicalPythonName } from '@elaraai/e3';
-import type { RunnerValue } from '@elaraai/e3-types';
+import { localRunnerOf } from '@elaraai/e3-core';
+import type { ProgramRunnerValue, RunnerValue } from '@elaraai/e3-types';
 
 /** Stock runtime images available to rack agents. */
 export type RackTier = 'node' | 'py' | 'py-datascience' | 'c' | 'c-datascience';
@@ -88,7 +89,8 @@ function takesGpu(runner: RunnerValue): boolean {
  * GPU. That image holds both platforms and what they install, torch among it,
  * so an environment built over it leaves them to the image. An `east-c` task
  * runs on `c-datascience` when its platforms name `east-c-datascience` or
- * `east-c-llm`.
+ * `east-c-llm`. A task whose author named no runner runs in a rack's container
+ * on what it runs on here (`localRunnerOf`): `east-c`, so on `c`.
  *
  * The two datascience tiers are those a rack gives its GPU to, which work
  * takes only when its rule asks for one: an `east-py` task, on
@@ -98,14 +100,15 @@ function takesGpu(runner: RunnerValue): boolean {
  * to `c-datascience` work only when its report names `c-datascience-gpu`
  * (`RACK_C_DATASCIENCE_GPU`, `rackGivesGpu`).
  *
- * @param runner - The task's wire runner
+ * @param stored - The task's runner, as its object holds it
  * @param asks - Whether the task declares an environment, what that
  *   environment installs, and whether it asks for a GPU
  * @returns Its tier, or the reason it cannot run on the rack
  * @example
  * const route = rackTierFor(task.runner, { environment: true, installs: pythonInstalls(lockText, { kind: 'members', subjects, requires }) });
  */
-export function rackTierFor(runner: RunnerValue, asks: RackTierAsks = {}): { tier: RackTier } | { ineligible: IneligibleReason } {
+export function rackTierFor(stored: ProgramRunnerValue, asks: RackTierAsks = {}): { tier: RackTier } | { ineligible: IneligibleReason } {
+  const runner = localRunnerOf(stored);
   if (runner.type === 'custom') return { ineligible: 'custom-runner' };
   if (asks.gpu === true && !takesGpu(runner)) return { ineligible: 'gpu-not-east-py' };
   if (asks.environment !== true) {

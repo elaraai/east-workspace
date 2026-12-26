@@ -12,6 +12,7 @@ export {
   type TaskExecuteOptions,
   type TaskResult,
   type TaskRunner,
+  type DefaultRunner,
   type RunningExecution,
   type ExecutionLiveness,
   type ExpectedPeakWatch,
@@ -34,8 +35,11 @@ export {
   type MutationResult,
 } from './interfaces.js';
 
-// A local runner's intake of a delivered collection, on east-c or east-node
-export { runIntake, INTAKE_CANDIDATES, type IntakeCandidate, type RunIntakeOptions } from './intake.js';
+// A local runner's intake of a delivered collection, on east-c
+export { runIntake, type RunIntakeOptions } from './intake.js';
+
+// Where a stock runner's program is on this machine, and why one did not start
+export { runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
 
 // TaskRunner implementations
 export { LocalTaskRunner } from './LocalTaskRunner.js';
@@ -61,12 +65,17 @@ export {
   mergeUnitOf,
   callUnitOf,
   intakeUnitOf,
+  unitLoadsOf,
   unitOutputOf,
   unitWritesOf,
   type StockRunner,
-  type UnitForm,
+  type UnitLoads,
   type UnitStage,
 } from './unit-forms.js';
+
+// What runs a program whose author named no runner, where runners are
+// processes on a machine: a local runner's, a container's and a rack's
+export { LOCAL_DEFAULT_RUNNER, localRunnerOf } from './units.js';
 
 // A program's IR bundle, read
 export { decodeProgramIR, emittedCollectionType } from './programs.js';
@@ -147,6 +156,7 @@ export {
   oneShotExecute,
   oneShotPlatformUse,
   pinCallArguments,
+  programRuntime,
   readProgram,
   resolveExecuteLimits,
   resolveJobLimits,

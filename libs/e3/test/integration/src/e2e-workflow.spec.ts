@@ -595,8 +595,7 @@ describe('reactive caching — change one input, only its tasks recompute', () =
 
   // A record is a root dataset written only through mutations; it participates
   // in reactive dataflow exactly like an input. Mutating it must re-run only the
-  // tasks that read it. (The mutation reducer runs on the east-node runner, so
-  // this is exercised in CI where `make link` puts east-node on PATH.)
+  // tasks that read it.
   it('mutating a record re-runs the task that reads it; an independent task stays CACHED', async () => {
     const counter = e3.record('counter', IntegerType, {
       initial: 0n,

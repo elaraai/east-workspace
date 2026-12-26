@@ -34,6 +34,7 @@ import {
   executeUnit,
   readBeast2Manifest,
   spliceBeast2,
+  type Unit,
 } from '@elaraai/east';
 import { randomStream, type PlatformFunction } from '@elaraai/east/internal';
 import {
@@ -87,6 +88,7 @@ import { ExecutionAttempt, readTaskObject, toTaskResult } from '../execution/att
 import { probeExecutionCache, type ExecutionIds, type ExecutionResult } from '../execution/cache.js';
 import { executeSplitTask, isSplitTask } from '../execution/engine.js';
 import type {
+  DefaultRunner,
   DetachedResult,
   DetachedRunOptions,
   DetachedSpec,
@@ -111,8 +113,8 @@ import {
   intakeUnitOf,
   mergeUnitOf,
   runUnitOf,
+  unitLoadsOf,
   unitOutputOf,
-  type UnitForm,
   type UnitStage,
 } from '../execution/unit-forms.js';
 import { inputsHash } from '../executions.js';
@@ -1024,6 +1026,9 @@ export class FaultInjectingStorage implements StorageBackend {
 // In-Process East Unit Runner (Zero Subprocess, 100% Portable)
 // =============================================================================
 
+/** What the runner below calls itself: the runtime it runs on by default, and what took a delivery in. */
+const SIM_RUNTIME = 'sim-in-process';
+
 /** Options for {@link InProcessUnitRunner}. */
 export interface InProcessUnitRunnerOptions {
   /** Repository identifier. */
@@ -1095,6 +1100,10 @@ async function collectBytes(source: AsyncIterable<Uint8Array>): Promise<Uint8Arr
  */
 export class InProcessUnitRunner implements TaskRunner {
   readonly wholeIntakeLimit: number = 256 * 1024 * 1024;
+  /** Nothing stops a unit here that outgrows its share. */
+  readonly firstWave = 'measure';
+  /** What names no runner runs here, with every platform package the runner was given. */
+  readonly defaultRunner: DefaultRunner;
   private readonly repo: string;
   private readonly platforms: Readonly<Record<string, readonly PlatformFunction[]>>;
   private readonly owner: ExecutionOwner;
@@ -1110,6 +1119,7 @@ export class InProcessUnitRunner implements TaskRunner {
   constructor(options: InProcessUnitRunnerOptions) {
     this.repo = options.repo;
     this.platforms = options.platforms ?? {};
+    this.defaultRunner = { runtime: SIM_RUNTIME, platforms: Object.keys(this.platforms) };
     this.now = options.now ?? Date.now;
     this.nextId = options.nextId ?? uuidv7;
     const sessionId = options.sessionId ?? `sim-${this.nextId()}`;
@@ -1199,6 +1209,11 @@ export class InProcessUnitRunner implements TaskRunner {
     return this.aliveSessions.has(owner.bootId);
   }
 
+  /** The dataflow's loop plans every split task. */
+  takesWhole(): boolean {
+    return false;
+  }
+
   async runDetached(spec: DetachedSpec, options: DetachedRunOptions = {}): Promise<DetachedResult> {
     if (spec.runner.type === 'custom') {
       return { kind: 'failed', exitCode: -1, stdout: '', stderr: 'InProcessUnitRunner does not run custom commands', stdoutTruncated: false, stderrTruncated: false };
@@ -1219,7 +1234,7 @@ export class InProcessUnitRunner implements TaskRunner {
       }
       inputs.push(at);
     }
-    const unit = callUnitOf(spec.runner, 'program.beast2', inputs, 'output.beast2', 1, false);
+    const unit = callUnitOf(unitLoadsOf(spec.runner, this.defaultRunner), 'program.beast2', inputs, 'output.beast2', 1, false);
     const io = new InMemoryUnitIO([...files.entries()]);
 
     const runPromise = executeUnit(unit, io, { platforms: (name) => this.resolvePlatforms(name) });
@@ -1313,9 +1328,9 @@ export class InProcessUnitRunner implements TaskRunner {
     });
     if (result.outcome.type === 'failed') {
       const msg = result.outcome.value.message;
-      throw new DeliveryRefusedError('sim-in-process', piece === null ? msg : piece.inDelivery(msg), msg);
+      throw new DeliveryRefusedError(SIM_RUNTIME, piece === null ? msg : piece.inDelivery(msg), msg);
     }
-    return { hash: await storeUnitWritten(storage, this.repo, io.files, INTAKE_OUTPUT_FILE), runner: 'sim-in-process' };
+    return { hash: await storeUnitWritten(storage, this.repo, io.files, INTAKE_OUTPUT_FILE), runner: SIM_RUNTIME };
   }
 
   private resolvePlatforms(name: string): readonly PlatformFunction[] {
@@ -1356,15 +1371,16 @@ export class InProcessUnitRunner implements TaskRunner {
       files.set(name, bytes);
     };
 
-    let form: UnitForm;
+    const loads = unitLoadsOf(task.runner, this.defaultRunner);
+    let unit: Unit;
     if (merge === null) {
       const inputs = await this.stageDatasets(storage, inputHashes, files);
-      form = await runUnitOf(task, inputs, 1, false, stage);
+      unit = await runUnitOf(task, loads, inputs, 1, false, stage);
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
-      form = merge.range === null
-        ? await mergeUnitOf(task, parts, null, 1, false, stage)
-        : await mergeUnitOf(task, parts.slice(1), parts[0]!, 1, false, stage);
+      unit = merge.range === null
+        ? await mergeUnitOf(task, loads, parts, null, 1, false, stage)
+        : await mergeUnitOf(task, loads, parts.slice(1), parts[0]!, 1, false, stage);
     }
 
     if (options.signal?.aborted) {
@@ -1390,7 +1406,7 @@ export class InProcessUnitRunner implements TaskRunner {
       await attempt.recordRunning(this.owner, startedAt);
       this.executedUnits++;
       const io = new InMemoryUnitIO([...files.entries()]);
-      const unitResult = await executeUnit(form.unit, io, { platforms: (name) => this.resolvePlatforms(name) });
+      const unitResult = await executeUnit(unit, io, { platforms: (name) => this.resolvePlatforms(name) });
       if (options.signal?.aborted) {
         return await attempt.recordStopped('cancelled', 'cancelled: aborted during unit execution');
       }
@@ -1399,10 +1415,10 @@ export class InProcessUnitRunner implements TaskRunner {
 
       let launched: Extract<LaunchedPatch<'aborted'>, { store: unknown }> | null = null;
       if (mutation !== null) {
-        const patched = await applyInMemory<'aborted'>(storage, this.repo, { unit: form.unit, files: io.files }, mutation.targets, {
-          run: async (unit, patchFiles) => {
+        const patched = await applyInMemory<'aborted'>(storage, this.repo, { unit, files: io.files }, mutation.targets, {
+          run: async (patch, patchFiles) => {
             const patchIo = new InMemoryUnitIO(patchFiles);
-            const { outcome } = await executeUnit(unit, patchIo, { platforms: (name) => this.resolvePlatforms(name) });
+            const { outcome } = await executeUnit(patch, patchIo, { platforms: (name) => this.resolvePlatforms(name) });
             return options.signal?.aborted ? { ended: 'aborted' } : { outcome, files: patchIo.files };
           },
           note: (line) => attempt.note(line),
@@ -1412,7 +1428,7 @@ export class InProcessUnitRunner implements TaskRunner {
         launched = patched;
       }
 
-      const { outputHash, applied } = await storedBeside(storeUnitWritten(storage, this.repo, io.files, unitOutputOf(form.unit)), launched);
+      const { outputHash, applied } = await storedBeside(storeUnitWritten(storage, this.repo, io.files, unitOutputOf(unit)), launched);
       const succeeded = await attempt.recordSuccess(outputHash);
       if (applied !== undefined) mutation!.answered(ids.executionId, applied);
       return succeeded;

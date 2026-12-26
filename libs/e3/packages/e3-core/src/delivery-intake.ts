@@ -96,9 +96,6 @@ export interface DeliveryIntake {
   /** The runners that took its pieces in, in the order each first did: empty
    *  when every piece was remembered. */
   readonly runners: readonly string[];
-  /** Why a piece was not taken in by the runner the backend prefers, when one
-   *  was not. */
-  readonly fallback?: string;
   /** The memo keys its pieces are remembered under, which
    *  {@link rememberDelivery} forgets: none for a delivery taken in whole. */
   readonly pieces: readonly string[];
@@ -205,7 +202,6 @@ export async function intakeDeliveryReading(
   const keys = pieces.map((piece) => (piece.segments === null ? null : pieceKey(sourceHash, piece.segments)));
   const hashes: string[] = new Array(pieces.length);
   const runners: string[] = [];
-  let fallback: string | undefined;
   let done = 0;
   let bytes = 0;
   // A piece that fails stops the rest: each waiting one is withdrawn, and each
@@ -223,7 +219,6 @@ export async function intakeDeliveryReading(
         await options.verify?.();
         hash = taken.hash;
         if (!runners.includes(taken.runner)) runners.push(taken.runner);
-        fallback ??= taken.fallback;
         if (key !== null) await storage.refs.adoptionWrite(repo, key, hash);
       }
       hashes[i] = hash;
@@ -236,10 +231,10 @@ export async function intakeDeliveryReading(
     options.onProgress?.({ bytes, pieces: { done, total: pieces.length } });
   });
   const remembered = keys.filter((key): key is string => key !== null);
-  if (pieces.length === 1) return { hash: hashes[0]!, runners, ...(fallback !== undefined && { fallback }), pieces: remembered };
+  if (pieces.length === 1) return { hash: hashes[0]!, runners, pieces: remembered };
   await checkSeams(storage, repo, type, hashes);
   const hash = await storeCollection(storage, repo, type, hashes.map((stored) => ({ stored })));
-  return { hash, runners, ...(fallback !== undefined && { fallback }), pieces: remembered };
+  return { hash, runners, pieces: remembered };
 }
 
 /**

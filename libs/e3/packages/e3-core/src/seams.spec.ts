@@ -57,7 +57,7 @@ function within(file: string, places: readonly string[]): boolean {
  */
 const LOCAL = [
   'storage/local/',
-  'execution/LocalTaskRunner.ts', 'execution/processExec.ts', 'execution/processHelpers.ts', 'execution/runDetached.ts',
+  'execution/LocalTaskRunner.ts', 'execution/processExec.ts', 'execution/processHelpers.ts', 'execution/runDetached.ts', 'execution/runner-program.ts',
   'execution/intake.ts', 'execution/units.ts', 'execution/environment.ts', 'execution/environment-build.ts', 'execution/environment-install.ts',
   'execution/environment-target.ts', 'execution/environment-node-tier.ts', 'execution/scratch.ts', 'execution/budget.ts',
   'execution/cgroups.ts', 'execution/memory.ts', 'execution/segment-fetch.ts', 'execution/mutation-launch.ts', 'execution/local-orchestrator.ts',

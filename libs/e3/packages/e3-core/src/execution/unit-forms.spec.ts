@@ -15,21 +15,34 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { none, some, unitSteps, variant, type Unit, type UnitStepResult } from '@elaraai/east';
 import { TASK_OBJECT_KIND, type Before, type TaskObject } from '@elaraai/e3-types';
+import type { DefaultRunner } from './interfaces.js';
 import {
-  UNIT_EMITTED_FILE, patchUnitOf, patchedUnitOf, runUnitOf, stepsSaid, unitOutputOf, unitWritesOf, type PatchJob, type UnitForm, type UnitStage,
+  UNIT_EMITTED_FILE, patchUnitOf, patchedUnitOf, runUnitOf, stepsSaid, unitLoadsOf, unitOutputOf, unitWritesOf, type PatchJob, type UnitStage,
 } from './unit-forms.js';
 
-const program: UnitForm = {
-  runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
-  unit: {
-    work: variant('run', { program: 'program.beast2', inputs: ['input-0.beast2'], output: variant('dict', { dir: 'output', merge: none }), decode: variant('lazy', null) }),
-    platforms: [], threads: 2n, fetch: false, result: 'result.beast2',
-  },
+const program: Unit = {
+  work: variant('run', { program: 'program.beast2', inputs: ['input-0.beast2'], output: variant('dict', { dir: 'output', merge: none }), decode: variant('lazy', null) }),
+  platforms: [], threads: 2n, fetch: false, result: 'result.beast2',
 };
 const jobs: PatchJob[] = [
   { base: 'base-0.beast2', ops: variant('delta', { delta: UNIT_EMITTED_FILE, arm: 'primary', source: none, sum: false }), fold: none, output: 'patched-0.beast2' },
   { base: 'base-1.beast2', ops: variant('delta', { delta: UNIT_EMITTED_FILE, arm: 'run_load', source: none, sum: false }), fold: some('fold-0.beast2'), output: 'patched-1.beast2' },
 ];
+
+describe('what a unit loads', () => {
+  const byDefault: DefaultRunner = { runtime: 'east-web', platforms: ['@elaraai/east-web-std'] };
+
+  it("is what its runner names, or its host's own library where its author named none", () => {
+    const named = { platforms: ['east-c-std', 'east-c-tides'], decode: variant('whole', null) };
+    assert.deepEqual(unitLoadsOf(variant('east_c', named), byDefault), named);
+    assert.deepEqual(unitLoadsOf(variant('default', null), byDefault), { platforms: ['@elaraai/east-web-std'], decode: variant('lazy', null) });
+  });
+
+  it('is refused for a command, which runs no unit', () => {
+    assert.throws(() => unitLoadsOf(variant('custom', { command: ['solve'] }), byDefault),
+      /^Error: a unit runs on a stock runner, and the custom runtime runs a command of its own$/);
+  });
+});
 
 describe("a task's program as one unit", () => {
   const INPUTS = ['input-0.beast2', 'input-1.beast2', 'input-2.beast2'];
@@ -49,10 +62,10 @@ describe("a task's program as one unit", () => {
   };
 
   /** The unit of a task over three inputs that runs the program `c`, after `before`, into an output of `kind`. */
-  const unitOf = async (before: Before, kind: TaskObject['output']['kind'] = variant('dict', { merge: some(hashOf('d')) })): Promise<Unit> => (await runUnitOf({
-    kind: TASK_OBJECT_KIND, body: variant('east', { program: hashOf('c'), before }), runner: variant('east_c', { platforms: ['east-c-std'], decode }),
+  const unitOf = (before: Before, kind: TaskObject['output']['kind'] = variant('dict', { merge: some(hashOf('d')) })): Promise<Unit> => runUnitOf({
+    kind: TASK_OBJECT_KIND, body: variant('east', { program: hashOf('c'), before }), runner: variant('default', null),
     inputs: INPUTS.map(() => ({ path: [], index: none, source: none, partition: none })), output: { path: [], kind }, role: variant('data', null), environment: none,
-  }, INPUTS, 3, true, stage)).unit;
+  }, { platforms: ['east-c-std'], decode }, INPUTS, 3, true, stage);
 
   const output = variant('dict', { dir: 'output', merge: some('merge.beast2') });
 
@@ -91,15 +104,14 @@ describe("a task's program as one unit", () => {
 });
 
 describe("a mutation's launch as one unit", () => {
-  it('is its program and then the patch, on the program\'s runner, their segments left to the host', () => {
-    const { runner, unit } = patchedUnitOf(program, jobs);
-    assert.equal(runner, program.runner);
-    assert.deepEqual(unitSteps(unit.work), [program.unit.work, variant('patch', { jobs })]);
-    assert.deepEqual({ ...unit, work: null }, { ...program.unit, work: null, fetch: true });
+  it('is its program and then the patch, their segments left to the host', () => {
+    const unit = patchedUnitOf(program, jobs);
+    assert.deepEqual(unitSteps(unit.work), [program.work, variant('patch', { jobs })]);
+    assert.deepEqual({ ...unit, work: null }, { ...program, work: null, fetch: true });
   });
 
   it('writes the delta as its output, and a collection for each job', () => {
-    const { unit } = patchedUnitOf(program, jobs);
+    const unit = patchedUnitOf(program, jobs);
     assert.equal(unitOutputOf(unit), UNIT_EMITTED_FILE);
     assert.deepEqual(unitWritesOf(unit), [
       'output', 'output.runs', 'patched-0.beast2', 'patched-0.beast2.segments', 'patched-1.beast2', 'patched-1.beast2.segments', 'result.beast2',
@@ -108,15 +120,15 @@ describe("a mutation's launch as one unit", () => {
   });
 
   it('says where its time went, of the steps it began', () => {
-    const { unit } = patchedUnitOf(program, jobs);
+    const unit = patchedUnitOf(program, jobs);
     const ran: UnitStepResult = { timings: { load: 1.11, compile: 2, execute: 5.94, output: 1.25 }, unchanged: [] };
     const patched: UnitStepResult = { timings: { load: 3, compile: 0, execute: 4.5, output: 0.04 }, unchanged: [1n] };
     const first = 'its program took 10.3 ms (load 1.1, compile 2.0, execute 5.9, output 1.3)';
     assert.equal(stepsSaid(unit, [ran, patched]), `${first}; the patch took 7.5 ms (load 3.0, compile 0.0, execute 4.5, output 0.0)`);
     assert.equal(stepsSaid(unit, [ran]), first);
     assert.equal(stepsSaid(unit, []), null);
-    const after = patchedUnitOf({ ...program, unit: { ...program.unit, work: variant('steps', [...unitSteps(program.unit.work), ...unitSteps(program.unit.work)]) } }, jobs);
-    assert.equal(stepsSaid(after.unit, [ran, ran, patched]),
+    const after = patchedUnitOf({ ...program, work: variant('steps', [...unitSteps(program.work), ...unitSteps(program.work)]) }, jobs);
+    assert.equal(stepsSaid(after, [ran, ran, patched]),
       `a function before ${first}; ${first}; the patch took 7.5 ms (load 3.0, compile 0.0, execute 4.5, output 0.0)`);
   });
 });

@@ -27,7 +27,6 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import e3, { type Runner } from '@elaraai/e3';
@@ -110,13 +109,9 @@ const OrderRow = StructType({
 const DAY_START = new Date('2026-06-01T00:00:00.000Z');
 const DAY_END = new Date('2026-06-01T08:00:00.000Z');
 
-function onPath(binary: string): boolean {
-  return spawnSync(binary, ['version'], { stdio: 'ignore' }).status === 0;
-}
-
-const KILL_RUNNERS: ReadonlyArray<{ readonly name: string; readonly runner: Runner; readonly holdIters: bigint; readonly available: boolean }> = [
-  { name: 'east-node', runner: { runtime: 'east-node', platforms: [] }, holdIters: 2_000_000_000n, available: true },
-  { name: 'east-c', runner: { runtime: 'east-c', platforms: [] }, holdIters: 20_000_000_000n, available: onPath('east-c') },
+const KILL_RUNNERS: ReadonlyArray<{ readonly name: string; readonly runner: Runner; readonly holdIters: bigint }> = [
+  { name: 'east-node', runner: { runtime: 'east-node', platforms: [] }, holdIters: 2_000_000_000n },
+  { name: 'east-c', runner: { runtime: 'east-c', platforms: [] }, holdIters: 20_000_000_000n },
 ];
 
 describe('composite manual load kill-9 crash recovery & concurrency chaos', { concurrency: false }, () => {
@@ -133,10 +128,9 @@ describe('composite manual load kill-9 crash recovery & concurrency chaos', { co
     removeTestDir(dir);
   });
 
-  for (const { name, runner, holdIters, available } of KILL_RUNNERS) {
+  for (const { name, runner, holdIters } of KILL_RUNNERS) {
     it(
       `recovers from SIGKILL (kill -9) mid-load on ${name}, kills runner via stdin lifeline, expires lease to resume FIFO tail, and passes Tier 3 verifyRecord`,
-      { skip: available ? false : `${name} not on PATH` },
       async () => {
         const storage = new LocalStorage();
         const orders = e3.recordComposite('orders', OrderRow, {

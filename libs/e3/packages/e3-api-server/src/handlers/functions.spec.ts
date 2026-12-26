@@ -36,6 +36,7 @@ import {
   RecordCommitType,
   RecordObjectType,
   WorkspaceRecordType,
+  type ProgramRunnerValue,
   type RunnerValue,
 } from '@elaraai/e3-types';
 import {
@@ -89,23 +90,24 @@ const N_PATH = [variant('field', 'inputs'), variant('field', 'n')];
 const JOBS_PATH = [variant('field', 'records'), variant('field', 'jobs')];
 
 /** Seed a repo containing a function `double` (Integer -> Integer),
- *  `scaled`, which reads `.inputs.n` and is given an Integer, and `planned`,
- *  which reads the record `jobs` and lists it in its drafts. */
+ *  `scaled`, which reads `.inputs.n`, is given an Integer and names no runner,
+ *  and `planned`, which reads the record `jobs` and lists it in its drafts. */
 async function seedPackage(storage: InMemoryStorage): Promise<void> {
   await storage.repos.create(REPO);
 
   const bodyIrHash = await storage.objects.write(REPO, encodeInt(0n)); // stand-in IR blob
-  const fnObject = (inputs: typeof N_PATH[], drafts: string[] = []) => ({
+  const STD = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
+  const fnObject = (inputs: typeof N_PATH[], drafts: string[] = [], runner: ProgramRunnerValue = STD) => ({
     bodyIr: bodyIrHash,
     inputs: inputs.map((path) => ({ path, index: none, source: none })),
     drafts,
     argTypes: [toEastTypeValue(IntegerType)],
     outputType: toEastTypeValue(IntegerType),
-    runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
+    runner,
     environment: none,
   });
   const fnHash = await storage.objects.write(REPO, encodeBeast2For(FunctionObjectType)(fnObject([])));
-  const scaledHash = await storage.objects.write(REPO, encodeBeast2For(FunctionObjectType)(fnObject([N_PATH])));
+  const scaledHash = await storage.objects.write(REPO, encodeBeast2For(FunctionObjectType)(fnObject([N_PATH], [], variant('default', null))));
   const plannedHash = await storage.objects.write(REPO, encodeBeast2For(FunctionObjectType)(fnObject([JOBS_PATH], ['jobs'])));
 
   const pkgObject = {
@@ -134,8 +136,8 @@ describe('function handlers', () => {
     await seedPackage(storage);
   });
 
-  it('listPackageFunctions surfaces each signature, the inputs a call reads apart from its arguments, and the records it may draft', async () => {
-    const response = await listPackageFunctions(storage, REPO, PKG, VERSION);
+  it('listPackageFunctions surfaces each signature, the inputs a call reads apart from its arguments, the records it may draft, and what it runs on', async () => {
+    const response = await listPackageFunctions(storage, REPO, PKG, VERSION, runner.defaultRunner);
     const result = await decodeResponse(response, ArrayType(FunctionSignatureType));
     assert.ok(result.type === 'success');
     assert.deepEqual(result.value.map((signature) => signature.name), ['double', 'planned', 'scaled']);
@@ -149,13 +151,15 @@ describe('function handlers', () => {
     assert.deepEqual(scaled!.inputs, [{ path: N_PATH, index: none, source: none }]);
     assert.deepEqual(scaled!.drafts, [], 'an input is read as stored: only a listed record takes a draft');
     assert.equal(scaled!.argTypes.length, 1);
+    assert.deepEqual([double!.runner.type, double!.runtime], ['east_node', 'east-node']);
+    assert.deepEqual([scaled!.runner.type, scaled!.runtime], ['default', 'mock'], 'its author named no runner, and it runs on what this one runs such a function on');
   });
 
   it('describePackageFunction answers one function\'s signature, as the list holds it', async () => {
-    const listed = await decodeResponse(await listPackageFunctions(storage, REPO, PKG, VERSION), ArrayType(FunctionSignatureType));
+    const listed = await decodeResponse(await listPackageFunctions(storage, REPO, PKG, VERSION, runner.defaultRunner), ArrayType(FunctionSignatureType));
     assert.ok(listed.type === 'success');
     for (const signature of listed.value) {
-      const described = await decodeResponse(await describePackageFunction(storage, REPO, PKG, VERSION, signature.name), FunctionSignatureType);
+      const described = await decodeResponse(await describePackageFunction(storage, REPO, PKG, VERSION, signature.name, runner.defaultRunner), FunctionSignatureType);
       assert.deepEqual(described, variant('success', signature), signature.name);
     }
   });
@@ -185,7 +189,7 @@ describe('function handlers', () => {
   });
 
   it('describePackageFunction returns task_not_found for unknown functions', async () => {
-    const response = await describePackageFunction(storage, REPO, PKG, VERSION, 'nope');
+    const response = await describePackageFunction(storage, REPO, PKG, VERSION, 'nope', runner.defaultRunner);
     const result = await decodeResponse(response, FunctionSignatureType);
     assert.ok(result.type === 'error');
     assert.equal(result.value.type, 'task_not_found');
@@ -223,19 +227,23 @@ describe('function handlers', () => {
     assert.deepEqual(spec.runner, variant('east_py', { platforms: ['east-py-std'], decode: variant('whole', null) }), 'and how it reads the inputs with it');
   });
 
-  it('runs a call that names no runner for any caller, and one whose runner loads no package the function does not', async () => {
+  it('runs a call that names no runner for any caller, and one whose runner loads no library the function does not', async () => {
     await callFunctionSync(storage, REPO, runner, PKG, VERSION, 'double', callRequest([encodeInt(5n)]), false, undefined, 'none');
     assert.deepEqual(runner.getDetachedCalls()[0]!.runner, variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }), 'the function\'s own runner');
 
     await callFunctionSync(storage, REPO, runner, PKG, VERSION, 'double',
       callRequest([encodeInt(5n)], some(variant('east_c', { platforms: [], decode: variant('lazy', null) }))), false, undefined, 'platform_free');
     assert.deepEqual(runner.getDetachedCalls()[1]!.runner, variant('east_c', { platforms: [], decode: variant('lazy', null) }), 'another stock runtime, given fewer packages');
+
+    const python = variant('east_py', { platforms: ['east-py-std'], decode: variant('lazy', null) });
+    await callFunctionSync(storage, REPO, runner, PKG, VERSION, 'double', callRequest([encodeInt(5n)], some(python)), false, undefined, 'platform_free');
+    assert.deepEqual(runner.getDetachedCalls()[2]!.runner, python, 'another\'s standard library, which is the function\'s own by another name');
   });
 
-  it('refuses a caller without the elevated grant a runner that loads a package the function does not, and runs nothing', async () => {
+  it('refuses a caller without the elevated grant a runner that loads a library the function does not, and runs nothing', async () => {
     for (const grant of ['platform_free', 'none'] as const) {
       const response = await callFunctionSync(storage, REPO, runner, PKG, VERSION, 'double',
-        callRequest([encodeInt(5n)], some(variant('east_py', { platforms: ['east-py-std'], decode: variant('lazy', null) }))), false, undefined, grant);
+        callRequest([encodeInt(5n)], some(variant('east_py', { platforms: ['east-py-std', 'east-py-io'], decode: variant('lazy', null) }))), false, undefined, grant);
       const result = await decodeResponse(response, ExecuteResultType);
       assert.equal(result.type, 'error', grant);
       assert.deepEqual(result.value, variant('permission_denied', { path: 'runner' }), grant);
@@ -264,7 +272,7 @@ describe('function handlers', () => {
       const response = await app.request(`/api/repos/r/packages/${PKG}/${VERSION}/functions/double`, {
         method: 'POST',
         headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
-        body: encodeBeast2For(FunctionCallRequestType)(callRequest([encodeInt(5n)], some(variant('east_py', { platforms: ['east-py-std'], decode: variant('lazy', null) })))),
+        body: encodeBeast2For(FunctionCallRequestType)(callRequest([encodeInt(5n)], some(variant('east_py', { platforms: ['east-py-io'], decode: variant('lazy', null) })))),
       });
       return decodeResponse(response, ExecuteResultType);
     };
@@ -390,7 +398,7 @@ describe('draft access', () => {
   const buildApp = (draftAccess: DraftAccess): Hono => {
     const app = new Hono();
     const transfer = new InMemoryTransferBackend({ storage, getRepoPath: () => REPO, getRunner: () => runner });
-    app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, () => REPO, transfer, { draftAccess }));
+    app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, () => REPO, transfer, () => runner, { draftAccess }));
     return app;
   };
 

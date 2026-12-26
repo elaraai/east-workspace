@@ -354,16 +354,18 @@ jobs:
   # (publish-pypi-upload): create-e3 writes them, pinned at the release, into
   # every python project it scaffolds, so its release must not reach npm
   # before them, and a release whose PyPI half failed reaches npm not at all.
-  # A dry run uploads nothing to PyPI, and runs this job all the same. Each
-  # need is named, as finalize names them: on a pull request prepare is
-  # skipped, and this job with it.
+  # A dry run uploads nothing to PyPI, and runs this job all the same. And it
+  # starts once npm serves the release's east-c (publish-c-npm), which e3-core
+  # depends on at its own version: an e3-core on npm without it does not
+  # install. Each need is named, as finalize names them: on a pull request
+  # prepare is skipped, and this job with it.
   #
   # It runs, dry or real, only for a run of main: the job holds an OIDC token
   # npm accepts for publishing, and the jobs that can publish run only the
   # main branch's scripts. A dry run from another branch skips it.
   # ────────────────────────────────────────────────────────────────────────
   publish-npm:
-    needs: [prepare, verify-version, validate-release, build-e3-job, publish-pypi-upload]
+    needs: [prepare, verify-version, validate-release, build-e3-job, publish-c-npm, publish-pypi-upload]
     if: >-
       ${{ !cancelled() &&
           github.ref == 'refs/heads/main' &&
@@ -371,6 +373,7 @@ jobs:
           needs.verify-version.result == 'success' &&
           needs.validate-release.result == 'success' &&
           needs.build-e3-job.result == 'success' &&
+          needs.publish-c-npm.result == 'success' &&
           (needs.publish-pypi-upload.result == 'success' ||
            (inputs.dry_run && needs.publish-pypi-upload.result == 'skipped')) }}
     runs-on: ubuntu-latest

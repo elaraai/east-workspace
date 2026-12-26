@@ -115,8 +115,6 @@ export interface DatasetAdoptResult {
    *  in the order each first did — empty when every piece was taken in before,
    *  by an intake that stopped part way. */
   runners?: readonly string[];
-  /** When a runner fell back to another: why. */
-  fallback?: string;
 }
 
 /**
@@ -174,8 +172,6 @@ export interface ObjectAdoptResult {
   /** When `taken`: the runners that took it in (see
    *  {@link DatasetAdoptResult.runners}). */
   runners?: readonly string[];
-  /** When a runner fell back to another: why. */
-  fallback?: string;
 }
 
 /**
@@ -549,7 +545,7 @@ async function adoptStored(
     ...(signal !== undefined && { signal }),
   });
   await rememberDelivery(storage, repo, sourceHash, taken);
-  return { hash: taken.hash, size, taken: 'taken', runners: taken.runners, ...(taken.fallback !== undefined && { fallback: taken.fallback }) };
+  return { hash: taken.hash, size, taken: 'taken', runners: taken.runners };
 }
 
 /** Points a dataset at what an adopt stored, with its version vector's self

@@ -306,7 +306,7 @@ const IntDictType = DictType(IntegerType, IntegerType);
 const JobType = StructType({ press: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
 const JobsType = DictType(StringType, JobType);
 
-/** A stock runner with east-node-std, as a task's default is. */
+/** A stock runner with east-node-std, as a program whose author named one is. */
 const STANDARD: RunnerValue = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
 /** A stock runner with the specs' own package beside east-node-std's. */
 const WITH_TEST: RunnerValue = variant('east_node', { platforms: ['@elaraai/east-node-std', TEST_PLATFORM], decode: variant('lazy', null) });
@@ -1084,6 +1084,12 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
       same(EventsType, decodeBeast2For(EventsType)(stored.value), expected, 'a stored dataset is staged as a task\'s input is');
       await rejects(() => runner.runDetached(call(doubleEach, [{ dataset: 'a'.repeat(64) }])), { message: /runDetached needs options\.storage/ },
         'a stored dataset is staged from a repository');
+
+      // One whose author named no runner has the browser's own standard library
+      deepEqual(runner.defaultRunner, { runtime: 'east-web', platforms: ['@elaraai/east-web-std'] });
+      const unnamed = await runner.runDetached({ ...call(lines, [encodeInteger(2n)]), runner: variant('default', null) }, { storage });
+      ok(unnamed.kind === 'success', `one that names no runner: ${unnamed.kind}: ${unnamed.stderr}`);
+      deepEqual([unnamed.stdout, unnamed.stderr], ['line 0\nline 1\n', 'done\n'], 'its console is the browser\'s');
     },
   },
   {

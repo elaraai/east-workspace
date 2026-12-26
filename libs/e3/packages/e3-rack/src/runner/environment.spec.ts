@@ -57,7 +57,8 @@ async function fixture(options: RackHubOptions = {}) {
   const repo = join(home, 'repo'); assert(repoInit(repo).success);
   const storage = new LocalStorage();
   const input = e3.input('text', StringType, variant('value', 'four'));
-  const task = e3.task('length', [input], East.function([StringType], IntegerType, (_$, text) => text.length()));
+  // An east-node task, whose environments are node projects; its racks have that runner's image alone
+  const task = e3.task('length', [input], East.function([StringType], IntegerType, (_$, text) => text.length()), { runner: { runtime: 'east-node', platforms: [] } });
   const zip = join(home, 'package.zip');
   await e3.export(e3.package('rack', '1.0.0', task), zip);
   await packageImport(storage, repo, zip);
@@ -79,7 +80,7 @@ async function fixture(options: RackHubOptions = {}) {
   const agent = async (as: Pick<TestRackAgentOptions, 'report' | 'label' | 'overTier'> = {}) => {
     const mint = await client.enroll();
     const pin = mint.certificateSha256.type === 'some' ? mint.certificateSha256.value : undefined;
-    const peer = await TestRackAgent.enroll(mint.apiUrl, mint.enrollmentToken, { certificateSha256: pin, ...as });
+    const peer = await TestRackAgent.enroll(mint.apiUrl, mint.enrollmentToken, { certificateSha256: pin, tiers: ['node'], ...as });
     cleanup.push(() => peer.close());
     // What reads a data URL as the rack does: over the hub's pinned certificate.
     return Object.assign(peer, { get: pin === undefined ? fetch : pinnedFetch(pin) });

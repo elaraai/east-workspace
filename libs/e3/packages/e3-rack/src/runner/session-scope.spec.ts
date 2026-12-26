@@ -52,7 +52,7 @@ async function fixture(policy: RackPolicy, racks: Array<{ label: string; splitSc
   const agents: TestRackAgent[] = [];
   for (const { label, splitScopes = true } of racks) {
     const mint = await client.enroll();
-    const agent = await TestRackAgent.enroll(mint.apiUrl, mint.enrollmentToken, { label, tiers: ['node'], resources: { cores: 8, memoryBytes: 16 * 1024 ** 3, gpus: 0 },
+    const agent = await TestRackAgent.enroll(mint.apiUrl, mint.enrollmentToken, { label, resources: { cores: 8, memoryBytes: 16 * 1024 ** 3, gpus: 0 },
       splitScopes, certificateSha256: mint.certificateSha256.type === 'some' ? mint.certificateSha256.value : undefined });
     cleanup.push(() => agent.close());
     agents.push(agent);

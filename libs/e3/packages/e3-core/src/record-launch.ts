@@ -544,8 +544,7 @@ async function launched(
   const task = launchTask(program, inputs.length);
   const [, taskHash, ...stored] = await storage.objects.writeMany(repo, [program, task, ...inputs.filter((input) => typeof input !== 'string')]);
   const inputHashes = inputs.map((input) => (typeof input === 'string' ? input : stored.shift()!));
-  // The program is pure: any runtime runs it alike (#1573)
-  const { execution, apply } = await runner.executeMutation(storage, { taskHash: taskHash!, inputHashes, targets }, { ...options, force: true, anyRuntime: true });
+  const { execution, apply } = await runner.executeMutation(storage, { taskHash: taskHash!, inputHashes, targets }, { ...options, force: true });
   return { taskHash: taskHash!, inputHashes, execution, apply };
 }
 

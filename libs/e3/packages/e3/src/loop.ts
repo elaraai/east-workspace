@@ -31,7 +31,7 @@ import type {
 import { collectDeps, createOutputDataset, createTaskTree, task, type ForEachItemType } from './task.js';
 import { expandedInputs, inputDataset, inputName } from './index-input.js';
 import { checkPure, sameEastType } from './record-guards.js';
-import { DEFAULT_RECORD_RUNNER, DEFAULT_RUNNER, type Runner } from './runner.js';
+import { DEFAULT_RECORD_RUNNER, type Runner } from './runner.js';
 
 /** A collection a loop runs a step per item of. */
 type StepCollection = ArrayType<EastType> | SetType<EastType> | DictType<EastType, EastType>;
@@ -108,8 +108,8 @@ export interface ForSpec<Over extends StepCollection, S extends EastType, O exte
    *  `dict` or `fold` — combined in step order as a stream task's pieces are.
    *  Omitted, the loop collects none, and its body returns no `output`. */
   readonly output?: O;
-  /** The runner the collected output's merges run on; defaults to
-   *  {@link DEFAULT_RUNNER}. A stock runtime. */
+  /** The runner the collected output's merges run on, as a task's: omitted,
+   *  the runtime of the e3 that runs them. A stock runtime. */
   readonly runner?: Runner;
 }
 
@@ -409,7 +409,7 @@ function buildLoop(parts: LoopParts): LoopDef {
     outputKind,
     role: variant('data', null),
     deps: collectDeps(collectTree, output, collectInputs.map(inputDataset)),
-    runner: parts.runner ?? DEFAULT_RUNNER,
+    runner: parts.runner,
   };
   output.deps.add(collect);
   return { kind: 'loop', name, state, output, task: loopTask, collect };

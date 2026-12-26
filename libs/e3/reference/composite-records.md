@@ -28,7 +28,7 @@ source — and every user mutation — untouched.
 | `source.mutations(keyType)` | Solution | Written only by the record's `mutations` (`reduce`, `edit`, `patch`). | User edits, manual overrides, or application-owned records coexisting beside external feeds. |
 
 `options` on `source.loadDiff` and `source.load` takes `{ runner?, partition? }`:
-- `runner`: defaults to `east-c` with no platforms (falling back to `east-node` where `east-c` is unavailable), matching ordinary record indexes and mutations. Load bodies are **pure, synchronous East** — no async bodies and no platform calls — because loads are content-cached and may re-run on compare-and-swap retries.
+- `runner`: defaults to `east-c` with no platforms, matching ordinary record indexes and mutations. Load bodies are **pure, synchronous East** — no async bodies and no platform calls — because loads are content-cached and may re-run on compare-and-swap retries.
 - `partition: { by?: string[] }`: splits a large collection delivery into bounded-memory byte-range pieces (for `source.load`, requires a keyed `Set` or `Dict` delivery co-partitioned with the source's existing rows). A partitioned `source.load` body sees one piece's rows of `current`, so it writes, deletes and looks up only keys in that piece's range; a key outside it fails the load, naming the key.
 
 ```typescript

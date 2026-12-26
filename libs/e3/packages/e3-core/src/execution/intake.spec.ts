@@ -4,9 +4,9 @@
  */
 
 /**
- * A local runner's intake: which runner takes a delivery in, what it stores,
- * and what happens when a runner refuses the delivery, cannot run the unit, or
- * is not there.
+ * A local runner's intake: what east-c stores of a delivery, and what the
+ * intake says when it refuses the delivery, cannot run the unit, does not
+ * start or is not there.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
@@ -16,14 +16,15 @@ import { join } from 'node:path';
 import {
   ArrayType, IntegerType, RUN_MAX_BYTES, StringType, StructType, encodeBeast2PagedFor, readBeast2Extents, spliceBeast2Tail, toEastTypeValue,
 } from '@elaraai/east';
+import { eastCBinary } from '@elaraai/east-c-cli/binary';
 import { DatasetSegments } from '../dataset-open.js';
-import { DeliveryRefusedError } from '../errors.js';
+import { DeliveryRefusedError, RunnerNotFoundError } from '../errors.js';
 import { datasetWrite } from '../trees.js';
-import { createTempDir, createTestRepo, encodeInSegmentsOf, removeTempDir, removeTestRepo } from '../test-helpers.js';
+import { createTempDir, createTestRepo, encodeInSegmentsOf, removeTempDir, removeTestRepo, withEnv } from '../test-helpers.js';
 import { LocalStorage } from '../storage/local/index.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { Budget } from './budget.js';
-import { INTAKE_CANDIDATES, runIntake, type IntakeCandidate } from './intake.js';
+import { runIntake } from './intake.js';
 import type { IntakeSource } from './interfaces.js';
 import { scratchRoot } from './scratch.js';
 
@@ -61,21 +62,32 @@ describe('a local intake', () => {
     return file;
   };
 
-  it('takes a delivery in on the first runner it finds, as the manifest the Writer writes', async () => {
+  /** The environment an intake starts from, whose east-c is `file`. */
+  const withEastC = (file: string): Record<string, string> => ({ PATH: process.env.PATH ?? '', EAST_C_BINARY: file });
+
+  /** An east-c of the test's own: a shell script. */
+  const eastCScript = (name: string, ...lines: string[]): string => {
+    const file = join(dir, name);
+    writeFileSync(file, ['#!/bin/sh', ...lines, ''].join('\n'));
+    chmodSync(file, 0o755);
+    return file;
+  };
+
+  it('takes a delivery in on east-c, as the manifest the Writer writes', async () => {
     const file = deliver('table.beast2', encodeBeast2PagedFor(TableType)(rows(3_000)));
-    const taken = await runIntake(storage, repo, { source: { file }, type: toEastTypeValue(TableType) }, {}, new Map());
-    assert.ok(['east-c', 'east-node'].includes(taken.runner), `taken in by ${taken.runner}`);
+    const taken = await runIntake(storage, repo, { source: { file }, type: toEastTypeValue(TableType) }, {});
+    assert.equal(taken.runner, 'east-c');
     assert.equal(taken.hash, await datasetWrite(storage, repo, rows(3_000), TableType));
     assert.ok(taken.peakBytes !== undefined && taken.peakBytes > 0, 'the runner reports its peak');
   });
 
   it('takes a run of segments in, and a delivery the store holds whole', async () => {
     const bytes = encodeInSegmentsOf(TableType, 8)(rows(40));
-    const piece = await runIntake(storage, repo, { source: { file: deliver('table.beast2', bytes) }, type: toEastTypeValue(TableType), segments: { from: 1, to: 3 } }, {}, new Map());
+    const piece = await runIntake(storage, repo, { source: { file: deliver('table.beast2', bytes) }, type: toEastTypeValue(TableType), segments: { from: 1, to: 3 } }, {});
     assert.equal(piece.hash, await datasetWrite(storage, repo, rows(40).slice(8, 24), TableType), 'segments 1 and 2: rows 8 to 23');
 
     const object = await storage.objects.write(repo, bytes);
-    const whole = await runIntake(storage, repo, { source: { object }, type: toEastTypeValue(TableType) }, {}, new Map());
+    const whole = await runIntake(storage, repo, { source: { object }, type: toEastTypeValue(TableType) }, {});
     assert.equal(whole.hash, await datasetWrite(storage, repo, rows(40), TableType));
     assert.equal((await DatasetSegments.open(storage, repo, whole.hash)).elementCount, 40);
   });
@@ -120,7 +132,7 @@ describe('a local intake', () => {
       },
     }) as StorageBackend['objects'];
 
-    const piece = await runIntake(through(objects), repo, { source: { object }, type: toEastTypeValue(TableType), segments: { from: 10, to: 20 } }, {}, new Map());
+    const piece = await runIntake(through(objects), repo, { source: { object }, type: toEastTypeValue(TableType), segments: { from: 10, to: 20 } }, {});
 
     assert.equal(piece.hash, await datasetWrite(storage, repo, rows(400).slice(80, 160), TableType));
     assert.deepEqual(placed, [true], 'the delivery is placed by a link, which reads none of it');
@@ -152,7 +164,7 @@ describe('a local intake', () => {
       },
     });
 
-    const piece = await runIntake(counting, repo, { source: { object }, type: toEastTypeValue(TableType), segments: { from, to } }, {}, new Map());
+    const piece = await runIntake(counting, repo, { source: { object }, type: toEastTypeValue(TableType), segments: { from, to } }, {});
 
     assert.equal(piece.hash, await datasetWrite(storage, repo, rows(400).slice(8 * from, 8 * to), TableType), 'segments 10 to 19: rows 80 to 159');
     const header: readonly [number, number] = [0, prefixEnd];
@@ -181,7 +193,7 @@ describe('a local intake', () => {
       },
     });
     await assert.rejects(
-      runIntake(throttling, repo, { source: { object }, type: toEastTypeValue(TableType), segments: { from: 10, to: 20 } }, {}, new Map()),
+      runIntake(throttling, repo, { source: { object }, type: toEastTypeValue(TableType), segments: { from: 10, to: 20 } }, {}),
       (err: unknown) => err === throttled,
     );
   });
@@ -212,7 +224,7 @@ describe('a local intake', () => {
     const staging = elsewhere();
     const refusal = async (source: IntakeSource, segments: { from: number; to: number }): Promise<string> => {
       try {
-        await runIntake(staging, repo, { source, type: toEastTypeValue(Strings), segments }, {}, new Map());
+        await runIntake(staging, repo, { source, type: toEastTypeValue(Strings), segments }, {});
       } catch (err) {
         assert.ok(err instanceof DeliveryRefusedError, String(err));
         return err.refusal;
@@ -227,66 +239,41 @@ describe('a local intake', () => {
     assert.equal(undecodable, await refusal({ file }, { from: 5, to: 8 }));
   });
 
-  it("refuses what the runner refuses, in the runner's words, and tries no other", async () => {
+  it("refuses what the runner refuses, in the runner's words", async () => {
     const file = deliver('junk.beast2', new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9]));
-    const unusable = new Map<string, string>();
-    let refusedBy = '';
     await assert.rejects(
-      runIntake(storage, repo, { source: { file }, type: toEastTypeValue(TableType) }, {}, unusable),
+      runIntake(storage, repo, { source: { file }, type: toEastTypeValue(TableType) }, {}),
       (err: unknown) => {
         assert.ok(err instanceof DeliveryRefusedError, String(err));
         assert.equal(err.refusal, 'intake: the delivery is not a beast2 blob of version 4 or 5');
-        assert.equal(err.message, `${err.runner} refused the delivery: ${err.refusal}`);
-        refusedBy = err.runner;
+        assert.equal(err.message, `east-c refused the delivery: ${err.refusal}`);
         return true;
       },
     );
-    assert.equal(unusable.has(refusedBy), false, 'a refusal is the delivery\'s, not the runner\'s');
   });
 
-  it('falls back to the next runner when one cannot run the unit at all, saying why, and does not try it again',
-    { skip: process.platform === 'win32' ? 'the stand-in east-c is a shell script' : false }, async () => {
-      // An east-c from before the intake unit: it knows no `exec`, and says so
-      // above its usage.
-      const ran = join(dir, 'stale-east-c.ran');
-      const stale = join(dir, 'stale-east-c');
-      writeFileSync(stale, `#!/bin/sh\necho ran >> '${ran}'\n` +
-        `printf 'Error: Unknown command: exec\\nUsage:\\n  east-c run <ir> [inputs...]\\n\\nSupported formats: .json, .beast2\\n' >&2\nexit 2\n`);
-      chmodSync(stale, 0o755);
-      const candidates: IntakeCandidate[] = [{ runner: INTAKE_CANDIDATES[0]!.runner, command: stale }, INTAKE_CANDIDATES[1]!];
-      const unusable = new Map<string, string>();
+  it('fails, saying how its runner ended and what it said, when it records no result',
+    { skip: process.platform === 'win32' ? 'the east-c here is a shell script' : false }, async () => {
       const spec = { source: { file: deliver('table.beast2', encodeBeast2PagedFor(TableType)(rows(100))) }, type: toEastTypeValue(TableType) };
-
-      const first = await runIntake(storage, repo, spec, {}, unusable, candidates);
-      assert.equal(first.runner, 'east-node');
-      assert.equal(first.fallback, `${stale} exited 2 without recording a result for the intake unit (Error: Unknown command: exec)`);
-      assert.equal(first.hash, await datasetWrite(storage, repo, rows(100), TableType));
-
-      const second = await runIntake(storage, repo, spec, {}, unusable, candidates);
-      assert.equal(second.runner, 'east-node');
-      assert.equal(second.fallback, first.fallback, 'each intake says why');
-      assert.equal(readFileSync(ran, 'utf8'), 'ran\n', 'the runner that could not run the unit is not tried again');
+      // An east-c from before the intake unit: it knows no `exec`
+      const stale = eastCScript('stale-east-c', "echo 'Error: Unknown command: exec' >&2", 'exit 2');
+      await assert.rejects(runIntake(storage, repo, spec, { env: withEastC(stale) }),
+        { name: 'Error', message: 'east-c exited 2 without recording a result for the intake unit\nstderr:\nError: Unknown command: exec' });
+      const killed = eastCScript('killed-east-c', 'kill -9 $$');
+      await assert.rejects(runIntake(storage, repo, spec, { env: withEastC(killed) }),
+        { name: 'Error', message: 'east-c was ended by SIGKILL without recording a result for the intake unit' });
     });
 
   it('runs its unit from the base environment it is given, in place of the process\'s own',
-    { skip: process.platform === 'win32' ? 'the stand-in east-node is a shell script' : false }, async () => {
-      // east-node, saying what environment it was started from
+    { skip: process.platform === 'win32' ? 'the east-c here is a shell script' : false }, async () => {
+      // east-c, saying what environment it was started from
       const seen = join(dir, 'seen');
-      const reporting = join(dir, 'reporting-east-node');
-      writeFileSync(reporting, `#!/bin/sh\nprintf '%s|%s' "\${E3_TEST_BASE-unset}" "\${E3_TEST_PROCESS_ONLY-unset}" > '${seen}'\nexec east-node "$@"\n`);
-      chmodSync(reporting, 0o755);
-      const candidates: IntakeCandidate[] = [{ runner: INTAKE_CANDIDATES[1]!.runner, command: reporting }];
+      const reporting = eastCScript('reporting-east-c',
+        `printf '%s|%s' "\${E3_TEST_BASE-unset}" "\${E3_TEST_PROCESS_ONLY-unset}" > '${seen}'`, `exec '${eastCBinary()}' "$@"`);
       const spec = { source: { file: deliver('table.beast2', encodeBeast2PagedFor(TableType)(rows(100))) }, type: toEastTypeValue(TableType) };
-
-      const previous = process.env.E3_TEST_PROCESS_ONLY;
-      process.env.E3_TEST_PROCESS_ONLY = 'the process\'s';
-      try {
-        const taken = await runIntake(storage, repo, spec, { env: { PATH: process.env.PATH ?? '', E3_TEST_BASE: 'the base\'s' } }, new Map(), candidates);
-        assert.equal(taken.hash, await datasetWrite(storage, repo, rows(100), TableType));
-      } finally {
-        if (previous === undefined) delete process.env.E3_TEST_PROCESS_ONLY;
-        else process.env.E3_TEST_PROCESS_ONLY = previous;
-      }
+      const taken = await withEnv({ E3_TEST_PROCESS_ONLY: 'the process\'s' }, () =>
+        runIntake(storage, repo, spec, { env: { ...withEastC(reporting), E3_TEST_BASE: 'the base\'s' } }));
+      assert.equal(taken.hash, await datasetWrite(storage, repo, rows(100), TableType));
       assert.equal(readFileSync(seen, 'utf8'), 'the base\'s|unset');
     });
 
@@ -296,9 +283,9 @@ describe('a local intake', () => {
     const held = await budget.acquire();
     const spec = { source: { file: deliver('table.beast2', encodeBeast2PagedFor(TableType)(rows(10))) }, type: toEastTypeValue(TableType) };
 
-    const taking = runIntake(storage, repo, spec, { budget }, new Map());
+    const taking = runIntake(storage, repo, spec, { budget });
     const stop = new AbortController();
-    const withdrawn = runIntake(storage, repo, spec, { budget, signal: stop.signal }, new Map());
+    const withdrawn = runIntake(storage, repo, spec, { budget, signal: stop.signal });
     while (budget.queued < 2) await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(staged(), [], 'nothing is staged while the intakes wait for a core');
 
@@ -309,15 +296,19 @@ describe('a local intake', () => {
     assert.deepEqual(staged(), [], 'nor left behind once the delivery is in');
   });
 
-  it('says what to add when it finds no runner', async () => {
-    const candidates: IntakeCandidate[] = [
-      { runner: INTAKE_CANDIDATES[0]!.runner, command: 'e3-test-no-such-east-c' },
-      { runner: INTAKE_CANDIDATES[1]!.runner, command: 'e3-test-no-such-east-node' },
-    ];
-    const file = deliver('table.beast2', encodeBeast2PagedFor(TableType)(rows(10)));
-    await assert.rejects(
-      runIntake(storage, repo, { source: { file }, type: toEastTypeValue(TableType) }, {}, new Map(), candidates),
-      /^Error: e3 found no runner to take the delivery in: add @elaraai\/east-node-cli \(or east-c\) to the project$/,
-    );
+  it('says why when its east-c is not there, or cannot be started, and leaves nothing staged', async () => {
+    const spec = { source: { file: deliver('table.beast2', encodeBeast2PagedFor(TableType)(rows(10))) }, type: toEastTypeValue(TableType) };
+    const missing = join(dir, 'no-such-east-c');
+    await assert.rejects(runIntake(storage, repo, spec, { env: withEastC(missing) }), (err: unknown) => {
+      assert.ok(err instanceof RunnerNotFoundError, String(err));
+      assert.equal(err.message, `e3 cannot run east-c: EAST_C_BINARY names ${missing}, which is no file`);
+      return true;
+    });
+    const unrunnable = deliver('unrunnable-east-c', new Uint8Array([1, 2, 3]));
+    await assert.rejects(runIntake(storage, repo, spec, { env: withEastC(unrunnable) }), (err: unknown) => {
+      assert.ok(err instanceof Error && err.message.startsWith(`e3 cannot start ${unrunnable}. `), String(err));
+      return true;
+    });
+    assert.deepEqual(existsSync(scratchRoot(repo)) ? readdirSync(scratchRoot(repo)) : [], []);
   });
 });

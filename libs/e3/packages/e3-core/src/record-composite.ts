@@ -404,7 +404,6 @@ export async function mergeSummaryManifests(
     ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
     ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
     ...(opts.whole !== undefined && { whole: opts.whole }),
-    anyRuntime: true,
   });
   const ended = await endOf(storage, repo, taskHash, nonEmpty, result);
   if (ended !== null) return ended;

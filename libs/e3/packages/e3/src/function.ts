@@ -32,7 +32,7 @@ import type {
 } from '@elaraai/east';
 import { East, Expr } from '@elaraai/east';
 import type { DatasetDef, DataTreeDef, FunctionDef, InputDef, RecordDef, StreamInputDef, TaskDef } from './types.js';
-import { DEFAULT_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
+import { runnerToVariant, type FunctionRunner } from './runner.js';
 import { isRecord } from './record.js';
 import { refusePartitioned, type InputExprs } from './task.js';
 import { bindInputParams, expandedInputCount, expandedInputs, inputDataset } from './index-input.js';
@@ -103,8 +103,9 @@ export interface FunctionSpec<
   readonly args: [...Args];
   /** The return type. */
   readonly output: Output;
-  /** Runtime the body runs on; defaults to {@link DEFAULT_RUNNER}. A stock
-   *  runtime: the `custom` one takes no inputs. */
+  /** Runtime the body runs on, as for a task: omitted, the runtime of the e3
+   *  that runs the call, with its standard library. A stock runtime: the
+   *  `custom` one takes no inputs. */
   readonly runner?: FunctionRunner;
   /** Execution environment declaration, as for a task. */
   readonly environment?: EnvironmentDecl;
@@ -135,7 +136,9 @@ export interface FunctionSpec<
  *   be async (platform calls / IO).
  * @param config - Optional runner selection. Only the known runtimes are
  *   allowed — including `custom` (symmetric with tasks; the command must
- *   speak the runner CLI convention, see {@link FunctionRunner}).
+ *   speak the runner CLI convention, see {@link FunctionRunner}). A function
+ *   that names no runner runs on the runtime of the e3 that runs its call,
+ *   with that runtime's standard library.
  * @returns A FunctionDef to pass to `e3.package`
  * @throws {Error} When the name is empty or the runner is not a known one.
  *
@@ -344,10 +347,9 @@ function define(
   runner: FunctionRunner | undefined,
   environment: EnvironmentDecl | undefined,
 ): FunctionDef {
-  const resolved = runner ?? DEFAULT_RUNNER;
   if (environment) validateEnvironmentDecl(environment, name);
   // Validate eagerly so a bad runner fails at definition time, not export time.
-  runnerToVariant(resolved);
+  runnerToVariant(runner);
 
   // Keep the full EastIR bundle (IR + source map) so export.ts can encode
   // with encodeEastIR and preserve source locations.
@@ -369,7 +371,7 @@ function define(
     drafts,
     argTypes: fnType.inputs.slice(expandedInputCount(inputs)),
     outputType: fnType.output,
-    runner: resolved,
+    runner,
     environment,
     deps,
   };

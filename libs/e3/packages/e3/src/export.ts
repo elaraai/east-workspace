@@ -282,16 +282,21 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
     }
 
     let body: TaskObject['body'];
+    let runner = runnerToVariant(item.runner);
     switch (item.body.kind) {
       case 'east':
         body = variant('east', { program: irObject(item.body.program), before: [] });
         break;
       case 'command':
         // A custom task's command builds an argv and calls no function, so it
-        // is encoded unlinked.
+        // is encoded unlinked. The command is what runs, so the task's runner
+        // is the custom runtime with an empty one.
         body = variant('command', { commandIr: addObject(zipfile, Buffer.from(encodeEastIR(item.body.command))) });
+        runner = variant('custom', { command: [] });
         break;
       case 'loop': {
+        // A loop runs no program of its own, so its runner is a command's
+        runner = variant('custom', { command: [] });
         const loop = item.body.loop;
         const stepTask = (each: LoopStepTaskDef, owner = stepOwner(item, each), purity?: { async: string; platform: string }): LoopStepTask => ({
           name: each.name,
@@ -323,10 +328,7 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
     const taskObject: TaskObject = {
       kind: TASK_OBJECT_KIND,
       body,
-      // customTask leaves TaskDef.runner undefined: its command is what
-      // runs, so the runner is the custom runtime with an empty command. So
-      // does a loop, which runs no program of its own.
-      runner: item.runner ? runnerToVariant(item.runner) : variant('custom', { command: [] as string[] }),
+      runner,
       // An index is read through its record's dataset, and composite entry
       // indexes expand into one per-source TaskInput per declared source. A
       // step task's inputs name no dataset: only how its work splits over one.
@@ -728,14 +730,13 @@ const DETERMINISTIC_MTIME = new Date(0);
  * platform function an embedded function calls must be provided by a
  * package the runner lists (stock families count across runtimes, for the
  * functions each member implements — see `runnerProvides` and
- * `STOCK_PLATFORM_SUBSETS`). A custom-command runner (`runner` undefined, or the
- * `custom` runtime) cannot be inspected and is trusted.
+ * `STOCK_PLATFORM_SUBSETS`). A custom-command runner cannot be inspected and is
+ * trusted, and an owner that names no runner has the standard library alone.
  *
  * @throws {Error} Naming the owner, the import, the platform function and
  *   the runner's packages
  */
 function checkImportPlatforms(imports: LinkedImport[], runner: Runner | undefined, owner: string): void {
-  if (runner === undefined) return;
   for (const imp of imports) {
     for (const dep of imp.platforms) {
       const where = `${owner} imports ${imp.package}.${imp.name}, which calls platform function "${dep.name}"`;
@@ -745,6 +746,11 @@ function checkImportPlatforms(imports: LinkedImport[], runner: Runner | undefine
           `(east-py export-functions / east-node export-functions) so the runner can be checked`);
       }
       if (!runnerProvides(runner, dep.provider.value, dep.name)) {
+        if (runner === undefined) {
+          throw new Error(
+            `${where} provided by ${dep.provider.value}, but it names no runner, and so has the standard library alone — ` +
+            `give it a runner whose platforms list the package providing "${dep.name}"`);
+        }
         const listed = runner.runtime === 'custom'
           ? 'a custom command'
           : (runner.platforms ?? []).map((p) => (typeof p === 'string' ? p : p.custom)).join(', ') || '(none)';

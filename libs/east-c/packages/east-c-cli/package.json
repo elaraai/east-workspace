@@ -5,6 +5,13 @@
   "bin": {
     "east-c": "bin/east-c.mjs"
   },
+  "exports": {
+    "./binary": {
+      "types": "./bin/binary.d.mts",
+      "default": "./bin/binary.mjs"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "bin",
     "README.md",

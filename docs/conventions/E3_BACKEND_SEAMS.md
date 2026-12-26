@@ -37,7 +37,7 @@ rest: the logic, the routes and the tests.
 | Seam | Declared in | What it gives | e3-core's and e3-api-server's | e3-web's |
 |---|---|---|---|---|
 | `StorageBackend` | e3-core `storage/interfaces.ts` | objects, and whether placing one is a link on this machine or a download, and their re-reference; refs, the repository record and the upgrade under way among them; locks (4-level hierarchy: L1 repo → L2 workspace → L3 dataflow → L4 per-source load queue); logs; the repository lifecycle and gc's primitives, for gc beside running work too; dataset refs; the calls of named functions a workspace keeps, each until its `expiresAt` (`calls`, a `FunctionCallStore`), and gc's scan of what a live call names (`RepoStore.gcScanCallRoots`); durable manual composite-record load queues (`loads`, a `RecordLoadStore`), and gc's scan of what live loads name (`RepoStore.gcScanLoadRoots`); the backend's own upgrade steps; the store a repository's dataflow runs keep their state in (`runStates`) | `LocalStorage` (`LocalRecordLoadStore` in `workspaces/<ws>/loads/`), `InMemoryStorage` (`InMemoryRecordLoadStore`) | `WebStorage` (`openWebStorage`): objects as OPFS files, records in IndexedDB (`WebRecordLoadStore` under `load` keys), locks through Web Locks; placing an object is a download |
-| `TaskRunner` | e3-core `execution/interfaces.ts` | runs a task — a loop and the task that collects its steps among them, on the shared loop driver — a unit of a split task, or a detached call; runs a mutation's program and applies the delta it emits in the same launch (`executeMutation`), the only way a record's delta is applied; takes a delivered collection in, or a run of its segments, through an intake unit, and says the largest delivery it takes in whole; says whether an execution recorded `running` can still finish | `LocalTaskRunner`, and `MockTaskRunner` for tests | `WebTaskRunner`: every unit on a pool of Web Workers (`UnitPool`), each running east's `executeUnit` |
+| `TaskRunner` | e3-core `execution/interfaces.ts` | runs a task — a loop and the task that collects its steps among them, on the shared loop driver — a unit of a split task, or a detached call; runs a mutation's program and applies the delta it emits in the same launch (`executeMutation`), the only way a record's delta is applied; takes a delivered collection in, or a run of its segments, through an intake unit, and says the largest delivery it takes in whole; says what it runs a program on whose author named no runner (`defaultRunner`); says whether an execution recorded `running` can still finish | `LocalTaskRunner`, and `MockTaskRunner` for tests | `WebTaskRunner`: every unit on a pool of Web Workers (`UnitPool`), each running east's `executeUnit` |
 | `ExecutionStateStore` | e3-core `dataflow/state-store/interfaces.ts` | a dataflow run's state, and its events kept apart from it — a write of the state appends the run's new ones, a segment at most rewritten, and a poll reads those past its cursor, never the state — and every run of a repository as stored, which an upgrade step rewrites (`readStored`, `writeEvents`) | `FileStateStore`, `InMemoryStateStore`, over the shared segments (`dataflow/state-store/events.ts`) | `WebStateStore`, in IndexedDB, a record per segment |
 | `DataflowOrchestrator` | e3-core `dataflow/orchestrator/interfaces.ts` | starts, polls, cancels and resumes a run | `LocalOrchestrator`, over the storage, state store and runner it is given | `LocalOrchestrator`, as it is: its host's owner is the tab's session |
 | `TransferBackend` | e3-core `transfer/interfaces.ts` | uploads and downloads, an upload's commit (`datasetUploads` for datasets, `objectUploads` — an `ObjectUploadStore` — for unreferenced content-addressed delivery objects), and the jobs that outlast a request: import, export, deploy, gc, split calls; where a call of a named function runs, and what is heard of its end (`functionCalls`, a `FunctionCallDispatch`); and where manual composite-record loads drain their per-source FIFO queues (`recordLoads`, a `RecordLoadDispatch`) | `InMemoryTransferBackend`, the local server's; its calls run in its process (`InProcessFunctionCallDispatch`) and its manual loads drain in its process (`InProcessRecordLoadDispatch`) | `WebTransferBackend`: staging in OPFS (`WebObjectUploadStore`), each job's status a record in IndexedDB; its calls (`InProcessFunctionCallDispatch`) and manual loads (`InProcessRecordLoadDispatch`) run in the e3 worker |
@@ -62,7 +62,8 @@ records, `RepoStore.gcSweepBackend`; a change to one backend's layout, a step
 in `StorageBackend.upgrades`; how an upload's bytes are taken in,
 `DatasetUploadStore.commit`; where a delivery's rows are walked and written
 again, `TaskRunner.intake`, and the largest delivery it takes in whole,
-`TaskRunner.wholeIntakeLimit`; whether placing an object costs a download,
+`TaskRunner.wholeIntakeLimit`; what a program runs on whose author named no
+runner, `TaskRunner.defaultRunner` (below); whether placing an object costs a download,
 `ObjectStore.placement`; when what an execution appended to its log is
 readable by every reader, `LogStore.flush`, which shared code awaits before it
 records how an execution ended; what a caller may run through one-shot, or load
@@ -166,6 +167,25 @@ pieces (`e3.partition`), each piece's unit staging its piece; an intake's
 piece is staged as a blob of its own, as above; and a delivery that cannot be
 cut into pieces is refused above the runner's `wholeIntakeLimit` before any
 unit runs, naming the fix.
+
+**What a program runs on by default is the runner's to say.** A task and a
+function whose author named no runner are stored saying so (`default`,
+e3-types' `ProgramRunnerType`), so a package says nothing of where it will run.
+Every `TaskRunner` states what it runs such a program on, `defaultRunner`: a
+runtime by name and that runtime's standard library, each collection input
+opened lazily. The local runner states `LOCAL_DEFAULT_RUNNER`, east-c with
+`east-c-std`, and so does a backend whose containers or racks run
+`LocalTaskRunner`'s code; e3-web's states `east-web` with
+`@elaraai/east-web-std`; and a runner that wraps another says what that one
+does. `default` stays in e3-core: whatever starts a program resolves it as it
+starts it — `localRunnerOf` where a stock runner's command is spawned, or a
+container's image chosen, and `unitLoadsOf` where units run in the page — and no
+request's type holds it, so no caller can ask for one. A task's and a function's
+details name what will run (`programRuntime`) beside what the author wrote, so
+the routes that answer them are given the repository's runner. A record's
+programs are not among these: they are pure, load no library, and name east-c.
+`defaultRunnerTests` holds every runner to it, and the `functions` suite of
+e3-api-tests every server.
 
 **A loop runs on the driver every runner shares.** A task whose body is a
 loop (`e3.for`, `e3.while`), and the task that collects a loop's steps, run on
@@ -531,7 +551,8 @@ processes share a directory. What a closed tab leaves:
 `src/contract/` and are exported from `@elaraai/e3-core/test`: one for each
 store, one for the execution state store, and one for each mechanism built
 over them — the repository open, gc, the execution cache's probe, the
-workspace status, the dataflow loop.
+workspace status, the dataflow loop. One holds a `TaskRunner`, to what it runs a
+program on by default (`defaultRunnerTests`).
 Each takes a setup that makes a fresh backend for one test and registers its
 cleanup with `t.after`; most take a `BackendSetup`, which gives a backend and
 a repository created in it. gc's suite holds a backend to gc beside running

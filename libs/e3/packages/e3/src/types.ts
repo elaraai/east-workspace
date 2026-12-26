@@ -377,8 +377,11 @@ export interface TaskDef<TOutput extends EastType = EastType, Path extends TreeP
   /** Dependencies: all trees, datasets and tasks this task depends on */
   readonly deps: Set<DataTreeDef | DatasetDef | TaskDef>;
   /**
-   * The runner the body runs on. Undefined for a custom task, whose command is
-   * what runs: export writes it as the `custom` runtime with an empty command.
+   * The runner the body runs on. Undefined for a task that names none, which
+   * runs on the runtime of the e3 that runs it: export writes it as `default`.
+   * A custom task, whose command is what runs, and a loop, which runs no
+   * program of its own, have none either: export writes each as the `custom`
+   * runtime with an empty command.
    */
   readonly runner?: Runner;
   /**
@@ -439,8 +442,9 @@ export interface FunctionDef<
   readonly argTypes: Args;
   /** Return type */
   readonly outputType: Output;
-  /** Runtime the body runs on; defaults to DEFAULT_RUNNER */
-  readonly runner: Runner;
+  /** Runtime the body runs on. Undefined for a function that names none, which
+   *  runs on the runtime of the e3 that runs its call. */
+  readonly runner?: Runner;
   /**
    * Execution environment declaration; resolved to a content-addressed
    * EnvironmentSpec at export time. Undefined ⇒ the stock runtime image.
@@ -785,7 +789,7 @@ export interface MigrationDef<
    *  it into the program a `rows` or `rekey` step runs, which reaches it
    *  through its IR alone — so no call signature is claimed here. */
   readonly fn: { toIR(): unknown };
-  /** Runtime the step runs on; defaults to DEFAULT_RUNNER. */
+  /** Runtime the step runs on; defaults to DEFAULT_RECORD_RUNNER, east-c. */
   readonly runner: Runner;
 }
 

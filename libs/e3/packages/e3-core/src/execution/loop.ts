@@ -162,11 +162,6 @@ export interface StepTaskOptions {
   /** Hears each unit of the task, when its work is split, as it starts and as
    *  it succeeds: the task's name within the loop is on each. */
   readonly onPartitionProgress?: (progress: PartitionProgress) => void;
-  /** Whether any stock runtime may run the task in place of the one it names
-   *  (`TaskExecuteOptions.anyRuntime`): a loop's condition, which `e3.while`
-   *  refused a platform call and an async body in, so every runtime runs it
-   *  alike. Absent for a step's own tasks. */
-  readonly anyRuntime?: boolean;
 }
 
 /**
@@ -599,16 +594,14 @@ async function planSteps(walk: Walk): Promise<StepsPlan> {
 }
 
 /** What a step task is run under: its name after the loop's, the loop's
- *  scope, and its units' progress with its name on each. `pure` says the task
- *  is the loop's condition, which any stock runtime may run. */
-function stepTaskOptions(walk: Walk, name: string, pure = false): StepTaskOptions {
+ *  scope, and its units' progress with its name on each. */
+function stepTaskOptions(walk: Walk, name: string): StepTaskOptions {
   const { onProgress } = walk;
   return {
     taskName: `${walk.name}.${name}`,
     loopScope: walk.scope,
     force: walk.force,
     ...(onProgress !== undefined && { onPartitionProgress: (progress: PartitionProgress) => onProgress({ ...progress, task: name }) }),
-    ...(pure && { anyRuntime: true }),
   };
 }
 
@@ -757,7 +750,7 @@ async function walkSteps(walk: Walk, plan: StepsPlan, each: (step: WalkedStep) =
     if (left === null && condition !== null) {
       const inputs = condition.inputs.map((source) => given(source, []));
       await walk.list.starting(CONDITION_PLACE, { task: condition.task, inputs: inputsHash(inputs) });
-      const result = await walk.run(condition.task, inputs, stepTaskOptions(walk, condition.name, true));
+      const result = await walk.run(condition.task, inputs, stepTaskOptions(walk, condition.name));
       tally(result);
       walk.log(taskLine(label, condition, result));
       if (result.cancelled || signal?.aborted) return { kind: 'cancelled' };

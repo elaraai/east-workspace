@@ -25,15 +25,15 @@
 import { IMPORT_PLATFORM, InMemoryUnitIO, encodeEastIR, literalValueOf, none, some, variant, walkIR, type EastTypeValue, type IR, type ValueIR } from '@elaraai/east';
 import { loadUnitProgram } from '@elaraai/east/internal';
 import {
-  pathToString, type CallArg, type ExecuteLimits, type ExecuteResult, type FunctionInput, type InputRead, type OneShotRequest, type RunnerValue,
-  type TreePath,
+  pathToString, type CallArg, type ExecuteLimits, type ExecuteResult, type FunctionInput, type InputRead, type OneShotRequest,
+  type ProgramRunnerValue, type RunnerValue, type TreePath,
 } from '@elaraai/e3-types';
 import { inputObject, sourceInputNotHeld } from '../dataset-open.js';
 import { PermissionDeniedError } from '../errors.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { workspaceGetDatasetHash } from '../trees.js';
 import { workspaceGetPackage } from '../workspaces.js';
-import type { DetachedArg, DetachedResult, TaskRunner } from './interfaces.js';
+import type { DefaultRunner, DetachedArg, DetachedResult, TaskRunner } from './interfaces.js';
 import { decodeProgramIR } from './programs.js';
 
 /**
@@ -212,6 +212,25 @@ export function invalidExecuteResult(message: string): ExecuteResult {
 /** The name a stock runtime's tag stands for. */
 function runtimeName(runner: RunnerValue): string {
   return runner.type.replace('_', '-');
+}
+
+/**
+ * What a task or a function runs on, by name, as its details say it: the
+ * runtime its author named, `custom` for a command of their own, or, where they
+ * named none, its host's own.
+ *
+ * @param runner - The runner it is stored with
+ * @param byDefault - What its host runs it on where that names none
+ *   (`TaskRunner.defaultRunner`)
+ * @returns The runtime's name
+ *
+ * @example
+ * ```ts
+ * programRuntime(variant('default', null), runner.defaultRunner); // 'east-c' on a local runner
+ * ```
+ */
+export function programRuntime(runner: ProgramRunnerValue, byDefault: DefaultRunner): string {
+  return runner.type === 'default' ? byDefault.runtime : runtimeName(runner);
 }
 
 /**

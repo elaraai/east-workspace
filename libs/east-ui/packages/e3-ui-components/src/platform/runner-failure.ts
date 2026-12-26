@@ -4,11 +4,12 @@
  */
 
 /**
- * A runner's failure, as every stock runner reports it on stderr: one reading
- * of it for each part of the renderer that says why a run ended — a query's
- * run (`query/one-shot.ts`), and a call a draft's mutation ended
- * (`func-runtime.ts`, east-workspace#1624), whose record's words are its
- * message.
+ * A runner's failure, as every stock runner reports it on stderr, and e3 a
+ * runner it could not start: one reading of it for each part of the renderer
+ * that says why a run ended — a query's run (`query/one-shot.ts`), a record's
+ * write (`record-runtime.ts`), and a function's call (`func-runtime.ts`), one a
+ * draft's mutation ended among them (east-workspace#1624), whose record's words
+ * are its message.
  *
  * @packageDocumentation
  */

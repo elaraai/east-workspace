@@ -7,10 +7,11 @@
  * Named function + one-shot execution test suite.
  *
  * Exercises the graph-free execution path end-to-end against a real server
- * + real east-node runner: list/describe, sync calls, limits
+ * and what it runs programs on: list/describe, which say what the server runs
+ * a function on whose author named no runner, sync calls, limits
  * (too_large / timed_out), cancellation, both scopes (package + workspace),
  * the workspace scope's answer for a workspace with no package, or none,
- * runner override — never the custom runtime, and a package the function does
+ * runner override — never the custom runtime, and a library the function does
  * not load only for an elevated caller — a named call's dataset argument,
  * pinned through a workspace and refused through the package, which has none,
  * a function's inputs — read as stored at each call, a record among them,
@@ -83,6 +84,7 @@ import {
   splitCallExplain,
   splitCallLaunch,
   splitCallStatus,
+  taskGet,
   type ExecuteResult,
   type FunctionCallRequest,
   type OneShotRequest,
@@ -255,7 +257,26 @@ export function functionTests(setup: TestSetup<TestContext>): void {
       assert.equal(add.argTypes.length, 2);
       assert.ok(equalFor(DeclaredType)(add.inputs, []), 'add reads nothing of a workspace');
       assert.equal(add.outputType.type, 'Integer');
-      assert.equal(add.runner.type, 'east_node');
+    });
+
+    it('a function and a task whose author named no runner say so, and name the one runtime the server runs such a program on', async (t) => {
+      const ctx = await withFunctions(t);
+      const opts = await ctx.opts();
+      const base = ctx.config.baseUrl;
+
+      await ctx.createWorkspace('fn-default-ws');
+      await ctx.deployPackage('fn-default-ws', `${PKG}@${VERSION}`);
+      const task = await taskGet(base, ctx.repoName, 'fn-default-ws', 'compute', opts);
+      assert.equal(task.runner.type, 'default', 'what its author wrote');
+      assert.ok(task.runtime !== '' && task.runtime !== 'default', `what it runs on here: ${JSON.stringify(task.runtime)}`);
+      const [listed, deployed] = [await functionList(base, ctx.repoName, PKG, VERSION, opts), await workspaceFunctionList(base, ctx.repoName, 'fn-default-ws', opts)]
+        .map((fns) => fns.find((fn) => fn.name === 'add')!);
+      for (const [what, fn] of [
+        ['listed through its package', listed!],
+        ['described through its package', await functionDescribe(base, ctx.repoName, PKG, VERSION, 'add', opts)],
+        ['listed through a workspace', deployed!],
+        ['described through a workspace', await workspaceFunctionDescribe(base, ctx.repoName, 'fn-default-ws', 'add', opts)],
+      ] as const) assert.deepEqual([fn.runner.type, fn.runtime], ['default', task.runtime], what);
     });
 
     it('functionDescribe returns a single signature, the inputs a call reads apart from the arguments its caller passes', async (t) => {
@@ -580,18 +601,20 @@ export function functionTests(setup: TestSetup<TestContext>): void {
       assertInputs(result, []);
     });
 
-    it('a runner override in the request is honoured, with how it reads the inputs', async (t) => {
+    it('a runner override in the request is honoured, with how it reads the inputs, whoever makes it: another runtime\'s standard library is the function\'s own', async (t) => {
       const ctx = await withFunctions(t);
-      const opts = await ctx.opts();
 
-      const result = await functionCall(
-        ctx.config.baseUrl, ctx.repoName, PKG, VERSION, 'add',
-        request([encodeInt(2n), encodeInt(3n)], {
-          runner: some(variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('whole', null) })),
-        }),
-        opts
-      );
-      assert.equal(successValue(result), 5n);
+      // `add` names no runner, and so has the standard library, wherever it runs
+      for (const [who, opts] of [['an admin', await ctx.opts()], ['a reader', await ctx.readerOpts()]] as const) {
+        const result = await functionCall(
+          ctx.config.baseUrl, ctx.repoName, PKG, VERSION, 'add',
+          request([encodeInt(2n), encodeInt(3n)], {
+            runner: some(variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('whole', null) })),
+          }),
+          opts
+        );
+        assert.equal(successValue(result), 5n, who);
+      }
     });
 
     it('a call naming the custom runtime is refused whoever makes it, and runs nothing', async (t) => {

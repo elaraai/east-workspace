@@ -228,15 +228,31 @@ describe("RecordRuntime — mutation lifecycle", () => {
         assert.equal(handle.mutate.error().value!.kind.type, "conflict");
     });
 
-    test("a reducer that fails maps onto failed, with its exit code and stderr", async () => {
+    test("a reducer that fails maps onto failed, its message what the reducer raised, with its exit code and stderr", async () => {
         const { handle } = await newRuntime();
         handle.mutate.take(5n);
         await h.settle();
         assert.equal(handle.mutate.status().type, "failed");
         const error = handle.mutate.error().value!;
-        assert.equal(error.kind.type, "failed");
-        assert.match(error.message, /reducer exited with code/);
-        assert.match(error.stderr, /the counter holds fewer than that/);
+        assert.ok(error.kind.type === "failed");
+        assert.equal(error.kind.value.exitCode, 1n);
+        assert.equal(error.message, "the counter holds fewer than that");
+        assert.match(error.stderr, /^Error: the counter holds fewer than that\n {2}at /);
+    });
+
+    test("a write whose runner e3 could not start says why, and one whose runner said nothing its exit code", async () => {
+        const missing = "e3 cannot run east-c: it is not installed here";
+        for (const [stderr, message] of [
+            [`Error: ${missing}`, missing],
+            ["e3: runner killed by SIGKILL\n", "reducer exited with code -1"],
+        ] as const) {
+            const { cache, runtime, handle } = await newRuntime();
+            const api = createDefaultRecordApi(h.e3.apiUrl, h.e3.repo, h.options);
+            runtime.initialize({ ...api, mutate: async () => ({ outcome: variant("failed", { exitCode: -1n, stderr }) }) }, cache, h.workspace);
+            handle.mutate.increment(1n);
+            await h.settle();
+            assert.equal(handle.mutate.error().value!.message, message);
+        }
     });
 
     test("a mutation past e3's deadline maps onto timed_out", async (t) => {

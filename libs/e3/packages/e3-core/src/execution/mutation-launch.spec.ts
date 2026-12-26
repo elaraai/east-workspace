@@ -10,23 +10,21 @@
  * The program here emits the delta it is given, so each case is one delta and
  * the collections it is applied to, and what the launch answers is held to what
  * the same changes come to on whole values (`verify/delta-model.ts`). The
- * runners are found in a
- * project of the test's own: scripts that note each run and then are the real
- * runner, or do in its place what a broken one does. So a case says how many
- * processes a launch takes, and what an east-c that is of an earlier release,
- * crashes or is killed comes to.
+ * east-c is a script of the test's own, which `EAST_C_BINARY` names: it notes
+ * each run and then is the real one, or does in its place what a broken one
+ * does. So a case says how many processes a launch takes, and what an east-c
+ * that is of an earlier release, crashes, is killed or is not there comes to.
  */
 
 import { describe, it, before, beforeEach, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   ArrayType, DictType, East, FunctionType, IntegerType, NullType, SortedMap, StringType, StructType, VariantType,
   compareFor, diffFor, encodeBeast2For, encodeEastIR, none, some, toEastTypeValue, variant, type EastType, type ValueTypeOf,
 } from '@elaraai/east';
+import { eastCBinary } from '@elaraai/east-c-cli/binary';
 import e3 from '@elaraai/e3';
 import {
   DELTA_CONFLICT, DELTA_EXTERNAL, RecordIndexObjectType, RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, encodeDatasetBlob, mutationDeltaType,
@@ -39,7 +37,7 @@ import { packageRead } from '../packages.js';
 import { executeLaunch } from '../record-launch.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { LocalStorage } from '../storage/local/index.js';
-import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, stockRuntimesOnPath } from '../test-helpers.js';
+import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '../test-helpers.js';
 import { datasetWrite } from '../trees.js';
 import { modelApplied } from '../verify/delta-model.js';
 import type { MutationResult, MutationTargets, TaskExecuteOptions } from './interfaces.js';
@@ -76,11 +74,12 @@ const edited: Entry[] = [
 ];
 
 describe('a mutation\'s program and its apply in one launch', {
-  skip: process.platform === 'win32' ? 'the runners here are POSIX shell scripts' : false,
+  skip: process.platform === 'win32' ? 'the east-c here is a POSIX shell script' : false,
 }, () => {
   let repo: string;
   let tempDir: string;
-  let project: string;
+  /** Where the test's east-c is, and what it notes. */
+  let bin: string;
   let storage: LocalStorage;
   /** The program that emits the delta it is given, on east-c naming no
    *  platform, as a record's is. */
@@ -88,7 +87,8 @@ describe('a mutation\'s program and its apply in one launch', {
   let targets: Extract<MutationTargets, { kind: 'plain' }>;
   /** The object of a summary by press. */
   let summary: string;
-  let cwd: string;
+  /** The process's own `EAST_C_BINARY`. */
+  let named: string | undefined;
 
   before(async () => {
     repo = createTestRepo();
@@ -115,16 +115,16 @@ describe('a mutation\'s program and its apply in one launch', {
     removeTempDir(tempDir);
   });
   beforeEach(() => {
-    project = join(tempDir, 'project');
-    mkdirSync(join(project, 'node_modules', '.bin'), { recursive: true });
-    cwd = process.cwd();
-    process.chdir(project);
-    runnerScript('east-c');
-    runnerScript('east-node');
+    bin = join(tempDir, 'bin');
+    mkdirSync(bin);
+    named = process.env.EAST_C_BINARY;
+    process.env.EAST_C_BINARY = join(bin, 'east-c');
+    eastCScript();
   });
   afterEach(() => {
-    process.chdir(cwd);
-    rmSync(project, { recursive: true, force: true });
+    if (named === undefined) delete process.env.EAST_C_BINARY;
+    else process.env.EAST_C_BINARY = named;
+    rmSync(bin, { recursive: true, force: true });
     const root = scratchRoot(repo);
     assert.deepEqual(existsSync(root) ? readdirSync(root) : [], [], 'no launch leaves its directory behind');
   });
@@ -160,50 +160,35 @@ describe('a mutation\'s program and its apply in one launch', {
     return storage.objects.write(repo, await encodeDatasetBlob(type, held, (objects) => storage.objects.writeMany(repo, objects)));
   }
 
-  const eastNode = [process.execPath, join(dirname(fileURLToPath(import.meta.resolve('@elaraai/east-node-cli'))), '..', 'bin', 'east-node.mjs')].map((path) => JSON.stringify(path)).join(' ');
-  // With no east-c on this machine its script runs east-node, and so with
-  // east-py's, so every case of which runner is tried runs here all the same
-  const runtime = (name: 'east-c' | 'east-py'): string =>
-    stockRuntimesOnPath().includes(name) ? JSON.stringify(execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim()) : eastNode;
-  const eastC = runtime('east-c');
-  const runs = { 'east-c': eastC, 'east-node': eastNode, 'east-py': runtime('east-py') };
+  /** The real east-c, as a shell reads it. */
+  const eastC = JSON.stringify(eastCBinary());
 
-  /** Puts a runner in the project: it notes that it was run, does `first` when
-   *  given it, and then is the real runner. */
-  function runnerScript(name: keyof typeof runs, first = ''): void {
-    writeFileSync(join(project, 'node_modules', '.bin', name), [
+  /** Writes the test's east-c: it notes that it was run, does `first` when
+   *  given it, and then is the real one. */
+  function eastCScript(first = ''): void {
+    writeFileSync(join(bin, 'east-c'), [
       '#!/bin/sh',
-      `echo "${name}" >> ${JSON.stringify(join(project, 'calls'))}`,
+      `echo run >> ${JSON.stringify(join(bin, 'runs'))}`,
       first,
-      `exec ${runs[name]} "$@"`,
+      `exec ${eastC} "$@"`,
       '',
     ].join('\n'), { mode: 0o755 });
   }
 
-  /** A runner in a project of only some of the runners, on a machine with no
-   *  other. */
-  function runnerOfOnly(...names: (keyof typeof runs)[]): LocalTaskRunner {
-    const bin = join(project, 'node_modules', '.bin');
-    rmSync(bin, { recursive: true });
-    mkdirSync(bin);
-    for (const name of names) runnerScript(name);
-    return new LocalTaskRunner(repo, undefined, { env: { ...process.env, PATH: '/usr/bin:/bin' } });
-  }
-
-  /** The runners that were run since it was last asked, a process each. */
-  function calls(): string[] {
-    const file = join(project, 'calls');
-    if (!existsSync(file)) return [];
+  /** How many times it was run since it was last asked, a process each. */
+  function runs(): number {
+    const file = join(bin, 'runs');
+    if (!existsSync(file)) return 0;
     const lines = readFileSync(file, 'utf8').trim().split('\n');
     rmSync(file);
-    return lines;
+    return lines.length;
   }
 
   /** Runs a delta's launch, and answers with its execution's log too. */
   async function launch(
     runner: LocalTaskRunner, delta: string, options: TaskExecuteOptions = {}, on: StorageBackend = storage, to: MutationTargets = targets, program = emits,
   ): Promise<MutationResult & { log: string }> {
-    const result = await runner.executeMutation(on, { taskHash: program, inputHashes: [delta], targets: to }, { anyRuntime: true, force: true, ...options });
+    const result = await runner.executeMutation(on, { taskHash: program, inputHashes: [delta], targets: to }, { force: true, ...options });
     const log = await storage.logs.read(repo, program, inputsHash([delta]), result.execution.executionId, 'stderr');
     return { ...result, log: log.data };
   }
@@ -220,7 +205,7 @@ describe('a mutation\'s program and its apply in one launch', {
     const delta = await deltaOf(edited);
     const result = await launch(new LocalTaskRunner(repo), delta);
     await assertApplied(result, delta);
-    assert.deepEqual(calls(), ['east-c']);
+    assert.equal(runs(), 1);
     const took = String.raw`took \d+\.\d ms \(load \d+\.\d, compile \d+\.\d, execute \d+\.\d, output \d+\.\d\)`;
     assert.match(result.log, new RegExp(`^e3: its program ${took}; the patch ${took}\n$`));
     assert.ok(result.execution.peakBytes !== undefined && result.execution.peakBytes > 0);
@@ -256,14 +241,14 @@ describe('a mutation\'s program and its apply in one launch', {
     assert.equal(result.execution.state, 'success', result.execution.error);
     assert.equal(result.apply.kind, 'applied');
     assert.deepEqual(result.apply, await modelApplied(storage, repo, { kind: 'composite', state, allowed }, delta));
-    assert.deepEqual(calls(), ['east-c']);
+    assert.equal(runs(), 1);
 
     // A write that may change no source is refused by its program, which its launch reads
     const refusal = await deltaOf([[DELTA_EXTERNAL, "cannot mutate external source 'own'", null]], type);
     const none = await launch(new LocalTaskRunner(repo), refusal, {}, storage, { kind: 'composite', state, allowed: new Set() }, program);
     assert.equal(none.execution.outputHash, refusal);
     assert.deepEqual(none.apply, { kind: 'refused', refusal: 'external', message: "cannot mutate external source 'own'" });
-    assert.deepEqual(calls(), ['east-c']);
+    assert.equal(runs(), 1);
   });
 
   it('answers a delta that is empty, or that its program refused, the execution a success', async () => {
@@ -273,7 +258,7 @@ describe('a mutation\'s program and its apply in one launch', {
     const refused = await launch(runner, await deltaOf([[DELTA_CONFLICT, 'job j-000003 is not as it was read', null], ...edited]));
     assert.equal(refused.execution.state, 'success');
     assert.deepEqual(refused.apply, { kind: 'refused', refusal: 'conflict', message: 'job j-000003 is not as it was read' });
-    assert.deepEqual(calls(), ['east-c', 'east-c']);
+    assert.equal(runs(), 2);
   });
 
   it('fails with the words of a program that raised, and nothing of e3\'s after them', async () => {
@@ -289,7 +274,7 @@ describe('a mutation\'s program and its apply in one launch', {
     assert.match(result.log, /the job is locked/);
     assert.doesNotMatch(result.log, /e3:/);
     assert.deepEqual(result.apply, { kind: 'left', why: 'its program did not succeed' });
-    assert.deepEqual(calls(), ['east-c'], 'and no other runner is tried');
+    assert.equal(runs(), 1);
   });
 
   it('answers a refusal as the record\'s answer, the execution a success and the delta its output', async () => {
@@ -305,29 +290,27 @@ describe('a mutation\'s program and its apply in one launch', {
       assert.ok(result.apply.kind === 'refused' && result.apply.refusal === refusal, result.apply.kind);
       assert.deepEqual(result.apply, await modelApplied(storage, repo, targets, delta));
     }
-    assert.deepEqual(calls(), ['east-c', 'east-c'], 'a refusal is the answer, and no other runner is tried');
+    assert.equal(runs(), 2, 'a refusal is the answer, and nothing is run again');
   });
 
-  it('runs on east-node where no east-c runs, or its east-c is of a release before the unit, and tries that east-c once', async () => {
-    for (const [words, code] of [
-      ['east-c: the native binary for this platform is not installed', 1],
-      // As one refuses a unit file of a type it does not know
-      ['Error: the unit is of another type', 2],
-    ] as const) {
-      runnerScript('east-c', `echo "${words}" >&2; exit ${code}`);
-      const delta = await deltaOf(edited);
-      const runner = new LocalTaskRunner(repo);
-      const first = await launch(runner, delta);
-      await assertApplied(first, delta);
-      assert.deepEqual(calls(), ['east-c', 'east-node']);
-      assert.match(first.log, new RegExp(`^${words}\ne3: east-c exited ${code} without recording a result for the unit, so it runs on east-node\ne3: its program took `));
-      await assertApplied(await launch(runner, delta), delta);
-      assert.deepEqual(calls(), ['east-node']);
-    }
+  /** What a log says a launch of the deltas here ran over. */
+  const ranOver = (delta: string): string =>
+    `it ran task ${emits} over ${delta}; job 0 is primary, ${targets.targets.get('primary')!}; job 1 is run_load, ${targets.targets.get('run_load')!}\n`;
+
+  it('fails where its east-c cannot run the unit, in its words, the log saying what the launch ran over', async () => {
+    // As one of an earlier release refuses a unit of a type it does not know
+    eastCScript('echo "Error: the unit is of another type" >&2; exit 2');
+    const delta = await deltaOf(edited);
+    const result = await launch(new LocalTaskRunner(repo), delta);
+    assert.equal(result.execution.state, 'failed');
+    assert.equal(result.execution.exitCode, 2);
+    assert.deepEqual(result.apply, { kind: 'left', why: 'its program did not succeed' });
+    assert.equal(result.log, `Error: the unit is of another type\ne3: ${ranOver(delta)}`);
+    assert.equal(runs(), 1);
   });
 
-  it('runs on east-node where a signal ended its east-c part way, over none of what that one wrote', async () => {
-    runnerScript('east-c', [
+  it('fails where a signal ended its east-c part way, storing none of what it wrote, and applies the delta when it is launched again', async () => {
+    eastCScript([
       'for last; do :; done',
       'dir=$(dirname "$last")',
       'mkdir -p "$dir/output" "$dir/patched-0.beast2.segments"',
@@ -335,67 +318,52 @@ describe('a mutation\'s program and its apply in one launch', {
       'kill -9 $$',
     ].join('\n'));
     const delta = await deltaOf(edited);
-    const killed = await launch(new LocalTaskRunner(repo), delta);
-    await assertApplied(killed, delta);
-    assert.match(killed.log, /^e3: east-c was ended by SIGKILL without recording a result for the unit, so it runs on east-node$/m);
-    assert.deepEqual(calls(), ['east-c', 'east-node']);
+    const runner = new LocalTaskRunner(repo);
+    const killed = await launch(runner, delta);
+    assert.equal(killed.execution.state, 'failed');
+    assert.deepEqual(killed.apply, { kind: 'left', why: 'its program did not succeed' });
+    assert.equal(killed.log, `e3: ${ranOver(delta)}e3: runner killed by SIGKILL\n`);
+    eastCScript();
+    await assertApplied(await launch(runner, delta), delta);
+    assert.equal(runs(), 2);
   });
 
-  it('runs on east-py in a project whose one runner it is, a delta the cache answers for too, and looks for the others once', async () => {
-    const unfound = (name: string, next: string): string => `e3: ${name} did not start \\(.*ENOENT.*\\) without recording a result for the unit, so it runs on ${next}\n`;
-    const runner = runnerOfOnly('east-py');
+  it('fails where its east-c is not there, or cannot be started, its log and its error saying which', async () => {
     const delta = await deltaOf(edited);
-    const first = await launch(runner, delta);
-    await assertApplied(first, delta);
-    assert.match(first.log, new RegExp(`^${unfound('east-c', 'east-node')}${unfound('east-node', 'east-py')}e3: its program took `));
-    const second = await launch(runner, delta);
-    await assertApplied(second, delta);
-    assert.match(second.log, /^e3: its program took /);
-    assert.deepEqual(calls(), ['east-py', 'east-py']);
-
-    // The program's execution is served from the cache, to a process that has not applied its delta, whose launch relays it
-    const spec = { taskHash: emits, inputHashes: [delta], targets };
-    const relayed = await executeLaunch(new LocalStorage(dirname(repo)), runnerOfOnly('east-py'), repo, spec, { anyRuntime: true });
-    assert.equal(relayed.execution.cached, true);
-    assert.deepEqual(relayed.apply, await modelApplied(storage, repo, targets, delta));
-    assert.deepEqual(calls(), ['east-py']);
-  });
-
-  it('fails where no runner is installed, its log naming each', async () => {
-    const none = await launch(runnerOfOnly(), await deltaOf(edited));
-    assert.equal(none.execution.state, 'failed');
-    assert.deepEqual(none.apply, { kind: 'left', why: 'its program did not succeed' });
-    assert.match(none.log, /^e3: east-c did not start .*\ne3: east-node did not start .*\ne3: east-py did not start \(.*ENOENT.*\)\n/);
-  });
-
-  it('fails where no runner runs the unit, its log saying what the launch ran over', async () => {
-    runnerScript('east-c', 'exit 2');
-    runnerScript('east-node', 'exit 2');
-    const delta = await deltaOf(edited);
-    const neither = await launch(new LocalTaskRunner(repo), delta);
-    assert.equal(neither.execution.state, 'failed');
-    assert.deepEqual(neither.apply, { kind: 'left', why: 'its program did not succeed' });
-    assert.match(neither.log, new RegExp(
-      `^e3: it ran task ${emits} over ${delta}; job 0 is primary, ${targets.targets.get('primary')!}; job 1 is run_load, ${targets.targets.get('run_load')!}$`, 'm'));
-    assert.deepEqual(calls(), ['east-c', 'east-node']);
+    const file = join(bin, 'east-c');
+    const failed = async (message: RegExp): Promise<void> => {
+      const result = await launch(new LocalTaskRunner(repo), delta);
+      assert.equal(result.execution.state, 'failed');
+      assert.deepEqual(result.apply, { kind: 'left', why: 'its program did not succeed' });
+      assert.match(result.execution.error ?? '', message);
+      assert.equal(result.log, `${result.execution.error}\n`, 'the log is the one line');
+    };
+    rmSync(file);
+    await failed(new RegExp(`^Error: e3 cannot run east-c: EAST_C_BINARY names ${file}, which is no file$`));
+    writeFileSync(file, 'no program', { mode: 0o644 });
+    await failed(new RegExp(`^Error: e3 cannot start ${file}\\. Failed to spawn: .*EACCES$`));
+    // As a binary whose loader the machine lacks fails to start
+    rmSync(file);
+    writeFileSync(file, '#!/no/such/loader\n', { mode: 0o755 });
+    await failed(new RegExp(`^Error: e3 cannot start ${file}, which is there: the loader it needs is not, .*ENOENT$`));
   });
 
   it('applies what its east-c had recorded doing before a signal ended it', async () => {
-    runnerScript('east-c', `${eastC} "$@"; kill -9 $$`);
+    eastCScript(`${eastC} "$@"; kill -9 $$`);
     const delta = await deltaOf(edited);
     await assertApplied(await launch(new LocalTaskRunner(repo), delta), delta);
-    assert.deepEqual(calls(), ['east-c'], 'and nothing is run again');
+    assert.equal(runs(), 1, 'and nothing is run again');
   });
 
   it('answers a refusal its east-c recorded before it was killed', async () => {
-    runnerScript('east-c', `${eastC} "$@"; kill -9 $$`);
+    eastCScript(`${eastC} "$@"; kill -9 $$`);
     const result = await launch(new LocalTaskRunner(repo), await deltaOf([['primary', idOf(3), variant('insert', jobOf(3))]]));
     assert.equal(result.execution.state, 'success', result.execution.error);
     assert.ok(result.apply.kind === 'refused' && result.apply.refusal === 'conflict', result.apply.kind);
-    assert.deepEqual(calls(), ['east-c'], 'a refusal is the answer, however its runner ended');
+    assert.equal(runs(), 1, 'a refusal is the answer, however its runner ended');
   });
 
-  it('fails the execution with a patch that recorded its failure, its log saying what the launch ran over, and tries no other runner', async () => {
+  it('fails the execution with a patch that recorded its failure, its log saying what the launch ran over', async () => {
     const delta = await deltaOf(edited);
     const primary = await DatasetSegments.open(storage, repo, targets.targets.get('primary')!);
     const lost = new Set(primary.manifest.entries.map((entry) => entry.hash));
@@ -409,7 +377,7 @@ describe('a mutation\'s program and its apply in one launch', {
     assert.match(result.execution.error ?? '', /the disk answered with an error/);
     assert.match(result.log, new RegExp(`^e3: its program took .*; the patch took .*; it ran task ${emits} over ${delta}; job 0 is primary, ${targets.targets.get('primary')!}; job 1 is `, 'm'));
     assert.deepEqual(result.apply, { kind: 'left', why: 'its program did not succeed' });
-    assert.deepEqual(calls(), ['east-c']);
+    assert.equal(runs(), 1);
   });
 
   it('runs nothing where a collection cannot be staged, as where an input cannot', async () => {
@@ -422,7 +390,7 @@ describe('a mutation\'s program and its apply in one launch', {
         },
       })), /^Error: the disk answered with an error$/);
     }
-    assert.deepEqual(calls(), []);
+    assert.equal(runs(), 0);
   });
 
   it('places of each collection only the segments its changes land in, whatever the store', async () => {
@@ -446,16 +414,22 @@ describe('a mutation\'s program and its apply in one launch', {
     }
   });
 
-  it('leaves the delta of an execution the cache served', async () => {
+  it('leaves the delta of an execution the cache served, which a launch of its own relays', async () => {
     const delta = await deltaOf(edited);
     const runner = new LocalTaskRunner(repo);
     await assertApplied(await launch(runner, delta), delta);
-    calls();
+    runs();
     const cached = await launch(runner, delta, { force: false });
     assert.equal(cached.execution.cached, true);
     assert.equal(cached.execution.outputHash, delta);
     assert.deepEqual(cached.apply, { kind: 'left', why: "its program's execution was served from the cache" });
-    assert.deepEqual(calls(), []);
+    assert.equal(runs(), 0);
+
+    // To a process that has not applied it, as another is
+    const relayed = await executeLaunch(new LocalStorage(dirname(repo)), new LocalTaskRunner(repo), repo, { taskHash: emits, inputHashes: [delta], targets });
+    assert.equal(relayed.execution.cached, true);
+    assert.deepEqual(relayed.apply, await modelApplied(storage, repo, targets, delta));
+    assert.equal(runs(), 1);
   });
 
   it('runs here though its runner has a body, as a rack\'s has, that runs work elsewhere: what it changes is here', async () => {
@@ -472,15 +446,14 @@ describe('a mutation\'s program and its apply in one launch', {
     };
     const runner = new LocalTaskRunner(repo, undefined, elsewhere);
     await assertApplied(await launch(runner, delta), delta);
-    assert.deepEqual(calls(), ['east-c']);
+    assert.equal(runs(), 1);
     // One whose delta the cache answers is applied by a launch of its own, here too
-    const spec = { taskHash: emits, inputHashes: [delta], targets };
-    const relayed = await executeLaunch(storage, runner, repo, spec, { anyRuntime: true });
+    const relayed = await executeLaunch(storage, runner, repo, { taskHash: emits, inputHashes: [delta], targets });
     assert.deepEqual(relayed.apply, await modelApplied(storage, repo, targets, delta));
-    assert.deepEqual([sent, calls()], [[], ['east-c']], 'no launch is sent');
+    assert.deepEqual([sent, runs()], [[], 1], 'no launch is sent');
     // And a task of the same runner still is
     assert.equal((await runner.execute(storage, emits, [delta], { force: true })).outputHash, delta);
-    assert.deepEqual([sent, calls()], [[emits], []]);
+    assert.deepEqual([sent, runs()], [[emits], 0]);
   });
 
   it('runs the function before a program, the program, and the patch of what it emits, all in one process', async () => {
@@ -508,16 +481,16 @@ describe('a mutation\'s program and its apply in one launch', {
 
     const result = await launch(new LocalTaskRunner(repo), hours, {}, storage, targets, task);
     await assertApplied(result, delta);
-    assert.deepEqual(calls(), ['east-c']);
+    assert.equal(runs(), 1);
     assert.match(result.log, /^e3: a function before its program took .*; its program took .*; the patch took .*\n$/);
   });
 
   it('is cancelled as any execution is, and applies nothing', async () => {
-    runnerScript('east-c', `touch ${JSON.stringify(join(project, 'running'))}; sleep 60`);
+    eastCScript(`touch ${JSON.stringify(join(bin, 'running'))}; sleep 60`);
     const aborting = new AbortController();
     const running = launch(new LocalTaskRunner(repo), await deltaOf(edited), { signal: aborting.signal });
     const deadline = Date.now() + 30_000;
-    while (!existsSync(join(project, 'running'))) {
+    while (!existsSync(join(bin, 'running'))) {
       assert.ok(Date.now() < deadline, 'the unit started');
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -526,7 +499,7 @@ describe('a mutation\'s program and its apply in one launch', {
     assert.equal(result.execution.state, 'error');
     assert.equal(result.execution.cancelled, true);
     assert.deepEqual(result.apply, { kind: 'left', why: 'its program did not succeed' });
-    assert.deepEqual(calls(), ['east-c'], 'a runner e3 stopped is not one that could not run');
+    assert.equal(runs(), 1);
   });
 
   it('keeps apart the launches that run at once', async () => {

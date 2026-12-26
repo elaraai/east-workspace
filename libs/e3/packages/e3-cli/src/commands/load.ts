@@ -367,7 +367,6 @@ async function resolveDeliveryLocal(
         total: result.size,
         taken: result.taken,
         ...(result.runners !== undefined && { runners: result.runners }),
-        ...(result.fallback !== undefined && { fallback: result.fallback }),
       });
       return { deliveryHash: result.hash, deliveryBytes: BigInt(result.size) };
     } catch (err) {

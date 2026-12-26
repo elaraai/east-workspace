@@ -9,8 +9,9 @@
  * An app's unit worker script calls {@link serveUnits}, and the e3 worker
  * starts as many of them as its pool is wide. Each runs the units it is sent
  * with east's `executeUnit` — the code east-node's `exec` runs — over the
- * unit's files in memory. east-node-std's platform functions are answered by
- * east-web-std's, so a task written for east-node runs unchanged; e3's own
+ * unit's files in memory. Its standard library is east-web-std, which a program
+ * that names no runner is given, and which answers for east-node-std's too, so
+ * a task written for east-node runs unchanged; e3's own platform functions
  * (`@elaraai/e3-api-client`'s `Platform`) reach the e3 worker that started the
  * unit worker; and an app adds its own packages.
  *
@@ -34,6 +35,7 @@ import type { HostMessage, WorkerMessage } from './execution/protocol.js';
 
 export {
   EAST_NODE_STD,
+  EAST_WEB_STD,
   STANDARD_PLATFORMS,
   type UnitPlatformContext,
   type UnitPlatformPackage,
@@ -49,9 +51,9 @@ export interface ServeUnitsOptions {
    * An app's platform packages, by the name a runner lists each under in a
    * unit: its platform functions, or what makes them for each unit from the
    * unit's console and the port of its host's services. Served beside the
-   * standard ones ({@link STANDARD_PLATFORMS}): east-node-std's, which
-   * east-web-std answers, and e3's own; a package of one of their names here
-   * is served instead.
+   * standard ones ({@link STANDARD_PLATFORMS}): east-web-std, under its own
+   * name and east-node-std's, and e3's own; a package of one of their names
+   * here is served instead.
    */
   readonly platforms?: UnitPlatforms;
 }

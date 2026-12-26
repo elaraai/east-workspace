@@ -16,10 +16,10 @@
  *   behind, and the stopped piece is recorded `interrupted`, naming its
  *   runner's pid — under one piece at a time, and under `--jobs 4` with the
  *   stage's three other pieces running once its first has finished, on
- *   east-node and, when on PATH, on east-c.
+ *   east-node and on east-c.
  *
  * The task reads its input through `e3.partition`, split into four pieces by
- * the test's piece size, and runs on east-node, e3's default runner, unless a
+ * the test's piece size, and runs on east-node unless a
  * case says otherwise. Its body marks that it runs and then spins while a hold
  * file exists, so each case stops a piece mid-computation, and a run with the
  * same inputs completes once the hold file is gone. A stage runs its first
@@ -34,7 +34,6 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import e3, { type Runner } from '@elaraai/e3';
@@ -61,15 +60,10 @@ const CANCELLED_UNIT = 'cancelled: e3 stopped the runner because the run was abo
 /** Pieces of 64 to 1024 stored bytes: a piece a segment of the table. */
 const PIECES = { E3_TEST_PIECE_BYTES: '256' };
 
-/** Whether `binary` resolves on PATH and answers `version`. */
-function onPath(binary: string): boolean {
-  return spawnSync(binary, ['version'], { stdio: 'ignore' }).status === 0;
-}
-
 const EAST_NODE: Runner = { runtime: 'east-node', platforms: ['@elaraai/east-node-std'] };
-const KILL_RUNNERS: { name: string; runner: Runner; available: boolean }[] = [
-  { name: 'east-node', runner: EAST_NODE, available: true },
-  { name: 'east-c', runner: { runtime: 'east-c', platforms: ['east-c-std'] }, available: onPath('east-c') },
+const KILL_RUNNERS: { name: string; runner: Runner }[] = [
+  { name: 'east-node', runner: EAST_NODE },
+  { name: 'east-c', runner: { runtime: 'east-c', platforms: ['east-c-std'] } },
 ];
 
 describe('stopped executions', () => {
@@ -277,9 +271,9 @@ describe('stopped executions', () => {
     await assertKillMinusNine(EAST_NODE, 1, 1);
   });
 
-  for (const { name, runner, available } of KILL_RUNNERS) {
+  for (const { name, runner } of KILL_RUNNERS) {
     it(`kill -9 of e3 with three pieces running on ${name}: every runner exits, and the next run sweeps every scratch directory and records each piece interrupted`,
-      { skip: available ? false : `${name} not on PATH` }, async () => {
+      async () => {
         await assertKillMinusNine(runner, 4, 3);
       });
   }

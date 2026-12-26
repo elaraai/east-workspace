@@ -91,7 +91,8 @@ export interface TestRackAgentOptions {
   fetch?: typeof fetch;
   /** Pins a TLS hub's certificate by its SHA-256, as a worker does; ignored when fetch is given. */
   certificateSha256?: string;
-  /** Advertises supported runner tiers. */
+  /** Advertises supported runner tiers: by default east-c's, which work whose
+   *  author named no runner asks for, and east-node's. */
   tiers?: string[];
   /** Limits concurrent executions. */
   capacity?: number;
@@ -252,7 +253,7 @@ export class TestRackAgent {
   constructor(private readonly options: TestRackAgentOptions) {
     this.repo = join(options.workDir, 'repo');
     this.transport = options.fetch ?? (options.certificateSha256 === undefined ? fetch : pinnedFetch(options.certificateSha256));
-    this.tiers = options.tiers ?? ['node'];
+    this.tiers = options.tiers ?? ['c', 'node'];
     this.version = options.agentVersion ?? `0.5.0+e3.${E3_RACK_VERSION}`;
     this.capacity = options.capacity ?? options.resources?.cores ?? 1;
     if (!Number.isSafeInteger(this.capacity) || this.capacity < 1) throw new Error('Test rack capacity must be a positive integer');

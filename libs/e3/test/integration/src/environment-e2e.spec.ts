@@ -50,7 +50,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,7 +68,6 @@ const TEMPLATE_DIR = join(WORKSPACE_LIBS, 'create', 'templates', 'e3');
 // without libs/create — CI builds scaffold-core before running these suites,
 // and a local run without it skips with a pointer.
 const SCAFFOLD_CORE_DIST = join(WORKSPACE_LIBS, 'create', 'packages', 'scaffold-core', 'dist', 'index.js');
-const EAST_NODE_STD = join(WORKSPACE_LIBS, 'east-node', 'packages', 'east-node-std');
 const hasScaffoldCore = existsSync(SCAFFOLD_CORE_DIST);
 const SKIP_NO_SCAFFOLD = 'scaffold-core not built — run `pnpm -r build` in libs/create first';
 
@@ -176,25 +175,9 @@ async function scaffoldMultiPackageProject(
   return result.projectDir;
 }
 
-/**
- * A directory whose `node_modules` holds this tree's stdlib, to run the e3 CLI
- * from: a task on the DEFAULT runner (east-node + `@elaraai/east-node-std`)
- * resolves the stdlib through the runner search dirs e3 derives from its own
- * cwd — the project root, in a user's project. Here the project is deleted
- * before the run, so the CLI runs from this stand-in (as `verbose.spec.ts`
- * builds one for the runner directly).
- */
-function stdlibSearchDir(testDir: string): string {
-  const searchDir = join(testDir, 'search');
-  const nm = join(searchDir, 'node_modules', '@elaraai');
-  mkdirSync(nm, { recursive: true });
-  symlinkSync(EAST_NODE_STD, join(nm, 'east-node-std'), 'junction');   // a junction needs no privilege on Windows; a directory link elsewhere
-  return searchDir;
-}
-
-/** Import zip into a fresh repo, deploy, run the dataflow (the e3 CLI in `cwd`), return a dataset value. */
+/** Import zip into a fresh repo, deploy, run the dataflow, return a dataset value. */
 async function importDeployRun(
-  testDir: string, zipPath: string, pkgRef: string, outputPath: string, cwd: string = testDir,
+  testDir: string, zipPath: string, pkgRef: string, outputPath: string,
 ): Promise<string> {
   const repoDir = join(testDir, 'repo');
   const steps: string[][] = [
@@ -205,7 +188,7 @@ async function importDeployRun(
     ['dataflow', 'run', repoDir, 'ws'],
   ];
   for (const args of steps) {
-    const result = await runE3Command(args, cwd);
+    const result = await runE3Command(args, testDir);
     assert.strictEqual(result.exitCode, 0,
       `e3 ${args.join(' ')} failed:\n${result.stderr}\n${result.stdout}`);
   }
@@ -494,7 +477,7 @@ describe('execution environments e2e — python multi-package scaffold, AUTO-der
       rmSync(projectDir, { recursive: true, force: true });
       assert.ok(!existsSync(projectDir));
 
-      const output = await importDeployRun(testDir, zipPath, 'shop@1.0.0', 'priced', stdlibSearchDir(testDir));
+      const output = await importDeployRun(testDir, zipPath, 'shop@1.0.0', 'priced');
       assert.match(output, /4(\.0*)?/, `expected mean of [2,4,6] = 4, got: ${output}`);
       // The environment it ran from holds what the task runs with and no more
       // (#1654): the member, the runtime, and the stock platform package its
@@ -570,7 +553,7 @@ describe('execution environments e2e — node multi-package scaffold, AUTO-deriv
       rmSync(projectDir, { recursive: true, force: true });
       assert.ok(!existsSync(projectDir));
 
-      const output = await importDeployRun(testDir, zipPath, 'shop@1.0.0', 'api_scaled', stdlibSearchDir(testDir));
+      const output = await importDeployRun(testDir, zipPath, 'shop@1.0.0', 'api_scaled');
       assert.match(output, /42/, `expected ceil(21 * 2.0) = 42, got: ${output}`);
       const seriesOut = await runE3Command(['dataset', 'get', join(testDir, 'repo'), 'ws.api_scaled_series'], testDir);
       assert.strictEqual(seriesOut.exitCode, 0, `dataset get failed:\n${seriesOut.stderr}`);

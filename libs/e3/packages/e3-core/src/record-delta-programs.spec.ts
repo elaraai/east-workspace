@@ -5,9 +5,9 @@
 
 /**
  * The programs a stored change is applied with (`record-delta-programs.ts`),
- * each run as a task named for east-c, as e3 runs it: on east-node where a
- * machine has no east-c. What a delta's merge makes of two changes of one key,
- * and what each program that reads a change gives the patch it is for.
+ * each run as a task on east-c, as e3 runs it. What a delta's merge makes of
+ * two changes of one key, and what each program that reads a change gives the
+ * patch it is for.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -79,7 +79,7 @@ describe('the programs of a stored change, as e3 runs them', () => {
       environment: none,
     }));
     let stderr = '';
-    const result = await runner.execute(storage, task, inputs, { force: true, anyRuntime: true, onStderr: (text) => { stderr += text; } });
+    const result = await runner.execute(storage, task, inputs, { force: true, onStderr: (text) => { stderr += text; } });
     if (result.state === 'success') return { output: (await datasetRead(storage, repo, result.outputHash!)).value };
     return { refused: `${stderr}${result.error ?? ''}` };
   }

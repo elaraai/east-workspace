@@ -487,6 +487,21 @@ export class DeliveryRefusedError extends E3Error {
   }
 }
 
+/**
+ * Thrown when the program of a stock runner is not on this machine, before
+ * anything is started: the message says why, and what to install.
+ */
+export class RunnerNotFoundError extends E3Error {
+  constructor(
+    /** The runner, as its command is named */
+    public readonly runner: string,
+    /** Why there is none, and what to do */
+    public readonly reason: string,
+  ) {
+    super(`e3 cannot run ${runner}: ${reason}`);
+  }
+}
+
 // =============================================================================
 // Task Errors
 // =============================================================================

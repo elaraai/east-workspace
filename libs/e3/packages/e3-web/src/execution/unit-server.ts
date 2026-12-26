@@ -9,10 +9,10 @@
  * runs one over a directory.
  *
  * The platform functions a unit lists are resolved by package name, from the
- * packages its worker serves: east-node-std's name is answered by
- * east-web-std's platform, whose console writes to the unit's logs as it
- * writes; e3-api-client's by e3's own platform functions, bound to the e3
- * worker that started the unit worker; and an app adds its own packages. A
+ * packages its worker serves: east-web-std's platform, whose console writes to
+ * the unit's logs as it writes, which answers to its own name and to
+ * east-node-std's; e3-api-client's by e3's own platform functions, bound to the
+ * e3 worker that started the unit worker; and an app adds its own packages. A
  * package the worker does not serve fails the unit, naming the package; a
  * platform function a package does not provide fails it at compile, naming
  * the function, as east's compile names it. A unit that failed, and a patch
@@ -78,21 +78,32 @@ export type UnitPlatformPackage =
  *  each under in a unit. */
 export type UnitPlatforms = Readonly<Record<string, UnitPlatformPackage>>;
 
+/** The browser's own standard library, which a program that names no runner is
+ *  given (`WebTaskRunner.defaultRunner`). */
+export const EAST_WEB_STD = '@elaraai/east-web-std';
+
 /** The name a runner lists east-node-std's platform functions under. */
 export const EAST_NODE_STD = '@elaraai/east-node-std';
 
+/** The standard library, for one unit. */
+const webStd: UnitPlatformPackage = (context) =>
+  createWebPlatform({ console: context.console, ...(context.signal !== null && { signal: context.signal }) });
+
 /**
  * The packages every unit worker serves:
- * - east-node-std's name, answered by east-web-std's platform, so a task
- *   written for east-node runs unchanged in a browser. Its console writes to
- *   the unit's logs, each unit has a Random generator of its own, and its
- *   sleeps stop with the unit where the host cannot end the unit's thread;
+ * - east-web-std ({@link EAST_WEB_STD}), the browser's standard library. Its
+ *   console writes to the unit's logs, each unit has a Random generator of its
+ *   own, and its sleeps stop with the unit where the host cannot end the unit's
+ *   thread;
+ * - east-node-std's name, answered by the same platform, so a task whose author
+ *   named east-node runs unchanged in a browser;
  * - e3-api-client's name ({@link E3_PLATFORM}), answered by e3's own platform
  *   functions bound to the e3 worker that started the unit worker, so a task
  *   that calls `Platform.workspaceList` lists the in-page e3's workspaces.
  */
 export const STANDARD_PLATFORMS: UnitPlatforms = {
-  [EAST_NODE_STD]: (context) => createWebPlatform({ console: context.console, ...(context.signal !== null && { signal: context.signal }) }),
+  [EAST_WEB_STD]: webStd,
+  [EAST_NODE_STD]: webStd,
   [E3_PLATFORM]: e3Platform,
 };
 

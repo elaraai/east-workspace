@@ -138,8 +138,7 @@ export async function buildRecordIndexes(
     let failure: IndexBuildFailure | undefined;
     await eachAtMost([...sources.keys()].sort(compareString), OBJECT_CONCURRENCY, async (source) => {
       if (failure !== undefined) return;
-      // An index's program is pure: any runtime runs it alike (#1573)
-      const result = await runner.execute(storage, taskHash, [sources.get(source)!], { ...run, anyRuntime: true });
+      const result = await runner.execute(storage, taskHash, [sources.get(source)!], run);
       const what = `building index '${name}'${source === PLAIN_SOURCE ? '' : ` for source '${source}'`}`;
       if (result.cancelled) failure ??= { kind: 'failed', exitCode: -1, stderr: 'aborted' };
       else if (result.state === 'failed') {

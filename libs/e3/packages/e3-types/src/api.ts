@@ -39,7 +39,7 @@ import { StructureType, TreePathType } from './structure.js';
 import { RecordLoadStateType } from './record-load.js';
 import { StopReasonType } from './execution.js';
 import { IntakeFileType } from './intake.js';
-import { RunnerType } from './runner.js';
+import { ProgramRunnerType, RunnerType } from './runner.js';
 import { FunctionInputType } from './function.js';
 import { TaskBodyType, TaskInputType, TaskOutputType, TaskPartitionType, TaskRoleType } from './task.js';
 import { DataflowForceType, RequeueReasonType, StageUnitType } from './dataflow.js';
@@ -759,7 +759,10 @@ export const TaskListItemType = StructType({
  * @property hash - Task definition hash
  * @property body - What the task runs: an East program, a command, a loop's
  *   step, or the steps of the loop it collects
- * @property runner - The runtime it runs on
+ * @property runner - The runner its author named; `default` when they named none
+ * @property runtime - What it runs on here, by name: the runtime its runner
+ *   names, `custom` for a command, or, where its author named none, the
+ *   server's own
  * @property inputs - The datasets it reads, each with its partition
  * @property output - Where its output goes, and how it is made
  * @property role - What its output is for: data, or a ui with what it binds
@@ -768,7 +771,8 @@ export const TaskDetailsType = StructType({
   name: StringType,
   hash: StringType,
   body: TaskBodyType,
-  runner: RunnerType,
+  runner: ProgramRunnerType,
+  runtime: StringType,
   inputs: ArrayType(TaskInputType),
   output: TaskOutputType,
   role: TaskRoleType,
@@ -1500,7 +1504,9 @@ export const FunctionCallRequestType = StructType({
  *   record one of `inputs` reads; empty for a function that takes none
  * @property argTypes - The types of the arguments a caller passes
  * @property outputType - The result's type
- * @property runner - The runtime it runs on
+ * @property runner - The runner its author named; `default` when they named none
+ * @property runtime - What a call runs on here, by name, as
+ *   {@link TaskDetailsType} says a task's
  */
 export const FunctionSignatureType = StructType({
   name:       StringType,
@@ -1508,7 +1514,8 @@ export const FunctionSignatureType = StructType({
   drafts:     ArrayType(StringType),
   argTypes:   ArrayType(EastTypeType),
   outputType: EastTypeType,
-  runner:     RunnerType,
+  runner:     ProgramRunnerType,
+  runtime:    StringType,
 });
 
 /**

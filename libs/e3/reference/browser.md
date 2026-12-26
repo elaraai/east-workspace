@@ -8,8 +8,8 @@ Web Locks), every East program on a pool of Web Workers, and e3's whole API
 answered in the page by e3-api-server's own routes. An app is three scripts:
 
 ```typescript
-// unit.worker.ts — where East programs run: east-web-std answers for east-node-std's
-// platform functions, and e3's own (e3-api-client's Platform) reach the e3 worker
+// unit.worker.ts — where East programs run, with east-web-std's platform functions
+// and e3's own (e3-api-client's Platform), which reach the e3 worker
 import { serveUnits } from '@elaraai/e3-web/units';
 serveUnits();
 ```

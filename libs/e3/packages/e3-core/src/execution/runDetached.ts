@@ -26,11 +26,13 @@ import { tmpdir } from 'os';
 import { randomBytes } from 'crypto';
 import { encodeBeast2SegmentsFor, readBeast2Manifest, spliceBeast2 } from '@elaraai/east';
 import { manifestByteSize } from '@elaraai/e3-types';
+import { RunnerNotFoundError } from '../errors.js';
 import type { DetachedResult, DetachedRunOptions, DetachedSpec } from './interfaces.js';
 import { giveDirectory, spawnAndCapture, stageInput, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
+import { runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
 import { SegmentFetcher } from './segment-fetch.js';
 import { callScratchDir } from './scratch.js';
-import { stageCallUnit, unitArgv } from './units.js';
+import { localRunnerOf, stageCallUnit, unitArgv } from './units.js';
 import { unitThreads, type Budget, type Grant } from './budget.js';
 import { unitCgroups } from './cgroups.js';
 import { uuidv7 } from '../uuid.js';
@@ -79,8 +81,9 @@ export async function runDetached(
 
   // A stock runner runs the call as a unit, and exits with this process: the
   // stdin lifeline pipe below and `--exit-with-parent` on its command line.
-  // A custom command is given `run`'s arguments, and left alone.
-  const runner = spec.runner;
+  // A custom command is given `run`'s arguments, and left alone. A function
+  // that names no runner runs on this machine's own.
+  const runner = localRunnerOf(spec.runner);
   const stock = runner.type !== 'custom';
   // Where placing an object is a download, a stock runner's dataset argument
   // is staged without its segments, and placed as the runner asks for them.
@@ -113,13 +116,23 @@ export async function runDetached(
     const fetching = fetcher !== null && fetcher.size > 0;
     if (fetching) fetcher.start();
     const outputPath = path.join(scratchDir, 'output.beast2');
-    const args = runner.type === 'custom'
-      ? [...runner.value.command, ...inputs.flatMap((input) => ['-i', input]), '-o', outputPath, program]
-      : unitArgv(runner, await stageCallUnit(scratchDir, runner, program, inputs, outputPath, unitThreads(budget), fetching), options.verbose);
-
-    const searchDirs = options.runnerSearchDir
-      ? [options.runnerSearchDir, process.cwd()]
-      : [process.cwd()];
+    const search: RunnerSearch = {
+      extraBins: options.extraBins,
+      searchDirs: options.runnerSearchDir ? [options.runnerSearchDir, process.cwd()] : [process.cwd()],
+      env: settings.env,
+    };
+    let args: string[];
+    if (runner.type === 'custom') {
+      args = [...runner.value.command, ...inputs.flatMap((input) => ['-i', input]), '-o', outputPath, program];
+    } else {
+      const unit = await stageCallUnit(scratchDir, runner, program, inputs, outputPath, unitThreads(budget), fetching);
+      try {
+        args = unitArgv(runner, unit, options.verbose, runnerProgram(runner, search));
+      } catch (err) {
+        if (!(err instanceof RunnerNotFoundError)) throw err;
+        return { kind: 'failed', exitCode: -1, stdout: '', stderr: `Error: ${err.message}`, stdoutTruncated: false, stderrTruncated: false };
+      }
+    }
 
     // A call aborted while it waits for the budget never spawns, and ends as
     // an aborted run does. It is a user task to the budget's guard, stopped
@@ -144,10 +157,8 @@ export async function runDetached(
         timeoutMs: spec.limits.timeoutMs,
         signal: options.signal,
         maxLogBytes: spec.limits.maxLogBytes,
-        searchDirs,
-        extraBins: options.extraBins,
+        ...search,
         stdinLifeline: stock,
-        env: settings.env,
         uid: settings.uid,
         gid: settings.gid,
         extraEnv: options.extraEnv,
@@ -187,9 +198,12 @@ export async function runDetached(
     }
 
     if (result.exitCode !== 0) {
-      // Spawn failures (exitCode null) also land here; surface the error
-      // text on stderr so the caller sees why nothing ran.
-      if (result.exitCode === null && result.error) {
+      // A runner that never started also lands here: its words go on stderr,
+      // so the caller sees why nothing ran.
+      const unstarted = stock ? startFailure(args[0]!, result) : null;
+      if (unstarted !== null) {
+        streams.stderr = `Error: ${unstarted}`;
+      } else if (result.exitCode === null && result.error) {
         streams.stderr = streams.stderr ? `${streams.stderr}\n${result.error}` : result.error;
       }
       return { kind: 'failed', exitCode: result.exitCode ?? -1, ...streams };

@@ -33,7 +33,7 @@ import { STANDARD_PLATFORMS, UnitServer, type UnitPlatforms } from './unit-serve
  */
 export interface InProcessUnitsOptions {
   /** An app's platform packages, by the name a runner lists each under:
-   *  served beside the standard ones — east-node-std's and e3's own — as
+   *  served beside the standard ones — east-web-std and e3's own — as
    *  `serveUnits({ platforms })` serves them in a Web Worker */
   readonly platforms?: UnitPlatforms;
 }

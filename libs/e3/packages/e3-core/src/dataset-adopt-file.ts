@@ -176,7 +176,7 @@ export async function objectAdoptFile(
   }, intakeDelivery);
   await unchanged();
   await rememberDelivery(storage, repo, sourceHash, taken);
-  return { hash: taken.hash, size, taken: 'taken', runners: taken.runners, ...(taken.fallback !== undefined && { fallback: taken.fallback }) };
+  return { hash: taken.hash, size, taken: 'taken', runners: taken.runners };
 }
 
 /**

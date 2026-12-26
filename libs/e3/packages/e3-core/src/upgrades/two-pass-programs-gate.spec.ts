@@ -42,7 +42,7 @@ describe('two-pass-programs-gate', () => {
   it('keeps out a release that does not know it', async () => {
     const storage = await repository();
     const at = REPOSITORY_UPGRADES.indexOf(twoPassProgramsGate);
-    assert.equal(at, REPOSITORY_UPGRADES.length - 1, 'the last step: a release appends its own');
+    assert.notEqual(at, -1, 'a step this release knows');
     REPOSITORY_UPGRADES.splice(at, 1);
     try {
       await assert.rejects(repositoryOpen(storage, 'repo'), (err: unknown) => err instanceof RepoLayoutError && err.upgrade?.name === TWO_PASS_PROGRAMS_GATE);

@@ -26,11 +26,8 @@
  * - **The calls.** Each benchmark query planned as the builder plans it
  *   (`planQuery`, every dataset weighed by e3's status — its stored bytes and
  *   rows — as the builder weighs it), as a split call
- *   on east-c — the first `east-c` on PATH, which the run refuses to start
- *   when e3 would run another: e3 looks a runner up in every
- *   `node_modules/.bin` and the first `.venv` above the data's directory and
- *   the working directory before PATH (`testing/runners.ts`), and the report
- *   names the file it runs — or, for a join of the
+ *   on east-c — the one e3 runs: this tree's build, or the file
+ *   `EAST_C_BINARY` names, which the report says — or, for a join of the
  *   orders with the shipments, both larger than a piece, as a re-keyed join's
  *   two (#942), and run in this process through e3-core (`splitCallPrepare`,
  *   `splitCallRun`, `splitCallResult`) with a server's ceilings raised, so a
@@ -83,6 +80,7 @@ import {
     LocalStorage, LocalTaskRunner, datasetAdoptFile, executionGet, executionList, executionListIds, executionReadLog, oneShotExecute, packageImport,
     pruneHistory, repoInit, resolveBudget, splitCallPrepare, splitCallResult, splitCallRun, workspaceCreate, workspaceDeploy, workspaceGetDatasetStatus,
 } from '@elaraai/e3-core';
+import { runnerFile } from '@elaraai/e3-core/test';
 import {
     draftPlan, planQuery, prepareQuery, queryResultOf, type PlanOptions, type QueryPlan, type QueryReading, type QueryResult, type SourceWeight,
 } from '@elaraai/e3-ui-components/query';
@@ -90,7 +88,6 @@ import {
     CUSTOMERS, CUSTOMER_COUNT, CustomersType, ORDERS, OrdersType, QUERIES, REGIONS, ROOT, SHIPMENTS, ShipmentsType, THRESHOLD, customerId, customers, orders,
     shipmentOf,
 } from './testing/query-bench.js';
-import { assertPathsRunner, runnerFile } from './testing/runners.js';
 
 const enabled = process.env['E3_QUERY_SCALE'] === '1';
 
@@ -551,11 +548,9 @@ describe('query plans at scale (E3_QUERY_SCALE=1)', { skip: !enabled }, () => {
     const budget = resolveBudget();
 
     before(() => {
-        // Each size's repository is made in DIR, so e3 looks east-c up from there, beside the working directory.
-        const repoAt = join(DIR, 'repo');
-        const eastC = runnerFile('east-c', repoAt);
-        assert.ok(eastC !== null, 'e3 finds no east-c: build it Release (cmake -DCMAKE_BUILD_TYPE=Release) and put it first on PATH');
-        assertPathsRunner('east-c', eastC, repoAt);
+        // Each size's repository is made in DIR.
+        const eastC = runnerFile('east-c', join(DIR, 'repo'));
+        assert.ok(eastC !== null, 'e3 finds no east-c: build it Release (cmake -DCMAKE_BUILD_TYPE=Release), and name it with EAST_C_BINARY');
         mkdirSync(DIR, { recursive: true });
         appendFileSync(join(DIR, 'report.md'), `\n### ${new Date().toISOString()}\n\n${environment(eastC, budget)}\n`);
     });

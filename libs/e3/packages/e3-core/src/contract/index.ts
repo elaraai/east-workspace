@@ -4,9 +4,10 @@
  */
 
 /**
- * The contract suites every storage backend runs: each registers its cases
- * over a backend its caller sets up. e3-core runs them over its local and
- * in-memory backends; another backend runs them over its own.
+ * The contract suites every storage backend runs, and the one every runner
+ * does: each registers its cases over a backend, or a runner, its caller sets
+ * up. e3-core runs them over its local and in-memory backends and its local
+ * runner; another implementation runs them over its own.
  */
 
 export type { BackendContext, BackendDamage, BackendSetup } from './setup.js';
@@ -37,3 +38,4 @@ export { workspaceStatusTests } from './workspace-status.js';
 export { workspaceDeployTests } from './workspace-deploy.js';
 export { workspaceCopyTests } from './workspace-copy.js';
 export { workspaceBundleTests } from './workspace-bundle.js';
+export { defaultRunnerTests, type RunnerContext, type RunnerSetup } from './default-runner.js';

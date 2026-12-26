@@ -128,6 +128,7 @@ import {
 import { TrackedChannelStore } from "./tracked-channel.js";
 import { trackDatasetPath } from "./bind-runtime.js";
 import { type ReactiveDatasetCacheInterface } from "./dataset-store.js";
+import { runnerFailureOf } from "./runner-failure.js";
 import type { TreePath } from "@elaraai/e3-types";
 
 // =============================================================================
@@ -371,7 +372,8 @@ function errorOfMutationResult(result: MutationResult): RecordError {
         case "failed":
             return {
                 kind: variant("failed", { exitCode: outcome.value.exitCode }),
-                message: `reducer exited with code ${outcome.value.exitCode}`,
+                // What failed it, in its runner's words or e3's of a runner it could not start; a runner killed says none
+                message: runnerFailureOf(outcome.value.stderr)?.message ?? `reducer exited with code ${outcome.value.exitCode}`,
                 stderr: outcome.value.stderr,
             };
         case "timed_out":

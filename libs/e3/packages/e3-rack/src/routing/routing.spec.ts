@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { BlobType, DictType, East, IntegerType, StringType, encodeBeast2For, encodeEastIR, equalFor, none, some, toEastTypeValue, variant } from '@elaraai/east';
 import { InMemoryStorage, LocalStorage, repoInit, uuidv7, type DetachedCallRequest, type TaskBodyRequest } from '@elaraai/e3-core';
 import {
-  EnvironmentSpecType, TASK_OBJECT_KIND, TaskObjectType, type EnvironmentSpec, type RunnerValue, type TaskObject,
+  EnvironmentSpecType, TASK_OBJECT_KIND, TaskObjectType, type EnvironmentSpec, type ProgramRunnerValue, type RunnerValue, type TaskObject,
 } from '@elaraai/e3-types';
 import { DEFAULT_RACK_POLICY, RACK_SIZES, RackPolicyError, RackPolicyType, loadPolicy, policyPath, removeRule, savePolicy, selectTask, setEnabled, setMode, setRule } from './policy.js';
 import { rackTierFor } from './tiers.js';
@@ -139,6 +139,10 @@ it('maps only each runtime’s own stock platforms to a rack tier', () => {
   assert.deepEqual(rackTierFor(variant('east_node', { platforms: ['east-py-std'], decode })), { ineligible: 'non-stock-platform:east-py-std' });
   assert.deepEqual(rackTierFor(variant('east_py', { platforms: ['mine'], decode })), { ineligible: 'non-stock-platform:mine' });
   assert.deepEqual(rackTierFor(variant('custom', { command: ['mine'] })), { ineligible: 'custom-runner' });
+  // One whose author named no runner runs on east-c there as it does here, and takes no GPU
+  assert.deepEqual(rackTierFor(variant('default', null)), { tier: 'c' });
+  assert.deepEqual(rackTierFor(variant('default', null), { environment: true }), { tier: 'c' });
+  assert.deepEqual(rackTierFor(variant('default', null), { gpu: true }), { ineligible: 'gpu-not-east-py' });
 });
 
 it('takes a platform package a task\'s environment carries, and gives a GPU to an east-py task and an east-c-datascience task alone, on the tier a rack gives its GPU to', () => {
@@ -372,7 +376,7 @@ it('judges a call as a task is judged: its rule by fn:<name>, or every call unde
   const node = variant('east_node', { platforms: [] as string[], decode: variant('lazy', null) });
   const limits = { timeoutMs: 1000, maxResultBytes: 1024, maxLogBytes: 1024 };
   /** A call of the program, named `score` unless a name is given, or none. */
-  const call = (bodyIr: Uint8Array, more: { name?: string | null; runner?: RunnerValue; environment?: string } = {}): DetachedCallRequest => ({
+  const call = (bodyIr: Uint8Array, more: { name?: string | null; runner?: ProgramRunnerValue; environment?: string } = {}): DetachedCallRequest => ({
     repo: 'repo', settings: {},
     spec: { bodyIr, args: [], runner: more.runner ?? node, limits, ...(more.environment !== undefined && { environment: more.environment }) },
     options: more.name === null ? {} : { functionName: more.name ?? 'score' },
@@ -393,6 +397,8 @@ it('judges a call as a task is judged: its rule by fn:<name>, or every call unde
   const allowed = new EligibilityEvaluator(setRule(DEFAULT_RACK_POLICY, 'fn:score', 'rack', { allowHostCoupled: true }));
   assert.deepEqual(await allowed.evaluateCall(call(coupled), storage), eligible);
   assert.deepEqual(await flagged.evaluateCall(call(pure, { runner: variant('custom', { command: ['mine'] }) }), storage), { eligible: false, reason: 'custom-runner' });
+  assert.deepEqual(await flagged.evaluateCall(call(pure, { runner: variant('default', null) }), storage), { ...eligible, tier: 'c', size: 'medium' },
+    'a function whose author named no runner, on east-c');
   assert.deepEqual(await flagged.evaluateCall(call(new Uint8Array([1])), storage), { eligible: false, reason: 'unscannable' });
   // An environment is judged as a task's is
   const tools = await storeSpec(storage, variant('tools', { files: [] }));
