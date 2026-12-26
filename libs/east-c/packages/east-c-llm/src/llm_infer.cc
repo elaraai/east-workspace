@@ -452,6 +452,7 @@ std::vector<llama_token> encode_prompt(const std::shared_ptr<CachedModel> &cm,
                                        const std::string &protocol, const ParsedInferCfg &cfg,
                                        const char *fn, const std::string &what)
 {
+    check_reasoning(msgs, protocol, fn, what);
     const struct llama_vocab *vocab = llama_model_get_vocab(cm->model);
     std::vector<llama_token> ids = tokenize_segments(
         vocab,
@@ -830,6 +831,7 @@ EvalResult body_llm_score_logprobs(EastValue **args, size_t num_args, EastType *
     auto cm = get_or_load_model(path, dev.n_gpu_layers, fn);
     const struct llama_vocab *vocab = llama_model_get_vocab(cm->model);
 
+    check_reasoning(msgs, protocol, fn, "the conversation");
     std::vector<PromptSegment> prompt_segments =
         format_chat_segments(msgs, protocol, cfg.reasoning_effort, /*add_generation_prompt=*/false);
     std::vector<llama_token> ids = tokenize_segments(vocab, prompt_segments, /*add_bos=*/true);

@@ -9,8 +9,10 @@ Provides ``llm_export_gguf_lora``, ``llm_finetune_sft``, and ``llm_finetune_grpo
 
 from __future__ import annotations
 
+import functools
 import math
 import os
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -45,6 +47,7 @@ from east_py_llm._runtime import (
 )
 from east_py_llm._tokenizer import (
     ChatMessage,
+    check_reasoning,
     format_chat_segments,
     format_sft_example_tokens,
     opens_reasoning,
@@ -64,7 +67,95 @@ from east_py_llm.types import (
 )
 
 if TYPE_CHECKING:
-    from east_py_llm._model import _LoraParam
+    from east_py_llm._model import GgufCausalLM, _LoraParam
+
+
+def _seeded(train: Callable[..., EastStruct]) -> Callable[..., EastStruct]:
+    """Run ``train`` with torch's own generators at ``config.seed``, and put them back after it.
+
+    Dropout draws from them, and a checkpoint keeps them for the pass that is made again.
+    """
+
+    @functools.wraps(train)
+    def run(*args: Any) -> EastStruct:
+        _check_llm_support()
+        import torch
+
+        seed = int(args[-1]["seed"]) & 0x7FFFFFFF
+        devices = [torch.cuda.current_device()] if torch.cuda.is_available() else []
+        with torch.random.fork_rng(devices=devices):
+            torch.random.default_generator.manual_seed(seed)
+            if devices:
+                torch.cuda.manual_seed(seed)
+            return train(*args)
+
+    return run
+
+
+def _trainable_lora(
+    lm: GgufCausalLM, model: EastStruct, init_adapter: EastVariant, config: EastStruct, fn: str
+) -> tuple[dict[str, _LoraParam], E3LlmAdapter | None]:
+    """What is trained: a new adapter of ``config.lora``, or the one to go on from, at its own scale.
+
+    An adapter goes on at the rank, alpha, scaling and target modules it has. A config that
+    says otherwise is an error: its numbers mean nothing on another adapter's weights.
+    """
+    import torch
+
+    from east_py_llm._model import TARGET_MODULE_TO_GGUF
+
+    lora = config["lora"]
+    rank, alpha, use_rslora = int(lora["rank"]), float(lora["alpha"]), bool(lora["use_rslora"])
+    loras = lm.create_lora_params(
+        rank=rank,
+        alpha=alpha,
+        dropout=float(lora["dropout"]),
+        target_modules=[str(x) for x in lora["target_modules"]],
+        use_rslora=use_rslora,
+        seed=int(config["seed"]),
+    )
+    inner = init_adapter.unwrap_or(None)
+    if inner is None:
+        return loras, None
+    env = decode_e3llm_blob(expect_case(inner, "llm_lora", fn), fn)
+    validate_adapter_for_model(env, model, fn)
+    arch, effective_alpha, pairs = read_gguf_lora(env.gguf_lora_bytes)
+    if arch != lm.arch:
+        raise RuntimeError(f"{fn}: the adapter to start from is for a model of {arch!r}, and this one is {lm.arch!r}")
+
+    def modules(names: Any) -> str:
+        parts = {re.sub(r"^blk\.\d+\.", "", name) for name in names}
+        return "[" + ", ".join(sorted(k for k, part in TARGET_MODULE_TO_GGUF.items() if part in parts)) + "]"
+
+    differs = [
+        (name, has, asked)
+        for name, has, asked in (
+            ("rank", env.lora_rank, rank),
+            ("alpha", env.lora_alpha, alpha),
+            ("target_modules", modules(pairs), modules(loras)),
+        )
+        if has != asked
+    ]
+    scaled = alpha * math.sqrt(rank) if use_rslora else alpha
+    if not differs and not math.isclose(effective_alpha, scaled, rel_tol=1e-6):
+        differs = [("use_rslora", not use_rslora, use_rslora)]
+    if differs:
+        has, asked = (", ".join(f"{d[0]}={d[side]}" for d in differs) for side in (1, 2))
+        raise RuntimeError(
+            f"{fn}: the adapter to start from has {has}, where config.lora has {asked} "
+            "(training goes on from an adapter at its own settings: give it those)"
+        )
+    shapes = {name: (a.shape, b.shape) for name, (a, b) in pairs.items()}
+    wanted = {name: (tuple(lp.a.shape), tuple(lp.b.shape)) for name, lp in loras.items()}
+    unfit = sorted(name for name in shapes.keys() | wanted.keys() if shapes.get(name) != wanted.get(name))
+    if unfit:
+        raise RuntimeError(f"{fn}: the adapter to start from does not fit this model: see {unfit[0]}")
+    with torch.no_grad():
+        for name, lp in loras.items():
+            lp.a.copy_(torch.from_numpy(pairs[name][0]))
+            lp.b.copy_(torch.from_numpy(pairs[name][1]) * env.default_lora_scale)
+    return loras, env
+
 
 # ============================================================================
 # 1. llm_export_gguf_lora
@@ -120,6 +211,7 @@ def llm_finetune_sft(
     schema_for_east_type(T)
     encode_target = encode_json_for(T)
 
+    @_seeded
     def _impl(
         model: EastStruct,
         init_adapter: EastVariant,
@@ -127,7 +219,6 @@ def llm_finetune_sft(
         eval_examples: EastArray,
         config: EastStruct,
     ) -> EastStruct:
-        _check_llm_support()
         import torch
 
         if len(train) == 0:
@@ -141,28 +232,10 @@ def llm_finetune_sft(
         lora_cfg = config["lora"]
         rank = int(lora_cfg["rank"])
         alpha = float(lora_cfg["alpha"])
-        dropout = float(lora_cfg["dropout"])
         target_modules = [str(x) for x in lora_cfg["target_modules"]]
         use_rslora = bool(lora_cfg["use_rslora"])
         seed = int(config["seed"])
-
-        init_gguf: bytes | None = None
-        init_inner = init_adapter.unwrap_or(None)
-        if init_inner is not None:
-            init_blob = expect_case(init_inner, "llm_lora", "llm_finetune_sft")
-            init_env = decode_e3llm_blob(init_blob, "llm_finetune_sft")
-            validate_adapter_for_model(init_env, model, "llm_finetune_sft")
-            init_gguf = init_env.gguf_lora_bytes
-
-        loras = lm.create_lora_params(
-            rank=rank,
-            alpha=alpha,
-            dropout=dropout,
-            target_modules=target_modules,
-            use_rslora=use_rslora,
-            seed=seed,
-            init_gguf_bytes=init_gguf,
-        )
+        loras, _start = _trainable_lora(lm, model, init_adapter, config, "llm_finetune_sft")
         params = [p for lp in loras.values() for p in (lp.a, lp.b)]
 
         max_seq_len = int(config["max_seq_len"])
@@ -202,6 +275,7 @@ def llm_finetune_sft(
                         reasoning=reas_text,
                     )
                 )
+                check_reasoning(msgs, protocol, "llm_finetune_sft", f"{split_name} example {ex_id!r}")
                 ids, lbls = format_sft_example_tokens(
                     lm.tokenizer, msgs, protocol, effort, assistant_only
                 )
@@ -364,16 +438,12 @@ def llm_finetune_sft(
                         flush=True,
                     )
 
-                if ev_loss is not None:
-                    if ev_loss < best_metric:
-                        best_metric = ev_loss
-                        best_step = global_step
-                        best_state = {
-                            k: (lp.a.detach().clone(), lp.b.detach().clone())
-                            for k, lp in loras.items()
-                        }
-                elif not eval_rows:
+                if ev_loss is not None and ev_loss < best_metric:
+                    best_metric = ev_loss
                     best_step = global_step
+                    best_state = {
+                        k: (lp.a.detach().clone(), lp.b.detach().clone()) for k, lp in loras.items()
+                    }
 
                 history.append(
                     mk_struct(
@@ -392,7 +462,9 @@ def llm_finetune_sft(
                     )
                 )
 
-        if best_state is not None:
+        if best_state is None:  # nothing was evaluated, so the last step is what there is
+            best_step = global_step
+        else:
             with torch.no_grad():
                 for k, (ba, bb) in best_state.items():
                     loras[k].a.copy_(ba)
@@ -457,6 +529,7 @@ def llm_finetune_grpo(
     schema_for_east_type(T)
     cand_type = llm_typed_candidate_type(T)
 
+    @_seeded
     def _impl(
         model: EastStruct,
         init_adapter: EastVariant,
@@ -464,7 +537,6 @@ def llm_finetune_grpo(
         reward_fn: Callable[[str, EastStruct, Any], float],
         config: EastStruct,
     ) -> EastStruct:
-        _check_llm_support()
         import torch
 
         if len(prompts) == 0:
@@ -479,34 +551,14 @@ def llm_finetune_grpo(
         lora_cfg = config["lora"]
         rank = int(lora_cfg["rank"])
         alpha = float(lora_cfg["alpha"])
-        dropout = float(lora_cfg["dropout"])
         target_modules = [str(x) for x in lora_cfg["target_modules"]]
         use_rslora = bool(lora_cfg["use_rslora"])
         seed = int(config["seed"])
-
-        init_gguf: bytes | None = None
-        init_inner = init_adapter.unwrap_or(None)
-        if init_inner is not None:
-            init_blob = expect_case(init_inner, "llm_lora", "llm_finetune_grpo")
-            init_env = decode_e3llm_blob(init_blob, "llm_finetune_grpo")
-            validate_adapter_for_model(init_env, model, "llm_finetune_grpo")
-            init_gguf = init_env.gguf_lora_bytes
-
-        loras = lm.create_lora_params(
-            rank=rank,
-            alpha=alpha,
-            dropout=dropout,
-            target_modules=target_modules,
-            use_rslora=use_rslora,
-            seed=seed,
-            init_gguf_bytes=init_gguf,
-        )
-        # When warm-starting GRPO from an SFT adapter, anchor the KL penalty to a compact frozen
-        # snapshot of the SFT policy (not the untuned base model). Without a warm-start, use
-        # zero-extra-copy `lora_scale=0.0` (base model).
-        ref_loras: dict[str, _LoraParam] | None = (
-            lm.load_frozen_lora(init_gguf) if init_gguf is not None else None
-        )
+        loras, start = _trainable_lora(lm, model, init_adapter, config, "llm_finetune_grpo")
+        # What the KL penalty holds the policy to: the adapter it started from, frozen, at its own
+        # scale; or the base model, which is the policy's own weights at a scale of nothing.
+        ref_loras = loras if start is None else lm.load_frozen_lora(start.gguf_lora_bytes)
+        ref_scale = 0.0 if start is None else start.default_lora_scale
         params = [p for lp in loras.values() for p in (lp.a, lp.b)]
 
         max_prompt_len = int(config["max_prompt_len"])
@@ -531,7 +583,7 @@ def llm_finetune_grpo(
 
         optimizer = torch.optim.AdamW(params, lr=base_lr, weight_decay=weight_decay)
         history: list[EastStruct] = []
-        best_step = 1
+        best_step = 0
         best_reward = float("-inf")
         best_state: dict[str, tuple[torch.Tensor, torch.Tensor]] | None = None
         total_tokens = 0
@@ -541,7 +593,7 @@ def llm_finetune_grpo(
         # Deterministic seeded epoch-shuffled prompt schedule (matching SFT) + fail-fast token check.
         rng = torch.Generator()
         rng.manual_seed(seed & 0x7FFFFFFF)
-        total_draws = num_steps * prompts_per_step
+        total_draws = (num_steps + 1) * prompts_per_step  # the last round scores what the last step made
         draw_indices: list[int] = []
         while len(draw_indices) < total_draws:
             draw_indices.extend(torch.randperm(n_prompts, generator=rng).tolist())
@@ -553,6 +605,7 @@ def llm_finetune_grpo(
             pr_id = str(pr["id"])
             pr_ctx = pr["context"]
             pr_msgs = parse_messages(pr["messages"])
+            check_reasoning(pr_msgs, protocol, "llm_finetune_grpo", f"prompt {pr_id!r}")
             pr_segs = format_chat_segments(
                 pr_msgs, protocol, effort, add_generation_prompt=True
             )
@@ -564,6 +617,62 @@ def llm_finetune_grpo(
                     "shorten the prompt to avoid truncating the system prompt)"
                 )
             encoded_prompts[idx] = (pr_id, pr_ctx, pr_ids)
+
+        def roll_out(step: int, p_idx: int) -> tuple[list[int], list[tuple[list[int], float]]]:
+            """A prompt's tokens, and the tokens and reward of each reply the policy now gives it."""
+            pr_id, pr_ctx, pr_ids = encoded_prompts[draw_indices[step * prompts_per_step + p_idx]]
+            # Prefill prompt ONCE and decode all `group_size` rollouts in ONE batched GPU sweep!
+            prefix_kv, prefix_last_h = lm.prefill_prefix(pr_ids, loras=loras, lora_scale=1.0)
+            replies = lm.generate_batch_tokens(
+                [pr_ids] * group_size,
+                max_tokens=max_comp_len,
+                temperature=max(temperature, 1e-4),
+                top_p=top_p,
+                top_k=0,
+                min_p=0.0,
+                repeat_penalty=1.0,
+                seeds=[seed + step * 10007 + p_idx * 131 + g_idx for g_idx in range(group_size)],
+                stop_strings=stop_strings,
+                loras=loras,
+                lora_scale=1.0,
+                grammar=grammar,
+                lazy_grammar_trigger=lazy_trigger,
+                shared_prefix_len=len(pr_ids),
+                shared_prefix_kv=prefix_kv,
+                shared_prefix_last_hidden=prefix_last_h,
+                keep_end=True,
+            )
+            rewarded: list[tuple[list[int], float]] = []
+            for gen_ids, raw_out, _fin in replies:
+                reas, raw_json = split_atem_output(raw_out, protocol, reasoning_opened=reasons)
+                ok, decoded, err_msg, err_ptr = decode_east_json_strict(T, raw_json)
+                cand_struct = mk_struct(
+                    {
+                        "value": some(decoded) if ok else none,
+                        "parse_error": none if ok else some(str(err_msg or "parse error")),
+                        "parse_pointer": none if ok else some(str(err_ptr or "")),
+                        "raw_json": raw_json,
+                        "reasoning": some(reas) if reas is not None else none,
+                    },
+                    cand_type,
+                )
+                # Direct in-process call into compiled typed East reward closure!
+                reward = float(reward_fn(pr_id, cand_struct, pr_ctx))
+                if not math.isfinite(reward):
+                    raise RuntimeError(
+                        f"llm_finetune_grpo: the reward of a reply to prompt {pr_id!r} is {reward}, and it has to be "
+                        f"a finite number: the reply is {raw_json!r}"
+                    )
+                rewarded.append((gen_ids, reward))
+            return pr_ids, rewarded
+
+        def keep_if_best(steps_taken: int, rewards: list[float]) -> None:
+            """Keep the policy as it is where the rewards of its own replies are the best yet, or as good."""
+            nonlocal best_reward, best_step, best_state
+            mean_reward = sum(rewards) / float(len(rewards))
+            if mean_reward >= best_reward:
+                best_reward, best_step = mean_reward, steps_taken
+                best_state = {k: (lp.a.detach().clone(), lp.b.detach().clone()) for k, lp in loras.items()}
 
         for step in range(num_steps):
             step_t0 = time.perf_counter()
@@ -579,58 +688,12 @@ def llm_finetune_grpo(
             loss_scalar_sum = 0.0
 
             for p_idx in range(prompts_per_step):
-                pr_idx = draw_indices[step * prompts_per_step + p_idx]
-                pr_id, pr_ctx, pr_ids = encoded_prompts[pr_idx]
-
-                # Prefill prompt ONCE and decode all `group_size` rollouts in ONE batched GPU sweep!
-                roll_seeds = [
-                    seed + step * 10007 + p_idx * 131 + g_idx for g_idx in range(group_size)
-                ]
-                prefix_kv, prefix_last_h = lm.prefill_prefix(pr_ids, loras=loras, lora_scale=1.0)
-                batch_gens = lm.generate_batch_tokens(
-                    [pr_ids] * group_size,
-                    max_tokens=max_comp_len,
-                    temperature=max(temperature, 1e-4),
-                    top_p=top_p,
-                    top_k=0,
-                    min_p=0.0,
-                    repeat_penalty=1.0,
-                    seeds=roll_seeds,
-                    stop_strings=stop_strings,
-                    loras=loras,
-                    lora_scale=1.0,
-                    grammar=grammar,
-                    lazy_grammar_trigger=lazy_trigger,
-                    shared_prefix_len=len(pr_ids),
-                    shared_prefix_kv=prefix_kv,
-                    shared_prefix_last_hidden=prefix_last_h,
-                )
-                del prefix_kv, prefix_last_h
-
-                group_r: list[float] = []
-                valid_full_ids: list[list[int]] = []
-                valid_rewards: list[float] = []
-                for gen_ids, raw_out, _fin in batch_gens:
-                    reas, raw_json = split_atem_output(raw_out, protocol, reasoning_opened=reasons)
-                    ok, decoded, err_msg, err_ptr = decode_east_json_strict(T, raw_json)
-                    cand_struct = mk_struct(
-                        {
-                            "value": some(decoded) if ok else none,
-                            "parse_error": none if ok else some(str(err_msg or "parse error")),
-                            "parse_pointer": none if ok else some(str(err_ptr or "")),
-                            "raw_json": raw_json,
-                            "reasoning": some(reas) if reas is not None else none,
-                        },
-                        cand_type,
-                    )
-                    # Direct in-process call into compiled typed East reward closure!
-                    r_val = float(reward_fn(pr_id, cand_struct, pr_ctx))
-                    group_r.append(r_val)
-                    step_rewards.append(r_val)
-                    if gen_ids:
-                        valid_full_ids.append(pr_ids + gen_ids)
-                        valid_rewards.append(r_val)
-                        step_tokens += len(gen_ids)
+                pr_ids, rewarded = roll_out(step, p_idx)
+                group_r = [reward for _ids, reward in rewarded]
+                step_rewards += group_r
+                step_tokens += sum(len(ids) for ids, _reward in rewarded)
+                valid_full_ids = [pr_ids + ids for ids, _reward in rewarded if ids]
+                valid_rewards = [reward for ids, reward in rewarded if ids]
 
                 if not valid_full_ids:
                     continue
@@ -643,8 +706,8 @@ def llm_finetune_grpo(
                     ref_lps = lm.batch_completion_token_logprobs(
                         valid_full_ids,
                         p_lens,
-                        loras=ref_loras if ref_loras is not None else loras,
-                        lora_scale=1.0 if ref_loras is not None else 0.0,
+                        loras=ref_loras,
+                        lora_scale=ref_scale,
                         training=False,
                     )
 
@@ -690,13 +753,7 @@ def llm_finetune_grpo(
             std_r = math.sqrt(var_r)
             mean_kl = sum(step_kls) / float(max(1, len(step_kls)))
 
-            # Snapshot pre-step weights (the exact policy scored by `mean_r`) BEFORE `optimizer.step()`!
-            if mean_r >= best_reward:
-                best_reward = mean_r
-                best_step = step + 1
-                best_state = {
-                    k: (lp.a.detach().clone(), lp.b.detach().clone()) for k, lp in loras.items()
-                }
+            keep_if_best(step, step_rewards)  # the policy these replies are of, before it changes
 
             loss_scalar = 0.0
             if total_loss_terms > 0:
@@ -734,11 +791,13 @@ def llm_finetune_grpo(
                 )
             )
 
-        if best_state is not None:
-            with torch.no_grad():
-                for k, (ba, bb) in best_state.items():
-                    loras[k].a.copy_(ba)
-                    loras[k].b.copy_(bb)
+        last_round = [roll_out(num_steps, p_idx)[1] for p_idx in range(prompts_per_step)]
+        keep_if_best(num_steps, [reward for rewarded in last_round for _ids, reward in rewarded])
+        assert best_state is not None  # every policy was scored, and one is the best
+        with torch.no_grad():
+            for k, (ba, bb) in best_state.items():
+                loras[k].a.copy_(ba)
+                loras[k].b.copy_(bb)
 
         gguf_bytes = lm.export_lora_gguf(loras, rank, alpha, use_rslora)
         adapter_val = pack_adapter_blob(
