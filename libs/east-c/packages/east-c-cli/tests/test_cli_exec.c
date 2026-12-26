@@ -23,6 +23,12 @@
  * at a time (not on Windows, where this gate does not start a process it does
  * not wait for).
  *
+ * Every unit runs in a directory whose name holds letters outside ASCII, and
+ * DEEP_CASES again below a path longer than the 260 characters Windows held one
+ * to, where its long paths are turned on: this gate carries the CLI's own
+ * Windows settings (src/windows.manifest), so the name it makes is the name the
+ * unit must open.
+ *
  * First, whatever the corpus, a unit given no platform: its program calls one,
  * and fails naming it (#1031). The program and its unit are TypeScript-written
  * fixtures (generate_fixtures.mjs) east-py-cli's tests run too.
@@ -375,6 +381,39 @@ static void test_case(const char *bin, const char *corpus, const char *scratch, 
         fmt_path(err, sizeof(err), "%s.stderr.txt", dir))
         hold_case(name, dir, expected, run_exec(bin, unit, err), false);
     east_value_release(expected);
+}
+
+/* Cases that between them read a program, read and write manifest directories
+ * and fold what they hold. */
+static const char *const DEEP_CASES[] = {"array-producer", "merge-folds-arrays",
+                                         "patch-every-segment"};
+#define NUM_DEEP_CASES (sizeof(DEEP_CASES) / sizeof(*DEEP_CASES))
+
+/* Runs DEEP_CASES below a path longer than 260 characters, which Windows opens
+ * only for a program that says it takes one, and only where the machine's
+ * long paths are turned on: elsewhere it says so, and runs none. */
+static void test_deep_paths(const char *bin, const char *corpus, const char *scratch)
+{
+    char deep[1024];
+    if (!fmt_path(deep, sizeof(deep), "%s", scratch)) return;
+    for (int level = 0; level < 3; level++) {
+        char name[101], next[1024];
+        memset(name, 'a' + level, sizeof(name) - 1);
+        name[sizeof(name) - 1] = '\0';
+        if (!fmt_path(next, sizeof(next), "%s/%s", deep, name)) return;
+        if (east_mkdir(next) != 0) {
+#ifdef _WIN32
+            printf("cli exec gate: no unit runs below a path longer than 260 characters: Windows' "
+                   "long paths are turned off here\n");
+#else
+            CHECK(false, "cannot create %s: %s", next, strerror(errno));
+#endif
+            return;
+        }
+        memcpy(deep, next, sizeof(deep));
+    }
+    for (size_t i = 0; i < NUM_DEEP_CASES; i++)
+        test_case(bin, corpus, deep, DEEP_CASES[i]);
 }
 
 #ifndef _WIN32
@@ -745,8 +784,9 @@ int main(int argc, char **argv)
     }
     east_type_of_type_init();
     /* A unit refuses an output directory that holds anything, so every run
-     * starts from fresh copies. */
-    char scratch[] = "cli_exec_XXXXXX";
+     * starts from fresh copies. The letters are U+00E9 and U+6F22, as UTF-8:
+     * no one of Windows' older code pages for the West holds the second. */
+    char scratch[] = "cli_exec_\xc3\xa9\xe6\xbc\xa2_XXXXXX";
     if (!mkdtemp(scratch)) {
         fprintf(stderr, "cannot create a scratch directory\n");
         return 2;
@@ -777,6 +817,7 @@ int main(int argc, char **argv)
     }
     for (size_t i = 0; i < names->data.array.len; i++)
         test_case(argv[1], corpus, scratch, names->data.array.items[i]->data.string.data);
+    test_deep_paths(argv[1], corpus, scratch);
 #ifndef _WIN32
     test_patch_host(argv[1], corpus, scratch, NULL, -1);
     test_patch_host(argv[1], corpus, scratch, "the store is closed", -1);

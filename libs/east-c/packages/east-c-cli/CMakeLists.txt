@@ -77,6 +77,10 @@ add_executable(test_cli_exec tests/test_cli_exec.c)
 target_link_libraries(test_cli_exec east-c)
 target_compile_definitions(test_cli_exec PRIVATE
     EAST_CLI_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+if(WIN32)
+    # It makes the directories its units run in, so it names them as the CLI does
+    target_sources(test_cli_exec PRIVATE src/windows.manifest)
+endif()
 add_test(NAME cli_exec COMMAND test_cli_exec $<TARGET_FILE:east-c-cli>)
 set_tests_properties(cli_exec PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
