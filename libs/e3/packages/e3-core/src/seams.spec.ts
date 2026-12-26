@@ -64,7 +64,7 @@ const LOCAL = [
 ];
 
 /** Test support: it creates local repositories and temporary files for tests. */
-const TEST_SUPPORT = ['test-helpers.ts', 'contract/', 'execution/environment.test-utils.ts'];
+const TEST_SUPPORT = ['test-helpers.ts', 'contract/', 'execution/environment.test-utils.ts', 'record-edits-over-release.test-utils.ts'];
 
 /** The modules besides {@link LOCAL} that may import the local backend, and why. */
 const LOCAL_IMPORTS: Record<string, string> = {
