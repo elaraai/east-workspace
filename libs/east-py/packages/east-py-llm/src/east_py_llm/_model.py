@@ -4,12 +4,12 @@
 #
 """Unified PyTorch causal transformer engine over GGUF checkpoints.
 
-Supports Meta Muse Glimmer (``muse-glimmer`` / ``muse_glimmer``: pre-embed
-RMSNorm, QK-norm, attention output gate, hybrid SWA-2048/RoPE vs full NoPE,
-post-attn/post-FFN RMSNorm ``1e-8``, logit scale + softcap), Llama (``llama``),
-and Qwen2 / Qwen3 (``qwen2``, ``qwen3``: NeoX RoPE, QKV attention biases,
-optional QK-norm). Refuses unsupported architectures or unrecognized tensors
-loudly at load time.
+Supports Meta Muse Glimmer (``muse-glimmer``: pre-embed RMSNorm, QK-norm,
+attention output gate, hybrid SWA-2048/RoPE vs full NoPE, post-attn/post-FFN
+RMSNorm ``1e-8``, logit scale + softcap), Llama (``llama``), and Qwen2 / Qwen3
+(``qwen2``, ``qwen3``: NeoX RoPE, QKV attention biases, QK-norm on Qwen3). A
+model of another architecture, or with a header or a tensor :data:`_ARCHES`
+does not name, is refused as it loads, by the name of what it has.
 
 Keeps frozen base weights compact and trains LoRA ``(A, B)`` adapters in-memory
 with chunked vocabulary cross-entropy, gradient checkpointing, and switchable
@@ -41,6 +41,7 @@ from east_py_llm._gguf import (
     GgufFile,
     GgufTensorInfo,
     read_gguf_lora,
+    refusal,
     write_gguf_lora,
 )
 from east_py_llm._grammar import JsonSchemaPrefixValidator, ParseState
@@ -77,22 +78,85 @@ def _rms_norm(x: torch.Tensor, weight: torch.Tensor | None, eps: float) -> torch
     return normed.to(x.dtype)
 
 
-_SUPPORTED_ARCHES: frozenset[str] = frozenset(
-    {
-        "llama",
-        "qwen2",
-        "qwen3",
-        "muse-glimmer",
-        "muse_glimmer",
-    }
-)
+@dataclass(frozen=True)
+class _Arch:
+    """What a model of one architecture has beyond what every one here has."""
 
-_NEOX_ROPE_ARCHES: frozenset[str] = frozenset(
+    neox_rope: bool = False
+    # Headers under the architecture's name: those it must have, and those it may
+    needs_keys: frozenset[str] = frozenset()
+    may_have_keys: frozenset[str] = frozenset()
+    # Tensors of each layer
+    needs: frozenset[str] = frozenset()
+    may_have: frozenset[str] = frozenset()
+
+
+_QKV_BIAS = frozenset({"attn_q.bias", "attn_k.bias", "attn_v.bias"})
+_QK_NORM = frozenset({"attn_q_norm.weight", "attn_k_norm.weight"})
+
+# Each is held to llama.cpp's log-probabilities by tests/test_llm_interchange.py
+_ARCHES: dict[str, _Arch] = {
+    "llama": _Arch(
+        may_have=_QKV_BIAS | {"attn_output.bias", "ffn_gate.bias", "ffn_up.bias", "ffn_down.bias"}
+    ),
+    "qwen2": _Arch(neox_rope=True, may_have=_QKV_BIAS),
+    "qwen3": _Arch(neox_rope=True, needs=_QK_NORM, may_have=_QKV_BIAS),
+    "muse-glimmer": _Arch(
+        needs_keys=frozenset({"logit_scale", "attention.sliding_window"}),
+        may_have_keys=frozenset(
+            {"attention.sliding_window_pattern", "final_logit_softcapping", "rope.freq_base_swa"}
+        ),
+        needs=_QK_NORM | {"attn_gate.weight", "post_attention_norm.weight", "post_ffw_norm.weight"},
+    ),
+}
+
+_NEEDED_KEYS: frozenset[str] = frozenset(
     {
-        "qwen2",
-        "qwen3",
+        *("block_count", "context_length", "embedding_length", "feed_forward_length"),
+        *("attention.head_count", "attention.layer_norm_rms_epsilon"),
     }
 )
+_KNOWN_KEYS: frozenset[str] = _NEEDED_KEYS | {
+    *("vocab_size", "attention.head_count_kv", "attention.key_length", "attention.value_length"),
+    *("rope.dimension_count", "rope.freq_base", "rope.scaling.type", "rope.scaling.factor"),
+}
+
+
+def _check_header(gf: GgufFile) -> _Arch:
+    """The architecture of a model whose header holds nothing this engine would pass over, or an error.
+
+    The tokenizer reads ``tokenizer.*``. What is under ``general.`` or a tool's own name is
+    about the file, and llama.cpp runs the model without it as well.
+    """
+    kv, name = gf.kv, gf.architecture
+    arch = _ARCHES.get(name)
+    if arch is None:
+        raise refusal(gf.path, f"has an architecture the engine does not have: {name!r} (it has {', '.join(_ARCHES)})")
+    if kv.get("general.type", "model") != "model":
+        raise refusal(gf.path, f"is no model: general.type is {kv['general.type']!r}")
+    if int(kv.get("split.count", 1)) > 1:
+        raise refusal(gf.path, f"is one of {kv['split.count']} files (split.count), which the engine does not join")
+    # As llama.cpp has it: with no type a factor scales, and with the type "none" it does not
+    scaling = str(kv.get(f"{name}.rope.scaling.type", "linear"))
+    factor = float(kv.get(f"{name}.rope.scaling.factor", 0.0))
+    if scaling != "none" and (scaling != "linear" or factor not in (0.0, 1.0)):
+        raise refusal(
+            gf.path,
+            f"scales its positions, which the engine does not: {name}.rope.scaling.type is {scaling!r}, "
+            f"with a factor of {factor:g}",
+        )
+    for key in sorted(_NEEDED_KEYS | arch.needs_keys):
+        if f"{name}.{key}" not in kv:
+            raise refusal(gf.path, f"has no {name}.{key}")
+    for key, value in kv.items():
+        part = key.removeprefix(f"{name}.")
+        if part == key:
+            continue
+        if part not in _KNOWN_KEYS | arch.needs_keys | arch.may_have_keys:
+            raise refusal(gf.path, f"has a header the engine does not know: {key}")
+        if isinstance(value, list) and part != "attention.sliding_window_pattern":
+            raise refusal(gf.path, f"has a {key} for each layer, where the engine has one for them all")
+    return arch
 
 
 def _rope_cos_sin(
@@ -100,14 +164,20 @@ def _rope_cos_sin(
     head_dim: int,
     theta: float,
     device: torch.device,
+    factors: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
-    """Precompute ``(cos, sin)`` tables once per forward pass / decode step."""
+    """Precompute ``(cos, sin)`` tables once per forward pass / decode step.
+
+    ``factors`` divide the frequencies one by one: the ``rope_freqs`` of Llama 3.1 and later.
+    """
     if theta <= 0.0:
         return None
     half = head_dim // 2
     inv_freq = 1.0 / (
         theta ** (torch.arange(0, half, device=device, dtype=torch.float32) / float(half))
     )
+    if factors is not None:
+        inv_freq = inv_freq / factors
     if positions.ndim == 1:
         angles = positions.float()[:, None] * inv_freq[None, :]  # [T, half]
         cos = torch.cos(angles)[None, None, :, :]
@@ -143,14 +213,6 @@ def _apply_rope_cached(
         o2 = x1 * sin + x2 * cos
         out = torch.stack([o1, o2], dim=-1).flatten(-2)
     return out.to(x.dtype)
-
-
-def _apply_rope(
-    x: torch.Tensor, positions: torch.Tensor, theta: float, *, neox: bool = False
-) -> torch.Tensor:
-    """Apply Llama NORM (interleaved pairs) or NeoX (split halves) RoPE to ``[B, H, T, D]``."""
-    cos_sin = _rope_cos_sin(positions, x.shape[-1], theta, x.device)
-    return _apply_rope_cached(x, cos_sin, neox=neox)
 
 
 def _dequant_q4_k_core(b: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
@@ -413,77 +475,71 @@ class GgufCausalLM:
 
         gf = GgufFile(path=gguf_path)
         try:
+            arch = _check_header(gf)
             self.arch = gf.architecture
-            if self.arch not in _SUPPORTED_ARCHES:
-                raise RuntimeError(
-                    f"Unsupported GGUF architecture {self.arch!r} in '{gguf_path}'. "
-                    f"PyTorch LLM engine supports: {', '.join(sorted(_SUPPORTED_ARCHES))}"
-                )
             self.param_count = gf.param_count
             self.tokenizer = GgufTokenizer(gf)
             self.vocab_size = self.tokenizer.vocab_size
 
             kv = gf.kv
             p = self.arch
-            self.n_layers = int(kv.get(f"{p}.block_count", kv.get("llama.block_count", 1)))
-            self.n_embd = int(kv.get(f"{p}.embedding_length", kv.get("llama.embedding_length", 64)))
-            self.n_heads = int(kv.get(f"{p}.attention.head_count", kv.get("llama.attention.head_count", 4)))
-            self.n_kv_heads = int(
-                kv.get(f"{p}.attention.head_count_kv", kv.get("llama.attention.head_count_kv", self.n_heads))
-            )
-            self.head_dim = int(
-                kv.get(f"{p}.attention.key_length", self.n_embd // self.n_heads)
-            )
-            val_head_dim = int(kv.get(f"{p}.attention.value_length", self.head_dim))
-            if val_head_dim != self.head_dim:
-                raise RuntimeError(
-                    f"Unsupported non-square attention value_length ({val_head_dim} != key_length "
-                    f"{self.head_dim}) in '{gguf_path}'"
-                )
-            attn_softcap = float(kv.get(f"{p}.attention.logit_softcapping", 0.0))
-            if attn_softcap != 0.0:
-                raise RuntimeError(
-                    f"Unsupported attention.logit_softcapping={attn_softcap} in '{gguf_path}'"
-                )
-            self.context_length = int(
-                kv.get(f"{p}.context_length", kv.get("llama.context_length", 2048))
-            )
-            self.rms_eps = float(
-                kv.get(f"{p}.attention.layer_norm_rms_epsilon", 1e-5)
-            )
-            self.is_muse_glimmer = self.arch in ("muse-glimmer", "muse_glimmer")
+            self.n_layers = int(kv[f"{p}.block_count"])
+            self.n_embd = int(kv[f"{p}.embedding_length"])
+            self.n_heads = int(kv[f"{p}.attention.head_count"])
+            self.n_kv_heads = int(kv.get(f"{p}.attention.head_count_kv", self.n_heads))
+            self.head_dim = int(kv.get(f"{p}.attention.key_length", self.n_embd // self.n_heads))
+            # What the header says once more has to be what the model is run with
+            for key, value in (
+                ("attention.value_length", self.head_dim),
+                ("rope.dimension_count", self.head_dim),
+                ("vocab_size", self.vocab_size),
+            ):
+                said = int(kv.get(f"{p}.{key}", value))
+                if said != value:
+                    raise refusal(gguf_path, f"has a {p}.{key} of {said}, where the engine runs it with {value}")
+            self.context_length = int(kv[f"{p}.context_length"])
+            self.rms_eps = float(kv[f"{p}.attention.layer_norm_rms_epsilon"])
+            self.is_muse_glimmer = self.arch == "muse-glimmer"
             self.post_norm_eps = 1e-8 if self.is_muse_glimmer else self.rms_eps
             self.rope_theta_base = float(kv.get(f"{p}.rope.freq_base", 10000.0))
             self.rope_theta_swa = float(kv.get(f"{p}.rope.freq_base_swa", self.rope_theta_base))
-            self.use_neox_rope = self.arch in _NEOX_ROPE_ARCHES
+            self.use_neox_rope = arch.neox_rope
             self.swa_window = int(kv.get(f"{p}.attention.sliding_window", 0))
             raw_swa_pat = kv.get(f"{p}.attention.sliding_window_pattern")
+            if isinstance(raw_swa_pat, list) and len(raw_swa_pat) != self.n_layers:
+                raise refusal(
+                    gguf_path,
+                    f"has a {p}.attention.sliding_window_pattern of {len(raw_swa_pat)} layers, and {self.n_layers} layers",
+                )
             self.logit_scale = float(kv.get(f"{p}.logit_scale", 1.0))
             self.final_logit_softcap = float(kv.get(f"{p}.final_logit_softcapping", 0.0))
 
             consumed_tensors: set[str] = set()
 
-            def read_vec(name: str) -> torch.Tensor:
+            def consume(name: str) -> None:
+                if name not in gf.tensors:
+                    raise refusal(gguf_path, f"has no tensor {name}")
                 consumed_tensors.add(name)
+
+            def read_vec(name: str) -> torch.Tensor:
+                consume(name)
                 return torch.from_numpy(gf.read_tensor_numpy(name)).to(
                     device=device, dtype=compute_dtype
                 )
 
-            def opt_vec(name: str) -> torch.Tensor | None:
-                if name not in gf.tensors:
-                    return None
-                return read_vec(name)
-
             def wrap_lin(
                 name: str, *, pack_q4k_col: bool = True, keep_row_major: bool = False
             ) -> _QuantLinearWeight:
-                consumed_tensors.add(name)
+                consume(name)
                 return self._wrap_linear(
                     gf, name, pack_q4k_col=pack_q4k_col, keep_row_major=keep_row_major
                 )
 
-            def opt_lin(name: str) -> _QuantLinearWeight | None:
-                return wrap_lin(name) if name in gf.tensors else None
+            def has(bp: str, part: str) -> bool:
+                return part in arch.needs or (part in arch.may_have and f"{bp}.{part}" in gf.tensors)
+
+            def layer_vec(bp: str, part: str) -> torch.Tensor | None:
+                return read_vec(f"{bp}.{part}") if has(bp, part) else None
 
             has_output_weight = "output.weight" in gf.tensors
             self.tok_embd = wrap_lin(
@@ -491,7 +547,17 @@ class GgufCausalLM:
                 pack_q4k_col=(not has_output_weight),
                 keep_row_major=True,
             )
+            if self.tok_embd.info.shape_row_major != (self.vocab_size, self.n_embd):
+                raise refusal(
+                    gguf_path,
+                    f"has token_embd.weight of shape {self.tok_embd.info.shape_row_major}, where its header "
+                    f"says {(self.vocab_size, self.n_embd)}",
+                )
             self.output_norm = read_vec("output_norm.weight")
+            self.rope_factors: torch.Tensor | None = None
+            if self.arch == "llama" and "rope_freqs.weight" in gf.tensors:
+                consume("rope_freqs.weight")
+                self.rope_factors = torch.from_numpy(gf.read_tensor_numpy("rope_freqs.weight")).to(device)
             if has_output_weight:
                 self.output_weight = wrap_lin("output.weight")
             else:
@@ -500,7 +566,7 @@ class GgufCausalLM:
             self.layers: list[_LayerWeights] = []
             for il in range(self.n_layers):
                 bp = f"blk.{il}"
-                if isinstance(raw_swa_pat, list) and il < len(raw_swa_pat):
+                if isinstance(raw_swa_pat, list):
                     is_swa = bool(raw_swa_pat[il]) and self.swa_window > 0
                 elif isinstance(raw_swa_pat, int) and raw_swa_pat > 0:
                     is_swa = (il % raw_swa_pat != raw_swa_pat - 1) and self.swa_window > 0
@@ -515,49 +581,50 @@ class GgufCausalLM:
                     _LayerWeights(
                         index=il,
                         attn_norm=read_vec(f"{bp}.attn_norm.weight"),
-                        attn_post_norm=(
-                            opt_vec(f"{bp}.post_attention_norm.weight")
-                            if f"{bp}.post_attention_norm.weight" in gf.tensors
-                            else opt_vec(f"{bp}.attn_post_norm.weight")
-                        ),
+                        attn_post_norm=layer_vec(bp, "post_attention_norm.weight"),
                         attn_q=wrap_lin(f"{bp}.attn_q.weight"),
-                        attn_q_bias=opt_vec(f"{bp}.attn_q.bias"),
+                        attn_q_bias=layer_vec(bp, "attn_q.bias"),
                         attn_k=wrap_lin(f"{bp}.attn_k.weight"),
-                        attn_k_bias=opt_vec(f"{bp}.attn_k.bias"),
+                        attn_k_bias=layer_vec(bp, "attn_k.bias"),
                         attn_v=wrap_lin(f"{bp}.attn_v.weight"),
-                        attn_v_bias=opt_vec(f"{bp}.attn_v.bias"),
+                        attn_v_bias=layer_vec(bp, "attn_v.bias"),
                         attn_o=wrap_lin(f"{bp}.attn_output.weight"),
-                        attn_o_bias=opt_vec(f"{bp}.attn_output.bias"),
-                        attn_q_norm=opt_vec(f"{bp}.attn_q_norm.weight"),
-                        attn_k_norm=opt_vec(f"{bp}.attn_k_norm.weight"),
-                        attn_gate=opt_lin(f"{bp}.attn_gate.weight"),
+                        attn_o_bias=layer_vec(bp, "attn_output.bias"),
+                        attn_q_norm=layer_vec(bp, "attn_q_norm.weight"),
+                        attn_k_norm=layer_vec(bp, "attn_k_norm.weight"),
+                        attn_gate=wrap_lin(f"{bp}.attn_gate.weight") if has(bp, "attn_gate.weight") else None,
                         ffn_norm=read_vec(f"{bp}.ffn_norm.weight"),
-                        ffn_post_norm=(
-                            opt_vec(f"{bp}.post_ffw_norm.weight")
-                            if f"{bp}.post_ffw_norm.weight" in gf.tensors
-                            else opt_vec(f"{bp}.ffn_post_norm.weight")
-                        ),
+                        ffn_post_norm=layer_vec(bp, "post_ffw_norm.weight"),
                         ffn_gate=wrap_lin(f"{bp}.ffn_gate.weight"),
-                        ffn_gate_bias=opt_vec(f"{bp}.ffn_gate.bias"),
+                        ffn_gate_bias=layer_vec(bp, "ffn_gate.bias"),
                         ffn_up=wrap_lin(f"{bp}.ffn_up.weight"),
-                        ffn_up_bias=opt_vec(f"{bp}.ffn_up.bias"),
+                        ffn_up_bias=layer_vec(bp, "ffn_up.bias"),
                         ffn_down=wrap_lin(f"{bp}.ffn_down.weight"),
-                        ffn_down_bias=opt_vec(f"{bp}.ffn_down.bias"),
+                        ffn_down_bias=layer_vec(bp, "ffn_down.bias"),
                         is_swa=is_swa,
                         rope_theta=rope_theta,
                     )
                 )
 
+            n_ff = int(kv[f"{p}.feed_forward_length"])
+            for layer in self.layers:
+                if layer.ffn_up.info.shape_row_major != (n_ff, self.n_embd):
+                    raise refusal(
+                        gguf_path,
+                        f"has {layer.ffn_up.gguf_name} of shape {layer.ffn_up.info.shape_row_major}, where its "
+                        f"header says {(n_ff, self.n_embd)}",
+                    )
+
             unread = sorted(set(gf.tensors.keys()) - consumed_tensors)
             if unread:
                 preview = ", ".join(unread[:8])
                 extra = f" (+{len(unread) - 8} more)" if len(unread) > 8 else ""
-                raise RuntimeError(
-                    f"GGUF model '{gguf_path}' (architecture={self.arch!r}) contains "
-                    f"unrecognized tensor(s) not implemented by the PyTorch engine: {preview}{extra}"
-                )
+                raise refusal(gguf_path, f"has tensors the engine does not know of {self.arch!r}: {preview}{extra}")
         finally:
             gf.close()
+
+    def _rope(self, positions: torch.Tensor, theta: float) -> tuple[torch.Tensor, torch.Tensor] | None:
+        return _rope_cos_sin(positions, self.head_dim, theta, self.device, self.rope_factors)
 
     def _wrap_linear(
         self,
@@ -894,9 +961,7 @@ class GgufCausalLM:
         rope_cache: dict[float, tuple[torch.Tensor, torch.Tensor] | None] = {}
         for layer in self.layers:
             if layer.rope_theta not in rope_cache:
-                rope_cache[layer.rope_theta] = _rope_cos_sin(
-                    positions, self.head_dim, layer.rope_theta, self.device
-                )
+                rope_cache[layer.rope_theta] = self._rope(positions, layer.rope_theta)
 
         # Precompute SWA causal mask ONCE when seq_len > swa_window and no prior KV cache
         swa_causal_mask: torch.Tensor | None = None
@@ -1290,7 +1355,7 @@ class GgufCausalLM:
         if bsz == 0:
             return []
 
-        norm_prompts = [p if p else [self.tokenizer.bos_id] for p in prompt_ids_list]
+        norm_prompts = [p if p else [max(0, self.tokenizer.bos_id)] for p in prompt_ids_list]
         p_len = shared_prefix_len if shared_prefix_kv is not None else 0
         suffixes = [p[p_len:] for p in norm_prompts]
         suf_lens = [len(s) for s in suffixes]
@@ -1345,9 +1410,7 @@ class GgufCausalLM:
                     q_pos_suf[i, gap:] = pos_seq
 
             # Precompute prefill RoPE & attention masks ONCE outside the 52-layer loop
-            prefill_rope = {
-                th: _rope_cos_sin(q_pos_suf, self.head_dim, th, self.device) for th in unique_thetas
-            }
+            prefill_rope = {th: self._rope(q_pos_suf, th) for th in unique_thetas}
             total_k_pre = cur_len + max_suf
             q_j = torch.arange(cur_len, total_k_pre, device=self.device)[None, :, None]
             k_j = torch.arange(0, total_k_pre, device=self.device)[None, None, :]
@@ -1523,7 +1586,7 @@ class GgufCausalLM:
 
             # Precompute step RoPE & decode masks ONCE for all layers
             step_rope = {
-                th: _rope_cos_sin(q_pos_step, self.head_dim, th, self.device) for th in unique_thetas
+                th: self._rope(q_pos_step, th) for th in unique_thetas
             }
             total_k_step = cur_len + 1
             if all_valid:

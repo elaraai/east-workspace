@@ -22,6 +22,7 @@ exports it via ``LLM.exportGgufLora``, passes the resulting
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -57,6 +58,9 @@ from east_py_llm import (
     llm_score_logprobs,
     llm_sft_example_type,
 )
+from east_py_llm._model import _ARCHES
+from east_py_llm._tokenizer import _PRE_TOKENIZERS
+from tiny_model import BYTES, write_gguf, write_tiny_model
 
 # @elaraai/east-llm, whose types these mirror and whose test model they load
 EAST_LLM_DIR = Path(__file__).resolve().parents[5] / "libs" / "east-llm" / "packages" / "east-llm"
@@ -343,7 +347,7 @@ def test_batched_generation_prefix_cache_and_loss_parity() -> None:
     while lcp < min(len(p) for p in prompts) and all(p[lcp] == prompts[0][lcp] for p in prompts):
         lcp += 1
     assert lcp >= 5
-    grammar = JsonSchemaPrefixValidator(schema_for_east_type(TinyAnswerType, None))
+    grammar = JsonSchemaPrefixValidator(schema_for_east_type(TinyAnswerType))
     seq_g = [
         lm.generate_tokens(
             p,
@@ -718,30 +722,12 @@ def _write_synthetic_gguf(
     n_kv_heads: int = 2,
     n_ff: int = 64,
     extra_tokens: list[tuple[str, int]] | None = None,
-    with_qkv_bias: bool = False,
-    with_qk_norm: bool = False,
-    extra_tensors: list[tuple[str, np.ndarray]] | None = None,
     custom_embd: np.ndarray | None = None,
     custom_out_head: np.ndarray | None = None,
     zero_blocks: bool = False,
     seed: int = 123,
 ) -> None:
     """Build a small deterministic GGUF v3 file for cross-runner architecture & edge-case tests."""
-    import struct as py_struct
-
-    from east_py_llm._gguf import (
-        GGML_TYPE_F32,
-        GGUF_DEFAULT_ALIGNMENT,
-        GGUF_MAGIC,
-        GGUF_TYPE_ARRAY,
-        GGUF_TYPE_BOOL,
-        GGUF_TYPE_FLOAT32,
-        GGUF_TYPE_INT32,
-        GGUF_TYPE_STRING,
-        GGUF_TYPE_UINT32,
-    )
-    from east_py_llm._tokenizer import _BYTE_TO_UNI
-
     rng = np.random.default_rng(seed)
     head_dim = n_embd // n_heads
     specials = [
@@ -754,7 +740,7 @@ def _write_synthetic_gguf(
         "<|im_start|>",
         "<|im_end|>",
     ]
-    tokens = [_BYTE_TO_UNI[b] for b in range(256)] + specials
+    tokens = BYTES + specials
     token_types = [1] * 256 + [3] * len(specials)
     if extra_tokens:
         for tok, tt in extra_tokens:
@@ -762,32 +748,32 @@ def _write_synthetic_gguf(
             token_types.append(tt)
     vocab_size = len(tokens)
 
-    kv: list[tuple[str, int, object]] = [
-        ("general.architecture", GGUF_TYPE_STRING, arch),
-        ("general.name", GGUF_TYPE_STRING, f"synthetic-{arch}"),
-        ("general.file_type", GGUF_TYPE_UINT32, 0),
-        (f"{arch}.context_length", GGUF_TYPE_UINT32, 512),
-        (f"{arch}.embedding_length", GGUF_TYPE_UINT32, n_embd),
-        (f"{arch}.block_count", GGUF_TYPE_UINT32, n_layers),
-        (f"{arch}.feed_forward_length", GGUF_TYPE_UINT32, n_ff),
-        (f"{arch}.attention.head_count", GGUF_TYPE_UINT32, n_heads),
-        (f"{arch}.attention.head_count_kv", GGUF_TYPE_UINT32, n_kv_heads),
-        (f"{arch}.attention.key_length", GGUF_TYPE_UINT32, head_dim),
-        (f"{arch}.attention.value_length", GGUF_TYPE_UINT32, head_dim),
-        (f"{arch}.attention.layer_norm_rms_epsilon", GGUF_TYPE_FLOAT32, 1e-5),
-        (f"{arch}.rope.dimension_count", GGUF_TYPE_UINT32, head_dim),
-        (f"{arch}.rope.freq_base", GGUF_TYPE_FLOAT32, 10000.0),
-        (f"{arch}.vocab_size", GGUF_TYPE_UINT32, vocab_size),
-        ("tokenizer.ggml.model", GGUF_TYPE_STRING, "gpt2"),
-        ("tokenizer.ggml.pre", GGUF_TYPE_STRING, "default"),
-        ("tokenizer.ggml.tokens", GGUF_TYPE_ARRAY, (GGUF_TYPE_STRING, tokens)),
-        ("tokenizer.ggml.token_type", GGUF_TYPE_ARRAY, (GGUF_TYPE_INT32, token_types)),
-        ("tokenizer.ggml.merges", GGUF_TYPE_ARRAY, (GGUF_TYPE_STRING, [])),
-        ("tokenizer.ggml.bos_token_id", GGUF_TYPE_UINT32, 256),
-        ("tokenizer.ggml.eos_token_id", GGUF_TYPE_UINT32, 257),
-        ("tokenizer.ggml.add_bos_token", GGUF_TYPE_BOOL, True),
-        ("tokenizer.ggml.add_eos_token", GGUF_TYPE_BOOL, False),
-    ]
+    header = {
+        "general.architecture": arch,
+        "general.name": f"synthetic-{arch}",
+        "general.file_type": 0,
+        f"{arch}.context_length": 512,
+        f"{arch}.embedding_length": n_embd,
+        f"{arch}.block_count": n_layers,
+        f"{arch}.feed_forward_length": n_ff,
+        f"{arch}.attention.head_count": n_heads,
+        f"{arch}.attention.head_count_kv": n_kv_heads,
+        f"{arch}.attention.key_length": head_dim,
+        f"{arch}.attention.value_length": head_dim,
+        f"{arch}.attention.layer_norm_rms_epsilon": 1e-5,
+        f"{arch}.rope.dimension_count": head_dim,
+        f"{arch}.rope.freq_base": 10000.0,
+        f"{arch}.vocab_size": vocab_size,
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.pre": "default",
+        "tokenizer.ggml.tokens": tokens,
+        "tokenizer.ggml.token_type": token_types,
+        "tokenizer.ggml.merges": [],
+        "tokenizer.ggml.bos_token_id": 256,
+        "tokenizer.ggml.eos_token_id": 257,
+        "tokenizer.ggml.add_bos_token": True,
+        "tokenizer.ggml.add_eos_token": False,
+    }
 
     def rand_mat(od: int, id_: int, scale: float = 0.1) -> np.ndarray:
         if zero_blocks:
@@ -824,71 +810,8 @@ def _write_synthetic_gguf(
                 (f"blk.{i}.ffn_down.weight", rand_mat(n_embd, n_ff)),
             ]
         )
-        if with_qkv_bias:
-            tensors.extend(
-                [
-                    (f"blk.{i}.attn_q.bias", rng.normal(0.0, 0.35, size=(n_embd,)).astype("<f4")),
-                    (f"blk.{i}.attn_k.bias", rng.normal(0.0, 0.35, size=(kv_dim,)).astype("<f4")),
-                    (f"blk.{i}.attn_v.bias", rng.normal(0.0, 0.35, size=(kv_dim,)).astype("<f4")),
-                ]
-            )
-        if with_qk_norm:
-            tensors.extend(
-                [
-                    (f"blk.{i}.attn_q_norm.weight", rng.uniform(0.6, 1.4, size=(head_dim,)).astype("<f4")),
-                    (f"blk.{i}.attn_k_norm.weight", rng.uniform(0.6, 1.4, size=(head_dim,)).astype("<f4")),
-                ]
-            )
-    if extra_tensors:
-        tensors.extend(extra_tensors)
 
-    def pack_str(buf: bytearray, s: str) -> None:
-        enc = s.encode("utf-8")
-        buf += py_struct.pack("<Q", len(enc))
-        buf += enc
-
-    def align(buf: bytearray) -> None:
-        rem = len(buf) % GGUF_DEFAULT_ALIGNMENT
-        if rem != 0:
-            buf += b"\x00" * (GGUF_DEFAULT_ALIGNMENT - rem)
-
-    header = bytearray()
-    header += GGUF_MAGIC
-    header += py_struct.pack("<IQQ", 3, len(tensors), len(kv))
-    for k, vtype, val in kv:
-        pack_str(header, k)
-        header += py_struct.pack("<I", vtype)
-        if vtype == GGUF_TYPE_STRING:
-            pack_str(header, str(val))
-        elif vtype == GGUF_TYPE_UINT32:
-            header += py_struct.pack("<I", int(val))  # type: ignore[arg-type]
-        elif vtype == GGUF_TYPE_FLOAT32:
-            header += py_struct.pack("<f", float(val))  # type: ignore[arg-type]
-        elif vtype == GGUF_TYPE_BOOL:
-            header += py_struct.pack("<?", bool(val))
-        elif vtype == GGUF_TYPE_ARRAY:
-            elem_type, items = val  # type: ignore[misc]
-            header += py_struct.pack("<IQ", elem_type, len(items))
-            for it in items:
-                if elem_type == GGUF_TYPE_STRING:
-                    pack_str(header, str(it))
-                elif elem_type == GGUF_TYPE_INT32:
-                    header += py_struct.pack("<i", int(it))
-
-    data = bytearray()
-    for name, arr in tensors:
-        align(data)
-        off = len(data)
-        c_arr = np.ascontiguousarray(arr, dtype="<f4")
-        data += c_arr.tobytes()
-        dims_gguf = tuple(reversed(c_arr.shape))
-        pack_str(header, name)
-        header += py_struct.pack("<I", len(dims_gguf))
-        for d in dims_gguf:
-            header += py_struct.pack("<Q", int(d))
-        header += py_struct.pack("<IQ", GGML_TYPE_F32, off)
-    align(header)
-    out_path.write_bytes(bytes(header + data))
+    write_gguf(out_path, header, dict(tensors))
 
 
 def test_import_without_torch_succeeds() -> None:
@@ -1267,105 +1190,6 @@ def test_sft_example_weights_honored_with_micro_batch_size_1() -> None:
     res_single, _ = run_sft(10.0, 0.1, micro_bs=1, grad_accum=1)
     losses = sorted(float(h["loss"]) for h in res_single["history"])
     assert losses[1] / max(losses[0], 1e-9) > 20.0
-
-
-def test_architecture_validation_and_qwen_cpp_parity(tmp_path: Path) -> None:
-    """Finding #6: Qwen2/Qwen3 match llama.cpp; unsupported arches & unread tensors fail loudly."""
-    import torch
-    from east_py_llm._model import GgufCausalLM
-
-    # 1. Unsupported architecture raises loudly
-    gemma_path = tmp_path / "unsupported_gemma2.gguf"
-    _write_synthetic_gguf(gemma_path, arch="gemma2")
-    with pytest.raises(RuntimeError, match="Unsupported GGUF architecture 'gemma2'"):
-        GgufCausalLM(str(gemma_path), torch.device("cpu"), torch.float32)
-
-    # 2. Unrecognized blk.* tensor raises loudly
-    extra_path = tmp_path / "unread_tensor.gguf"
-    _write_synthetic_gguf(
-        extra_path,
-        arch="llama",
-        extra_tensors=[("blk.0.mystery.weight", np.ones((32,), dtype="<f4"))],
-    )
-    with pytest.raises(RuntimeError, match="blk\\.0\\.mystery\\.weight"):
-        GgufCausalLM(str(extra_path), torch.device("cpu"), torch.float32)
-
-    # 3. Qwen2 (with non-zero QKV biases + NeoX RoPE) & Qwen3 (with QK-norm + NeoX RoPE) match llama.cpp
-    def _build_score_arch_fn(cur_ref, cur_msgs, cur_cfg):
-        @East.function([], ArrayType(FloatType))
-        def _score_fn(b):
-            mdl = b.const(cur_ref, LlmBaseModelRefType)
-            msgs_c = b.const(cur_msgs, ArrayType(LlmMessageType))
-            cfg_c = b.const(cur_cfg, LlmInferConfigType)
-            return llm_score_logprobs(mdl, none, msgs_c, cfg_c)
-
-        return _score_fn
-
-    found = _find_east_c()
-    for arch, kw in (
-        ("qwen2", {"with_qkv_bias": True}),
-        ("qwen3", {"with_qk_norm": True}),
-    ):
-        gpath = tmp_path / f"tiny_{arch}.gguf"
-        _write_synthetic_gguf(gpath, arch=arch, **kw)
-        ref = struct(
-            {
-                "id": f"tiny-{arch}",
-                "gguf_path": str(gpath),
-                "sha256": none,
-                "chat_protocol": variant("chatml", None),
-            },
-            LlmBaseModelRefType,
-        )
-        msgs = array(
-            LlmMessageType,
-            [
-                variant("user", "Hello Qwen"),
-                variant("assistant", {"content": "Hi!", "reasoning": none}),
-            ],
-        )
-        cfg = struct(
-            {
-                "device": variant("cpu", None),
-                "n_gpu_layers": none,
-                "n_ctx": 256,
-                "n_batch": 64,
-                "n_threads": some(2),
-                "max_tokens": 8,
-                "temperature": 0.0,
-                "top_p": 0.95,
-                "top_k": 40,
-                "min_p": 0.0,
-                "repeat_penalty": 1.0,
-                "seed": 42,
-                "reasoning_effort": none,
-                "lora_scale": 1.0,
-                "stop": array(StringType, []),
-                "grammar_override": none,
-            },
-            LlmInferConfigType,
-        )
-        py_lps = np.array([float(x) for x in llm_score_logprobs(ref, none, msgs, cfg)])
-        assert len(py_lps) > 0 and np.all(np.isfinite(py_lps))
-        if found is None:
-            continue
-        cli, ds_dir = found
-
-        score_arch_in_c = _build_score_arch_fn(ref, msgs, cfg)
-
-        ir_path = tmp_path / f"{arch}_score.json"
-        out_path = tmp_path / f"{arch}_score_out.json"
-        _write_program(ir_path, score_arch_in_c)
-        proc = subprocess.run(
-            [str(cli), "run", str(ir_path), "-p", "east-c-llm", "-o", str(out_path)],
-            env=dict(os.environ, EAST_C_PACKAGE_PATH=str(ds_dir)),
-            capture_output=True,
-            text=True,
-        )
-        assert proc.returncode == 0, f"east-c {arch} failed:\n{proc.stderr}"
-        c_lps = np.array([float(x) for x in decode_json_for(ArrayType(FloatType))(out_path.read_bytes())])
-        assert len(c_lps) == len(py_lps)
-        np.testing.assert_allclose(c_lps, py_lps, rtol=1e-2, atol=2e-2)
 
 
 def test_turn_forging_blocked_and_protocol_prompts_pinned(tmp_path: Path) -> None:
@@ -2086,3 +1910,145 @@ def test_atem_sft_alignment_and_single_pass_segment_cache(monkeypatch: pytest.Mo
     assert len(sys_encodes) == 1, f"expected 1 cached system encode, saw {len(sys_encodes)}"
     q0_encodes = [t for t in encode_calls if t == "Unique user question 0"]
     assert len(q0_encodes) == 1, f"expected single-pass user encode, saw {len(q0_encodes)}"
+
+
+# ============================================================================
+# llama.cpp as the reference, through the C runtime
+# ============================================================================
+
+
+def _score_in_both(models: dict[str, Path], texts: list[str], tmp_path: Path) -> dict[str, list[tuple[np.ndarray, np.ndarray]]]:
+    """The log-probabilities east-py and east-c give each text, by the model."""
+    found = _find_east_c()
+    if found is None:
+        if os.environ.get("EAST_C_INTERCHANGE_REQUIRED") == "1":
+            pytest.fail("EAST_C_INTERCHANGE_REQUIRED=1 but east-c + east-c-llm was not found")
+        pytest.skip("east-c with east-c-llm is not built in this checkout")
+    cli, package = found
+    refs = array(
+        LlmBaseModelRefType,
+        [
+            {"id": name, "gguf_path": str(path), "sha256": none, "chat_protocol": variant("raw", None)}
+            for name, path in models.items()
+        ],
+    )
+    messages = array(ArrayType(LlmMessageType), [[variant("user", text)] for text in texts])
+    config = struct(
+        {
+            "device": variant("cpu", None),
+            "n_gpu_layers": none,
+            "n_ctx": 1024,
+            "n_batch": 1024,
+            "n_threads": some(2),
+            "max_tokens": 1,
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "top_k": 0,
+            "min_p": 0.0,
+            "repeat_penalty": 1.0,
+            "seed": 1,
+            "reasoning_effort": none,
+            "lora_scale": 1.0,
+            "stop": array(StringType, []),
+            "grammar_override": none,
+        },
+        LlmInferConfigType,
+    )
+    scores = ArrayType(ArrayType(ArrayType(FloatType)))
+
+    @East.function([], scores)
+    def score_all(b):
+        each_model = b.const(refs, ArrayType(LlmBaseModelRefType))
+        each_text = b.const(messages, ArrayType(ArrayType(LlmMessageType)))
+        with_config = b.const(config, LlmInferConfigType)
+        return each_model.map(
+            lambda _, model: each_text.map(lambda _, text: llm_score_logprobs(model, none, text, with_config))
+        )
+
+    program, out = tmp_path / "score.json", tmp_path / "scores.json"
+    _write_program(program, score_all)
+    ran = subprocess.run(
+        [str(cli), "run", str(program), "-p", "east-c-llm", "-o", str(out)],
+        env=dict(os.environ, EAST_C_PACKAGE_PATH=str(package)),
+        capture_output=True,
+        text=True,
+    )
+    assert ran.returncode == 0, ran.stderr
+    in_c = decode_json_for(scores)(out.read_bytes())
+    return {
+        name: [
+            (np.array(llm_score_logprobs(ref, none, text, config)), np.array(given))
+            for text, given in zip(messages, by_text, strict=True)
+        ]
+        for name, ref, by_text in zip(models, refs, in_c, strict=True)
+    }
+
+
+def test_every_vocabulary_gives_the_tokens_llama_cpp_gives(tmp_path: Path) -> None:
+    """The same log-probabilities of the same random weights are the same tokens, start token and all."""
+    by_rule = json.loads((Path(__file__).parent / "fixtures" / "llama_cpp_pieces.json").read_text(encoding="utf-8"))
+    texts = ["".join(pieces) for pieces in by_rule["default"]]
+    # Every piece of every rule is a token, so that a text cut elsewhere has others; merges make
+    # the most of them, and some no merge makes, which a rule takes whole or not at all
+    vocabulary: dict[str, None] = {}
+    merges: list[str] = []
+    for at, piece in enumerate(dict.fromkeys(piece for rule in by_rule.values() for pieces in rule for piece in pieces)):
+        spelt = "".join(BYTES[byte] for byte in piece.encode("utf-8"))
+        for end in range(2, len(spelt) + 1):
+            if spelt[:end] not in vocabulary and (end < len(spelt) or at % 3):
+                merges.append(f"{spelt[: end - 1]} {spelt[end - 1]}")
+            vocabulary[spelt[:end]] = None
+    models = {
+        name: write_tiny_model(
+            tmp_path / f"{name}.gguf", vocabulary=list(vocabulary), merges=merges, header={"tokenizer.ggml.pre": name}
+        )
+        for name in _PRE_TOKENIZERS
+    }
+    for name, each in _score_in_both(models, texts, tmp_path).items():
+        for text, (py, c) in zip(texts, each, strict=True):
+            assert len(py) == len(c), (name, text)
+            np.testing.assert_allclose(py, c, rtol=0, atol=1e-3, err_msg=f"{name}: {text!r}")
+
+
+def test_every_architecture_gives_the_log_probabilities_llama_cpp_gives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Within 0.0001 of a natural logarithm, on every token.
+
+    llama.cpp keeps the keys and the values of a text in half precision, and this engine does not: they
+    are rounded so here, for that is most of what the two differ by.
+    """
+    import torch.nn.functional as F
+
+    attention = F.scaled_dot_product_attention
+
+    def rounded(q: Any, k: Any, v: Any, **how: Any) -> Any:
+        return attention(q, k.half().to(k.dtype), v.half().to(v.dtype), **how)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", rounded)
+    factors = np.array([1.0, 1.7, 8.0, 32.0])
+    models = {
+        **{arch: write_tiny_model(tmp_path / f"{arch}.gguf", arch) for arch in _ARCHES},
+        "llama, its positions by factors": write_tiny_model(tmp_path / "factors.gguf", tensors={"rope_freqs.weight": factors}),
+        "llama, with biases": write_tiny_model(
+            tmp_path / "biases.gguf",
+            tensors={
+                f"blk.{layer}.{part}.bias": np.linspace(-0.4, 0.4, size)
+                for layer in range(2)
+                for part, size in (("attn_q", 32), ("attn_output", 32), ("ffn_gate", 48), ("ffn_up", 48), ("ffn_down", 32))
+            },
+        ),
+        "qwen3, its output its embedding": write_tiny_model(tmp_path / "tied.gguf", "qwen3", tensors={"output.weight": None}),
+        "muse-glimmer, its window by the rule": write_tiny_model(
+            tmp_path / "every-fourth.gguf",
+            "muse-glimmer",
+            header={"muse-glimmer.attention.sliding_window_pattern": 2, "muse-glimmer.rope.freq_base_swa": None},
+        ),
+    }
+    text = "The window of a layer is shorter than this text, and so is what it sees."
+    scores = {name: pair for name, [pair] in _score_in_both(models, [text], tmp_path).items()}
+    for name, (py, c) in scores.items():
+        assert len(py) == len(c) == len(text) - 1, name
+        np.testing.assert_allclose(py, c, rtol=0, atol=1e-4, err_msg=name)
+    # Each says something of its own: a factor or a bias passed over would show
+    assert len({tuple(np.round(py, 2)) for py, _ in scores.values()}) == len(models)

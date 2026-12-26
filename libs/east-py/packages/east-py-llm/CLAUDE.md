@@ -13,6 +13,11 @@
 - **The two runtimes are one contract.** `east-c-llm` has the same functions,
   chat formats and messages; a change to one is a change to both, with a case
   in `libs/east-llm/packages/east-llm/test/inference.spec.ts`.
+- **As llama.cpp has it, or refused.** A model's header, tensor or splitting rule,
+  and a schema's keyword, is run where a test holds it to llama.cpp or to the
+  schema, and is otherwise an error that names it: never passed over.
+  `tests/test_llm_models.py` has the refusals, and `tests/test_llm_interchange.py`
+  the C runtime beside this one, on every vocabulary and architecture here.
 - **`torch` is optional** and pinned in the extras, at the version datascience
   pins: [`PYTHON_OPTIONAL_DEPS.md`](../../../../docs/conventions/PYTHON_OPTIONAL_DEPS.md).
 

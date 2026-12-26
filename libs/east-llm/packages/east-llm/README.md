@@ -28,7 +28,7 @@ This package is the types and declarations. What runs a model is a runtime:
 | Python | [`elaraai-east-py-llm[torch]`](https://pypi.org/project/elaraai-east-py-llm/) | everything, on PyTorch |
 | C | [`@elaraai/east-c-llm`](https://www.npmjs.com/package/@elaraai/east-c-llm) beside `@elaraai/east-c-cli` | inference and scoring, on llama.cpp |
 
-A model is a GGUF file in the directory `EAST_LLM_MODEL_DIR` names on the machine that runs the program.
+A model is a GGUF file in the directory `EAST_LLM_MODEL_DIR` names on the machine that runs the program. The C runtime runs what llama.cpp does. The Python one runs [a shorter list](https://github.com/elaraai/east-workspace/tree/main/libs/east-py/packages/east-py-llm#models), which its tests hold to llama.cpp, and refuses the rest by name.
 
 ## Quick Start
 

@@ -22,6 +22,21 @@ east-py run program.json -p east_py_llm
 
 A model is a GGUF file in the directory `EAST_LLM_MODEL_DIR` names.
 
+## Models
+
+It runs what its tests hold to llama.cpp, and refuses the rest as the model loads, by the name of what it does not know. The C runtime runs many more.
+
+| | What it runs |
+|---|---|
+| Architecture | `muse-glimmer`, `llama` (Llama 3 and later, SmolLM2), `qwen2`, `qwen3` |
+| Vocabulary | byte-level BPE, split by `inkling2`, `llama4`, `gpt-4o`, `llama-bpe`, `llama3`, `llama-v3`, `smaug-bpe`, `qwen2`, `deepseek-r1-qwen`, `smollm`, `gpt-2` or `default` |
+| Positions | the factors of Llama 3.1 and later; no linear, YaRN or LongRoPE scaling |
+| Weights | F32, F16, BF16, Q8_0, Q6_K, Q4_K, Q4_0, in one file |
+
+A SentencePiece vocabulary (Llama 2, Mistral 7B, TinyLlama) is refused.
+
+`grammar_override` takes a JSON Schema of types, constants, choices, structs, lists and references. A keyword it does not hold an answer to as it is written, such as `maximum`, `maxLength`, `pattern` or `allOf`, is refused before the model loads, by its name and its place.
+
 ## Functions
 
 | Function | What it does |

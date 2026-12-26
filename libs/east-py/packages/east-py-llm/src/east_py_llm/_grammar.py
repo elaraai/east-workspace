@@ -35,6 +35,23 @@ _LOWER_HEX_CHARS = set("0123456789abcdef")
 _ASCII_DIGITS = set("0123456789")
 _WS = set(" \t\r\n")
 _ESCAPES = set('"\\/bfnrtu')
+# What a schema may say of a value of each type, and be held to as the value is written
+_KEYWORDS: dict[str, frozenset[str]] = {
+    "null": frozenset(),
+    "boolean": frozenset(),
+    "integer": frozenset(),
+    "number": frozenset(),
+    "string": frozenset({"format", "pattern"}),
+    "array": frozenset({"items", "prefixItems", "minItems", "maxItems", "uniqueItems"}),
+    "object": frozenset({"properties", "required", "additionalProperties"}),
+}
+# What a schema may say anywhere, which asks nothing of a value
+_NOTES = frozenset(
+    {
+        *("title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly"),
+        *("$comment", "$schema", "$defs", "definitions", "x-east-type"),
+    }
+)
 _DAYS_IN_MONTH = (0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 # How deep a document may nest, well inside python's own recursion limit
 _MAX_DEPTH = 400
@@ -55,6 +72,16 @@ def _valid_east_scalar_json(raw_slice: str, scalar_type: EastType) -> bool:
             reader.close()
     except Exception:
         return False
+
+
+def _is_a(value: Any, stype: str) -> bool:
+    """Whether a constant of a schema is of a type it names."""
+    if stype == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if stype == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    kinds: dict[str, Any] = {"null": type(None), "boolean": bool, "string": str, "array": list, "object": dict}
+    return isinstance(value, kinds[stype])
 
 
 def _literal(value: Any) -> str:
@@ -323,6 +350,9 @@ class JsonSchemaPrefixValidator:
 
     A prefix is accepted only where it can still be finished: a set takes no comma
     once it holds every value it can, nor an element that could only repeat one.
+
+    Raises ``ValueError`` for a schema that says what it does not hold an answer to, by
+    the keyword and its place. One of East's own types says nothing of the kind.
     """
 
     def __init__(self, schema: dict[str, Any]) -> None:
@@ -332,29 +362,93 @@ class JsonSchemaPrefixValidator:
             self.defs.update(schema["$defs"])
         if isinstance(schema.get("definitions"), dict):
             self.defs.update(schema["definitions"])
-        self._compiled_patterns: dict[str, re.Pattern[str]] = {}
+        self._check_schema(schema, "#", set())
+
+    def _check_schema(self, node: Any, at: str, checked: set[int]) -> None:
+        """Raise for what ``node``, or a schema it is made of, says and :meth:`_parse_node` does not hold."""
+
+        def refuse(what: str) -> ValueError:
+            return ValueError(f"{what} at {at}, which the Python engine does not hold an answer to")
+
+        if not isinstance(node, dict):
+            raise refuse(f"{json.dumps(node)} for a schema")
+        if id(node) in checked:
+            return
+        checked.add(id(node))
+        said = set(node) - _NOTES - ({"$id"} if at == "#" else set())
+
+        def only(*allowed: str) -> None:
+            for keyword in sorted(said - set(allowed)):
+                raise refuse(f"'{keyword}' beside '{allowed[0]}'")
+
+        if "$ref" in said:
+            only("$ref")
+            target, seen = node, set[int]()
+            while "$ref" in target:
+                following = self._target(str(target["$ref"]))
+                if following is None or id(target) in seen:
+                    raise refuse(f"'$ref' to {target['$ref']!r}, which is not one of its $defs,")
+                seen.add(id(target))
+                target = following
+            self._check_schema(target, str(node["$ref"]), checked)
+            return
+        for keyword in ("oneOf", "anyOf"):
+            if keyword in said:
+                only(keyword)
+                if not isinstance(node[keyword], list) or not node[keyword]:
+                    raise refuse(f"'{keyword}' of no schemas")
+                for index, branch in enumerate(node[keyword]):
+                    self._check_schema(branch, f"{at}/{keyword}/{index}", checked)
+                return
+
+        named = node.get("type", [])
+        types = named if isinstance(named, list) else [named]
+        for stype in types:
+            if stype not in _KEYWORDS:
+                raise refuse(f"'type' of {json.dumps(stype)}")
+        for keyword in ("const", "enum"):
+            if keyword in said:
+                only(keyword, "type")
+                members = [node["const"]] if keyword == "const" else node["enum"]
+                if not isinstance(members, list) or not members:
+                    raise refuse("'enum' of no values")
+                for member in members:
+                    if types and not any(_is_a(member, stype) for stype in types):
+                        raise refuse(f"'{keyword}' with {_literal(member)}, which is not of its 'type',")
+                return
+        for keyword in sorted(said - {"type"}):
+            if not any(keyword in _KEYWORDS[stype] for stype in types):
+                known = any(keyword in keywords for keywords in _KEYWORDS.values())
+                raise refuse(f"'{keyword}' without the 'type' it is of" if known else f"'{keyword}'")
+        if "format" in said and (node["format"] != "date-time" or "pattern" in said):
+            raise refuse(f"'format' of {json.dumps(node['format'])}")
+        if "pattern" in said and node["pattern"] not in (EAST_JSON_PATTERNS.integer, EAST_JSON_PATTERNS.blob):
+            raise refuse(f"'pattern' of {json.dumps(node['pattern'])}")
+        for name, prop in node.get("properties", {}).items():
+            self._check_schema(prop, f"{at}/properties/{name}", checked)
+        for index, item in enumerate(node.get("prefixItems", [])):
+            self._check_schema(item, f"{at}/prefixItems/{index}", checked)
+        for keyword in ("items", "additionalProperties"):
+            # True says nothing, and false of a struct's other fields is held
+            if node.get(keyword, True) is not True and (keyword, node[keyword]) != ("additionalProperties", False):
+                self._check_schema(node[keyword], f"{at}/{keyword}", checked)
+
+    def _target(self, ref: str) -> dict[str, Any] | None:
+        """The schema a ``$ref`` names: the whole, or one of its definitions."""
+        if ref == "#":
+            return self.root_schema
+        for prefix in ("#/$defs/", "#/definitions/"):
+            if ref.startswith(prefix):
+                target = self.defs.get(ref[len(prefix) :])
+                return target if isinstance(target, dict) else None
+        return None
 
     def _resolve(self, node: dict[str, Any]) -> dict[str, Any]:
-        seen = 0
-        cur = node
-        while "$ref" in cur and seen < 16:
-            ref = str(cur["$ref"])
-            if ref.startswith("#/$defs/"):
-                key = ref[len("#/$defs/") :]
-            elif ref.startswith("#/definitions/"):
-                key = ref[len("#/definitions/") :]
-            elif ref == "#":
-                cur = self.root_schema
-                seen += 1
-                continue
-            else:
-                break
-            target = self.defs.get(key)
-            if not isinstance(target, dict):
-                break
-            cur = target
-            seen += 1
-        return cur
+        while "$ref" in node:
+            target = self._target(str(node["$ref"]))
+            assert target is not None  # _check_schema followed every one
+            node = target
+        return node
 
     def _pattern_prefix_ok(self, text: str, pattern: str, *, east_type: str | None = None) -> bool:
         """Validate a partial string prefix against East ``Integer`` / ``Blob`` lexical rules."""
@@ -381,24 +475,9 @@ class JsonSchemaPrefixValidator:
     def _pattern_complete_ok(
         self, raw_slice: str, pattern: str, *, east_type: str | None = None
     ) -> bool:
-        """Validate a completed JSON string scalar via ``JsonReader`` (or regex for custom schemas)."""
-        if east_type == "Integer" or pattern == EAST_JSON_PATTERNS.integer:
-            return _valid_east_scalar_json(raw_slice, IntegerType)
-        if east_type == "Blob" or pattern == EAST_JSON_PATTERNS.blob:
-            return _valid_east_scalar_json(raw_slice, BlobType)
-        if not _valid_east_scalar_json(raw_slice, StringType):
-            return False
-        if not pattern:
-            return True
-        try:
-            decoded = json.loads(raw_slice)
-        except json.JSONDecodeError:
-            return False
-        comp = self._compiled_patterns.get(pattern)
-        if comp is None:
-            comp = re.compile(pattern)
-            self._compiled_patterns[pattern] = comp
-        return comp.search(str(decoded)) is not None
+        """Validate a completed ``Integer`` / ``Blob`` string via ``JsonReader``."""
+        is_integer = east_type == "Integer" or pattern == EAST_JSON_PATTERNS.integer
+        return _valid_east_scalar_json(raw_slice, IntegerType if is_integer else BlobType)
 
     def check(self, text: str) -> ParseState:
         """Return whether ``text`` is INVALID, a valid PREFIX, or a COMPLETE root value."""
@@ -540,13 +619,7 @@ class JsonSchemaPrefixValidator:
                     if not self._pattern_complete_ok(raw_slice, pat_str, east_type=east_type):
                         return ParseState.INVALID, i
                 else:
-                    is_ascii_east_pat = east_type in ("Integer", "Blob") or pat_str in (
-                        EAST_JSON_PATTERNS.integer,
-                        EAST_JSON_PATTERNS.blob,
-                    )
-                    if is_ascii_east_pat and utf8_tail:
-                        return ParseState.INVALID, i
-                    if "\\" in raw_slice:
+                    if utf8_tail or "\\" in raw_slice:
                         return ParseState.INVALID, i
                     if len(raw_slice) > 1 and not self._pattern_prefix_ok(
                         raw_slice[1:], pat_str, east_type=east_type
@@ -860,13 +933,8 @@ class JsonSchemaPrefixValidator:
         return _parse_json_number(s, i, utf8_tail=utf8_tail)
 
 
-def schema_for_east_type(target_type: EastType, override_json: str | None = None) -> dict[str, Any]:
-    """Build the JSON Schema dict for ``target_type`` (or parse ``override_json``)."""
-    if override_json is not None and override_json.strip():
-        parsed = json.loads(override_json)
-        if not isinstance(parsed, dict):
-            raise RuntimeError("grammar_override must be a JSON Schema object")
-        return parsed
+def schema_for_east_type(target_type: EastType) -> dict[str, Any]:
+    """The JSON Schema of ``target_type``."""
     return json_schema_for(target_type, draft="2020-12")
 
 
