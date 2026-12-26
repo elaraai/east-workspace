@@ -32,24 +32,23 @@ if(NOT WIN32)
     target_link_libraries(east-c-std PRIVATE m)
 endif()
 
-# On Windows there is no system tz database and the CRT can't resolve IANA zone
-# names, so embed the vendored zoneinfo (tzdata.blob) into the binary as a
-# generated C byte array and read it directly (see tzfile.c). Linux/macOS use
-# their system tz. (A generated C array is portable across MSVC/GCC/Clang; it
-# replaced a GNU-assembler .incbin that MSVC's MASM cannot consume.)
+# The vendored zoneinfo (tzdata.blob) is embedded into the binary as a generated
+# C byte array (see tzfile.c): Windows has no tz database, nor has a slim image,
+# where Node has its own; elsewhere it answers for what the system's lacks. (A
+# generated C array is portable across MSVC/GCC/Clang; it replaced a
+# GNU-assembler .incbin that MSVC's MASM cannot consume.)
+set(_tzdata_blob "${CMAKE_CURRENT_SOURCE_DIR}/src/tzdata.blob")
+set(_tzdata_c "${CMAKE_CURRENT_BINARY_DIR}/tzdata_embed.c")
+add_custom_command(
+    OUTPUT "${_tzdata_c}"
+    COMMAND ${CMAKE_COMMAND}
+            -DBLOB=${_tzdata_blob} -DOUT=${_tzdata_c}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_tzdata.cmake"
+    DEPENDS "${_tzdata_blob}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_tzdata.cmake"
+    COMMENT "Embedding tzdata.blob -> tzdata_embed.c"
+    VERBATIM)
+target_sources(east-c-std PRIVATE "${_tzdata_c}")
 if(WIN32)
-    set(_tzdata_blob "${CMAKE_CURRENT_SOURCE_DIR}/src/tzdata.blob")
-    set(_tzdata_c "${CMAKE_CURRENT_BINARY_DIR}/tzdata_embed.c")
-    add_custom_command(
-        OUTPUT "${_tzdata_c}"
-        COMMAND ${CMAKE_COMMAND}
-                -DBLOB=${_tzdata_blob} -DOUT=${_tzdata_c}
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_tzdata.cmake"
-        DEPENDS "${_tzdata_blob}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_tzdata.cmake"
-        COMMENT "Embedding tzdata.blob -> tzdata_embed.c"
-        VERBATIM)
-    target_sources(east-c-std PRIVATE "${_tzdata_c}")
-    target_compile_definitions(east-c-std PRIVATE EAST_TZDATA_EMBEDDED=1)
     # bcrypt for BCryptGenRandom (the Windows system RNG; no /dev/urandom).
     target_link_libraries(east-c-std PRIVATE bcrypt)
 endif()
