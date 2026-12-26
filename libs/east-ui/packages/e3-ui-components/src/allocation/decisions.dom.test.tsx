@@ -26,7 +26,7 @@ type Rows = ValueTypeOf<typeof Bookings>;
 const Answer = Allocation.Types.OptimiseResult({ deliveries: Bookings, runs: Bookings });
 const h = e3Harness({ "allocation/allocation": base, "allocation/decisions": ex }, { main: "data-allocation-main" });
 const calls = fitCalls(h, { request: Allocation.Types.OptimiseRequest, result: Answer }), told = fitCalls(h, { request: Allocation.Types.OptimiseDecisionRequest, result: Answer });
-const DAY = "warehouse_plan_day", BAYS = "warehouse_book_bays", SHELVE = "warehouse_choose_shelves";
+const DAY = "warehouse_plan_day", BAYS = "warehouse_book_bays", SHELVE = "warehouse_choose_shelves", LINES = "warehouse_book_lines";
 
 const eye = (c: HTMLElement) => c.querySelector<HTMLButtonElement>("[data-optimise-button]");
 const banner = (c: HTMLElement, kind: string) => c.querySelector<HTMLElement>(`[data-optimise-banner="${kind}"]`);
@@ -130,11 +130,14 @@ describe("a run for each decision", () => {
     });
 
     test("a panel a run is about is open before its answer lands in it: with room for one, the lines open for the lines' run, and what was open folds", async () => {
-        const c = await mounted(900);
+        const c = await mounted(900), hold = calls.hold(LINES);
         await waitFor(() => expect(opened(c)).not.toContain("lines"));
         await pick(c, "lines");
+        // The answer is held while the panel is looked for: a pick waits for every call that is not.
+        await hold.holding;
         await waitFor(() => expect(opened(c)).toContain("lines"));
         expect(c.querySelector("[data-op]")).toBeNull();
+        hold.release();
         await waitFor(() => expect(marked(c, "lines").length).toBeGreaterThan(0), { timeout: 15_000 });
     });
 });
