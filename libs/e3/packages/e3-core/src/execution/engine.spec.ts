@@ -1048,7 +1048,19 @@ describe('a task split into pieces', () => {
 
     it('runs again a unit the guard stopped far past its estimate, and the task\'s output is unchanged', async () => {
       const MiB = 1024 ** 2;
-      const taskHash = await deploy(remainders('outgrown'));
+      // What `remainders` counts, each unit counting to itself first: it runs
+      // for many of the guard's measurements, however fast its runner is, so
+      // the guard sees one beside another.
+      const taskHash = await deploy(e3.streamTask('outgrown', {
+        inputs: [e3.partition(sales)],
+        output: e3.output.dict(IntegerType, IntegerType, { merge: (_$, _key, a, b) => a.add(b) }),
+      }, ($, sales, emit) => {
+        const turns = $.let(0n);
+        $.while(turns.less(3_000_000n), ($) => { $.assign(turns, turns.add(1n)); });
+        $.for(sales, ($, _amount, key) => {
+          $(emit(key.remainder(97n), 1n));
+        });
+      }));
       // Every runner seems to use 600 MiB until the guard has stopped one;
       // two together are past the budget.
       let calm = false;
