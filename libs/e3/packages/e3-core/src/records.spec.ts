@@ -17,7 +17,8 @@ import { join, dirname } from 'node:path';
 import { DateTimeType, East, IntegerType, NullType, PatchType, SortedMap, StringType, compareFor, encodeBeast2For, decodeBeast2For, isTypeValueEqual, printFor, readBeast2Type, sha256Hex, toEastTypeValue, ArrayType, BlobType, DictType, StructType, none, variant, type EastTypeValue, type PatchTypeOf, type ValueTypeOf } from '@elaraai/east';
 import e3, { type MutationBuilder } from '@elaraai/e3';
 import {
-  RecordCommitType, RecordIndexObjectType, RecordStateType, TaskObjectType, decodeCollectionManifest, decodePackageObject, isCollectionManifestType,
+  RecordCommitType, RecordIndexObjectType, RecordStateType, TaskObjectType, decodeCollectionManifest, decodePackageObject, decodeRecordIndexObject,
+  isCollectionManifestType,
 } from '@elaraai/e3-types';
 import type { DatasetRef, Structure, TreePath } from '@elaraai/e3-types';
 import * as root from './index.js';
@@ -29,6 +30,7 @@ import {
   resolveRecordIndex,
 } from './records.js';
 import { summarizeDelta } from './record-apply.js';
+import { buildRecordIndexes, indexBuildTaskHash } from './record-indexes.js';
 import { repoGc } from './gc.js';
 import { snapshotInputVersions } from './dataset-refs.js';
 import { WorkspaceLockError, WorkspaceNotDeployedError, WorkspaceNotFoundError, lockStateToHolderInfo } from './errors.js';
@@ -1397,21 +1399,44 @@ describe('record indexes', () => {
     assert.deepStrictEqual(readWhole, [], 'no segment of the record is read whole');
   });
 
-  it('a rebuild over an unchanged record re-runs no unit', async () => {
+  it('a reindex builds again over an unchanged record, every unit of it, and puts right a build the cache holds wrong', async () => {
+    const byStatus = async (): Promise<string> => (await state()).indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!;
+    const ofNoRow = await byStatus();
     await recordMutate(storage, realRunner, repo, ws, 'plans', 'seed_many',
       [encodeBeast2For(IntegerType)(5_000n)], { actor: 'cli:test' });
-    const before = await countExecutions();
-    const pieces = { E3_TEST_PIECE_BYTES: String(32 * 1024) };
-    const first = await withEnv(pieces, () => recordReindex(storage, realRunner, repo, ws, 'plans', { actor: 'cli:test' }));
-    assert.strictEqual(first.kind, 'committed', JSON.stringify(first));
-    const after = await countExecutions();
-    assert.ok(after >= before + 2, 'the first build fanned out into units of its own');
+    const held = await state();
+    const right = await byStatus();
 
-    // The build is an ordinary content-addressed execution, so the second
-    // finds it in the cache and records no new one.
-    const second = await withEnv(pieces, () => recordReindex(storage, realRunner, repo, ws, 'plans', { actor: 'cli:test' }));
-    assert.strictEqual(second.kind, 'committed', JSON.stringify(second));
-    assert.strictEqual(await countExecutions(), after, 'the rebuild re-ran nothing');
+    const reindex = async (): Promise<number> => {
+      const before = await countExecutions();
+      const outcome = await withEnv({ E3_TEST_PIECE_BYTES: String(32 * 1024) }, () => recordReindex(storage, realRunner, repo, ws, 'plans', { actor: 'cli:test' }));
+      assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
+      return await countExecutions() - before;
+    };
+    const units = await reindex();
+    assert.ok(units >= 2, 'the build fanned out into units of its own');
+    assert.strictEqual(await reindex(), units, 'each of which ran again');
+
+    // The build of these rows, recorded as giving the index of none: what a
+    // runner with a fault since put right would have left
+    const { index } = held.indexes.get('by_status')!;
+    const taskHash = indexBuildTaskHash(decodeRecordIndexObject(await storage.objects.read(repo, index)));
+    const inHash = inputsHash([held.primary]);
+    const made = await storage.refs.executionGetLatest(repo, taskHash, inHash);
+    if (made?.type !== 'success') assert.fail('the build is recorded');
+    const executionId = uuidv7();
+    await storage.refs.executionWrite(repo, taskHash, inHash, executionId, variant('success', { ...made.value, executionId, outputHash: ofNoRow }));
+
+    // A deploy that owes the index takes what the cache holds
+    const owed = async (): Promise<string> => {
+      const outcome = await buildRecordIndexes(storage, realRunner, repo, new Map([['by_status', index]]), held);
+      if ('failure' in outcome) assert.fail(JSON.stringify(outcome.failure));
+      return outcome.built.get('by_status')!.sources.get(PLAIN_SOURCE)!;
+    };
+    assert.strictEqual(await owed(), ofNoRow);
+    assert.strictEqual(await reindex(), units);
+    assert.strictEqual(await byStatus(), right, 'the reindex takes none of it');
+    assert.strictEqual(await owed(), right, 'and leaves the cache the build it made');
   });
 
   it('reads no segment of the record in this process: the runner gets it as its manifest, linked, and applies the write', async () => {

@@ -25,7 +25,7 @@ import { DatasetSegments } from './dataset-open.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import type { MutationResult } from './execution/interfaces.js';
 import {
-  DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, type CompositeDeltaResult, type CompositeDeltaState,
+  DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult, type CompositeDeltaState,
 } from './record-apply.js';
 import type { LaunchRunner } from './record-launch.js';
 import { patchSource, type SourcePatched } from './record-patch.js';
@@ -237,7 +237,7 @@ describe("a load's delta, applied by launches", () => {
     const stale = await deltaOf([['primary', variant('erp', idOf(3)), variant('insert', jobOf(3))]]);
     await assert.rejects(patched(state, stale), (err) => err instanceof DeltaConflictError && /^primary:erp: Cannot insert key \.erp "j-000003" - /.test(err.message));
     const short = await deltaOf([['run_load', { ik: { press: pressOf(7) }, k: 'erp' }, variant('add', { count: -9n, ms: 0n })]]);
-    await assert.rejects(patched(state, short), (err) => err instanceof SummaryIntegrityError && /^run_load: the total under .* fewer than no rows/.test(err.message));
+    await assert.rejects(patched(state, short), (err) => err instanceof IndexIntegrityError && /^run_load: the total under .* fewer than no rows/.test(err.message));
     await assert.rejects(patched(state, await deltaOf([[DELTA_CONFLICT, 'stale', null]])), (err) => err instanceof DeltaConflictError && err.message === 'stale');
     await assert.rejects(patched(state, await deltaOf([[DELTA_CONFLICT, 'stale', null], [DELTA_EXTERNAL, 'no', null]])), (err) => err instanceof ExternalSourceWriteError && err.message === 'no');
 

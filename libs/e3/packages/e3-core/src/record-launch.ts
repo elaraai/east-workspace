@@ -75,7 +75,7 @@ import { hashMemo, keptObject, storageMemoKey } from './memo.js';
 import { computeHash } from './objects.js';
 import { storedRelay } from './record-delta-programs.js';
 import { summaryFold } from './record-fold.js';
-import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, compositeWritten } from './record-apply.js';
+import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, compositeWritten } from './record-apply.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
 const utf8 = new TextEncoder();
@@ -84,6 +84,10 @@ const encodeTask = encodeBeast2For(TaskObjectType);
 
 /** The arm of a delta that holds the changes to a record's rows. */
 const PRIMARY = 'primary';
+
+/** What a refusal says of an index whose entries are not its record's, after
+ *  which of them is not: what to do about it, as a summary's fold says it. */
+export const INDEX_DISAGREES = 'the index disagrees with its record; rebuild it (e3 reindex)';
 
 /** One collection of the record a launch's patch may change. */
 export interface LaunchJob {
@@ -239,8 +243,14 @@ export async function planLaunch(storage: StorageBackend, repo: string, targets:
     folds,
     refused: (outcome) => {
       if (outcome.type === 'conflict') {
-        const { target, job } = jobs[Number(outcome.value.job)]!;
-        return { kind: 'refused', refusal: job.fold.type === 'some' ? 'integrity' : 'conflict', message: `${target}: ${outcome.value.message}` };
+        const { target, index, job } = jobs[Number(outcome.value.job)]!;
+        const message = `${target}: ${outcome.value.message}`;
+        // A summary's fold says itself what is wrong, and what to do about it
+        if (job.fold.type === 'some') return { kind: 'refused', refusal: 'integrity', message };
+        // The rows' jobs answer first, and an index's changes are worked out
+        // from the rows held: so one refused alone finds the index wrong
+        if (index !== null) return { kind: 'refused', refusal: 'integrity', message: `${message}: ${INDEX_DISAGREES}` };
+        return { kind: 'refused', refusal: 'conflict', message };
       }
       if (outcome.type !== 'refused') return null;
       const { case: said, message } = outcome.value;
@@ -595,7 +605,8 @@ export type WrittenOf<T extends LaunchTargets> = Extract<LaunchWritten, { kind: 
  * @returns The manifests of the collections it changed
  * @throws {ExternalSourceWriteError} When it writes a source no mutation may.
  * @throws {DeltaConflictError} When the write is stale.
- * @throws {SummaryIntegrityError} When a summary cannot hold a total.
+ * @throws {IndexIntegrityError} When an index disagrees with its record, or a
+ *   summary cannot hold a total.
  * @throws {Error} When no launch applied it.
  *
  * @example
@@ -618,5 +629,5 @@ export function appliedDelta<T extends LaunchTargets>(targets: T, apply: Mutatio
 const REFUSALS = {
   external: ExternalSourceWriteError,
   conflict: DeltaConflictError,
-  integrity: SummaryIntegrityError,
+  integrity: IndexIntegrityError,
 } as const;

@@ -248,7 +248,7 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
  * @returns The manifests it left, or the launch that did not succeed
  * @throws {DeltaConflictError} When a change disagrees with the row it lands on
  * @throws {ExternalSourceWriteError} When the delta's program refused its write
- * @throws {SummaryIntegrityError} When a change leaves a total no summary holds
+ * @throws {IndexIntegrityError} When a change leaves a total no summary holds
  * @throws {Error} When the delta names a collection the record does not hold, or
  *   a launch did not apply what it emitted
  *

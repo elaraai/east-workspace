@@ -30,7 +30,7 @@ import { RecordIndexObjectType, RecordSummaryTotalsType, encodeDatasetBlob, muta
 import { DatasetSegments } from './dataset-open.js';
 import type { MutationTargets } from './execution/interfaces.js';
 import { datasetWrite } from './trees.js';
-import { DeltaConflictError, SummaryIntegrityError } from './record-apply.js';
+import { DeltaConflictError, IndexIntegrityError } from './record-apply.js';
 import { appliedDelta } from './record-launch.js';
 import { launchedDelta } from './verify/delta-model.js';
 import { createTestRepo, encodeInSegmentsOf, removeTestRepo, seededStream, storeSegmentsOf } from './test-helpers.js';
@@ -468,18 +468,18 @@ describe('applying a mutation delta', () => {
       const hash = await store(SummaryType, totalsOf(60, 10));
       // The press P-1007 holds three rows covering three hours each week.
       const held = weekOf(5, pressOf(7));
-      const refusal = (count: string, ms: string, why: string) => (err: unknown) => err instanceof SummaryIntegrityError && err.message ===
+      const refusal = (count: string, ms: string, why: string) => (err: unknown) => err instanceof IndexIntegrityError && err.message ===
         `by_week: the total under (ik=(on=(), tile=5, key="P-1007"), k=null) would be ${count} rows covering ${ms} ms — ${why}: ` +
         'the summary disagrees with its record; rebuild it (e3 reindex)';
       await assert.rejects(applySummary(hash, [[held, { count: -4n, ms: -3n * HOUR }]]), refusal('-1', '0', 'fewer than no rows'));
       await assert.rejects(applySummary(hash, [[held, { count: -1n, ms: -4n * HOUR }]]), refusal('2', '-3600000', 'less than no time'));
       await assert.rejects(applySummary(hash, [[held, { count: -3n, ms: -2n * HOUR }]]), refusal('0', '3600000', 'time with no row'));
       // A total past the largest Integer agrees with its record, and a rebuild sums it too: the remedy is a finer tile.
-      await assert.rejects(applySummary(hash, [[held, { count: (1n << 63n) - 1n, ms: 0n }]]), (err: unknown) => err instanceof SummaryIntegrityError
+      await assert.rejects(applySummary(hash, [[held, { count: (1n << 63n) - 1n, ms: 0n }]]), (err: unknown) => err instanceof IndexIntegrityError
         && err.message === `by_week: the total under (ik=(on=(), tile=5, key="P-1007"), k=null) would be ${(1n << 63n) + 2n} rows covering 10800000 ms — `
           + 'past the largest Integer, which no total holds and a rebuild sums too: declare a finer tile, whose totals are smaller');
       await assert.rejects(applySummary(hash, [[weekOf(5, `${pressOf(7)}a`), { count: -1n, ms: 0n }]]),
-        (err: unknown) => err instanceof SummaryIntegrityError && /under \(ik=\(on=\(\), tile=5, key="P-1007a"\), k=null\) would be -1 rows/.test(err.message),
+        (err: unknown) => err instanceof IndexIntegrityError && /under \(ik=\(on=\(\), tile=5, key="P-1007a"\), k=null\) would be -1 rows/.test(err.message),
         'taking from a key the summary does not hold');
     });
   });

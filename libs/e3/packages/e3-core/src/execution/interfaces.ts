@@ -385,7 +385,8 @@ export type MutationApply =
   /** The delta is refused, and nothing of it is applied. `external`: it writes
    *  a source no mutation may, and is never retried. `conflict`: the write is
    *  stale, and may be made again over the record as it now stands.
-   *  `integrity`: a summary cannot hold a total it comes to. `message` names the
+   *  `integrity`: an index disagrees with its record's rows, or a summary cannot
+   *  hold a total it comes to, and no retry answers it. `message` names the
    *  collection, and says why. */
   | { readonly kind: 'refused'; readonly refusal: 'external' | 'conflict' | 'integrity'; readonly message: string }
   /** The launch did not apply it, and `why`: the execution was served from the

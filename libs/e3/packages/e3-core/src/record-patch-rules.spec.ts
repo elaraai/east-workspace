@@ -49,7 +49,7 @@ import {
   variant,
   type ValueTypeOf,
 } from '@elaraai/east';
-import { MAX_COMPOSITE_SOURCES, mutationDeltaType } from '@elaraai/e3-types';
+import { MAX_COMPOSITE_SOURCES, decodeRecordIndexObject, mutationDeltaType } from '@elaraai/e3-types';
 import e3 from '@elaraai/e3';
 import { LocalStorage } from './storage/local/index.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
@@ -73,7 +73,9 @@ import {
   summarizeDelta,
   type DeltaEntry,
 } from './record-apply.js';
-import { splicePrimaryManifest } from './record-composite.js';
+import { buildSummaryMergeTask, splicePrimaryManifest } from './record-composite.js';
+import { inputsHash } from './executions.js';
+import { uuidv7 } from './uuid.js';
 import { verifyRecord } from './record-verify.js';
 import { launchedDelta } from './verify/delta-model.js';
 import { readDatasetWhole, readManifest } from './dataset-open.js';
@@ -365,33 +367,37 @@ describe('a record\'s rules, whatever applies its delta', () => {
         assert.deepEqual(await head(ws, shape.record), stood);
       });
 
-      it(`${shape.what}: fails a write its summary disagrees with, saying which total, until the summary is rebuilt`, async () => {
-        const ws = await workspace(`integrity-${shape.record}`);
-        const empty = await stateOf(ws, shape.record);
-        const held: Edit = { source: 'a', id: '1', is: row('open', 1n) };
-        committed(await save(ws, shape, [held]));
+      for (const [index, what, why] of [
+        ['totals', 'its summary disagrees with, saying which total', () =>
+          'the total under (ik=(on=(status="open"), tile=2026-06-01T00:00:00.000), k=null) would be -1 rows covering -28800000 ms — ' +
+          'fewer than no rows: the summary disagrees with its record; rebuild it (e3 reindex)'],
+        ['by_status', 'its index disagrees with, saying which entry', (key) =>
+          `Cannot delete key (ik="open", k=${key}) - key does not exist: the index disagrees with its record; rebuild it (e3 reindex)`],
+      ] as [index: string, what: string, why: (key: string) => string][]) {
+        it(`${shape.what}: fails a write ${what}, until it is rebuilt`, async () => {
+          const ws = await workspace(`integrity-${index}-${shape.record}`);
+          const empty = await stateOf(ws, shape.record);
+          // A row of the case's own: a delete another case made is served from the cache
+          const held: Edit = { source: 'a', id: index, is: row('open', 1n) };
+          committed(await save(ws, shape, [held]));
 
-        // The record with the row, over the summary it had without it
-        const full = await stateOf(ws, shape.record);
-        const torn = await writeRecordState(storage, repo, { ...full, indexes: new Map([...full.indexes, ['totals', empty.indexes.get('totals')!]]) } as RecordStateRefs);
-        committed(await recordSystemCommit(storage, runner, repo, ws, shape.record, { name: '$restore', target: { state: torn, applied: [] }, actor: 'test:tear' }));
-        const stood = await head(ws, shape.record);
+          // The record with the row, over the index it had without it
+          const full = await stateOf(ws, shape.record);
+          const torn = await writeRecordState(storage, repo, { ...full, indexes: new Map([...full.indexes, [index, empty.indexes.get(index)!]]) } as RecordStateRefs);
+          committed(await recordSystemCommit(storage, runner, repo, ws, shape.record, { name: '$restore', target: { state: torn, applied: [] }, actor: 'test:tear' }));
+          const stood = await head(ws, shape.record);
 
-        const before = ran;
-        const gone: Edit = { source: 'a', id: '1', was: held.is! };
-        assert.deepEqual(await save(ws, shape, [gone]), {
-          kind: 'failed',
-          exitCode: -1,
-          stderr: 'totals: the total under (ik=(on=(status="open"), tile=2026-06-01T00:00:00.000), k=null) would be -1 rows covering -28800000 ms — ' +
-            'fewer than no rows: the summary disagrees with its record; rebuild it (e3 reindex)',
+          const before = ran;
+          const gone: Edit = { source: 'a', id: index, was: held.is! };
+          assert.deepEqual(await save(ws, shape, [gone]), { kind: 'failed', exitCode: -1, stderr: `${index}: ${why(shape.printed(held))}` });
+          assert.equal(ran - before, 1, 'it is not tried again');
+          assert.deepEqual(await head(ws, shape.record), stood);
+
+          committed(await recordReindex(storage, runner, repo, ws, shape.record, { actor: 'test:rules' }));
+          committed(await save(ws, shape, [gone]));
+          await verified(ws, shape.record, 'rebuilt, and written to');
         });
-        assert.equal(ran - before, 1, 'it is not tried again');
-        assert.deepEqual(await head(ws, shape.record), stood);
-
-        committed(await recordReindex(storage, runner, repo, ws, shape.record, { actor: 'test:rules' }));
-        committed(await save(ws, shape, [gone]));
-        await verified(ws, shape.record, 'rebuilt, and written to');
-      });
+      }
     }
   });
 
@@ -684,5 +690,25 @@ describe('a record\'s rules, whatever applies its delta', () => {
         assert.deepEqual(await head(ws, record), held, 'and the record itself stands');
       });
     }
+
+    it('a composite record: a reindex merges its summaries again, and puts right a merge the cache holds wrong', async () => {
+      const ws = await workspace('merged-again');
+      committed(await save(ws, composite, [{ source: 'a', id: '1', is: row('open', 1n) }, { source: 'b', id: '1', is: row('open', 2n) }]));
+      committed(await recordReindex(storage, runner, repo, ws, 'jobs', { actor: 'test:rules' }));
+      const right = await compositeState(ws);
+
+      // The merge of the two sources that hold a row, recorded as giving one's totals alone
+      const totals = right.indexes.get('totals')!;
+      const inputs = [totals.sources.get('a')!, totals.sources.get('b')!];
+      const { taskHash } = buildSummaryMergeTask(decodeRecordIndexObject(await storage.objects.read(repo, totals.index)), inputs.length);
+      const made = await storage.refs.executionGetLatest(repo, taskHash, inputsHash(inputs));
+      if (made?.type !== 'success') assert.fail('the merge ran');
+      const executionId = uuidv7();
+      await storage.refs.executionWrite(repo, taskHash, inputsHash(inputs), executionId, variant('success', { ...made.value, executionId, outputHash: inputs[0]! }));
+
+      committed(await recordReindex(storage, runner, repo, ws, 'jobs', { actor: 'test:rules' }));
+      assert.deepEqual(await compositeState(ws), right);
+      await verified(ws, 'jobs', 'merged again');
+    });
   });
 });

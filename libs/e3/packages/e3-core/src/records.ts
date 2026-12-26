@@ -50,7 +50,7 @@ import {
   type RecordSourceObject,
   type Structure,
 } from '@elaraai/e3-types';
-import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, type CompositeDeltaResult } from './record-apply.js';
+import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult } from './record-apply.js';
 import { deltaMerge, deltaTypeOf, summaryNet } from './record-delta-programs.js';
 import { appliedDelta, executeLaunch, launchOver, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
@@ -1505,9 +1505,10 @@ async function writeDelta(
   } catch (err) {
     if (err instanceof ExternalSourceWriteError) return { failure: { kind: 'invalid', message: err.message } };
     if (err instanceof DeltaConflictError) return { conflictDetail: err.message };
-    // A summary that disagrees with its record (#1039) is no stale write, so no
-    // retry answers it: the write fails, saying which total and how to rebuild it.
-    if (err instanceof SummaryIntegrityError) return { failure: { kind: 'failed', exitCode: -1, stderr: err.message } };
+    // An index that disagrees with its record (#1039) is no stale write, so no
+    // retry answers it: the write fails, saying which entry or total, and how to
+    // rebuild it.
+    if (err instanceof IndexIntegrityError) return { failure: { kind: 'failed', exitCode: -1, stderr: err.message } };
     throw err;
   }
 
@@ -1833,9 +1834,10 @@ export interface RecordReindexOptions {
  *
  * @remarks
  * An index is derived state, so this is always available and never loses
- * anything: it is the operator's exit when an index function turns out to be
- * wrong (fix the function, redeploy, and the deploy plan rebuilds), and it is
- * what deploy itself runs when a declaration changes. The rebuild appends a
+ * anything: it is the operator's exit when an index disagrees with its record.
+ * Every build runs, though the execution cache holds one over the same rows,
+ * since that one may be what is wrong. An index whose function turns out to be
+ * wrong is a deploy's to rebuild: its declaration changes. The rebuild appends a
  * `$reindex` commit, so the audit chain records that it happened — the state's
  * primary is untouched, and only the index manifests move.
  *
@@ -1886,6 +1888,7 @@ export async function recordReindex(
       if (!existing || existing.ref.type !== 'value') return noStateYet(recordName);
       const state = await readRecordState(storage, repo, existing.ref.value.hash);
       const outcome = await buildRecordIndexes(storage, runner, repo, wanted, state, {
+        force: true,
         ...(opts.signal !== undefined && { signal: opts.signal }),
         ...(opts.verbose !== undefined && { verbose: opts.verbose }),
       });

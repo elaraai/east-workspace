@@ -53,17 +53,20 @@ export class DeltaConflictError extends Error {
 }
 
 /**
- * A summary index's write would leave a total it cannot hold (#1039): one no
- * rebuild could sum — a count below zero, milliseconds below zero or left
- * without a row, or a key the summary does not hold taken from — which a
- * rebuild (`e3 reindex`) answers; or one past the largest Integer, which a
- * rebuild sums too, and a finer tile answers. Never a stale write, so never
- * retried.
+ * An index cannot take what a write changes of it, though the record's rows
+ * take theirs. Never a stale write, so never retried.
+ *
+ * An index's entries disagree with their record: a change of one finds it gone,
+ * or there already, or another. A summary's total would be one it cannot hold
+ * (#1039): one no rebuild could sum — a count below zero, milliseconds below
+ * zero or left without a row, or a key the summary does not hold taken from.
+ * A rebuild (`e3 reindex`) answers each. A total past the largest Integer it
+ * does not, since it sums the same, and a finer tile answers that.
  */
-export class SummaryIntegrityError extends Error {
+export class IndexIntegrityError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = 'SummaryIntegrityError';
+    this.name = 'IndexIntegrityError';
   }
 }
 

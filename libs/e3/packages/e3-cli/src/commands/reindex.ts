@@ -10,11 +10,13 @@
  *   e3 reindex <repo> -w <ws> <record> [--index <name>]
  *
  * An index is derived state, so this never loses anything and is always
- * available: it is the exit when an index function turns out to be wrong (fix
- * the function, redeploy, and the deploy plan rebuilds it), and it is what
- * proves a maintained index is the one a rebuild writes — the two must agree
- * byte for byte. The record's primary is untouched; only the index manifests
- * move, under a `$reindex` commit so the audit chain records that they did.
+ * available: it is the exit when a write is refused since an index disagrees
+ * with its record, and it is what proves a maintained index is the one a
+ * rebuild writes — the two must agree byte for byte. Every build runs, whatever
+ * the execution cache holds. An index whose function turns out to be wrong is
+ * rebuilt by fixing the function and deploying again. The record's primary is
+ * untouched; only the index manifests move, under a `$reindex` commit so the
+ * audit chain records that they did.
  *
  * Records are workspace-scoped, so --workspace is required.
  */
