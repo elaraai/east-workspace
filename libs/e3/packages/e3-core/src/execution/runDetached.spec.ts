@@ -475,7 +475,8 @@ if (mode === 'sleep') setTimeout(() => {}, 30000);
     assert.equal(absent.kind, 'failed');
     assert.equal((absent as { exitCode: number }).exitCode, -1);
     assert.equal(absent.stderr, `Error: e3 cannot run east-c: EAST_C_BINARY names ${missing}, which is no file`);
-    const unrunnable = path.join(searchDir, 'unrunnable-east-c');
+    // Windows takes a file for a program by its extension, and gives any other to cmd.exe
+    const unrunnable = path.join(searchDir, isWindows ? 'unrunnable-east-c.exe' : 'unrunnable-east-c');
     writeFileSync(unrunnable, 'no program');
     const unstarted = await run(unrunnable);
     assert.equal(unstarted.kind, 'failed');

@@ -24,6 +24,9 @@
 #include <sys/stat.h>
 #include <east/hashmap.h>
 #include <east/compat.h>
+#ifdef _WIN32
+#include <fcntl.h> /* _O_BINARY */
+#endif
 
 static double elapsed_ms(struct timespec *start, struct timespec *end)
 {
@@ -2382,6 +2385,12 @@ static int cli_main(void *arg)
 int main(int argc, char **argv)
 {
     east_init_crash_handling();
+#ifdef _WIN32
+    /* What a program prints is its own bytes, as on every other system and
+     * from east-node: a text stream would end each line with "\r\n". */
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+    (void)_setmode(_fileno(stderr), _O_BINARY);
+#endif
     /* A parent that gave the runner a stdin lifeline takes it down with it:
      * the flag is taken off the command line here, before any work starts,
      * so every command accepts it wherever the parent splices it. */

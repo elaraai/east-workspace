@@ -304,7 +304,8 @@ describe('a local intake', () => {
       assert.equal(err.message, `e3 cannot run east-c: EAST_C_BINARY names ${missing}, which is no file`);
       return true;
     });
-    const unrunnable = deliver('unrunnable-east-c', new Uint8Array([1, 2, 3]));
+    // Windows takes a file for a program by its extension, and gives any other to cmd.exe
+    const unrunnable = deliver(process.platform === 'win32' ? 'unrunnable-east-c.exe' : 'unrunnable-east-c', new Uint8Array([1, 2, 3]));
     await assert.rejects(runIntake(storage, repo, spec, { env: withEastC(unrunnable) }), (err: unknown) => {
       assert.ok(err instanceof Error && err.message.startsWith(`e3 cannot start ${unrunnable}. `), String(err));
       return true;

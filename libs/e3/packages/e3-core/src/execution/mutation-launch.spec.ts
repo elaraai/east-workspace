@@ -342,10 +342,11 @@ describe('a mutation\'s program and its apply in one launch', {
     await failed(new RegExp(`^Error: e3 cannot run east-c: EAST_C_BINARY names ${file}, which is no file$`));
     writeFileSync(file, 'no program', { mode: 0o644 });
     await failed(new RegExp(`^Error: e3 cannot start ${file}\\. Failed to spawn: .*EACCES$`));
-    // As a binary whose loader the machine lacks fails to start
+    // As a binary whose loader the machine lacks fails to start, which only Linux's does
     rmSync(file);
     writeFileSync(file, '#!/no/such/loader\n', { mode: 0o755 });
-    await failed(new RegExp(`^Error: e3 cannot start ${file}, which is there: the loader it needs is not, .*ENOENT$`));
+    const loader = process.platform === 'linux' ? ', which is there: the loader it needs is not, as on Alpine, which has no glibc' : '';
+    await failed(new RegExp(`^Error: e3 cannot start ${file}${loader}\\. Failed to spawn: .*ENOENT$`));
   });
 
   it('applies what its east-c had recorded doing before a signal ended it', async () => {

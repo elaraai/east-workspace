@@ -31,7 +31,9 @@
  *
  * First, whatever the corpus, a unit given no platform: its program calls one,
  * and fails naming it (#1031). The program and its unit are TypeScript-written
- * fixtures (generate_fixtures.mjs) east-py-cli's tests run too.
+ * fixtures (generate_fixtures.mjs) east-py-cli's tests run too. Then the same
+ * program given its platform, whose line reaches stdout with no byte added, a
+ * carriage return on Windows among them.
  *
  * Skips (exit 77) unless `make test-export` has produced the corpus. Run under
  * ASan/LSan the spawned CLI is itself instrumented, and its stderr is scanned
@@ -295,18 +297,6 @@ static void hold_case(const char *name, const char *dir, EastValue *expected, in
         size_t len = 0;
         uint8_t *said =
             fmt_path(path, sizeof(path), "%s.stderr.txt", dir) ? read_file(path, &len) : NULL;
-#ifdef _WIN32
-        /* A runner's stderr is a text stream, which Windows ends each line of
-         * with "\r\n": the gate holds the words, not the platform's line ends. */
-        if (said) {
-            size_t kept = 0;
-            for (size_t i = 0; i < len; i++)
-                if (!(said[i] == '\r' && i + 1 < len && said[i + 1] == '\n'))
-                    said[kept++] = said[i];
-            said[kept] = '\0';
-            len = kept;
-        }
-#endif
         size_t want = report ? strlen(report) : 0;
         CHECK(report && said && len >= want && memcmp(said + len - want, report, want) == 0,
               "%s: its stderr\n%s\ndoes not end with\n%s", name, said ? (const char *)said : "?",
@@ -767,6 +757,35 @@ static void test_no_platform(const char *bin, const char *scratch)
         CHECK(!file_exists(path), "no platform: an output is written");
 }
 
+/* What a program prints reaches stdout as it printed it, byte for byte, on
+ * every system: the same program given its platform prints a line, and then
+ * `run` prints what it returned. */
+static void test_prints_its_own_bytes(const char *bin, const char *scratch)
+{
+    static const char want[] = "called\n1\n";
+    char out[8192], full[20000];
+    if (!fmt_path(out, sizeof(out), "%s/printed.txt", scratch)) return;
+#ifdef _WIN32
+    /* cmd.exe strips a leading quote unless the whole line is re-quoted. */
+    if (!fmt_path(full, sizeof(full),
+                  "\"\"%s\" run \"%s/platform_call.beast2\" -p east-c-std > \"%s\"\"", bin,
+                  EAST_CLI_FIXTURES, out))
+        return;
+#else
+    if (!fmt_path(full, sizeof(full),
+                  "\"%s\" run \"%s/platform_call.beast2\" -p east-c-std > \"%s\"", bin,
+                  EAST_CLI_FIXTURES, out))
+        return;
+#endif
+    CHECK(system(full) == 0, "prints its own bytes: the program did not run");
+    size_t len = 0;
+    uint8_t *printed = read_file(out, &len);
+    CHECK(printed && len == strlen(want) && memcmp(printed, want, len) == 0,
+          "prints its own bytes: %zu bytes, expected %zu:\n%s", len, strlen(want),
+          printed ? (const char *)printed : "?");
+    free(printed);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 3) {
@@ -792,6 +811,7 @@ int main(int argc, char **argv)
         return 2;
     }
     test_no_platform(argv[1], scratch);
+    test_prints_its_own_bytes(argv[1], scratch);
     /* A path under the corpus has room for the corpus itself and a name after it. */
     char index[8192];
     if (corpus && !fmt_path(index, sizeof(index), "%s/index.beast2", corpus)) return 2;

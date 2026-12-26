@@ -2,8 +2,8 @@
 # Copyright (c) 2025 Elara AI Pty Ltd
 # Licensed under the Business Source License 1.1. See LICENSE.md for details.
 #
-"""``run``'s lazy inputs and what a runner imports, and ``exec``'s account of the
-inputs and its stdin lifeline.
+"""``run``'s lazy inputs, what a runner imports and what a program prints, and
+``exec``'s account of the inputs and its stdin lifeline.
 
 The fixtures in ``tests/fixtures`` are generated from the TypeScript side by
 ``libs/east-c/packages/east-c-cli/tests/generate_fixtures.mjs`` and shared
@@ -134,6 +134,19 @@ def test_a_runner_loads_neither_numpy_nor_asyncio_for_a_program_that_needs_neith
                 if line.startswith("import time:")}
     assert "east_py_std.time" in imported, "the runner did not load east-py-std"
     assert not imported & {"numpy", "asyncio"}, sorted(imported & {"numpy", "asyncio"})
+
+
+def test_a_program_prints_its_own_bytes():
+    # What a program prints reaches stdout as it printed it, a carriage return
+    # added on no system: it is what a task's log holds. The program prints a
+    # line, and `run` prints what it returned. east-c's cli_exec gate runs the
+    # same fixture.
+    proc = subprocess.run(
+        [sys.executable, "-m", "east_py_cli", "run", str(FIXTURES / "platform_call.beast2"),
+         "-p", "east-py-std"],
+        capture_output=True, check=True,
+    )
+    assert proc.stdout == b"called\n1\n"
 
 
 def test_what_a_lazy_read_came_to(tmp_path, monkeypatch, capsys):

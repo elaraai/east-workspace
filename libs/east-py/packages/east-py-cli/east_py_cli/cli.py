@@ -5,6 +5,7 @@
 """CLI argument parsing and main entry point."""
 
 import argparse
+import io
 import os
 import sys
 from pathlib import Path
@@ -677,6 +678,11 @@ def cmd_lsp(args: argparse.Namespace) -> int:
 
 def main() -> None:
     """Main entry point."""
+    # What a program prints is its own bytes, as on every other system and from
+    # east-node and east-c: Windows' text streams would end each line "\r\n".
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(newline="\n")
     parser = create_parser()
     args = parser.parse_args()
 
