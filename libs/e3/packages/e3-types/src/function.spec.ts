@@ -13,19 +13,21 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ArrayType, EastTypeType, IntegerType, OptionType, StringType, StructType, encodeBeast2For, equalFor, none, some, toEastTypeValue, variant } from '@elaraai/east';
 import { FunctionObjectType, decodeFunctionObject, type FunctionObject } from './function.js';
-import { RunnerType } from './runner.js';
+import { RunnerType, type RunnerValue } from './runner.js';
 import { TreePathType } from './structure.js';
 
 describe('FunctionObjectType', () => {
   const jobs = [variant('field', 'records'), variant('field', 'jobs')];
   const presses = [variant('field', 'inputs'), variant('field', 'presses')];
+  /** A runner its author named, as every form of a function object holds one. */
+  const named: RunnerValue = variant('east_c', { platforms: [], decode: variant('lazy', null) });
   const base: FunctionObject = {
     bodyIr: 'a'.repeat(64),
     inputs: [],
     drafts: [],
     argTypes: [toEastTypeValue(StringType)],
     outputType: toEastTypeValue(IntegerType),
-    runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+    runner: named,
     environment: none,
   };
 
@@ -42,6 +44,8 @@ describe('FunctionObjectType', () => {
         ],
         drafts: ['jobs'],
       },
+      // One whose author named no runner
+      { ...base, runner: variant('default', null) },
     ];
     const encode = encodeBeast2For(FunctionObjectType);
     const same = equalFor(FunctionObjectType);
@@ -59,6 +63,11 @@ describe('FunctionObjectType', () => {
       { ...base, inputs: [{ path: jobs, index: some('jobs_by_press'), source: none }, { path: presses, index: none, source: none }] }));
   });
 
+  it('reads a function object exported before a function could name no runner: it keeps the runner it names', () => {
+    const older = encodeBeast2For(StructType({ ...FunctionObjectType.fields, runner: RunnerType }))({ ...base, runner: named });
+    assert.ok(equalFor(FunctionObjectType)(decodeFunctionObject(older), base));
+  });
+
   it('refuses a function object whose inputs predate the index they may name, saying to re-export the package', () => {
     // A function object as a package exported before an input could be an
     // index of a record: each input its dataset's path alone.
@@ -70,7 +79,7 @@ describe('FunctionObjectType', () => {
       outputType: EastTypeType,
       runner: RunnerType,
       environment: OptionType(StringType),
-    }))({ ...base, inputs: [presses] });
+    }))({ ...base, runner: named, inputs: [presses] });
     assert.throws(() => decodeFunctionObject(older), /exported by an older e3 SDK — re-export it with the current one/);
   });
 

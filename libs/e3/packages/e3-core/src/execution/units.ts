@@ -42,9 +42,10 @@ import {
   type Unit,
   type UnitResult,
 } from '@elaraai/east';
-import { withRunnerLifeline, type TaskObject } from '@elaraai/e3-types';
+import { STANDARD_PLATFORM_BY_RUNNER, withRunnerLifeline, type ProgramRunnerValue, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { storeDatasetFile } from '../store-collection-file.js';
+import type { DefaultRunner } from './interfaces.js';
 import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
@@ -55,6 +56,7 @@ import {
   mergeUnitOf,
   patchedUnitOf,
   runUnitOf,
+  unitLoadsOf,
   unitOutputOf,
   unitWritesOf,
   type PatchJob,
@@ -70,6 +72,38 @@ const RUNNER_BINARIES: Record<StockRunner['type'], string> = {
   east_py: 'east-py',
   east_c: 'east-c',
 };
+
+/**
+ * What a program whose author named no runner runs on wherever its runner is a
+ * process on a machine — this one, a container's or a rack's: east-c, with its
+ * standard library. What a runner that starts one there states
+ * (`TaskRunner.defaultRunner`).
+ */
+export const LOCAL_DEFAULT_RUNNER: DefaultRunner = { runtime: RUNNER_BINARIES.east_c, platforms: [STANDARD_PLATFORM_BY_RUNNER.east_c] };
+
+/**
+ * The runner a program runs on where runners are processes on a machine: the
+ * one its author named, or, where they named none,
+ * {@link LOCAL_DEFAULT_RUNNER}, reading each collection input lazily.
+ *
+ * @param runner - The runner its task or its function is stored with
+ * @returns The runner to start
+ *
+ * @example
+ * ```ts
+ * localRunnerOf(variant('default', null)); // east_c, loading east-c-std
+ * ```
+ */
+export function localRunnerOf(runner: ProgramRunnerValue): RunnerValue {
+  return runner.type === 'default' ? variant('east_c', unitLoadsOf(runner, LOCAL_DEFAULT_RUNNER)) : runner;
+}
+
+/** The stock runner a task's units run on ({@link localRunnerOf}). */
+function unitRunnerOf(task: TaskObject): StockRunner {
+  const runner = localRunnerOf(task.runner);
+  if (runner.type === 'custom') throw new Error('a unit runs on a stock runner, and the custom runtime runs a command of its own');
+  return runner;
+}
 
 /** A unit written to disk, ready for a runner's `exec`. */
 export interface StagedUnit {
@@ -89,18 +123,6 @@ export interface TaskUnit extends StagedUnit {
   /** The runner that executes it. */
   readonly runner: StockRunner;
 }
-
-/**
- * The stock runners a unit of e3's own runs on, in the order a host tries
- * them: east-c, which starts in milliseconds and works natively, then
- * east-node. An `intake` unit runs no author's program and calls no platform
- * function, so every runner runs it alike, and what `decode` says of a
- * program's inputs is nothing to it.
- */
-export const OWN_UNIT_RUNNERS: readonly StockRunner[] = [
-  variant('east_c', { platforms: [], decode: variant('lazy', null) }),
-  variant('east_node', { platforms: [], decode: variant('lazy', null) }),
-];
 
 /** A path a unit names: relative to the unit's directory, with forward slashes,
  *  which every runtime reads on every platform. */
@@ -123,7 +145,8 @@ async function writeTaskUnit(dir: string, unit: Unit, runner: StockRunner): Prom
  * Stages a task's `run` unit in `dir` ({@link runUnitOf}): the program, the
  * functions that run before it and the files its output kind folds with, and the
  * unit naming them and the staged inputs, read as the task's runner says (its
- * `decode`) — a piece of a split task's as its whole task's are.
+ * `decode`) — a piece of a split task's as its whole task's are. A task that
+ * names no runner is staged for this machine's own ({@link localRunnerOf}).
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -150,9 +173,9 @@ export async function stageRunUnit(
   fetch = false,
   patches?: readonly PatchJob[],
 ): Promise<TaskUnit> {
-  const program = await runUnitOf(task, inputs.map((input) => unitPath(dir, input)), threads, fetch, linkInto(storage, repo, dir));
-  const { unit, runner } = patches === undefined ? program : patchedUnitOf(program, patches);
-  return writeTaskUnit(dir, unit, runner);
+  const runner = unitRunnerOf(task);
+  const program = await runUnitOf(task, runner.value, inputs.map((input) => unitPath(dir, input)), threads, fetch, linkInto(storage, repo, dir));
+  return writeTaskUnit(dir, patches === undefined ? program : patchedUnitOf(program, patches), runner);
 }
 
 /**
@@ -186,8 +209,10 @@ export async function stageMergeUnit(
   threads: number,
   fetch = false,
 ): Promise<TaskUnit> {
-  const { unit, runner } = await mergeUnitOf(
+  const runner = unitRunnerOf(task);
+  const unit = await mergeUnitOf(
     task,
+    runner.value,
     parts.map((part) => unitPath(dir, part)),
     range === null ? null : unitPath(dir, range),
     threads,
@@ -223,7 +248,7 @@ export async function stageCallUnit(
   fetch = false,
 ): Promise<StagedUnit> {
   const unit = callUnitOf(
-    runner,
+    runner.value,
     unitPath(dir, program),
     inputs.map((input) => unitPath(dir, input)),
     unitPath(dir, output),
@@ -290,24 +315,12 @@ export function runnerCommand(runner: StockRunner): string {
  * @param runner - The stock runner
  * @param unit - The staged unit
  * @param verbose - Whether the runner prints its timings and peak memory
- * @param command - The command it is run by, when not its own
+ * @param program - Its program: the local runner's, where it found it
+ *   (`runnerProgram`), or its command, for a host whose `PATH` holds it
  * @returns The argv
  */
-export function unitArgv(runner: StockRunner, unit: StagedUnit, verbose?: boolean, command = runnerCommand(runner)): string[] {
-  return withRunnerLifeline(runner, [command, 'exec', unit.file, ...(verbose ? ['-v'] : [])]);
-}
-
-/**
- * How a runner that recorded no result for a unit ended, as a log or a refusal
- * says it: what a local runner says of an east-c that could not run a unit,
- * before it runs the unit on east-node.
- *
- * @param result - How its process ended: its exit code, or the signal that
- *   ended it, or neither for a spawn that failed
- * @returns `exited <code>`, `was ended by <signal>`, or `did not start`
- */
-export function runnerEnded(result: { readonly exitCode: number | null; readonly signal: NodeJS.Signals | null }): string {
-  return result.exitCode !== null ? `exited ${result.exitCode}` : result.signal !== null ? `was ended by ${result.signal}` : 'did not start';
+export function unitArgv(runner: StockRunner, unit: StagedUnit, verbose?: boolean, program = runnerCommand(runner)): string[] {
+  return withRunnerLifeline(runner, [program, 'exec', unit.file, ...(verbose ? ['-v'] : [])]);
 }
 
 /**

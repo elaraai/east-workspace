@@ -2893,3 +2893,51 @@ Each wire changed under this rule, with the kind it is.
   new one — and the dataflow computes each UI task's output again. The app's own
   records keep their types and their rows, so no repository upgrade step ships
   with it.
+- **A task and a function say when their author named no runner (#2101)** —
+  package-borne, stored state, and the task and function routes' answers. A
+  task object's and a function object's `runner` is a `ProgramRunnerType`
+  (e3-types `runner.ts`): the cases of `RunnerType` and `default`, that the
+  author named none, where the SDK wrote `east_node` with east-node-std for
+  them. Each e3 runs `default` on a runtime of its own, with that runtime's
+  standard library and the inputs opened lazily (`TaskRunner.defaultRunner`):
+  east-c on a machine, in a container and on a rack, east-web in a browser.
+  - A package an earlier SDK exported runs as it did: its objects lack a case
+    alone, so they read, and each of its tasks and functions runs on the runner
+    it names. Exported again, a task that named no runner runs on the e3's own
+    default, and every task runs once more, its object being another, as `before`
+    (above) already has it in the same release.
+  - `RunnerType` does not change, so no mutation, index or load object does. A
+    record's programs name east-c, as they did (#1573, above), and a migration
+    whose author named no runner names it too, where it named east-node; one a
+    workspace has applied is not run again.
+  - No request holds `default`: a one-shot's, a split call's and a call's own
+    runner are a `RunnerType`, as they were.
+  - A task's details (`TaskDetailsType`) and a function's signature
+    (`FunctionSignatureType`) hold the runner as it is stored, and gain
+    `runtime`, after `runner`: the name of what runs it on the server that
+    answers. An answer of either release does not decode as the other's, so `e3`,
+    e3-ui and the server they call are of one release, as they were.
+  - An earlier release's gc knows a task object by its type, and would take one
+    of these for a leaf. `two-pass-programs-gate` (above), released with it,
+    has every earlier release refuse the repository, so no step ships for the
+    objects.
+  - The record a store keeps of a call (`FunctionCallJobType`) holds the runner
+    the call runs on: the function's own, which is now `default` where its author
+    named none, or one the call named. What runs the call resolves `default`, as
+    it does a task's. The record's `runner` is a `ProgramRunnerType` for it, and
+    the release ships the repository upgrade step `function-call-default-runner`
+    (e3-core `upgrades/function-call-default-runner.ts`), after
+    `two-pass-programs-gate`: every call an earlier release kept is rewritten in
+    the new form on the runner it names, whatever its state. It reads the form
+    `function-call-index-inputs` writes, as that step froze it. A unit of the
+    step is a call, keyed `<workspace>/<id>`, 16 at a time. A call whose lifetime
+    has ended is carried too, and forgotten at its next read, as it would have
+    been; a call already in the new form is left as it is, and so is one in
+    neither form. No answer of the API holds a call's runner.
+- **A runner that cannot run a program fails it (#2101)** — neither
+  package-borne nor stored, and no type changes. A record's program runs on the
+  runner it names, and an e3 that cannot run that one says why, where it ran the
+  program on east-node (#1573, above). The answer of a container's intake, JSON
+  between a launcher and the container it starts (e3-rack's `runner-event.ts`),
+  loses `fallback`, which said that it had; a launcher of either release reads
+  the other's answer.

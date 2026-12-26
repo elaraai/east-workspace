@@ -269,7 +269,7 @@ export async function createServer(config: ServerConfig): Promise<Server> {
   // backend) and one-shot calls, record
   // mutations, a deploy job's migrations and index builds, and an upload's
   // intake units, all on the server's one budget (cached — the runner holds its
-  // repo anchor, the budget, and which runner it found cannot run an intake)
+  // repo anchor and the budget)
   const runners = new Map<string, TaskRunner>();
   const getRunner = (repoPath: string): TaskRunner => {
     let runner = runners.get(repoPath);
@@ -376,7 +376,7 @@ export async function createServer(config: ServerConfig): Promise<Server> {
   }));
 
   // Task routes: /api/repos/:repo/workspaces/:ws/tasks/*
-  app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, getRepoPath));
+  app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, getRepoPath, getRunner));
 
   // Workspace-scoped function routes: /api/repos/:repo/workspaces/:ws/functions/*,
   // whose calls run on the transfer backend, outliving their requests, and
@@ -384,7 +384,7 @@ export async function createServer(config: ServerConfig): Promise<Server> {
   // calls, polled, cancelled and listed: /api/repos/:repo/workspaces/:ws/calls/*.
   // The record routes below admit each caller the server admits to every
   // mutation, so each may pass a draft of any.
-  app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, getRepoPath, transferBackend, {
+  app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, getRepoPath, transferBackend, getRunner, {
     access,
     draftAccess: allowEveryDraft,
     ...(calls.syncDeadlineMs !== undefined && { syncDeadlineMs: calls.syncDeadlineMs }),

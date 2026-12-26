@@ -44,7 +44,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { walkIR, decodeFunctionManifest, encodeBeast2For, FunctionExportBatchType, IMPORT_PLATFORM, type FunctionManifest, type IR } from '@elaraai/east';
-import { STOCK_PLATFORM_FAMILIES, type Runner } from './runner.js';
+import { STANDARD_PLATFORM_BY_RUNNER, STOCK_PLATFORM_FAMILIES, type Runner } from './runner.js';
 import { pythonWorkspaceMember, nodeWorkspaceMember, pythonMemberSources } from './environment-capture.js';
 import { ManifestCache, sourceKey } from './functions-cache.js';
 
@@ -56,7 +56,7 @@ export interface ImportReference {
   functions: string[];
   /** The owning task / function / mutation, for messages. */
   owner: string;
-  /** The owner's runner, for the exporter's providers. */
+  /** The owner's runner, for the exporter's providers; undefined when it names none. */
   runner: Runner | undefined;
 }
 
@@ -113,9 +113,14 @@ export function importedPackages(ir: IR): string[] {
   return [...importedFunctions(ir).keys()];
 }
 
-/** The stock platform packages of one runtime a runner's platforms map to, plus its `{ custom }` names on that runtime. */
-function providersFor(runner: Runner | undefined, runtime: 'east-py' | 'east-node', prefix: string): string[] {
-  if (runner === undefined || runner.runtime === 'custom') return [];
+/**
+ * The stock platform packages of one runtime a runner's platforms map to, plus
+ * its `{ custom }` names on that runtime. An owner that names no runner has the
+ * standard library, so its provider is `standard`, the runtime's.
+ */
+function providersFor(runner: Runner | undefined, runtime: 'east-py' | 'east-node', prefix: string, standard: string): string[] {
+  if (runner === undefined) return [standard];
+  if (runner.runtime === 'custom') return [];
   const out = new Set<string>();
   for (const p of runner.platforms ?? []) {
     if (typeof p === 'string') {
@@ -134,10 +139,10 @@ function providersFor(runner: Runner | undefined, runtime: 'east-py' | 'east-nod
  * `-p`: each stock platform's python family member, and a `{ custom }` name
  * as it stands on an east-py runner (on another runtime it is that runtime's
  * package and cannot be loaded by python). A custom-command runner implies
- * nothing.
+ * nothing, and no runner the standard library.
  */
 export function pythonProviders(runner: Runner | undefined): string[] {
-  return providersFor(runner, 'east-py', 'east-py-');
+  return providersFor(runner, 'east-py', 'east-py-', STANDARD_PLATFORM_BY_RUNNER.east_py);
 }
 
 /**
@@ -147,7 +152,7 @@ export function pythonProviders(runner: Runner | undefined): string[] {
  * {@link pythonProviders}.
  */
 export function nodeProviders(runner: Runner | undefined): string[] {
-  return providersFor(runner, 'east-node', '@elaraai/east-node-');
+  return providersFor(runner, 'east-node', '@elaraai/east-node-', STANDARD_PLATFORM_BY_RUNNER.east_node);
 }
 
 /** The `east-py` command for a package: the nearest `.venv` above its directory, else PATH. */

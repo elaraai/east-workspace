@@ -9,13 +9,15 @@
  * history; it leaves out the units a split task runs under its hash, which are
  * not runs of it; and it says why each run that was cancelled or interrupted
  * stopped. A list of the tasks reads the workspace's record once and each
- * task object once, from memory after, and a task's details the same.
+ * task object once, from memory after, and a task's details the same, which
+ * say what the task runs on.
  */
 
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { Hono } from 'hono';
 import { ArrayType, OptionType, decodeBeast2For, encodeBeast2For, equalFor, none, some, variant } from '@elaraai/east';
+import { MockTaskRunner } from '@elaraai/e3-core';
 import { InMemoryStorage } from '@elaraai/e3-core/test';
 import {
   PackageObjectType, StopReasonType, TASK_OBJECT_KIND, TaskObjectType, WorkspaceRecordType, type ExecutionStatus, type StopReason,
@@ -49,7 +51,8 @@ describe('task routes', () => {
       packageName: 'counts', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(0), currentRunId: none,
     })));
     app = new Hono();
-    app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, () => REPO));
+    const runner = new MockTaskRunner();
+    app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, () => REPO, () => runner));
   });
 
   /** Each execution the task's history lists, as the route serves it. */
@@ -141,8 +144,9 @@ describe('task listing', () => {
     for (const name of ['a', 'b', 'c']) {
       hashes.set(name, await storage.objects.write(REPO, encodeBeast2For(TaskObjectType)({
         kind: TASK_OBJECT_KIND,
-        body: variant('command', { commandIr: 'e'.repeat(64) }),
-        runner: variant('custom', { command: [name] }),
+        ...(name === 'b'
+          ? { body: variant('east', { program: 'e'.repeat(64), before: [] }), runner: variant('default', null) }
+          : { body: variant('command', { commandIr: 'e'.repeat(64) }), runner: variant('custom', { command: [name] }) }),
         inputs: [],
         output: { path: [variant('field', 'tasks'), variant('field', name), variant('field', 'output')], kind: variant('value', null) },
         role: name === 'c' ? variant('ui', { paths: [], functions: [], records: [], pages: [] }) : variant('data', null),
@@ -160,7 +164,8 @@ describe('task listing', () => {
       packageName: 'three', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(0), currentRunId: none,
     })));
     const app = new Hono();
-    app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, () => REPO));
+    const runner = new MockTaskRunner();
+    app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, () => REPO, () => runner));
     return { storage, app, hashes };
   }
 
@@ -200,6 +205,11 @@ describe('task listing', () => {
     if (answer.type !== 'success') assert.fail(`the task was refused: ${answer.value.type}`);
     assert.deepEqual([answer.value.name, answer.value.hash, answer.value.role.type], ['b', hashes.get('b'), 'data']);
     assert.deepEqual([records.calls, objects.calls], [2, 0], 'a task\'s details: the record once, nothing else read');
+    assert.deepEqual([answer.value.runner.type, answer.value.runtime], ['default', 'mock'],
+      'its author named no runner, and it runs on what the repository\'s runner says it runs one on');
+    const named = decodeDetails(new Uint8Array(await (await app.request(`/api/repos/r/workspaces/${WS}/tasks/a`)).arrayBuffer()));
+    if (named.type !== 'success') assert.fail(`the task was refused: ${named.value.type}`);
+    assert.deepEqual([named.value.runner.type, named.value.runtime], ['custom', 'custom'], 'one whose author named its runner runs on that');
     const missing = decodeDetails(new Uint8Array(await (await app.request(`/api/repos/r/workspaces/${WS}/tasks/d`)).arrayBuffer()));
     assert.equal(missing.type === 'error' && missing.value.type, 'task_not_found');
   });

@@ -31,6 +31,7 @@ import {
   DeliveryRefusedError,
   isObjectHash,
   isUuidv7,
+  localRunnerOf,
   type DetachedArg,
   type DetachedResult,
   type DetachedSpec,
@@ -108,7 +109,8 @@ export interface DetachedSpecWire {
   readonly bodyIr: string;
   /** The arguments, in order: a value's beast2 bytes as base64, or a stored dataset */
   readonly args: readonly (string | { readonly dataset: string })[];
-  /** The runner, in East's JSON encoding of `RunnerType` */
+  /** The runner, in East's JSON encoding of `RunnerType`: a program that names
+   *  none is sent as what a container runs it on (`localRunnerOf`) */
   readonly runner: unknown;
   /** The call's limits */
   readonly limits: { readonly timeoutMs: number; readonly maxResultBytes: number; readonly maxLogBytes: number };
@@ -192,10 +194,8 @@ export interface RunnerUnitEvent extends RunnerEventBase, RunnerExecutionFields 
  * answers `TaskRunner.executeMutation` with what the container answers.
  *
  * @remarks
- * A record's program calls no platform function, so any stock runtime may run
- * it, and the container gives `taskExecute` its `anyRuntime`. The container
- * reads the program's objects and the collections its delta may change, and no
- * other of the repository (`mutationClosure`).
+ * The container reads the program's objects and the collections its delta may
+ * change, and no other of the repository (`mutationClosure`).
  */
 export interface RunnerMutationEvent extends RunnerEventBase, RunnerExecutionFields {
   readonly mode: 'mutation';
@@ -254,7 +254,6 @@ export type RunnerIntakeResponse =
     readonly kind: 'stored';
     readonly hash: string;
     readonly runner: string;
-    readonly fallback?: string;
     readonly peakBytes?: number;
   }
   | {
@@ -452,7 +451,7 @@ export function detachedSpecToWire(spec: DetachedSpec): DetachedSpecWire {
   return {
     bodyIr: Buffer.from(spec.bodyIr).toString('base64'),
     args: spec.args.map((arg) => arg instanceof Uint8Array ? Buffer.from(arg).toString('base64') : { dataset: arg.dataset }),
-    runner: runnerToJSON(spec.runner),
+    runner: runnerToJSON(localRunnerOf(spec.runner)),
     limits: { timeoutMs: spec.limits.timeoutMs, maxResultBytes: spec.limits.maxResultBytes, maxLogBytes: spec.limits.maxLogBytes },
     ...(spec.environment !== undefined && { environment: spec.environment }),
   };
@@ -545,7 +544,6 @@ export function intakeResultFromWire(response: RunnerIntakeResponse): IntakeResu
   return {
     hash: response.hash,
     runner: response.runner,
-    ...(response.fallback !== undefined && { fallback: response.fallback }),
     ...(response.peakBytes !== undefined && { peakBytes: response.peakBytes }),
   };
 }

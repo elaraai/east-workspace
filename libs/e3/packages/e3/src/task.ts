@@ -17,7 +17,7 @@ import type { AsyncFunctionExpr, AsyncFunctionType, BlockBuilder, CallableAsyncF
 import { Expr, variant, ArrayType, StringType, NullType, East, EastIR, isTypeValueEqual, printType, toEastTypeValue } from '@elaraai/east';
 import type { TaskRole } from '@elaraai/e3-types';
 import type { DatasetDef, DataTreeDef, ForEachDef, IndexInputDef, InputDef, OutputDef, PartitionDef, StreamInputDef, TaskDef } from './types.js';
-import { DEFAULT_RUNNER, type Runner } from './runner.js';
+import type { Runner } from './runner.js';
 import { validateEnvironmentDecl, type EnvironmentDecl } from './environment.js';
 import { bindInputParams, expandedInputs, inputDataset, inputName, isCompositeEntryIndex } from './index-input.js';
 import type { IndexReadersOf } from './index-read.js';
@@ -145,9 +145,11 @@ export function collectDeps(
  * @param name - Task name
  * @param inputs - What it reads: datasets, and indexes of records (`e3.index`)
  * @param fn - Implementation function
- * @param config - The runner the function runs on (default
- *   {@link DEFAULT_RUNNER}), the environment it runs in, and its role: a data
- *   task (the default), or a UI task with the data its surface reads
+ * @param config - The runner the function runs on, the environment it runs in,
+ *   and its role: a data task (the default), or a UI task with the data its
+ *   surface reads. A task that names no runner runs on the runtime of the e3
+ *   that runs it, with that runtime's standard library: east-c with
+ *   `east-c-std`, except in a browser
  * @returns A TaskDef with `.output` for chaining
  * @throws {Error} When an input is marked with `e3.partition` or `e3.forEach`,
  *   which only {@link streamTask} takes, or the body's parameter for an index
@@ -232,7 +234,7 @@ export function task(
       output,
       role: spec.role ?? variant('data', null),
       deps: collectDeps(taskTree, output, inputs.map(inputDataset)),
-      runner: spec.runner ?? DEFAULT_RUNNER,
+      runner: spec.runner,
       environment: spec.environment,
     };
     output.deps.add(taskDef);
@@ -279,7 +281,7 @@ export function task(
     output,
     role: config?.role ?? variant('data', null),
     deps: collectDeps(taskTree, output, inputs.map(inputDataset)),
-    runner: config?.runner ?? DEFAULT_RUNNER,
+    runner: config?.runner,
     environment: config?.environment,
   };
 
@@ -554,9 +556,9 @@ export interface StreamTaskSpec<
   /** The output kind — `e3.output.array`, `set`, `dict` or `fold`. It fixes
    *  `emit`'s signature and how the parts of the output combine. */
   readonly output: Output;
-  /** Runtime the body runs on, and how it reads the inputs; defaults to
-   *  {@link DEFAULT_RUNNER}. A stock runtime: the `custom` one runs only a
-   *  program that returns its output. */
+  /** Runtime the body runs on, and how it reads the inputs, as for
+   *  {@link task}: omitted, the runtime of the e3 that runs it. A stock
+   *  runtime: the `custom` one runs only a program that returns its output. */
   readonly runner?: Runner;
   /** Execution environment declaration, as for {@link task}. */
   readonly environment?: EnvironmentDecl;
@@ -705,8 +707,7 @@ export function streamTask<
   if (!['array', 'set', 'dict', 'fold'].includes(outputKind?.kind)) {
     throw new Error(`streamTask '${name}': output is an output kind — e3.output.array, set, dict or fold`);
   }
-  const runner = spec.runner ?? DEFAULT_RUNNER;
-  if (runner.runtime === 'custom') {
+  if (spec.runner?.runtime === 'custom') {
     throw new Error(
       `streamTask '${name}': the custom runtime runs only a program that returns its output — ` +
       `use a stock runtime (east-node, east-py, east-c)`
@@ -737,7 +738,7 @@ export function streamTask<
     outputKind,
     role: variant('data', null),
     deps: collectDeps(taskTree, output, datasets),
-    runner,
+    runner: spec.runner,
     environment: spec.environment,
   };
   output.deps.add(taskDef);

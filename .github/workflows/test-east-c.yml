@@ -110,6 +110,11 @@ jobs:
         # the same bytes on each.
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # What release.yml builds the macOS binary for, the oldest Node 22 runs
+      # on: a call newer than it is a warning here, which fails the build.
+      # Linux and Windows builds ignore it.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     defaults:
       run:
         # Git Bash on Windows, so the build, httpbin, and compliance steps use
@@ -130,7 +135,6 @@ jobs:
           packages: |
             cmake
             build-essential
-            libcurl4-openssl-dev
 
       - name: Install build deps (macOS)
         if: runner.os == 'macOS'
@@ -178,6 +182,19 @@ jobs:
       - name: hardening (Linux)
         if: runner.os == 'Linux'
         run: node scripts/check-hardening.mjs libs/east-c/build/packages/east-c-cli/east-c
+
+      # The C runtime is linked in (libs/east-c/CMakeLists.txt): a program that
+      # imports it does not start on a Windows without the Visual C++
+      # redistributable, which this image has.
+      - name: Windows' own libraries alone (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          IMPORTS="$(dumpbin -nologo -dependents libs/east-c/build/packages/east-c-cli/east-c.exe)"
+          echo "$IMPORTS"
+          echo "$IMPORTS" | grep -qi 'kernel32\.dll'
+          if echo "$IMPORTS" | grep -iE 'vcruntime|msvcp|ucrtbase|api-ms-win-crt'; then
+            echo "::error::east-c.exe needs the Visual C++ redistributable"; exit 1
+          fi
 
       # The ctest gates (value layout/footprint, recursive-type lifecycle,
       # type-to-value interning, beast2 hardening). They need no exported IR,
@@ -287,6 +304,86 @@ jobs:
                 "../elaraai-east-c-cli-${TARGET}-${VERSION}.tgz" )
           echo "--- east-c version via launcher ---"
           "$STAGE/proj/node_modules/.bin/east-c" version
+      # Both packages, for the machine below
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'Windows'
+        with:
+          name: east-c-windows-packed
+          path: stage-launcher-smoke/*.tgz
+          if-no-files-found: error
+
+  # Windows on ARM is given the x64 program, which it runs as it is: npm puts
+  # it there, the launcher finds it, and it runs a program.
+  run-east-c-windows-arm:
+    name: Run east-c (Windows on ARM)
+    needs: test-east-c
+    timeout-minutes: 15
+    runs-on: windows-11-arm
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: east-c-windows-packed
+          path: packed
+      - name: Install the packages, and run a program
+        run: |
+          test "$(node -p process.arch)" = arm64
+          mkdir proj && cd proj && npm init -y >/dev/null
+          npm install --no-fund --no-audit ../packed/*.tgz
+          node_modules/.bin/east-c version
+          node_modules/.bin/east-c run ../libs/east-c/packages/east-c-cli/tests/fixtures/zero_param.beast2
+
+  # The Linux runner as release.yml publishes it, built in AlmaLinux 8
+  # (libs/east-c/scripts/build-linux.sh), then run where Node 22 runs with
+  # nothing added to the image and no network: Debian 12, the Docker tiers'
+  # base, which has no libcurl; Debian 11 (glibc 2.31); and AlmaLinux 8 itself
+  # (glibc 2.28, the oldest). The runner protocol's whole corpus, in each.
+  package-east-c:
+    name: Package east-c (AlmaLinux 8, ${{ matrix.os }})
+    needs: export-ir
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build
+        run: >-
+          docker run --rm -v "$PWD:/src" -w /src almalinux:8
+          libs/east-c/scripts/build-linux.sh east-c-cli east-c east-c-std test_cli_exec
+      - name: glibc floor, Node 22's
+        run: node scripts/check-glibc-floor.mjs libs/east-c/build/packages/east-c-cli/east-c --max 2.28
+      - name: hardening
+        run: node scripts/check-hardening.mjs libs/east-c/build/packages/east-c-cli/east-c
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ir-east
+          path: ir-east
+      - name: It runs where Node 22 does
+        run: |
+          BIN=/src/libs/east-c/build/packages/east-c-cli
+          for image in node:22-slim debian:11-slim almalinux:8; do
+            docker pull -q "$image"
+            echo "── $image ──"
+            docker run --rm --network none -v "$PWD:/src:ro" -w /tmp "$image" \
+              "$BIN/test_cli_exec" "$BIN/east-c" /src/ir-east/runner_corpus
+          done
 
   # ASan + LSan over the whole compliance corpus. east-c is refcounted with a
   # cycle collector and a hand-rolled value slab, so a lifetime regression is
@@ -305,7 +402,7 @@ jobs:
       - name: Install build deps
         uses: ./.github/actions/apt-install
         with:
-          packages: cmake build-essential libcurl4-openssl-dev
+          packages: cmake build-essential
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
@@ -498,7 +595,7 @@ jobs:
       - name: Install build deps
         uses: ./.github/actions/apt-install
         with:
-          packages: cmake build-essential clang libcurl4-openssl-dev
+          packages: cmake build-essential clang
       - name: The inputs found so far
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -543,7 +640,7 @@ jobs:
       - name: Install build deps
         uses: ./.github/actions/apt-install
         with:
-          packages: cmake build-essential libcurl4-openssl-dev
+          packages: cmake build-essential
 
       # The pinned OR-Tools release (some 55 MB), kept between runs.
       - name: Cache OR-Tools
@@ -625,7 +722,7 @@ jobs:
       - name: Install build deps
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which
           dnf clean all
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -714,13 +811,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The runner's one runtime link (east-c-std's libcurl), as the east-c
-      # Docker tier installs it; no compiler, no build tree.
-      - name: Install libcurl
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends libcurl4 ca-certificates
-          rm -rf /var/lib/apt/lists/*
+      # Nothing is added to the image: no libcurl, no compiler, no build tree.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -823,7 +914,7 @@ jobs:
       - name: Install build deps
         uses: ./.github/actions/apt-install
         with:
-          packages: cmake build-essential libcurl4-openssl-dev
+          packages: cmake build-essential
 
       - name: Cache llama.cpp
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -890,7 +981,7 @@ jobs:
       - name: Install build deps
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which libcurl-devel
+            gcc gcc-c++ cmake make git tar gzip unzip python3 binutils findutils which
           dnf clean all
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -963,11 +1054,6 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Install libcurl
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends libcurl4 ca-certificates
-          rm -rf /var/lib/apt/lists/*
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -1024,7 +1110,7 @@ jobs:
       - name: Install build deps
         uses: ./.github/actions/apt-install
         with:
-          packages: cmake build-essential libcurl4-openssl-dev
+          packages: cmake build-essential
       - name: Use Node.js 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:

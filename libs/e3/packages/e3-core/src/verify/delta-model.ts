@@ -51,7 +51,7 @@ import type { LaunchTargets, LaunchWritten, MutationApply } from '../execution/i
 import { deltaEntries } from '../record-apply.js';
 import { storedRelay } from '../record-delta-programs.js';
 import { summaryFold } from '../record-fold.js';
-import { launchOver } from '../record-launch.js';
+import { INDEX_DISAGREES, launchOver } from '../record-launch.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { datasetWrite } from '../trees.js';
 import { InProcessUnitRunner } from './sim-runner.js';
@@ -240,7 +240,10 @@ export async function modelApplied(storage: StorageBackend, repo: string, target
         ? totalled(typeValue, value as SortedMap<unknown, RecordSummaryTotals>, part)
         : (applyFor(typeValue) as (held: unknown, patch: unknown) => unknown)(value, variant('patch', new SortedMap(part.changes, compareFor(segmentKeyTypeOf(typeValue)!) as (a: unknown, b: unknown) => -1 | 0 | 1)));
     } catch (err) {
-      if (err instanceof ConflictError) return { kind: 'refused', refusal: 'conflict', message: `${part.target}: ${err.message}` };
+      if (err instanceof ConflictError) {
+        const message = `${part.target}: ${err.message}`;
+        return part.index === null ? { kind: 'refused', refusal: 'conflict', message } : { kind: 'refused', refusal: 'integrity', message: `${message}: ${INDEX_DISAGREES}` };
+      }
       if (err instanceof EastError) return { kind: 'refused', refusal: 'integrity', message: `${part.target}: ${err.eastMessage}` };
       if (err instanceof SumError) return { kind: 'refused', refusal: 'integrity', message: `${part.target}: ${err.message}` };
       throw err;

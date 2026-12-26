@@ -84,8 +84,7 @@ jobs:
       # east-py-cli is installed below so tests that pin `runner: { runtime:
       # 'east-py', ... }` can exec it. Its scikit-build-core + east-c native
       # build (MSVC on Windows) wants Ninja over the multi-config VS generator
-      # to avoid MAX_PATH issues. (e3's default runner is now east-node, but
-      # the python build is still needed for the tests that opt into east-py.)
+      # to avoid MAX_PATH issues.
       CMAKE_GENERATOR: Ninja
       # pnpm runs package scripts through this shell — bash so rm -rf / single-
       # quoted globs in package scripts behave the same on Windows.
@@ -235,10 +234,10 @@ jobs:
       - name: Install East runners
         if: steps.runners-cache.outputs.cache-hit != 'true'
         run: |
-          # east-node is e3's default runner — pnpm install above already
-          # placed east-node on node_modules/.bin and LocalTaskRunner's
-          # PATH augmentation adds it for spawned tasks. The e3 suite
-          # exercises it downstream; no separate version probe needed.
+          # pnpm install above already placed east-node on node_modules/.bin,
+          # and LocalTaskRunner's PATH augmentation adds it for spawned
+          # tasks. The e3 suite exercises it downstream; no separate version
+          # probe needed.
           #
           # east-py-cli + core + std for tests that pin `runner: { runtime:
           # 'east-py', ... }`. io + datascience extras are intentionally
@@ -250,27 +249,41 @@ jobs:
             --with-editable ./packages/east-py \
             --with-editable ./packages/east-py-std
 
-      # east-c is an optional runner for the integration suite: its legs
-      # self-skip when the binary is absent, which left them skip-green in
-      # CI forever (#405). Build it so they actually run. `install-cli`
-      # also points node_modules/.bin/east-c at the built binary — in a dev
-      # checkout the published launcher shim there has no per-platform
-      # binary package, so server-side runner spawns would error without
-      # it. Windows is left to test-east-c.yml's own matrix — the vendored
-      # static-curl build is minutes of compile for legs this suite would
-      # skip anyway (the specs probe the bare `east-c` name, not
-      # `east-c.exe`).
+      # east-c runs what names no runner, and every record's mutations and
+      # indexes, so every job builds this tree's: a checkout has no
+      # per-platform package of it, and e3 finds it in its build directory
+      # (libs/east-c/packages/east-c-cli/bin/binary.mjs). `install-cli` also
+      # points node_modules/.bin/east-c at it, where the specs that run every
+      # stock runtime look; on Windows pnpm's shim there starts the launcher,
+      # which finds it as e3 does.
       - name: Install east-c build deps (Linux)
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
-          packages: cmake build-essential libcurl4-openssl-dev
+          packages: cmake build-essential
 
       - name: Install east-c build deps (macOS)
         if: runner.os == 'macOS'
         run: brew install cmake || true
 
-      - name: Build east-c (integration runner)
+      # The libcurl vendored for Windows takes minutes to compile, so a job
+      # whose east-c sources are those of a job before takes that one's build.
+      - name: Restore east-c's build (Windows)
+        id: east-c
+        if: runner.os == 'Windows'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: libs/east-c/build/packages/east-c-cli/east-c.exe
+          key: east-c-${{ runner.os }}-${{ hashFiles('libs/east-c/**', '!**/node_modules/**', '!**/build/**') }}
+
+      - name: Build east-c (Windows)
+        if: runner.os == 'Windows' && steps.east-c.outputs.cache-hit != 'true'
+        working-directory: libs/east-c
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j --target east-c-cli
+
+      - name: Build east-c (Linux and macOS)
         if: runner.os != 'Windows'
         working-directory: libs/east-c
         env:
@@ -278,6 +291,10 @@ jobs:
           # the runners don't ship a bare `ninja` for this direct cmake call.
           CMAKE_GENERATOR: "Unix Makefiles"
         run: make install-cli
+
+      # A spec skips a runner it cannot find: hold here that e3 finds east-c.
+      - name: east-c where e3 looks
+        run: node libs/east-c/packages/east-c-cli/bin/east-c.mjs version
 
       # The specs this integration shard runs: its share of the split by
       # recorded time, which the next step reads.

@@ -53,6 +53,7 @@ import {
   equalFor,
   readBeast2Manifest,
   spliceBeast2,
+  type Unit,
 } from '@elaraai/east';
 import { manifestByteSize, type ExecutionOwner, type TaskObject } from '@elaraai/e3-types';
 import {
@@ -83,8 +84,10 @@ import {
   storeDatasetBytes,
   storedBeside,
   toTaskResult,
+  unitLoadsOf,
   unitOutputOf,
   uuidv7,
+  type DefaultRunner,
   type DetachedResult,
   type DetachedRunOptions,
   type DetachedSpec,
@@ -108,11 +111,11 @@ import {
   type TaskResult,
   type TaskRunner,
   type UnitExecutor,
-  type UnitForm,
   type UnitStage,
 } from '@elaraai/e3-core/portable';
 import type { LocksAdapter } from '../storage/adapters.js';
 import type { UnitPool, UnitRun } from './pool.js';
+import { EAST_WEB_STD } from './unit-server.js';
 
 /** What a browser records a command with: it runs none. */
 export const NO_COMMANDS = 'a browser runs no commands';
@@ -278,6 +281,11 @@ export interface WebTaskRunnerOptions {
  * ```
  */
 export class WebTaskRunner implements TaskRunner {
+  /** A stage's first unit runs alone: nothing in a browser measures a unit, or
+   *  stops one that outgrows its share. */
+  readonly firstWave = 'measure';
+  /** What names no runner runs on a worker, with the browser's own standard library. */
+  readonly defaultRunner: DefaultRunner = { runtime: WEB_RUNNER, platforms: [EAST_WEB_STD] };
   readonly wholeIntakeLimit: number;
   private readonly repo: string;
   private readonly pool: UnitPool;
@@ -301,6 +309,11 @@ export class WebTaskRunner implements TaskRunner {
     this.locks = options.locks;
     this.owner = { pid: 0n, pidStartTime: 0n, bootId: options.locks.session };
     this.liveness = (storage, taskHash, inHash, running) => this.executionAlive(storage, taskHash, inHash, running);
+  }
+
+  /** It takes no split task whole: the dataflow's loop plans each. */
+  takesWhole(): boolean {
+    return false;
   }
 
   async execute(storage: StorageBackend, taskHash: string, inputHashes: string[], options: TaskExecuteOptions = {}): Promise<TaskResult> {
@@ -428,8 +441,7 @@ export class WebTaskRunner implements TaskRunner {
       const said = streams();
       return { ...said, stderr: said.stderr === '' ? why : `${said.stderr}\n${why}` };
     };
-    const runner = spec.runner;
-    if (runner.type === 'custom') return { kind: 'failed', exitCode: -1, ...saying(NO_COMMANDS) };
+    if (spec.runner.type === 'custom') return { kind: 'failed', exitCode: -1, ...saying(NO_COMMANDS) };
     // The caller keeps its bytes: the worker is given copies.
     const files = new Map<string, Uint8Array>([[CALL_PROGRAM, spec.bodyIr.slice()]]);
     const inputs: string[] = [];
@@ -444,7 +456,7 @@ export class WebTaskRunner implements TaskRunner {
       }
       inputs.push(at);
     }
-    const unit = callUnitOf(runner, CALL_PROGRAM, inputs, CALL_OUTPUT, UNIT_THREADS, false);
+    const unit = callUnitOf(unitLoadsOf(spec.runner, this.defaultRunner), CALL_PROGRAM, inputs, CALL_OUTPUT, UNIT_THREADS, false);
     const run = await this.pool.run(unit, files, {
       ...(options.signal !== undefined && { signal: options.signal }),
       timeoutMs: spec.limits.timeoutMs,
@@ -572,14 +584,15 @@ export class WebTaskRunner implements TaskRunner {
     const stage: UnitStage = async (name, hash) => {
       files.set(name, await storage.objects.read(this.repo, hash));
     };
-    let form: UnitForm;
+    const loads = unitLoadsOf(task.runner, this.defaultRunner);
+    let unit: Unit;
     if (merge === null) {
-      form = await runUnitOf(task, await this.stageDatasets(storage, inputHashes, files), UNIT_THREADS, false, stage);
+      unit = await runUnitOf(task, loads, await this.stageDatasets(storage, inputHashes, files), UNIT_THREADS, false, stage);
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
-      form = merge.range === null
-        ? await mergeUnitOf(task, parts, null, UNIT_THREADS, false, stage)
-        : await mergeUnitOf(task, parts.slice(1), parts[0]!, UNIT_THREADS, false, stage);
+      unit = merge.range === null
+        ? await mergeUnitOf(task, loads, parts, null, UNIT_THREADS, false, stage)
+        : await mergeUnitOf(task, loads, parts.slice(1), parts[0]!, UNIT_THREADS, false, stage);
     }
 
     const stdout = attempt.log('stdout');
@@ -616,16 +629,16 @@ export class WebTaskRunner implements TaskRunner {
       return attempt.recordFailed(1, `Exit code: 1${said === '' ? '' : `\nstderr:\n${said}`}`);
     };
     try {
-      run = await this.pool.run(form.unit, files, {
+      run = await this.pool.run(unit, files, {
         ...signal,
         onLog,
         onStart,
         ...(options.onWaiting !== undefined && { onWaiting: options.onWaiting }),
       });
       if (mutation !== null && run.kind === 'done' && run.result.outcome.type === 'ok') {
-        const patched = await applyInMemory<Stopped>(storage, this.repo, { unit: form.unit, files: run.files }, mutation.targets, {
-          run: async (unit, patchFiles) => {
-            const patch = await this.pool.run(unit, patchFiles, { ...signal, onLog });
+        const patched = await applyInMemory<Stopped>(storage, this.repo, { unit, files: run.files }, mutation.targets, {
+          run: async (patchUnit, patchFiles) => {
+            const patch = await this.pool.run(patchUnit, patchFiles, { ...signal, onLog });
             switch (patch.kind) {
               case 'done': return { outcome: patch.result.outcome, files: patch.files };
               case 'aborted': return { ended: patch };
@@ -659,7 +672,7 @@ export class WebTaskRunner implements TaskRunner {
         if (unapplied !== null) return unapplied.ran ? recordFailed() : attempt.recordError(unapplied.failed);
         let stored: Awaited<ReturnType<typeof storedBeside>>;
         try {
-          stored = await storedBeside(storeWritten(storage, this.repo, run.files, unitOutputOf(form.unit)), launched);
+          stored = await storedBeside(storeWritten(storage, this.repo, run.files, unitOutputOf(unit)), launched);
         } catch (err) {
           return attempt.recordError(`Failed to read output: ${String(err)}`, 0);
         }

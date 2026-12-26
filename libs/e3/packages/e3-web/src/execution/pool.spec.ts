@@ -23,12 +23,12 @@ import { serveUnits } from '../units.js';
 import { inProcessUnits } from './in-process.js';
 import { UnitPool, type UnitRun } from './pool.js';
 import { transferOf, type HostMessage, type UnitWorker, type WorkerMessage } from './protocol.js';
-import { UnitServer } from './unit-server.js';
+import { EAST_WEB_STD, UnitServer } from './unit-server.js';
 import { WebTaskRunner } from './WebTaskRunner.js';
 
-/** A unit, as the pool sends one: a call of a program on a platform-free
- *  runner. */
-const UNIT = callUnitOf(variant('east_node', { platforms: [], decode: variant('lazy', null) }), 'program.beast2', [], 'output.beast2', 1, false);
+/** A unit, as the pool sends one: a call of a program given no platform
+ *  package. */
+const UNIT = callUnitOf({ platforms: [], decode: variant('lazy', null) }, 'program.beast2', [], 'output.beast2', 1, false);
 
 /**
  * A unit worker that answers as a test says: each message it is sent is
@@ -222,7 +222,7 @@ describe('the in-process host', () => {
       $(Console.log('sleeping'));
       $(Time.sleep(BigInt(SLEEP_MS)));
     });
-    const unit = callUnitOf(variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }), 'program.beast2', [], 'output.beast2', 1, false);
+    const unit = callUnitOf({ platforms: [EAST_WEB_STD], decode: variant('lazy', null) }, 'program.beast2', [], 'output.beast2', 1, false);
     const pool = new UnitPool({ units: inProcessUnits(), width: 1 });
     const timers = watchTimers(SLEEP_MS);
     try {

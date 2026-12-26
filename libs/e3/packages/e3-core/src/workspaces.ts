@@ -666,8 +666,6 @@ export interface DeploySourceProgress {
   readonly taken?: DatasetTaken;
   /** Once `done`, when `taken`: the runners that took it in. */
   readonly runners?: readonly string[];
-  /** Once `done`: why a runner fell back to another, when one did. */
-  readonly fallback?: string;
   /** Every `file` source the deploy takes in: how many, and their bytes
    *  together. */
   readonly sources: { readonly count: number; readonly bytes: number };
@@ -1135,7 +1133,7 @@ export async function workspaceDeployWith(
             options.onSourceProgress?.(progress);
             reports.file(progress);
           };
-          const { hash, size, taken, runners, fallback } = await files.adopt(storage, repo, file, {
+          const { hash, size, taken, runners } = await files.adopt(storage, repo, file, {
             declared,
             runner: options.runner,
             signal: stop.signal,
@@ -1147,7 +1145,7 @@ export async function workspaceDeployWith(
           hashes[i] = hash;
           hear({
             path: refPath, file, sources, phase: 'done', bytes: size, total: size, taken,
-            ...(runners !== undefined && { runners }), ...(fallback !== undefined && { fallback }),
+            ...(runners !== undefined && { runners }),
           });
         });
         const adoptedSources = new Map(deliveries.map(([refPath], i) => [refPath, hashes[i]!]));

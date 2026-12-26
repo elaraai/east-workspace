@@ -61,14 +61,12 @@
  *
  * What ran is read from e3's execution records, as `query-plans.spec.ts` reads
  * them: every unit that runs writes one. The calls run on every stock runner
- * e3 finds: east-node, which this package's `node_modules/.bin` holds, and
- * east-c and east-py when they are on PATH — put this tree's first. e3 looks a
- * runner up in every `node_modules/.bin` and the first `.venv` above the
- * repository and the working directory before PATH (`testing/runners.ts`), so
- * the suite names the file e3 runs for each, and fails before its first call
- * when one is not a build of this tree: a runner from another release need not
- * speak this one's unit protocol. CI builds all three, and holds that each is
- * on PATH. The runners inherit this
+ * e3 finds: east-node, which this package's `node_modules/.bin` holds, east-c,
+ * which e3 runs this tree's build of, and east-py when it is on PATH — put this
+ * tree's first. The suite names the file e3 runs for each, and fails before its
+ * first call when one is not a build of this tree (`testing/runners.ts`): a
+ * runner from another release need not speak this one's unit protocol. CI builds
+ * all three, and holds that each is on PATH. The runners inherit this
  * process's environment, in which `OPENBLAS_NUM_THREADS` is 1: east-py imports
  * numpy, whose OpenBLAS otherwise starts a spinning thread a core as it
  * loads — about a second of CPU a unit on a many-core machine, for nothing a
@@ -99,13 +97,14 @@ import {
     LocalStorage, computeHash, datasetRead, executionGet, executionList, executionListIds, packageImport, repoInit, workspaceCreate, workspaceDeploy,
     workspaceSetDataset,
 } from '@elaraai/e3-core';
+import { runnerFile } from '@elaraai/e3-core/test';
 import {
     draftPlan, planQuery, prepareQuery, queryResultOf, queryRoot, splitCallRequest,
     type QueryPlan, type QueryReading, type QueryResult, type QueryRoot, type SourceWeight,
 } from '@elaraai/e3-ui-components/query';
 import { startRepoServer, type RepoServerHandle } from './e3-server.js';
 import * as bench from './testing/query-bench.js';
-import { assertThisTreesRunner, runnerFile } from './testing/runners.js';
+import { assertThisTreesRunner } from './testing/runners.js';
 
 const enabled = process.env['E3_UI_INTEGRATION'] === '1';
 
@@ -811,7 +810,7 @@ describe('query plans answer as one unit does (E3_UI_INTEGRATION=1)', { skip: !e
         process.env['OPENBLAS_NUM_THREADS'] = '1';
         scratch = mkdtempSync(join(tmpdir(), 'e3-ui-query-equivalence-'));
         // Each runner e3 runs is this tree's, before anything is made for it.
-        for (const { name, file } of FOUND) assertThisTreesRunner(name, file!, join(scratch, `repo-j${JOBS[0]}`));
+        for (const { name, file } of FOUND) assertThisTreesRunner(name, file!);
 
         file = decodeBeast2For(FixtureRoot)(readFileSync(new URL('query-fixture.beast2', FIXTURES)));
         fixture = scaledFixture(file);

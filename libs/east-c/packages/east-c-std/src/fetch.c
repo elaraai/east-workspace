@@ -18,6 +18,12 @@
  *   - the headers that say how a request is framed are not the program's to
  *     set: a Content-Length is held to the body and never sent as given, and
  *     Transfer-Encoding, Upgrade, Keep-Alive and Expect are refused;
+ *   - a request says of itself what Node's does (its User-Agent, node), where
+ *     the program does not;
+ *   - GETs and HEADs keep their connections from one request to the next; any
+ *     other method has one to itself, and is sent once;
+ *   - the certificates NODE_EXTRA_CA_CERTS names are trusted beside the
+ *     system's;
  *   - gzip and deflate are asked for and unpacked;
  *   - an answer may take as long as it does, but 300 seconds without a byte
  *     either way end the request;
@@ -26,8 +32,10 @@
  *   - a failure is an error worded as Node words it ("Failed to fetch <url>:
  *     ...", "Failed to post to <url>: ...", "HTTP <status>: <statusText>").
  *
- * Without libcurl (EAST_HAS_CURL unset) every request fails, after the same
- * checks of what it was asked.
+ * On Linux libcurl is opened by the first request (EAST_CURL_AT_FETCH), so a
+ * program that makes none runs on a machine that has no libcurl. There, and in
+ * a build without it (EAST_HAS_CURL unset), every request fails, after the
+ * same checks of what it was asked.
  */
 
 #include "east_std/east_std.h"
@@ -45,8 +53,101 @@
 
 #ifdef EAST_HAS_CURL
 #define CURL_DISABLE_TYPECHECK
+/* CURLOPT_PROTOCOLS, which every libcurl knows: the one this was built with
+ * may be newer than the one it runs with. */
+#define CURL_DISABLE_DEPRECATION
 #include <curl/curl.h>
+#ifndef _WIN32
+#include <unistd.h>
 #endif
+#endif
+
+#ifdef EAST_CURL_AT_FETCH
+
+/* ========================================================================
+ * libcurl, opened by the first request
+ * ======================================================================== */
+
+#include <dlfcn.h>
+#include <pthread.h>
+
+/* Every function of libcurl this file calls. */
+#define CURL_FUNCTIONS(F)                                                                          \
+    F(curl_easy_init)                                                                              \
+    F(curl_easy_setopt)                                                                            \
+    F(curl_easy_perform)                                                                           \
+    F(curl_easy_getinfo)                                                                           \
+    F(curl_easy_strerror)                                                                          \
+    F(curl_easy_reset)                                                                             \
+    F(curl_slist_append)                                                                           \
+    F(curl_slist_free_all)                                                                         \
+    F(curl_url)                                                                                    \
+    F(curl_url_set)                                                                                \
+    F(curl_url_get)                                                                                \
+    F(curl_url_cleanup)                                                                            \
+    F(curl_free)
+
+static struct {
+#define F(name) __typeof__(name) *name;
+    CURL_FUNCTIONS(F)
+#undef F
+} libcurl;
+
+static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
+static char curl_refusal[512]; /* why it did not open; empty when it did */
+
+static void open_curl_once(void)
+{
+    void *lib = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
+    bool found = lib != NULL;
+    /* dlsym answers an object pointer; through uintptr_t is the conversion C
+     * allows. */
+#define F(name)                                                                                    \
+    if (found) libcurl.name = (__typeof__(name) *)(uintptr_t)dlsym(lib, #name);                    \
+    found = found && libcurl.name;
+    CURL_FUNCTIONS(F)
+#undef F
+    if (found) return;
+    const char *reason = dlerror();
+    snprintf(curl_refusal, sizeof curl_refusal,
+             "a request needs libcurl, which did not open (%s). On Debian and Ubuntu: "
+             "apt install libcurl4 ca-certificates",
+             reason ? reason : "no reason given");
+}
+
+/* Opens libcurl, the first time: why it cannot be called, or NULL when it can. */
+static const char *open_curl(void)
+{
+    pthread_once(&curl_once, open_curl_once);
+    return curl_refusal[0] ? curl_refusal : NULL;
+}
+
+/* From here on a call of one is a call through what was opened. */
+#undef curl_easy_setopt
+#undef curl_easy_getinfo
+#define curl_easy_init libcurl.curl_easy_init
+#define curl_easy_setopt libcurl.curl_easy_setopt
+#define curl_easy_perform libcurl.curl_easy_perform
+#define curl_easy_getinfo libcurl.curl_easy_getinfo
+#define curl_easy_strerror libcurl.curl_easy_strerror
+#define curl_easy_reset libcurl.curl_easy_reset
+#define curl_slist_append libcurl.curl_slist_append
+#define curl_slist_free_all libcurl.curl_slist_free_all
+#define curl_url libcurl.curl_url
+#define curl_url_set libcurl.curl_url_set
+#define curl_url_get libcurl.curl_url_get
+#define curl_url_cleanup libcurl.curl_url_cleanup
+#define curl_free libcurl.curl_free
+
+#elif defined(EAST_HAS_CURL)
+
+/* Linked: there is nothing to open. */
+static const char *open_curl(void)
+{
+    return NULL;
+}
+
+#endif /* EAST_CURL_AT_FETCH */
 
 /* ========================================================================
  * What a request is
@@ -378,21 +479,29 @@ static struct curl_slist *add_line(struct curl_slist *lines, const char *line)
     return more;
 }
 
+/* The header a request says its mode with, which Node's fetch sends as its own
+ * whatever the program gives. */
+#define FETCH_MODE "sec-fetch-mode"
+
 /* The request's header lines, as libcurl takes them: an empty value as
- * `name;`, and no Expect: 100-continue, which Node's fetch never sends. A body
- * with no Content-Type of its own goes as Node's Request sends a string, and a
- * request with no body names none, where libcurl would call it a form. NULL
- * when memory cannot be had. */
+ * `name;`, and no Expect: 100-continue, which Node's fetch never sends. What
+ * Node's says of itself goes where the program says nothing: some servers
+ * refuse a request that names no agent. A body with no Content-Type of its own
+ * goes as Node's Request sends a string, and a request with no body names none,
+ * where libcurl would call it a form. NULL when memory cannot be had. */
 static struct curl_slist *fetch_header_lines(const FetchRequest *rq)
 {
     struct curl_slist *lines = curl_slist_append(NULL, "Expect:");
+    lines = add_line(lines, FETCH_MODE ": cors");
+    if (!has_header(rq, "user-agent")) lines = add_line(lines, "User-Agent: node");
+    if (!has_header(rq, "accept-language")) lines = add_line(lines, "Accept-Language: *");
     if (!has_header(rq, "accept-encoding")) lines = add_line(lines, ACCEPTED_CODINGS);
     if (!has_header(rq, "content-type"))
         lines =
             add_line(lines, rq->body ? "Content-Type: text/plain;charset=UTF-8" : "Content-Type:");
     for (size_t i = 0; lines && i < rq->num_headers; i++) {
         const FetchHeader *h = &rq->headers[i];
-        if (h->dropped) continue;
+        if (h->dropped || http_same_text(h->name, h->name_len, FETCH_MODE)) continue;
         char *line = h->value_len ? east_strfmt("%.*s: %s", (int)h->name_len, h->name, h->value)
                                   : east_strfmt("%.*s;", (int)h->name_len, h->name);
         lines = add_line(lines, line);
@@ -425,45 +534,77 @@ static bool same_origin(const char *a, const char *b)
     return same;
 }
 
+/* What a thread's requests share, for as long as the process runs. */
+static _Thread_local struct {
+    CURL *curl; /* holds the connections kept, and nothing of any request */
+    long pid;   /* the process that opened them */
+    bool extra; /* the extra certificates are what vouched for the last server */
+} client;
+
+static long this_process(void)
+{
+#ifdef _WIN32
+    return 0; /* no process is forked there */
+#else
+    return (long)getpid();
+#endif
+}
+
+/* The thread's handle, or NULL when memory cannot be had. A forked worker
+ * (src/parallel.c) inherits its parent's, whose connections the parent goes on
+ * using: it leaves that one alone, and opens its own. */
+static CURL *client_handle(void)
+{
+    if (!client.curl || client.pid != this_process()) {
+        client.curl = curl_easy_init();
+        client.pid = this_process();
+    }
+    return client.curl;
+}
+
 /* One request to rq->current_url, its answer in *rs. CURLE_OK when it was
  * answered; *redirect_url then holds where a redirect points (the caller's,
  * freed with east_free) or NULL, and *location whether it named a Location
- * at all. */
-static CURLcode fetch_once(const FetchRequest *rq, FetchResponse *rs, char *errbuf,
-                           char **redirect_url, bool *location, bool *no_memory)
+ * at all. A server is vouched for by the certificates in `extra` where it is
+ * given, and otherwise by the system's. */
+static CURLcode fetch_once(const FetchRequest *rq, FetchResponse *rs, const HttpBuf *extra,
+                           char *errbuf, char **redirect_url, bool *location, bool *no_memory)
 {
     *redirect_url = NULL;
     *location = false;
     *no_memory = false;
-    CURL *curl = curl_easy_init();
-    if (!curl) {
+    errbuf[0] = '\0';
+    CURL *curl = client_handle();
+    struct curl_slist *lines = curl ? fetch_header_lines(rq) : NULL;
+    if (!lines) {
         *no_memory = true;
         return CURLE_OUT_OF_MEMORY;
     }
     bool has_body = rq->body != NULL;
-    struct curl_slist *lines = fetch_header_lines(rq);
-    if (!lines) {
-        curl_easy_cleanup(curl);
-        *no_memory = true;
-        return CURLE_OUT_OF_MEMORY;
-    }
 
-    errbuf[0] = '\0';
+    if (extra) {
+        struct curl_blob certificates = {extra->data, extra->len, CURL_BLOB_COPY};
+        CURLcode taken = curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &certificates);
+        if (taken != CURLE_OK) {
+            snprintf(errbuf, CURL_ERROR_SIZE,
+                     "this machine's libcurl cannot take the certificates NODE_EXTRA_CA_CERTS "
+                     "names (one of 7.77 or newer can)");
+            curl_slist_free_all(lines);
+            curl_easy_reset(curl);
+            return taken;
+        }
+    }
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
     curl_easy_setopt(curl, CURLOPT_URL, rq->current_url);
     curl_easy_setopt(curl, CURLOPT_PATH_AS_IS, 1L); /* http_url resolved it */
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    /* CURLOPT_NOSIGNAL stays off: libcurl then has SIGPIPE ignored while it
+     * works, which a server that closed a kept connection may cause. */
     /* Less than a byte a second for this long: nothing comes or goes. */
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, east_std_fetch_idle_seconds);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-#if LIBCURL_VERSION_NUM >= 0x075500
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
-#else
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
-#endif
     /* HTTP/1.1, as Node's fetch speaks it: its responses carry a reason. */
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
 
@@ -472,6 +613,11 @@ static CURLcode fetch_once(const FetchRequest *rq, FetchResponse *rs, char *errb
     } else if (strcmp(rq->method, "HEAD") == 0) {
         curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
     } else {
+        /* A connection of its own: on a kept one that closes unanswered
+         * libcurl sends a request again, which a GET can bear and an order
+         * cannot. */
+        curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+        curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
         bool post = strcmp(rq->method, "POST") == 0;
         if (post)
             curl_easy_setopt(curl, CURLOPT_POST, 1L);
@@ -510,8 +656,57 @@ static CURLcode fetch_once(const FetchRequest *rq, FetchResponse *rs, char *errb
     } else if (sink.failed || res == CURLE_WRITE_ERROR) {
         *no_memory = true;
     }
+    /* The handle outlives this call, and keeps nothing of it: `errbuf`, `lines`
+     * and the sinks do not. */
+    curl_easy_reset(curl);
     curl_slist_free_all(lines);
-    curl_easy_cleanup(curl);
+    return res;
+}
+
+/* The certificates in the file at `path`; false when it cannot be read. */
+static bool read_certificates(const char *path, HttpBuf *certificates)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    char chunk[8192];
+    size_t n;
+    bool ok = true;
+    while (ok && (n = fread(chunk, 1, sizeof chunk, f)) > 0)
+        ok = http_buf_append(certificates, chunk, n);
+    ok = ok && !ferror(f);
+    fclose(f);
+    return ok;
+}
+
+/* fetch_once, for a server vouched for by the system's certificates or by those
+ * NODE_EXTRA_CA_CERTS names: one of the two is asked, and where it does not
+ * vouch for the server, before anything of the request is sent, the other.
+ * What vouched last is asked first, since a connection is kept under the
+ * certificates it was made with. */
+static CURLcode fetch_trusting(const FetchRequest *rq, FetchResponse *rs, char *errbuf,
+                               char **redirect_url, bool *location, bool *no_memory)
+{
+    const char *path = getenv("NODE_EXTRA_CA_CERTS");
+    if (!path || !*path || strncmp(rq->current_url, "https:", 6) != 0)
+        return fetch_once(rq, rs, NULL, errbuf, redirect_url, location, no_memory);
+    HttpBuf extra = {0};
+    bool readable = read_certificates(path, &extra);
+    client.extra = client.extra && readable;
+    CURLcode res =
+        fetch_once(rq, rs, client.extra ? &extra : NULL, errbuf, redirect_url, location, no_memory);
+    if (res == CURLE_PEER_FAILED_VERIFICATION && readable) {
+        client.extra = !client.extra;
+        res = fetch_once(rq, rs, client.extra ? &extra : NULL, errbuf, redirect_url, location,
+                         no_memory);
+        /* A file of no certificates vouches for nothing, and is not asked first */
+        client.extra = client.extra && res == CURLE_OK;
+    } else if (res == CURLE_PEER_FAILED_VERIFICATION) {
+        size_t said = strlen(errbuf);
+        snprintf(errbuf + said, CURL_ERROR_SIZE - said,
+                 "%sthe certificates NODE_EXTRA_CA_CERTS names cannot be read: %s",
+                 said ? "; " : "", path);
+    }
+    http_buf_free(&extra);
     return res;
 }
 
@@ -540,13 +735,15 @@ static EvalResult unpack_body(const FetchRequest *rq, FetchResponse *rs)
  * the last answer in *rs. An error result when it cannot be answered. */
 static EvalResult fetch_perform(FetchRequest *rq, FetchResponse *rs)
 {
+    const char *unopened = open_curl();
+    if (unopened) return fetch_failed(rq, unopened);
     char errbuf[CURL_ERROR_SIZE];
     for (int redirects = 0;; redirects++) {
         fetch_response_free(rs);
         rs->status = 0;
         char *next = NULL;
         bool location = false, no_memory = false;
-        CURLcode res = fetch_once(rq, rs, errbuf, &next, &location, &no_memory);
+        CURLcode res = fetch_trusting(rq, rs, errbuf, &next, &location, &no_memory);
         if (no_memory) {
             east_free(next);
             return fetch_failed(rq, "out of memory");

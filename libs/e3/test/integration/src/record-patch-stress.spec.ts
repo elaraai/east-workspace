@@ -40,7 +40,7 @@ import {
   type LockHandle, type LockOperation, type MutationOutcome, type RecordMutateOptions, type StorageBackend, type TaskRunner,
 } from '@elaraai/e3-core';
 import { alive, createTestDir, exitsWithin, processTree, removeTestDir, runE3Command } from './helpers.js';
-import { eastCIn, firstJobs, importJobs, jobId, jobOf, jobsOf, noEastC, patchOf, pidTo, stateOf, type Job, type Jobs } from './record-jobs.js';
+import { eastCDoing, firstJobs, importJobs, jobId, jobOf, jobsOf, noScripts, patchOf, pidTo, stateOf, type Job, type Jobs } from './record-jobs.js';
 
 const SOAK_MINUTES = Number(process.env.E3_TEST_SOAK_MINUTES ?? 0);
 
@@ -65,7 +65,7 @@ const encodeId = encodeBeast2For(StringType);
 const encodeInteger = encodeBeast2For(IntegerType);
 const printId = printFor(StringType);
 
-describe('a record many write at once, each write applied in its launch', { skip: noEastC }, () => {
+describe('a record many write at once, each write applied in its launch', { skip: noScripts }, () => {
   let dir: string;
   let repo: string;
   let storage: LocalStorage;
@@ -631,7 +631,7 @@ describe('a record many write at once, each write applied in its launch', { skip
     await assertWhole('ws');
   });
 
-  it('commits nothing once its limit, its budget or its caller ends it as its runner runs', async () => {
+  it('commits nothing once its limit, its budget or its caller ends it as its runner runs', async (t) => {
     const rows = firstJobs(3_000);
     await workspaceOf('ws', rows);
     const was = await stateOf(storage, repo, 'ws');
@@ -639,12 +639,13 @@ describe('a record many write at once, each write applied in its launch', { skip
     const next = jobsOf(rows);
     next.set(jobId(5), jobOf(5, 9));
     const patch = patchOf(rows, next);
+    const eastCAsBefore = eastCDoing(dir, `${pidTo(running)}; sleep 60`);
+    t.after(eastCAsBefore);
     for (const [name, options, ends] of [
       ['its limit', { limits: { timeoutMs: 2_000, maxLogBytes: 4_096 } }, (outcome) => outcome.kind === 'timed_out' && outcome.ms === 2_000],
       ['its budget', { budgetMs: 2_000 }, (outcome) => outcome.kind === 'timed_out' && outcome.ms <= 2_000],
       ['its caller', { signal: AbortSignal.timeout(6_000) }, (outcome) => outcome.kind === 'failed' && outcome.stderr === 'aborted'],
     ] as [string, Partial<RecordMutateOptions>, (outcome: MutationOutcome) => boolean][]) {
-      eastCIn(dir, `${pidTo(running)}; sleep 60`);
       const outcome = await mutate('ws', 'patch', [patch], options);
       assert.ok(ends(outcome), `${name}: ${JSON.stringify(outcome)}`);
       assert.ok(existsSync(running), `${name}: it ended as its runner ran`);
@@ -653,7 +654,7 @@ describe('a record many write at once, each write applied in its launch', { skip
       assert.equal(await stateOf(storage, repo, 'ws'), was, `${name}: the record is as it was`);
       assert.deepEqual(scratch(), [], `${name}: the launch's directory is gone`);
     }
-    eastCIn(dir, ':');
+    eastCAsBefore();
     const outcome = committed(await mutate('ws', 'patch', [patch]));
     assert.equal(outcome.stateHash, await stateOf(storage, repo, 'ws'));
     await assertWhole('ws');

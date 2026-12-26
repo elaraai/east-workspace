@@ -30,7 +30,7 @@ import {
 import { DatasetSegments } from './dataset-open.js';
 import type { CollectionTarget, LaunchTargets, MutationApply, MutationResult, MutationSpec, MutationTargets } from './execution/interfaces.js';
 import { UNIT_EMITTED_FILE, patchUnitOf } from './execution/unit-forms.js';
-import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError } from './record-apply.js';
+import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError } from './record-apply.js';
 import { storedRelay } from './record-delta-programs.js';
 import { appliedDelta, executeLaunch, launchOver, launchTask, planLaunch, type LaunchJob, type LaunchRunner } from './record-launch.js';
 import { storePatchOutput } from './store-collection.js';
@@ -314,7 +314,7 @@ describe("a mutation's delta in its launch", () => {
       const later: Entry = ['primary', idOf(9_000), variant('delete', jobOf(1))];
       const load: Entry = ['run_load', loadKey(pressOf(7)), add(-4n, 0n)];
       // A write the rows disagree with is stale, whatever an index then makes
-      // of it
+      // of it; one they agree with is not, and the index is what is wrong
       const first = async (entries: Entry[]): Promise<string> => {
         const { apply } = await agreed(targets, await deltaOf(TARGETS, entries));
         assert.ok(apply.kind === 'refused', `the launch ended ${apply.kind}`);
@@ -322,8 +322,11 @@ describe("a mutation's delta in its launch", () => {
       };
       assert.equal(await first([byPress, primary, later, load]), 'conflict: primary: Cannot insert key "j-00000');
       assert.equal(await first([byPress, later, load]), 'conflict: primary: Cannot delete key "j-00900');
-      assert.equal(await first([byPress, load]), 'conflict: by_press: Cannot insert key (ik=(pr');
+      assert.equal(await first([byPress, load]), 'integrity: by_press: Cannot insert key (ik=(pr');
       assert.equal(await first([load]), 'integrity: run_load: the total under (ik=(pres');
+      const { apply } = await agreed(targets, await deltaOf(TARGETS, [byPress]));
+      assert.ok(apply.kind === 'refused');
+      assert.match(apply.message, /key already exists with value 1: the index disagrees with its record; rebuild it \(e3 reindex\)$/);
     });
 
     it('fails on a target the record does not hold, an Array, a summary\'s op that adds nothing, and a collection an older e3 cut', async () => {
@@ -655,7 +658,7 @@ describe("a mutation's delta in its launch", () => {
     it('is the manifests it applied it to, or its refusal in the refusal\'s class and the launch\'s words', () => {
       assert.ok(after.kind === 'applied' && after.written.kind === 'plain');
       assert.equal(appliedDelta(targets, after).targets.get('primary'), after.written.targets.get('primary'));
-      for (const [refusal, of] of [['external', ExternalSourceWriteError], ['conflict', DeltaConflictError], ['integrity', SummaryIntegrityError]] as const) {
+      for (const [refusal, of] of [['external', ExternalSourceWriteError], ['conflict', DeltaConflictError], ['integrity', IndexIntegrityError]] as const) {
         assert.throws(() => appliedDelta(targets, { kind: 'refused', refusal, message: `the ${refusal} one` }), (err) => {
           assert.ok(err instanceof of, `${refusal} is thrown as ${of.name}`);
           assert.equal(err.message, `the ${refusal} one`);

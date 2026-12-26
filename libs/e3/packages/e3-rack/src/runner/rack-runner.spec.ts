@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ArrayType, East, IntegerType, StringType, decodeBeast2For, encodeBeast2For, encodeEastIR, equalFor, none, some, variant, type EastType, type ValueTypeOf } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import { RunnerType, TaskObjectType, decodeTaskObject } from '@elaraai/e3-types';
+import { ProgramRunnerType, TaskObjectType, decodeTaskObject } from '@elaraai/e3-types';
 import { Budget, InMemoryStateStore, LocalOrchestrator, LocalStorage, LocalTaskRunner, datasetWrite, inputsHash,
   packageImport, packageRead, repoInit, unitCap, workspaceCreate, workspaceDeploy, type DetachedArg, type DetachedResult, type DetachedSpec,
   type UnitRequeue } from '@elaraai/e3-core';
@@ -174,7 +174,7 @@ it('keeps unselected tasks local and refreshes a previously empty fleet', async 
   const started = Date.now(); const rack = await f.open({ waitForRackMs: 25 });
   assert(Date.now() - started < 1000); assert.equal(rack.rackSlots, 0);
   assert.equal((await rack.runner.execute(f.storage, f.hash, f.inputs, { taskName: 'length' })).state, 'success');
-  assert(f.placements.some((event) => event.where === 'local' && event.reason === 'no-rack-for-tier:node'));
+  assert(f.placements.some((event) => event.where === 'local' && event.reason === 'no-rack-for-tier:c'), 'its author named no runner, so it runs on east-c, and asks for its tier');
   await f.agent(); assert.equal(await rack.refreshSlots(), 1);
   const unselected = await f.open({ policy: setRule(DEFAULT_RACK_POLICY, 'other_*', 'rack') });
   assert.equal((await unselected.runner.execute(f.storage, f.hash, f.inputs, { taskName: 'length', force: true })).state, 'success');
@@ -641,7 +641,7 @@ it('leases a task whose size names more cores than any rack has for the most a r
   const f = await fixture();
   const local = () => f.placements.flatMap((event) => event.kind === 'placed' && event.where === 'local' ? [event] : []);
   // A `large` task's size names eight cores, more than the rack has: it asks the rack's four, whose VM it is given.
-  const four = await f.agent({ resources: { cores: 4, memoryBytes: 64 * GiB, gpus: 0 }, tiers: ['node', 'py-datascience'] });
+  const four = await f.agent({ resources: { cores: 4, memoryBytes: 64 * GiB, gpus: 0 }, tiers: ['c', 'py-datascience'] });
   const large = await f.open({ policy: setRule(f.policy, 'length', 'rack', { size: 'large' }) });
   const whole = large.runner.execute(f.storage, f.hash, f.inputs, { taskName: 'length' });
   const held = await four.claim(); assert(held);
@@ -981,7 +981,7 @@ it('gives a call\'s caller its rule\'s time, longer or shorter than its own, and
   // Nothing of the call changes: its runner, as East compares one, and its
   // program, arguments, environment and limits
   const plain = ({ bodyIr, args, environment, limits }: DetachedSpec) => ({ bodyIr, args, environment, limits });
-  assert.ok(equalFor(RunnerType)(ran[0]!.runner, spec.runner));
+  assert.ok(equalFor(ProgramRunnerType)(ran[0]!.runner, spec.runner));
   assert.deepEqual(plain(ran[0]!), plain(spec));
 });
 

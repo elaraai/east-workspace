@@ -119,11 +119,8 @@ describe('function_', () => {
     assert.strictEqual(fn.inputs.length, 0);
     assert.deepStrictEqual(fn.drafts, [], 'and so takes no draft');
     assert.strictEqual(fn.deps.size, 0);
-    // Defaults to DEFAULT_RUNNER (east-node + east-node-std)
-    assert.deepStrictEqual(runnerToVariant(fn.runner), variant('east_node', {
-      platforms: ['@elaraai/east-node-std'],
-      decode: variant('lazy', null),
-    }));
+    // It names no runner, and is not given one
+    assert.strictEqual(fn.runner, undefined);
   });
 
   it('rejects an empty name', () => {
@@ -139,7 +136,7 @@ describe('function_', () => {
       East.function([IntegerType], IntegerType, ($, x) => x),
       { runner: { runtime: 'custom', command: ['python3', 'my-runner.py'] } }
     );
-    assert.equal(f.runner.runtime, 'custom');
+    assert.equal(f.runner?.runtime, 'custom');
   });
 });
 
@@ -532,6 +529,7 @@ describe('export_ with functions', () => {
     assert.deepStrictEqual(fnObject.argTypes.map((t) => t.type), ['Integer']);
     assert.strictEqual(fnObject.outputType.type, 'String');
     assert.deepStrictEqual(fnObject.drafts, [], 'and it lists no record a call may draft');
+    assert.deepStrictEqual(fnObject.runner, variant('default', null), 'and it names no runner');
   });
 
   it('writes the records a function lists in its drafts by name, as the package holds each', async () => {

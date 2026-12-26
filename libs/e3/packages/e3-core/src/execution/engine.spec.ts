@@ -9,8 +9,8 @@
  * for the same value. `E3_TEST_PIECE_BYTES` makes the pieces small, so a
  * few thousand rows are many pieces.
  *
- * The tasks are real SDK definitions, exported and imported as packages, run
- * by east-node.
+ * The tasks are real SDK definitions, exported and imported as packages, that
+ * name no runner: east-c runs them.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
@@ -473,15 +473,23 @@ describe('a task split into pieces', () => {
       });
     }));
 
+    // Aborted as its first piece ends, two at a time: another is running, and
+    // most have not started, however fast a runner is.
     const controller = new AbortController();
+    const started = new Set<number>();
+    let total = 0;
     const result = await run(taskHash, [[SalesType, salesOf(8000)]], {
       signal: controller.signal,
+      budget: new Budget({ cores: 2, memory: 1024 ** 3 }),
       onPartitionProgress: (progress) => {
-        if (progress.state === 'started' && progress.index === 0) setTimeout(() => controller.abort(), 100);
+        total = progress.total;
+        if (progress.state === 'started') started.add(progress.index);
+        if (progress.state === 'completed') controller.abort();
       },
     });
     assert.equal(result.cancelled, true, result.error ?? '');
     assert.equal(result.state, 'error');
+    assert.ok(started.size < total, `the pieces left did not start: ${started.size} of ${total} had`);
     assert.equal((await storage.refs.executionGetLatest(repo, taskHash, result.inputsHash))?.type, 'cancelled');
   });
 
@@ -1040,7 +1048,19 @@ describe('a task split into pieces', () => {
 
     it('runs again a unit the guard stopped far past its estimate, and the task\'s output is unchanged', async () => {
       const MiB = 1024 ** 2;
-      const taskHash = await deploy(remainders('outgrown'));
+      // What `remainders` counts, each unit counting to itself first: it runs
+      // for many of the guard's measurements, however fast its runner is, so
+      // the guard sees one beside another.
+      const taskHash = await deploy(e3.streamTask('outgrown', {
+        inputs: [e3.partition(sales)],
+        output: e3.output.dict(IntegerType, IntegerType, { merge: (_$, _key, a, b) => a.add(b) }),
+      }, ($, sales, emit) => {
+        const turns = $.let(0n);
+        $.while(turns.less(3_000_000n), ($) => { $.assign(turns, turns.add(1n)); });
+        $.for(sales, ($, _amount, key) => {
+          $(emit(key.remainder(97n), 1n));
+        });
+      }));
       // Every runner seems to use 600 MiB until the guard has stopped one;
       // two together are past the budget.
       let calm = false;

@@ -156,9 +156,8 @@ not beast2, or a header whose type differs from the declared one fails with the
 input's name, both types and the first differing field.
 
 A delivery is hashed first, so bytes the store already holds cost only that
-read. A collection is then taken in on the runners — east-c, or east-node where
-e3 finds no east-c — in pieces of its segments, as many at once as the budget
-allows. Each row is walked by its type: the bytes the Writer writes for it are
+read. A collection is then taken in on east-c, in pieces of its segments, as
+many at once as the budget allows. Each row is walked by its type: the bytes the Writer writes for it are
 kept as they stand, and any other row is written again, so whichever writer
 wrote the delivery, it is stored as the Writer's value. A deploy or an upload
 stopped part way takes up again from the pieces it finished. A delivery may
@@ -186,8 +185,7 @@ e3 has cores), their pieces' intake units running under the same budget. It
 says how far it has got on stderr, and `--quiet` silences it. Each file prints a
 line once it is in: its size, time and rate, and how it was taken in
 (`unchanged, already in the store`, `taken in by east-c`, or `carried` for a
-value that is not a collection), with why the first time a runner fell back to
-another. A terminal also keeps a live line for the files in flight, with their
+value that is not a collection). A terminal also keeps a live line for the files in flight, with their
 pieces, the rate and the time left. Against a server, the deploy line says what
 the server's job is doing; the deliveries then upload a few at a time, each
 printing a line once it is in, and a terminal's live line names those in
@@ -233,10 +231,11 @@ const shout = e3.task(
   )
 );
 
-// Default runner is east-node + @elaraai/east-node-std — every e3 project
-// already has Node, so this resolves with no extra setup.
+// None of these names a runner, so each runs on the e3's own default: east-c
+// with its standard library, which e3 comes with, and in a browser the page's
+// own runtime with the same library.
 
-// Override with a typed runner — discriminated union of stock runtimes
+// Name one to override it — discriminated union of stock runtimes
 // (east-py, east-node, east-c) plus a `custom` escape hatch for raw argv.
 const pyTask = e3.task(
   'py_task',
@@ -245,12 +244,12 @@ const pyTask = e3.task(
   { runner: { runtime: 'east-py', platforms: ['east-py-std'] } }
 );
 
-// east-c — native binary, lowest overhead for pure compute.
-const fast = e3.task(
-  'fast',
+// east-node — for a platform package written in JavaScript.
+const nodeTask = e3.task(
+  'node_task',
   [someInput],
   East.function([IntegerType], IntegerType, ($, x) => x.multiply(2n)),
-  { runner: { runtime: 'east-c', platforms: ['east-c-std'] } }
+  { runner: { runtime: 'east-node', platforms: ['@elaraai/east-node-std', '@elaraai/east-node-io'] } }
 );
 
 // A stock runtime reads each collection input lazily — a segment decoded as
@@ -490,8 +489,9 @@ const pkg = e3.package('myapp', '1.0.0', someTask, add);
 
 The signature (parameter and return types) is inferred from the East
 function. The optional `config.runner` selects a known runtime
-(`east-node`, `east-py`, `east-c`) — the raw-argv `custom` runtime is not
-available for functions. Results are returned inline and capped (1 MB by
+(`east-c`, `east-node`, `east-py`); without one the function runs on the e3's
+own default, as a task does. The raw-argv `custom` runtime is not available for
+functions. Results are returned inline and capped (1 MB by
 default over the API); results that don't fit belong in a task output
 dataset instead.
 
@@ -1134,7 +1134,8 @@ e3 call <repo> -w <ws> <fn> [args...] --draft <record>.<mutation> [args...]  # o
 e3 call <repo> <pkg.fn> 2 3 -o sum.beast2    # write raw result to a file
 e3 call <repo> <pkg.fn> 2 3 -v               # print the runner's timing/perf to stderr (local repos)
 e3 call <repo> --ir score.beast2 '[1.0, 2.0]' 5                 # a function from its IR file
-e3 call <repo> --ir score.beast2 --runner east-c --platform none 5   # on east-c, given no platform package
+e3 call <repo> --ir score.beast2 --runner east-node 5           # on east-node, in place of east-c
+e3 call <repo> --ir score.beast2 --platform none 5              # given no platform package
 e3 call <url> -w <ws> --ir score.beast2 @.inputs.sales 5        # one of a server's one-shot calls
 e3 call <repo> -w <ws> <fn> @.inputs.sales --rack               # on an enrolled rack (above)
 ```
@@ -1191,10 +1192,11 @@ runs on the rack.
 `--ir <file>` calls the function an IR file holds — a `.beast2` bundle, or the
 `.json` / `.east` a runner's CLI reads — with no package: its signature is read
 from the IR, its arguments are read against it as a named call's are, and it is
-named by the file's name. It runs on `--runner` (`east-node`, the default,
-`east-c` or `east-py`) with that runtime's standard platform package, or the
-packages `--platform` names, repeated; `--platform none` names none, which makes
-a platform-free call. A local repository runs it here, or with `--rack` on a
+named by the file's name. It runs on `--runner` (`east-c`, the default,
+`east-node` or `east-py`) with that runtime's standard platform package, or the
+packages `--platform` names, repeated. A package is one runtime's, so naming one
+takes `--runner` too; `--platform none` names none, which makes a platform-free
+call. A local repository runs it here, or with `--rack` on a
 rack. A server's URL needs `-w`: the call is one of the workspace's one-shot
 calls, kept and polled as a workspace function's call is, under the grant the
 server gives you — a reader runs a platform-free call alone, and is refused any

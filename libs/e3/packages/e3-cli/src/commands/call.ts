@@ -40,8 +40,9 @@
  * With --ir the function is the IR file's — a function's or an async
  * function's IR bundle, `.beast2`, or `.json` / `.east` as the runners' CLIs
  * read one — and its signature is read from the IR. It runs on --runner's
- * runtime, east-node unless named, with that runtime's standard platform
- * package, or the packages --platform names (`none` for none). Through a
+ * runtime, east-c unless named, with that runtime's standard platform package,
+ * or the packages --platform names, which are one runtime's own and so are
+ * given with --runner (`none`, for none, needs no --runner). Through a
  * server it is one of the workspace's one-shot calls, under the grant the
  * server gives the caller: a reader may make a platform-free call alone. It
  * reads no record, so it is passed no draft.
@@ -90,6 +91,7 @@ import {
   recordDescribe,
   withRunningWork,
   writeOutputFile,
+  LOCAL_DEFAULT_RUNNER,
   LocalStorage,
   LocalTaskRunner,
   type Budget,
@@ -99,8 +101,8 @@ import {
   type TaskRunner,
 } from '@elaraai/e3-core';
 import {
-  type CallArg, type FunctionDraft, type FunctionInput, type FunctionObject, type PackageObject, type RecordSignature, type RunnerValue,
-  decodeFunctionObject, functionDraftEnded, functionDraftsOutlasted, inputLabel, parseKeypath,
+  type CallArg, type FunctionDraft, type FunctionInput, type FunctionObject, type PackageObject, type ProgramRunnerValue, type RecordSignature,
+  type RunnerValue, decodeFunctionObject, functionDraftEnded, functionDraftsOutlasted, inputLabel, parseKeypath,
 } from '@elaraai/e3-types';
 import {
   ApiError,
@@ -160,12 +162,17 @@ interface CallProgram {
   pkg?: string;
   /** Its IR bundle */
   bodyIr: Uint8Array;
-  /** The runner it runs on */
-  runner: RunnerValue;
+  /** The runner it runs on, as its function's object holds it */
+  runner: ProgramRunnerValue;
   /** The environment it declares, when it declares one */
   environment?: string;
   /** What it takes and answers */
   signature: CallSignature;
+}
+
+/** An IR file's program, whose runner is one a request may name. */
+interface IrProgram extends CallProgram {
+  runner: RunnerValue;
 }
 
 /** The options of `e3 call`. */
@@ -181,10 +188,10 @@ export interface CallOptions extends BudgetFlags, RackFlags {
   draft?: string[];
   /** An IR file whose function is called, in place of a named one */
   ir?: string;
-  /** The runtime an IR file's function runs on: east-node unless named */
+  /** The runtime an IR file's function runs on: east-c unless named */
   runner?: string;
-  /** The platform packages it loads, in place of its runtime's standard one:
-   *  `none` for none */
+  /** The platform packages it loads, in place of its runtime's standard one,
+   *  given with `runner`: `none` for none, which needs no runtime named */
   platform?: string[];
 }
 
@@ -240,21 +247,26 @@ const RUNTIMES = {
 } as const;
 
 /**
- * The runner an IR file's function runs on: a stock runtime, east-node unless
- * named, given the runtime's standard platform package, as `e3.function`'s
- * default runner is, or the packages named in its place — none for `none`,
- * which makes a platform-free call.
+ * The runner an IR file's function runs on: a stock runtime, which is what e3
+ * runs a program on whose author named none unless one is named (east-c), given
+ * the runtime's standard platform package, or the packages named in its place —
+ * none for `none`, which makes a platform-free call.
  *
  * @param runtime - `east-node`, `east-c` or `east-py`
  * @param platforms - The packages it loads, in place of its standard one; `none` alone for none
  * @returns The runner, as `e3.function` writes one ({@link runnerToVariant})
- * @throws {Error} For another runtime, and for `none` named beside a package
+ * @throws {Error} For another runtime, for `none` named beside a package, and
+ *   for a package named with no runtime: a package is one runtime's own
  */
-export function irRunner(runtime = 'east-node', platforms?: readonly string[]): RunnerValue {
-  if (!Object.hasOwn(RUNTIMES, runtime)) throw new Error(`--runner names east-node, east-c or east-py, not '${runtime}'`);
-  const name = runtime as keyof typeof RUNTIMES;
-  if (platforms?.includes('none') === true && platforms.length > 1) throw new Error('--platform none loads no package, and is named alone');
-  const named = platforms === undefined ? [RUNTIMES[name]] : platforms.includes('none') ? [] : [...platforms];
+export function irRunner(runtime?: string, platforms?: readonly string[]): RunnerValue {
+  if (runtime !== undefined && !Object.hasOwn(RUNTIMES, runtime)) throw new Error(`--runner names east-node, east-c or east-py, not '${runtime}'`);
+  const free = platforms?.includes('none') === true;
+  if (free && platforms.length > 1) throw new Error('--platform none loads no package, and is named alone');
+  if (runtime === undefined && platforms !== undefined && !free) {
+    throw new Error('--platform names a package of one runtime: name the runtime too, with --runner east-node, east-c or east-py');
+  }
+  const name = (runtime ?? LOCAL_DEFAULT_RUNNER.runtime) as keyof typeof RUNTIMES;
+  const named = platforms === undefined ? [RUNTIMES[name]] : free ? [] : platforms;
   return runnerToVariant({ runtime: name, platforms: named.map((custom) => ({ custom })) });
 }
 
@@ -269,7 +281,7 @@ export function irRunner(runtime = 'east-node', platforms?: readonly string[]): 
  * @throws {Error} When the file cannot be read, holds no function's IR, or the
  *   runner is not one
  */
-export async function irProgram(path: string, runtime?: string, platforms?: readonly string[]): Promise<CallProgram> {
+export async function irProgram(path: string, runtime?: string, platforms?: readonly string[]): Promise<IrProgram> {
   const runner = irRunner(runtime, platforms);
   const bytes = new Uint8Array(await readFile(path));
   let program: ReturnType<typeof readProgram>;
@@ -553,7 +565,7 @@ async function namedProgram(
     name: spec.fn,
     pkg: `${pkgName}@${version}`,
     bodyIr: await storage.objects.read(repoPath, fnObj.bodyIr),
-    runner: fnObj.runner as RunnerValue,
+    runner: fnObj.runner,
     ...(fnObj.environment.type === 'some' && { environment: fnObj.environment.value }),
     signature: { inputs: fnObj.inputs, argTypes: fnObj.argTypes, outputType: fnObj.outputType },
   };
@@ -788,7 +800,7 @@ async function callIrRemote(
   baseUrl: string,
   repo: string,
   token: string,
-  program: CallProgram,
+  program: IrProgram,
   workspace: string | undefined,
   rawArgs: string[],
   outputPath?: string,

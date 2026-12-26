@@ -265,6 +265,7 @@ export async function primarySplice(
 
 /** Options forwarded to `TaskRunner.execute` during Stage 3 summary merges. */
 export interface SummaryMergeOptions {
+  readonly force?: boolean;
   readonly signal?: AbortSignal;
   readonly verbose?: boolean;
   readonly taskName?: string;
@@ -403,7 +404,6 @@ export async function mergeSummaryManifests(
     ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
     ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
     ...(opts.whole !== undefined && { whole: opts.whole }),
-    anyRuntime: true,
   });
   const ended = await endOf(storage, repo, taskHash, nonEmpty, result);
   if (ended !== null) return ended;
@@ -417,6 +417,7 @@ export async function mergeSummaryManifests(
 /** What of a summary's options a launch of its own takes. */
 function launchOptions(opts: SummaryMergeOptions): TaskExecuteOptions {
   return {
+    ...(opts.force !== undefined && { force: opts.force }),
     ...(opts.signal !== undefined && { signal: opts.signal }),
     ...(opts.verbose !== undefined && { verbose: opts.verbose }),
     ...(opts.taskName !== undefined && { taskName: opts.taskName }),

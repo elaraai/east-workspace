@@ -719,8 +719,6 @@ static void test_zone_names(void)
               "zone name %zu is looked up", i);
     }
     CHECK(east_tzfile_name_ok("America/New_York", 16), "an IANA name is refused");
-#ifdef _WIN32
-    /* The embedded database (POSIX looks zones up in TZDIR: test_tzif_reader) */
     EvalResult r =
         call("time_get_timezone_offset", (EastValue *[]){east_datetime(0), east_string("UTC")}, 2);
     CHECK(r.status == EVAL_OK && r.value->data.integer == 0, "UTC: %s",
@@ -731,7 +729,6 @@ static void test_zone_names(void)
                             (EastValue *[]){east_datetime(0), east_string("Nowhere/At_All")}, 2),
                        "Invalid IANA timezone: \"Nowhere/At_All\""),
           "a zone the database does not have");
-#endif
 }
 
 /* Appends a big-endian u32. */
@@ -758,8 +755,8 @@ static size_t tzif_header(unsigned char *p, char version, const uint32_t counts[
 static void test_tzif_reader(void)
 {
 #if !defined(_WIN32)
-    /* The reader is given TZDIR's files directly (the POSIX build looks zones
-     * up through TZ; Windows reads its embedded database). */
+    /* The reader is given TZDIR's files (Windows has none, and reads the
+     * database built in alone). */
     char dir[] = "std_platform_tzXXXXXX";
     CHECK(mkdtemp(dir) != NULL, "mkdtemp failed");
     setenv("TZDIR", dir, 1);
@@ -812,8 +809,15 @@ static void test_tzif_reader(void)
         CHECK(east_tzfile_offset_minutes(sydney[i], 0, &minutes) == 0 && minutes == 60,
               "%s is not found", sydney[i]);
     }
-    CHECK(east_tzfile_offset_minutes("US/Eastern", 0, &minutes) == -1,
-          "an older name of a zone that is not there");
+    /* The system's own files come first; a zone they lack, by either of its
+     * names, and one whose file is not TZif, is in the database built in. */
+    CHECK(east_tzfile_offset_minutes("Australia/Perth", 0, &minutes) == 0 && minutes == 480,
+          "a zone the system's folder lacks: %lld minutes", (long long)minutes);
+    CHECK(east_tzfile_offset_minutes("US/Eastern", 0, &minutes) == 0 && minutes == -300,
+          "an older name of a zone that is not there: %lld minutes", (long long)minutes);
+    CHECK(write_bytes(path, "TZif2", 5), "write failed");
+    CHECK(east_tzfile_offset_minutes("Australia/Sydney", 0, &minutes) == 0 && minutes == 600,
+          "a zone whose file is cut short: %lld minutes", (long long)minutes);
     remove(path);
     snprintf(path, sizeof path, "%s/Australia", dir);
     rmdir(path);
@@ -896,13 +900,17 @@ static void test_tzif_reader(void)
     snprintf(path, sizeof path, "%s/Good", dir);
     remove(path);
     rmdir(dir);
-    /* No database at all: said so, rather than taken for an unknown name. */
-    char message[128];
-    snprintf(message, sizeof message, "no time zone database at %s", dir);
+    /* No folder at all, as a slim image may have none. */
+    CHECK(east_tzfile_offset_minutes("Australia/Sydney", 1782828000, &minutes) == 0 &&
+              minutes == 600,
+          "a zone with no folder: %lld minutes", (long long)minutes); /* 2026-06-30 */
+    CHECK(east_tzfile_offset_minutes("AMERICA/new_york", 1782828000, &minutes) == 0 &&
+              minutes == -240,
+          "a zone in summer time with no folder: %lld minutes", (long long)minutes);
     CHECK(refused_with(call("time_get_timezone_offset",
                             (EastValue *[]){east_datetime(0), east_string("Good")}, 2),
-                       message),
-          "a database that is not there");
+                       "Invalid IANA timezone: \"Good\""),
+          "a name neither has");
     unsetenv("TZDIR");
 #endif
 }

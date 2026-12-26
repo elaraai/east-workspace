@@ -21,7 +21,7 @@
  */
 
 import { StructType, StringType, ArrayType, EastTypeType, OptionType, ValueTypeOf } from '@elaraai/east';
-import { RunnerType } from './runner.js';
+import { ProgramRunnerType } from './runner.js';
 import { readStored } from './stored.js';
 import { TreePathType, pathToString } from './structure.js';
 
@@ -87,9 +87,10 @@ export const FunctionObjectType = StructType({
   argTypes: ArrayType(EastTypeType),
   /** Return type — used to decode the result `value` blob client-side. */
   outputType: EastTypeType,
-  /** Author-chosen runtime: a stock runner runs the function as a unit, and a
-   *  `custom` one runs its command with `run`'s arguments. */
-  runner: RunnerType,
+  /** Author-chosen runtime, `default` when the author named none: a stock
+   *  runner runs the function as a unit, and a `custom` one runs its command
+   *  with `run`'s arguments. */
+  runner: ProgramRunnerType,
   /**
    * Hash of an `EnvironmentSpecType` object the function executes in;
    * `none` ⇒ the stock runtime image.

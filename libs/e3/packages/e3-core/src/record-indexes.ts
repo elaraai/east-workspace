@@ -70,8 +70,13 @@ function keepsMerged(kind: RecordStateRefs['kind'], index: RecordIndexObject): b
   return kind === 'composite' && index.form.type === 'summary';
 }
 
-/** What is told of a build as it starts, and what stops it. */
+/** What is told of a build as it starts, what stops it, and whether it may be
+ *  one made before. */
 export interface IndexBuildOptions {
+  /** Run every build and every merge, whatever the execution cache holds: a
+   *  reindex's, which puts right what an earlier one got wrong. Absent, a build
+   *  over rows built before is served from the cache. */
+  readonly force?: boolean;
   readonly signal?: AbortSignal;
   /** Pass `-v` to each build's runner. */
   readonly verbose?: boolean;
@@ -107,7 +112,8 @@ export type IndexBuildFailure =
  * @param repo - Repository identifier
  * @param indexes - Index name -> RecordIndexObject hash, from the record object
  * @param rows - The rows to build over
- * @param opts - Cancellation and verbosity, and what is told of each build
+ * @param opts - Whether each build runs though the cache holds it, cancellation
+ *   and verbosity, and what is told of each build
  * @returns The built indexes, or the first build's failure
  */
 export async function buildRecordIndexes(
@@ -119,6 +125,7 @@ export async function buildRecordIndexes(
   opts: IndexBuildOptions = {},
 ): Promise<{ readonly built: Map<string, RecordIndexRefs> } | { readonly failure: IndexBuildFailure }> {
   const run = {
+    ...(opts.force !== undefined && { force: opts.force }),
     ...(opts.signal !== undefined && { signal: opts.signal }),
     ...(opts.verbose !== undefined && { verbose: opts.verbose }),
   };
@@ -131,8 +138,7 @@ export async function buildRecordIndexes(
     let failure: IndexBuildFailure | undefined;
     await eachAtMost([...sources.keys()].sort(compareString), OBJECT_CONCURRENCY, async (source) => {
       if (failure !== undefined) return;
-      // An index's program is pure: any runtime runs it alike (#1573)
-      const result = await runner.execute(storage, taskHash, [sources.get(source)!], { ...run, anyRuntime: true });
+      const result = await runner.execute(storage, taskHash, [sources.get(source)!], run);
       const what = `building index '${name}'${source === PLAIN_SOURCE ? '' : ` for source '${source}'`}`;
       if (result.cancelled) failure ??= { kind: 'failed', exitCode: -1, stderr: 'aborted' };
       else if (result.state === 'failed') {

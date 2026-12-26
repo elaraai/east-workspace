@@ -13,14 +13,18 @@
  * the typed path stays typo-safe; the `custom` runtime branch is the full
  * escape hatch (any argv).
  *
- * Tasks and functions both store the runner as a wire variant (`RunnerType`
- * in e3-types) via {@link runnerToVariant}, and e3 builds the runner's argv
- * when it runs one. A stock runtime runs a unit through its `exec` command; a
- * `custom` one is run with `run`'s arguments (see {@link FunctionRunner}).
+ * Tasks and functions both store the runner as a wire variant
+ * (`ProgramRunnerType` in e3-types) via {@link runnerToVariant}, and e3 builds
+ * the runner's argv when it runs one. A stock runtime runs a unit through its
+ * `exec` command; a `custom` one is run with `run`'s arguments (see
+ * {@link FunctionRunner}). A task or a function that names no runner is stored
+ * saying so, and each e3 runs it on the runtime it says is its own.
  */
 
 import { variant, type UnitDecode } from '@elaraai/east';
-import type { RunnerValue } from '@elaraai/e3-types';
+import { STANDARD_PLATFORM_BY_RUNNER, type ProgramRunnerValue, type RunnerValue } from '@elaraai/e3-types';
+
+export { STANDARD_PLATFORM_BY_RUNNER };
 
 /** Stock platforms shipped by `@elaraai/east-py-cli` runner. */
 export type EastPyPlatform =
@@ -115,12 +119,17 @@ export type FunctionRunner = Runner;
 
 /**
  * Convert a {@link Runner} to its wire-format {@link RunnerValue} variant
- * (used by `e3.function` / `e3.export`).
+ * (used by `e3.function` / `e3.export`), and a task's or a function's, which
+ * may name none, to a {@link ProgramRunnerValue}: `default` where it names
+ * none.
  *
- * @param r - The runner
+ * @param r - The runner, or undefined for a task or a function that names none
  * @returns Its wire variant
  */
-export function runnerToVariant(r: Runner): RunnerValue {
+export function runnerToVariant(r: Runner): RunnerValue;
+export function runnerToVariant(r: Runner | undefined): ProgramRunnerValue;
+export function runnerToVariant(r: Runner | undefined): ProgramRunnerValue {
+  if (r === undefined) return variant('default', null);
   // The SDK makes `platforms` and `decode` optional and allows `{ custom: name }`
   // entries; the wire type requires a plain string array and a decode — fill
   // both here.
@@ -135,18 +144,6 @@ export function runnerToVariant(r: Runner): RunnerValue {
     case 'east-c':    return variant('east_c',    { platforms, decode });
   }
 }
-
-/**
- * Each stock runtime's standard platform package: its standard library
- * (console, files, time, random, …), one family across the runtimes.
- * {@link DEFAULT_RUNNER} loads east-node's, and `e3 call --ir` loads the one
- * of the runtime it runs on unless told otherwise.
- */
-export const STANDARD_PLATFORM_BY_RUNNER = {
-  east_node: '@elaraai/east-node-std',
-  east_py: 'east-py-std',
-  east_c: 'east-c-std',
-} as const;
 
 /**
  * The stock platform packages that implement ONE platform contract per
@@ -211,18 +208,22 @@ export const STOCK_PLATFORMS_BY_RUNNER = {
  * Whether a runner's platform packages include `provider`, or a stock
  * package of `provider`'s family — one implementing `name`, when the platform
  * function's name is given ({@link STOCK_PLATFORM_SUBSETS}). A `custom`
- * runner is an arbitrary command that cannot be inspected and is trusted.
+ * runner is an arbitrary command that cannot be inspected and is trusted. A
+ * task or a function that names no runner has the standard library, whichever
+ * runtime it comes to run on, and nothing else.
  *
- * @param runner - The consuming task's runner
+ * @param runner - The consuming task's runner, or undefined when it names none
  * @param provider - The package an imported function's manifest names as
  *   implementing a platform dependency
  * @param name - The platform function, when known; without it any member of
  *   the family counts, whatever part of the contract it implements
  * @returns Whether the runner provides it
  */
-export function runnerProvides(runner: Runner, provider: string, name?: string): boolean {
-  if (runner.runtime === 'custom') return true;
-  const names = (runner.platforms ?? []).map((p) => (typeof p === 'string' ? p : p.custom));
+export function runnerProvides(runner: Runner | undefined, provider: string, name?: string): boolean {
+  if (runner?.runtime === 'custom') return true;
+  const names: readonly string[] = runner === undefined
+    ? Object.values(STANDARD_PLATFORM_BY_RUNNER)
+    : (runner.platforms ?? []).map((p) => (typeof p === 'string' ? p : p.custom));
   if (names.includes(provider)) return true;
   const family = STOCK_PLATFORM_FAMILIES.find((f) => f.includes(provider));
   if (family === undefined) return false;
@@ -230,31 +231,19 @@ export function runnerProvides(runner: Runner, provider: string, name?: string):
 }
 
 /**
- * Default runner when `e3.task(..., { runner })` is omitted.
- *
- * east-node is the safer baseline: every e3 project already needs Node to
- * compile and deploy, so the runner resolves with no extra toolchain. east-py
- * needs a Python install + uv + east-py wheels on top, which is fine when a
- * task actually uses python platforms but heavy as a default.
- */
-export const DEFAULT_RUNNER: Runner = {
-  runtime: 'east-node',
-  platforms: [STANDARD_PLATFORM_BY_RUNNER.east_node],
-};
-
-/**
- * Default runner of a record's mutations and indexes, when their declaration
- * names none (east-workspace#1573): east-c, with no platform.
+ * Default runner of a record's mutations, indexes, loads and migrations, when
+ * their declaration names none (east-workspace#1573): east-c, with no platform.
  *
  * @remarks
- * A record program is pure by construction — a mutation's body and an index's
- * functions are refused a platform call or an async body — so it needs no
- * platform, and every runtime computes the same result from it. east-c starts
- * in milliseconds, where east-node spends most of a small write starting up and
- * interpreting the program. A local runner whose east-c cannot run — none is
- * found, or the one found records no result — runs a record's program on
- * east-node, as it runs an intake. A migration step, a task and a function
- * default to {@link DEFAULT_RUNNER}, and none of them falls back.
+ * A record program is pure by construction — a mutation's body, an index's
+ * functions, a load's and a migration's are refused a platform call or an
+ * async body — so it needs no platform, and every runtime computes the same
+ * result from it. east-c starts in milliseconds, where east-node spends most
+ * of a small write starting up and interpreting the program.
+ *
+ * A task or a function that names no runner has no default here: it is stored
+ * naming none ({@link runnerToVariant}), and runs on the runtime of the e3 that
+ * runs it, with that runtime's standard library.
  */
 export const DEFAULT_RECORD_RUNNER: Runner = {
   runtime: 'east-c',

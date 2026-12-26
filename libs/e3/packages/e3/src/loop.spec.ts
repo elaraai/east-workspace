@@ -155,7 +155,7 @@ describe('e3.for', () => {
     assert.deepStrictEqual(plan.collect.inputs, [opening, shifts, lines, plan.state]);
     assert.strictEqual(plan.collect.outputKind?.kind, 'dict');
     assert.deepStrictEqual(plan.collect.body, { kind: 'collect', loop: plan.task });
-    assert.deepStrictEqual(plan.collect.runner, { runtime: 'east-node', platforms: ['@elaraai/east-node-std'] });
+    assert.strictEqual(plan.collect.runner, undefined, 'it names no runner, as the loop named none');
   });
 
   it('leaves a task that reads nothing of the step outside it: an ordinary task of the package, whose output the loop reads', () => {
@@ -538,7 +538,7 @@ describe('e3.export of a loop', () => {
     const candidates = decodeTaskObject(object(loop.tasks[0]!.task));
     assert.strictEqual(candidates.body.type, 'east');
     assert.strictEqual(typeof decodeEastIR(object((candidates.body.value as { program: string }).program)).compile, 'function');
-    assert.deepStrictEqual(candidates.runner, variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }));
+    assert.deepStrictEqual(candidates.runner, variant('default', null));
 
     // The package's tree holds the loop's two datasets, and nothing of its step
     assert.deepStrictEqual([...pkg.data.refs.keys()].sort(), ['inputs/lines', 'inputs/opening_stock', 'inputs/shifts', 'tasks/plan/output', 'tasks/plan_output/output']);
@@ -569,7 +569,7 @@ describe('e3.export of a loop', () => {
     const merge = (collect.output.kind.value as { merge: { type: string; value: string } }).merge;
     assert.strictEqual(merge.type, 'some');
     assert.strictEqual(decodeEastIR(object(merge.value)).compile([])('a', 1.5, 2.0), 3.5);
-    assert.deepStrictEqual(collect.runner, variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }));
+    assert.deepStrictEqual(collect.runner, variant('default', null));
   });
 
   it('writes a while loop\'s bound and its condition, a task object of its own on east-c', async () => {

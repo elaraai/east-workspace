@@ -356,6 +356,9 @@ importers:
       '@elaraai/east':
         specifier: workspace:*
         version: link:../../../east
+      '@elaraai/east-c-cli':
+        specifier: workspace:*
+        version: link:../../../east-c/packages/east-c-cli
       cross-spawn:
         specifier: ^7.1.2
         version: 7.1.2

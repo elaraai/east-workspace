@@ -42,6 +42,13 @@ if(EAST_BUILD_FUZZERS)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
+# The C runtime linked in on Windows, as e3's job launcher has it: a program
+# that takes it from the Visual C++ redistributable does not start on a machine
+# without one. The policy's default has the vendored projects below, which ask
+# for an older CMake than the setting, take it too.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # PCRE2 for JavaScript-compatible regex. Every third-party source builds from
 # its upstream release archive, checked in under packages/east-c/third_party/
 # or third_party/ and pinned by its SHA-256, so no build downloads anything.
@@ -94,10 +101,22 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(btreec PRIVATE -w)
 endif()
 
-# On Windows there is no system libcurl, so vendor a static curl built against
-# Schannel (Windows-native TLS — no OpenSSL). Linux/macOS use system curl
-# (see packages/east-c-std/CMakeLists.txt). HTTP(S)-only keeps it small.
-if(WIN32)
+# libcurl, for east-c-std's fetch (see packages/east-c-std/CMakeLists.txt). On
+# Windows there is none in the system, so vendor a static curl built against
+# Schannel (Windows-native TLS — no OpenSSL); HTTP(S)-only keeps it small. On
+# Linux a program's first request opens the machine's, and the build takes the
+# headers alone: no CMakeLists.txt is in the folder named, so nothing is built.
+# macOS links its system's.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    FetchContent_Declare(
+        curl
+        URL "${CMAKE_CURRENT_LIST_DIR}/third_party/curl-8.11.1.tar.xz"
+        URL_HASH SHA256=c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR include
+    )
+    FetchContent_MakeAvailable(curl)
+elseif(WIN32)
     set(CURL_USE_SCHANNEL ON  CACHE BOOL "" FORCE)
     set(CURL_USE_OPENSSL  OFF CACHE BOOL "" FORCE)
     set(CURL_USE_LIBPSL   OFF CACHE BOOL "" FORCE)

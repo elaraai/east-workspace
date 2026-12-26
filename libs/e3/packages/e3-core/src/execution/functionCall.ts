@@ -50,6 +50,7 @@
 import { encodeBeast2For, none, some, variant } from '@elaraai/east';
 import {
   FunctionObjectType,
+  STANDARD_PLATFORM_BY_RUNNER,
   decodeFunctionObject,
   type CallArg,
   type ExecuteResult,
@@ -63,6 +64,7 @@ import {
   type FunctionObject,
   type OneShotRequest,
   type PackageObject,
+  type ProgramRunnerValue,
   type RunnerValue,
 } from '@elaraai/e3-types';
 import { readDatasetWhole } from '../dataset-open.js';
@@ -170,23 +172,42 @@ export interface FunctionCallStartOptions {
  * - any other — the function's packages, or fewer, on a stock runtime — runs
  *   for any caller.
  *
- * @param stored - The function's own runner
+ * Packages are compared by the library each is: every stock runtime's standard
+ * package is one library, which a function that names no runner loads too. So a
+ * call may move a function between runtimes and keep its standard library.
+ *
+ * @param stored - The runner the function is stored with
  * @param named - The runner the call names
  * @param grant - The caller's one-shot grant
  * @returns Why the call is refused (`invalid`), or `null` when it runs
  * @throws {PermissionDeniedError} When the runner gives a package the
  *   function's does not load, and the grant is not `any` (`path` `runner`).
  */
-export function functionRunnerRefusal(stored: RunnerValue, named: RunnerValue, grant: OneShotGrant): string | null {
+export function functionRunnerRefusal(stored: ProgramRunnerValue, named: RunnerValue, grant: OneShotGrant): string | null {
   if (named.type === 'custom') {
     return 'the call names the custom runtime to run the function on, which runs a command of its own: '
       + 'a function runs on its own runner, or on a stock runtime the call names — east_c, east_node or east_py';
   }
-  const loaded = stored.type === 'custom' ? [] : stored.value.platforms;
-  if (grant !== 'any' && named.value.platforms.some((platform) => !loaded.includes(platform))) {
+  const loaded = librariesOf(stored);
+  if (grant !== 'any' && [...librariesOf(named)].some((library) => !loaded.has(library))) {
     throw new PermissionDeniedError('runner');
   }
   return null;
+}
+
+/** The standard library, by the name one runtime's package of it has. */
+const STANDARD_LIBRARY: string = STANDARD_PLATFORM_BY_RUNNER.east_c;
+
+/** The standard library's package on each stock runtime. */
+const STANDARD_PACKAGES: ReadonlySet<string> = new Set(Object.values(STANDARD_PLATFORM_BY_RUNNER));
+
+/** The libraries a runner loads, whichever runtime's package of each it names. */
+function librariesOf(runner: ProgramRunnerValue): ReadonlySet<string> {
+  switch (runner.type) {
+    case 'custom': return new Set();
+    case 'default': return new Set([STANDARD_LIBRARY]);
+    default: return new Set(runner.value.platforms.map((platform) => (STANDARD_PACKAGES.has(platform) ? STANDARD_LIBRARY : platform)));
+  }
 }
 
 /** A workspace's function, as the package deployed to it names it ({@link workspaceFunctionResolve}). */
@@ -342,7 +363,7 @@ export async function functionCallStart(
     if (request.args.length !== fnObj.argTypes.length) {
       return refuse(diagnostic(`Expected ${fnObj.argTypes.length} argument(s), got ${request.args.length}`));
     }
-    let runner: RunnerValue = fnObj.runner;
+    let runner = fnObj.runner;
     if (request.runner.type === 'some') {
       const refusal = functionRunnerRefusal(fnObj.runner, request.runner.value, options.grant ?? 'platform_free');
       if (refusal !== null) return refuse(diagnostic(refusal));
@@ -560,7 +581,7 @@ function filedCall(
   args: FunctionCallArg[],
   inputs: FunctionCallJob['call']['inputs'],
   functionObject: string,
-  runner: RunnerValue,
+  runner: ProgramRunnerValue,
   expiresAt: number,
   drafts: CallDrafts = NO_CALL_DRAFTS,
 ): FunctionCallJob {

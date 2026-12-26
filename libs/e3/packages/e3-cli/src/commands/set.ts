@@ -271,7 +271,6 @@ async function setFromFile(repoArg: string, pathSpec: string, file: string, flag
     intake.report({
       path: pathSpec, file, sources, phase: 'done', bytes: result.size, total: result.size, taken: result.taken,
       ...(result.runners !== undefined && { runners: result.runners }),
-      ...(result.fallback !== undefined && { fallback: result.fallback }),
     });
     console.log(`Set ${pathSpec} from ${file}`);
     console.log(`Hash:   ${result.hash}`);

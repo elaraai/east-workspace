@@ -18,6 +18,13 @@
  *   - gzip is asked for and unpacked;
  *   - a Content-Length is held to the body, and the other headers that say
  *     how a request is framed are refused;
+ *   - a request says of itself what Node's does, where the program does not;
+ *   - GETs and HEADs share a kept connection, one the server has closed is
+ *     replaced, and a forked worker opens its own; any other method has a
+ *     connection to itself, so it is sent once whatever becomes of it;
+ *   - a server the system's certificates do not vouch for is refused, and
+ *     fetched from where NODE_EXTRA_CA_CERTS names a certificate that does
+ *     (where the machine has the openssl command, which plays that server);
  *   - a server that takes a request and never answers is given up on.
  *
  * Built where east-c-std has libcurl, on POSIX. Run under ASan/LSan for what
@@ -32,11 +39,15 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures = 0;
@@ -60,6 +71,8 @@ static int g_port = 0;
 static volatile int g_stop = 0;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_loop_requests = 0;
+static int g_connections = 0; /* taken so far */
+static int g_dropped = 0;     /* requests to /drop, which are never answered */
 /* What the last request to /echo was: its method, header block and body. */
 static char g_echo_method[16];
 static char g_echo_headers[8192];
@@ -127,11 +140,24 @@ static bool read_request(int fd, char *method, char *path, char *headers, size_t
     return true;
 }
 
-static void serve(int fd)
+/* Answers one request; false when the connection is then to be closed, which
+ * every path but /kept ends with. */
+static bool serve(int fd)
 {
     char method[16], path[512], headers[8192], body[1024], extra[512];
-    if (!read_request(fd, method, path, headers, sizeof headers, body, sizeof body)) return;
+    if (!read_request(fd, method, path, headers, sizeof headers, body, sizeof body)) return false;
 
+    if (strcmp(path, "/kept") == 0 || strcmp(path, "/kept-once") == 0) {
+        static const char kept[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        send_all(fd, kept, sizeof kept - 1);
+        return path[5] == '\0'; /* /kept-once closes without having said it would */
+    }
+    if (strcmp(path, "/drop") == 0) {
+        pthread_mutex_lock(&g_lock);
+        g_dropped++;
+        pthread_mutex_unlock(&g_lock);
+        return false;
+    }
     if (strcmp(path, "/text") == 0) {
         static const char text[] = "\xEF\xBB\xBFhi\xFF";
         respond(fd, "200 OK",
@@ -180,21 +206,47 @@ static void serve(int fd)
     } else {
         respond(fd, "500 Internal Server Error", "", "", 0);
     }
+    return false;
 }
 
+#define MAX_CONNECTIONS 32
+
+/* Takes connections, and a request at a time from whichever has one, until it
+ * is stopped. */
 static void *server_main(void *arg)
 {
     (void)arg;
-    for (;;) {
-        int fd = accept(g_listener, NULL, NULL);
-        if (fd < 0) return NULL;
-        if (g_stop) {
-            close(fd);
-            return NULL;
+    struct pollfd fds[1 + MAX_CONNECTIONS] = {{g_listener, POLLIN, 0}};
+    nfds_t count = 1;
+    while (!g_stop && poll(fds, count, -1) > 0) {
+        for (nfds_t i = count; i-- > 1;) {
+            if (!fds[i].revents || serve(fds[i].fd)) continue;
+            close(fds[i].fd);
+            fds[i] = fds[--count];
         }
-        serve(fd);
-        close(fd);
+        if (!fds[0].revents) continue;
+        int fd = accept(g_listener, NULL, NULL);
+        if (fd < 0) break;
+        pthread_mutex_lock(&g_lock);
+        g_connections++;
+        pthread_mutex_unlock(&g_lock);
+        if (count > MAX_CONNECTIONS)
+            close(fd);
+        else
+            fds[count++] = (struct pollfd){fd, POLLIN, 0};
     }
+    while (count > 1)
+        close(fds[--count].fd);
+    return NULL;
+}
+
+/* How many of `counter` the server has counted. */
+static int counted(const int *counter)
+{
+    pthread_mutex_lock(&g_lock);
+    int n = *counter;
+    pthread_mutex_unlock(&g_lock);
+    return n;
 }
 
 /* Stops the server: the flag, then one connection to wake its accept. */
@@ -503,6 +555,201 @@ static void test_framing(void)
     }
 }
 
+/* Whether the last request /echo saw holds header line `line` alone: once, and
+ * whole. */
+static bool echo_saw_line(const char *line)
+{
+    pthread_mutex_lock(&g_lock);
+    size_t len = strlen(line);
+    int saw = 0;
+    for (const char *at = g_echo_headers; (at = strcasestr(at, line)) != NULL; at += len)
+        if ((at == g_echo_headers || at[-1] == '\n') && (at[len] == '\r' || at[len] == '\0')) saw++;
+    pthread_mutex_unlock(&g_lock);
+    return saw == 1;
+}
+
+/* Makes the request, which must be answered with a 200. */
+static void fetched(const char *method, const char *path, const char *const *headers)
+{
+    EvalResult r = call("fetch_request", (EastValue *[]){request(method, path, headers, NULL)}, 1);
+    CHECK(r.status == EVAL_OK && field(r.value, "status")->data.integer == 200, "%s %s: %s", method,
+          path, r.error_message ? r.error_message : "not a 200");
+    if (r.status == EVAL_OK) east_value_release(r.value);
+    eval_result_free(&r);
+}
+
+/* What Node's fetch says of itself, read off its wire: the first four where the
+ * program gives none, the last whatever it gives. */
+static void test_what_a_request_says(void)
+{
+    fetched("GET", "/echo", NULL);
+    CHECK(echo_saw_line("user-agent: node") && echo_saw_line("accept: */*") &&
+              echo_saw_line("accept-language: *") &&
+              echo_saw_line("accept-encoding: gzip, deflate") &&
+              echo_saw_line("sec-fetch-mode: cors"),
+          "a request that names no header went with\n%s", g_echo_headers);
+
+    static const char *const given[] = {"User-Agent", "mine",           "Accept-Language",
+                                        "fr",         "Sec-Fetch-Mode", "navigate",
+                                        "Accept",     "text/csv",       NULL};
+    fetched("GET", "/echo", given);
+    CHECK(echo_saw_line("user-agent: mine") && echo_saw_line("accept: text/csv") &&
+              echo_saw_line("accept-language: fr") && echo_saw_line("sec-fetch-mode: cors") &&
+              !echo_saw("node") && !echo_saw("navigate"),
+          "a request that names them went with\n%s", g_echo_headers);
+}
+
+static void test_connections(void)
+{
+    fetched("GET", "/kept", NULL);
+    int before = counted(&g_connections);
+    for (int i = 0; i < 5; i++)
+        fetched(i % 2 ? "HEAD" : "GET", "/kept", NULL);
+    CHECK(counted(&g_connections) == before, "5 requests more to one server opened %d connections",
+          counted(&g_connections) - before);
+
+    /* One the server closed without a word is not what the next one fails by. */
+    fetched("GET", "/kept-once", NULL);
+    fetched("GET", "/kept", NULL);
+
+    static const char *const methods[] = {"POST", "PUT", "PATCH", "DELETE", "OPTIONS"};
+    before = counted(&g_connections);
+    for (size_t i = 0; i < 5; i++)
+        fetched(methods[i], "/kept", NULL);
+    CHECK(counted(&g_connections) == before + 5, "5 requests that are no GET opened %d connections",
+          counted(&g_connections) - before);
+
+    /* libcurl sends a request again when a kept connection closes unanswered:
+     * an order would be placed twice. */
+    fetched("GET", "/kept", NULL);
+    CHECK(refused_with(call("fetch_post", (EastValue *[]){url("/drop"), east_string("order")}, 2),
+                       "Failed to post to"),
+          "a POST that is never answered");
+    CHECK(counted(&g_dropped) == 1, "a POST that is never answered was sent %d times",
+          counted(&g_dropped));
+
+    /* A worker (parallel.c forks them) shares no connection with what forked
+     * it, or each would read the other's answers. */
+    fetched("GET", "/kept", NULL);
+    before = counted(&g_connections);
+    pid_t pid = fork();
+    if (pid == 0) {
+        failures = 0;
+        fetched("GET", "/kept", NULL);
+        _exit(failures ? 1 : 0);
+    }
+    int status = 0;
+    CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+              WEXITSTATUS(status) == 0,
+          "a forked worker's request");
+    CHECK(counted(&g_connections) == before + 1, "a forked worker opened %d connections",
+          counted(&g_connections) - before);
+    fetched("GET", "/kept", NULL);
+    CHECK(counted(&g_connections) == before + 1, "a worker took its parent's connection with it");
+}
+
+/* A port of the loopback address no one listens on. */
+static int free_port(void)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof addr;
+    int port = 0;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) == 0 &&
+        getsockname(fd, (struct sockaddr *)&addr, &len) == 0)
+        port = ntohs(addr.sin_port);
+    close(fd);
+    return port;
+}
+
+/* Whether something takes connections on `port`, waited for up to 5 seconds. */
+static bool listening(int port)
+{
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    for (int tick = 0; tick < 500; tick++) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        bool up = connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0;
+        close(fd);
+        if (up) return true;
+        struct timespec pause = {0, 10 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    return false;
+}
+
+/* A server whose certificate no system trusts, made for the test. */
+static void test_certificates(void)
+{
+    static const char config[] = "[req]\nprompt = no\ndistinguished_name = name\n"
+                                 "x509_extensions = of\n[name]\nCN = localhost\n[of]\n"
+                                 "subjectAltName = DNS:localhost\n"
+                                 "basicConstraints = critical, CA:true\n";
+    if (system("openssl version > /dev/null 2>&1") != 0) {
+        printf("test_fetch: certificates are not held: this machine has no openssl command\n");
+        return;
+    }
+    char dir[] = "fetch_tls_XXXXXX", cnf[64], key[64], cert[64], none[64], cmd[512];
+    CHECK(mkdtemp(dir) != NULL, "a scratch directory");
+    snprintf(cnf, sizeof cnf, "%s/req.cnf", dir);
+    snprintf(key, sizeof key, "%s/key.pem", dir);
+    snprintf(cert, sizeof cert, "%s/cert.pem", dir);
+    snprintf(none, sizeof none, "%s/none.pem", dir);
+    FILE *f = east_fopen_write(cnf, "w");
+    CHECK(f && fputs(config, f) >= 0 && fclose(f) == 0, "the certificate's request");
+    snprintf(cmd, sizeof cmd,
+             "openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config %s -keyout %s -out %s "
+             "> /dev/null 2>&1",
+             cnf, key, cert);
+    CHECK(system(cmd) == 0, "a certificate cannot be made: %s", cmd);
+
+    int port = free_port();
+    char accept_at[16];
+    snprintf(accept_at, sizeof accept_at, "%d", port);
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (!freopen("/dev/null", "w", stdout) || !freopen("/dev/null", "w", stderr)) _exit(126);
+        execlp("openssl", "openssl", "s_server", "-accept", accept_at, "-cert", cert, "-key", key,
+               "-www", (char *)NULL);
+        _exit(127);
+    }
+    CHECK(pid > 0 && listening(port), "the server with a certificate does not start");
+
+    char where[64];
+    snprintf(where, sizeof where, "https://localhost:%d/", port);
+    CHECK(refused_with(call("fetch_get", (EastValue *[]){east_string(where)}, 1), "certificate"),
+          "a server no certificate vouches for");
+    setenv("NODE_EXTRA_CA_CERTS", none, 1);
+    CHECK(refused_with(call("fetch_get", (EastValue *[]){east_string(where)}, 1), none),
+          "certificates that are not there");
+    setenv("NODE_EXTRA_CA_CERTS", cert, 1);
+    for (int i = 0; i < 2; i++) {
+        EvalResult r = call("fetch_get", (EastValue *[]){east_string(where)}, 1);
+        CHECK(r.status == EVAL_OK, "a server the extra certificates vouch for: %s",
+              r.error_message ? r.error_message : "");
+        if (r.status == EVAL_OK) east_value_release(r.value);
+        eval_result_free(&r);
+    }
+    unsetenv("NODE_EXTRA_CA_CERTS");
+    CHECK(refused_with(call("fetch_get", (EastValue *[]){east_string(where)}, 1), "certificate"),
+          "the extra certificates outlived their variable");
+
+    if (pid > 0) {
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+    }
+    remove(cnf);
+    remove(key);
+    remove(cert);
+    rmdir(dir);
+}
+
 static void test_a_silent_server(void)
 {
     CHECK(east_std_fetch_idle_seconds == 300, "a request is given %ld seconds of silence",
@@ -531,6 +778,9 @@ int main(void)
     test_redirect_methods();
     test_codings();
     test_framing();
+    test_what_a_request_says();
+    test_connections();
+    test_certificates();
     test_a_silent_server();
 
     platform_registry_release(g_platform);

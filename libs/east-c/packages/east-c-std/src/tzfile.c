@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef EAST_TZDATA_EMBEDDED
+#ifndef _WIN32
 #include <dirent.h>
 #include <sys/stat.h>
 #endif
@@ -436,7 +436,6 @@ static int parse_offset(const unsigned char *buf, size_t sz, int64_t epoch, int6
     return 0;
 }
 
-#ifdef EAST_TZDATA_EMBEDDED
 /* The vendored tz database, embedded as a generated C byte array
  * (tzdata_embed.c from tzdata.blob; see east-c-std/CMakeLists.txt). Format:
  * u32 count, then count × { u32 name_len, name, u32 data_len, TZif } — all u32
@@ -451,7 +450,8 @@ static bool same_bytes_any_case(const unsigned char *a, const char *b, size_t le
     return true;
 }
 
-static int lookup(const char *zone, int64_t epoch, int64_t *out)
+/* The offset by the database built in; -1 when it has no such zone. */
+static int built_in_lookup(const char *zone, int64_t epoch, int64_t *out)
 {
     const unsigned char *p = east_tzdata_blob;
     size_t left = east_tzdata_blob_len;
@@ -482,6 +482,16 @@ static int lookup(const char *zone, int64_t epoch, int64_t *out)
     }
     return -1;
 }
+
+#ifdef _WIN32
+/* Windows keeps no tz tree. */
+static int system_lookup(const char *zone, int64_t epoch, int64_t *out)
+{
+    (void)zone;
+    (void)epoch;
+    (void)out;
+    return -1;
+}
 #else
 /* Turns the zone name that `path` ends with, from `at` on, into the name the
  * tree has it under, whatever the case of its letters. False when it has none. */
@@ -504,7 +514,10 @@ static bool spell_as_tree(char *path, size_t at)
     }
     return true;
 }
-static int lookup(const char *zone, int64_t epoch, int64_t *out)
+
+/* The offset by the system's tz tree; -1 when it is not there, or has no such
+ * zone in a TZif file. */
+static int system_lookup(const char *zone, int64_t epoch, int64_t *out)
 {
     const char *base = getenv("TZDIR");
     if (!base || !*base) base = "/usr/share/zoneinfo";
@@ -514,11 +527,7 @@ static int lookup(const char *zone, int64_t epoch, int64_t *out)
 
     FILE *f = fopen(path, "rb");
     if (!f && spell_as_tree(path, strlen(base) + 1)) f = fopen(path, "rb");
-    if (!f) {
-        struct stat st;
-        return stat(base, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR ? -1
-                                                                        : EAST_TZFILE_NO_DATABASE;
-    }
+    if (!f) return -1;
     struct stat st;
     long sz = -1;
     if (stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG && fseek(f, 0, SEEK_END) == 0)
@@ -540,12 +549,17 @@ static int lookup(const char *zone, int64_t epoch, int64_t *out)
     fclose(f);
     return rc;
 }
-#endif /* EAST_TZDATA_EMBEDDED */
+#endif /* _WIN32 */
 
 int east_tzfile_offset_minutes(const char *zone_name, int64_t epoch_sec, int64_t *out_minutes)
 {
     if (!zone_name || !east_tzfile_name_ok(zone_name, strlen(zone_name))) return -1;
-    int rc = lookup(zone_name, epoch_sec, out_minutes);
-    const char *now = rc == -1 ? renamed_to(zone_name) : NULL;
-    return now ? lookup(now, epoch_sec, out_minutes) : rc;
+    /* The system's tree, which its updates keep, by either name of the zone;
+     * then the one built in. */
+    const char *now = renamed_to(zone_name);
+    int rc = system_lookup(zone_name, epoch_sec, out_minutes);
+    if (rc == -1 && now) rc = system_lookup(now, epoch_sec, out_minutes);
+    if (rc == -1) rc = built_in_lookup(zone_name, epoch_sec, out_minutes);
+    if (rc == -1 && now) rc = built_in_lookup(now, epoch_sec, out_minutes);
+    return rc;
 }

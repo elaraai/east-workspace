@@ -95,14 +95,12 @@ either afterwards leaves the other as it was. It is refused while a dataflow
 runs in `<to>` or a deploy, a removal or an export holds `<from>`.
 
 A deploy takes the package's `file` sources in on this machine, locally `-j` at
-a time. A collection is taken in by intake units on the runners — east-c, or
-east-node where e3 finds no east-c — in pieces of its segments, under the same
-budget, and a deploy stopped part way takes up again from the pieces it
+a time. A collection is taken in by intake units on east-c, in pieces of its
+segments, under the same budget, and a deploy stopped part way takes up again from the pieces it
 finished. The deploy says how far it has got on stderr. Each file prints a line
 once it is in: its size, time and rate, and how it was taken in (`unchanged,
 already in the store`, `taken in by east-c`, or `carried` for a value that is
-not a collection), with why the first time a runner fell back to another. A
-terminal also keeps a live line for the files in flight, with their pieces, the
+not a collection). A terminal also keeps a live line for the files in flight, with their pieces, the
 rate and the time left. Against a server, the deploy line says what the server's job is doing;
 the deliveries then upload a few at a time, each printing a line once it is in,
 and a terminal's live line names those in flight: how far each hash has got,

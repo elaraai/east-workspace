@@ -38,14 +38,11 @@
  *
  * What ran is read from e3's execution records: every unit that runs — a piece
  * or a merge — writes one, with its runner's peak, and a unit served from the
- * cache writes none. The calls run on every stock runner e3 finds: east-node,
- * which this package's `node_modules/.bin` holds, and east-c when it is on
- * PATH — put this tree's first. e3 looks a runner up in every
- * `node_modules/.bin` and the first `.venv` above the repository and the
- * working directory before PATH (`testing/runners.ts`), so each runner's leg
- * names the file e3 runs, and fails before its first call when that file is not
- * a build of this tree: a runner from another release need not speak this
- * one's unit protocol.
+ * cache writes none. The calls run on east-node, which this package's
+ * `node_modules/.bin` holds, and on east-c, which e3 runs this tree's build of.
+ * Each runner's leg names the file e3 runs, and fails before its first call
+ * when that file is not a build of this tree (`testing/runners.ts`): a runner
+ * from another release need not speak this one's unit protocol.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -65,9 +62,10 @@ import type { RunnerValue, TreePath } from '@elaraai/e3-types';
 import {
     LocalStorage, executionGet, executionList, executionListIds, packageImport, repoInit, workspaceCreate, workspaceDeploy, workspaceSetDataset,
 } from '@elaraai/e3-core';
+import { runnerFile } from '@elaraai/e3-core/test';
 import { planQuery, prepareQuery, queryResultOf, queryRoot, type QueryResult } from '@elaraai/e3-ui-components/query';
 import { startRepoServer, type RepoServerHandle } from './e3-server.js';
-import { assertThisTreesRunner, runnerFile } from './testing/runners.js';
+import { assertThisTreesRunner } from './testing/runners.js';
 
 const enabled = process.env['E3_UI_INTEGRATION'] === '1';
 /** Whether the units' peaks are held to their budgets — a measure of the machine, so opt-in, as `perf.spec.tsx`'s are. */
@@ -288,10 +286,10 @@ function ranBetween(before: ReadonlyMap<string, number | null>, after: ReadonlyM
 /** A repository's directory, as the spec makes its own under the system's temporary directory: where e3 looks a runner up from, beside the working directory. */
 const REPO_AT = join(tmpdir(), 'e3-ui-query-plans', 'repo');
 
-/** The stock runners the calls run on, and the file e3 runs for each: east-node always — this package's own devDependency — and east-c when e3 finds one. */
-const RUNNERS: { name: string; runner: RunnerValue; file: string | null; required: boolean }[] = [
-    { name: 'east-node', runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }), file: enabled ? runnerFile('east-node', REPO_AT) : null, required: true },
-    { name: 'east-c', runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }), file: enabled ? runnerFile('east-c', REPO_AT) : null, required: false },
+/** The stock runners the calls run on, and the file e3 runs for each. */
+const RUNNERS: { name: string; runner: RunnerValue; file: string | null }[] = [
+    { name: 'east-node', runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }), file: enabled ? runnerFile('east-node', REPO_AT) : null },
+    { name: 'east-c', runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }), file: enabled ? runnerFile('east-c', REPO_AT) : null },
 ];
 
 // ─── The spec ────────────────────────────────────────────────────────────────
@@ -369,11 +367,11 @@ describe('query plans against e3 (E3_UI_INTEGRATION=1)', { skip: !enabled }, () 
         if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
     });
 
-    for (const { name, runner, file, required } of RUNNERS) {
-        describe(`on ${name}`, { skip: file !== null || required ? false : `e3 finds no ${name}` }, () => {
+    for (const { name, runner, file } of RUNNERS) {
+        describe(`on ${name}`, () => {
             before(() => {
-                if (file === null) assert.fail(`e3 finds no ${name}, which this package's node_modules/.bin holds: run the spec from the package`);
-                assertThisTreesRunner(name, file, repo);
+                if (file === null) assert.fail(`e3 finds no ${name}: build it in this checkout, and run the spec from the package`);
+                assertThisTreesRunner(name, file);
             });
 
             it('N3: each split call answers as the query\'s one-shot call does', async (t) => {

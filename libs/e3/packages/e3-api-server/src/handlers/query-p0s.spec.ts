@@ -728,7 +728,7 @@ describe('PR 3.1 e3-api-server hardening: decodeBody limits, 413/400 error mappi
     app.route('/api/repos/:repo/workspaces/:ws/datasets', createDatasetRoutes(storage, () => REPO, transfer));
     app.route('/api/repos/:repo/workspaces/:ws/records', createWorkspaceRecordRoutes(storage, () => REPO, () => fakeRunner));
     app.route('/api/repos/:repo/packages/:pkg/:version/functions', createPackageFunctionRoutes(storage, () => REPO, () => fakeRunner));
-    app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, () => REPO, transfer, {
+    app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, () => REPO, transfer, () => fakeRunner, {
       access: allowAll, draftAccess: allowEveryDraft,
     }));
     app.route('/api/repos/:repo/workspaces/:ws/one-shot', createOneShotRoutes(storage, () => REPO, transfer, () => fakeRunner, {

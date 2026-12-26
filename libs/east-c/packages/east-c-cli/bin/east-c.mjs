@@ -7,9 +7,9 @@
 /**
  * Launcher for the native east-c binary.
  *
- * Resolves the per-platform package (`@elaraai/east-c-cli-<os>-<cpu>`, pulled
- * in as an optionalDependency gated on os/cpu) and execs the binary it ships,
- * forwarding argv, stdio and the exit code.
+ * Finds the binary (`binary.mjs`: the per-platform package's,
+ * `@elaraai/east-c-cli-<os>-<cpu>`, pulled in as an optionalDependency gated on
+ * os/cpu) and execs it, forwarding argv, stdio and the exit code.
  *
  * The launcher — not the per-platform packages — owns the `east-c` bin, because
  * npm does not reliably create `node_modules/.bin/east-c` for a bin that comes
@@ -22,34 +22,13 @@ import { createRequire } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-
-const require = createRequire(import.meta.url);
-
-// process.platform-process.arch -> published per-platform package suffix.
-const TARGETS = new Set(['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64']);
-
-const key = `${process.platform}-${process.arch}`;
-if (!TARGETS.has(key)) {
-    console.error(
-        `east-c: no prebuilt binary for ${key}. Supported platforms: ${[...TARGETS].join(', ')}.`,
-    );
-    process.exit(1);
-}
-
-const pkg = `@elaraai/east-c-cli-${key}`;
-const exeName = process.platform === 'win32' ? 'east-c.exe' : 'east-c';
+import { EAST_C_TARGET, eastCBinary } from './binary.mjs';
 
 let binPath;
 try {
-    // Resolve the package's manifest (always resolvable) and take the binary
-    // sibling — the extensionless binary itself is not a resolvable specifier.
-    binPath = join(dirname(require.resolve(`${pkg}/package.json`)), exeName);
-} catch {
-    console.error(
-        `east-c: the platform package ${pkg} is not installed.\n` +
-        `It should install automatically as an optionalDependency of @elaraai/east-c-cli.\n` +
-        `Reinstall it with:  npm install ${pkg}   (or: npm rebuild ${pkg})`,
-    );
+    binPath = eastCBinary();
+} catch (err) {
+    console.error(`Error: ${err.message}`);
     process.exit(1);
 }
 
@@ -64,7 +43,7 @@ if (!env.EAST_C_PACKAGE_PATH) {
     for (const name of ['east-c-datascience', 'east-c-llm']) {
         for (const from of [import.meta.url, pathToFileURL(join(process.cwd(), 'package.json')).href]) {
             try {
-                dirs.push(join(dirname(createRequire(from).resolve(`@elaraai/${name}-${key}/package.json`)), 'lib'));
+                dirs.push(join(dirname(createRequire(from).resolve(`@elaraai/${name}-${EAST_C_TARGET}/package.json`)), 'lib'));
                 break;
             } catch {
                 /* not installed from here */

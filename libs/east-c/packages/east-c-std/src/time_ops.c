@@ -118,12 +118,6 @@ static EvalResult time_get_timezone_offset(EastValue **args, size_t num_args,
     switch (east_tzfile_offset_minutes(name, epoch_sec, &minutes)) {
     case 0:
         return east_std_ok(east_integer(minutes));
-    case EAST_TZFILE_NO_DATABASE: {
-        const char *base = getenv("TZDIR");
-        return east_std_errorf("Failed to get timezone offset for \"%s\": no time zone database "
-                               "at %s",
-                               name, base && *base ? base : "/usr/share/zoneinfo");
-    }
     case EAST_TZFILE_NO_MEMORY:
         return eval_error("out of memory");
     default:

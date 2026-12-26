@@ -149,6 +149,9 @@ export {
 export {
   RunnerType,
   type RunnerValue,
+  ProgramRunnerType,
+  type ProgramRunnerValue,
+  STANDARD_PLATFORM_BY_RUNNER,
   withRunnerLifeline,
 } from './runner.js';
 

@@ -19,16 +19,14 @@
  *      verbose block lands in the task's captured logs. A no-`-v` run's logs
  *      carry none of it (control).
  *
- * Uses east-c: a self-contained runner binary (east-c-std is compiled in), so
- * the whole flow runs locally by prepending east-c's dir to PATH — no
- * node_modules / venv / `make link`. Skips when east-c is not built.
+ * Runs on e3's own east-c, which carries east-c-std, so nothing of a project's
+ * is installed or put on the PATH.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync } from 'node:fs';
-import { join, dirname, delimiter } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { createTestDir, removeTestDir, runE3Command } from './helpers.js';
 import e3 from '@elaraai/e3';
 import { IntegerType, East, encodeBeast2For, none, variant } from '@elaraai/east';
@@ -36,24 +34,16 @@ import { createServer, type Server } from '@elaraai/e3-api-server';
 import { functionCall } from '@elaraai/e3-api-client';
 import { repoInit, packageImport, LocalStorage } from '@elaraai/e3-core';
 
-const WS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..');
-const EAST_C = join(WS, 'libs', 'east-c', 'build', 'packages', 'east-c-cli', 'east-c');
-const EAST_C_DIR = dirname(EAST_C);
-const hasEastC = existsSync(EAST_C);
-
 describe('e3 dataflow run -v (east-c)', () => {
   let testDir: string;
   let repoDir: string;
   let zip: string;
-  /** PATH with the self-contained east-c binary prepended, so `east-c` resolves. */
-  let runEnv: { PATH: string };
 
   beforeEach(() => {
     testDir = createTestDir();
     mkdirSync(testDir, { recursive: true });
     repoDir = join(testDir, 'repo');
     zip = join(testDir, 'verbose-c.zip');
-    runEnv = { PATH: `${EAST_C_DIR}${delimiter}${process.env.PATH ?? ''}` };
   });
 
   afterEach(() => {
@@ -61,7 +51,7 @@ describe('e3 dataflow run -v (east-c)', () => {
   });
 
   it('-v is cache-safe and its verbose output reaches the task logs',
-    { skip: hasEastC ? false : 'east-c not built' }, async () => {
+    async () => {
       // --- deploy a single east-c task: doubled = n * 2 ---------------------
       const n = e3.input('n', IntegerType, variant('value', 5n));
       const doubled = e3.task(
@@ -76,7 +66,7 @@ describe('e3 dataflow run -v (east-c)', () => {
       assert.strictEqual((await runE3Command(['workspace', 'create', repoDir, 'ws'], testDir)).exitCode, 0);
       assert.strictEqual((await runE3Command(['workspace', 'deploy', repoDir, 'ws', 'verbose-c@1.0.0'], testDir)).exitCode, 0);
 
-      const run = (args: string[]) => runE3Command(['dataflow', 'run', repoDir, 'ws', ...args], testDir, { env: runEnv });
+      const run = (args: string[]) => runE3Command(['dataflow', 'run', repoDir, 'ws', ...args], testDir);
       const logs = () => runE3Command(['task', 'logs', repoDir, 'ws.doubled'], testDir);
 
       // --- run 1: first execution (no -v) -----------------------------------
@@ -113,7 +103,7 @@ describe('e3 dataflow run -v (east-c)', () => {
   // dataflow's taskExecute), so it gets its own coverage. A call is a unit too,
   // so its block is the one `exec` prints, as a task's is.
   it('e3 call -v surfaces the runner verbose block (runDetached path)',
-    { skip: hasEastC ? false : 'east-c not built' }, async () => {
+    async () => {
       const fn = e3.function(
         'doubled',
         East.function([IntegerType], IntegerType, ($, x) => x.multiply(2n)),
@@ -124,7 +114,7 @@ describe('e3 dataflow run -v (east-c)', () => {
       assert.strictEqual((await runE3Command(['package', 'import', repoDir, zip], testDir)).exitCode, 0);
 
       // -v on: the verbose block reaches stderr; the result (10) prints.
-      const v = await runE3Command(['call', repoDir, 'verbose-fn.doubled', '5', '-v'], testDir, { env: runEnv });
+      const v = await runE3Command(['call', repoDir, 'verbose-fn.doubled', '5', '-v'], testDir);
       assert.strictEqual(v.exitCode, 0, `call -v failed: ${v.stderr}`);
       assert.match(v.stdout, /\b10\b/, `call should print the doubled result:\n${v.stdout}`);
       for (const re of [/^Timing:$/m, /^ {2}Execute: +\d+\.\d ms$/m, /^ {2}Peak RSS: +\d+\.\d MB$/m]) {
@@ -132,7 +122,7 @@ describe('e3 dataflow run -v (east-c)', () => {
       }
 
       // -v off: no verbose block.
-      const q = await runE3Command(['call', repoDir, 'verbose-fn.doubled', '5'], testDir, { env: runEnv });
+      const q = await runE3Command(['call', repoDir, 'verbose-fn.doubled', '5'], testDir);
       assert.strictEqual(q.exitCode, 0, `call failed: ${q.stderr}`);
       assert.doesNotMatch(q.stderr, /^Timing:$/m, `no verbose block without -v:\n${q.stderr}`);
     });
@@ -147,7 +137,7 @@ describe('e3 dataflow run -v (east-c)', () => {
 // ===========================================================================
 describe('remote e3 call -v over HTTP (?verbose=1 query param → server)', () => {
   it('the runner verbose block comes back in the ExecuteResult (and is absent without -v)',
-    { skip: hasEastC ? false : 'east-c not built' }, async () => {
+    async () => {
       const dir = createTestDir();
       mkdirSync(dir, { recursive: true });
       const reposDir = join(dir, 'repos');
@@ -165,9 +155,6 @@ describe('remote e3 call -v over HTTP (?verbose=1 query param → server)', () =
       await e3.export(e3.package('verbose-fn', '1.0.0', fn), zip);
       await packageImport(new LocalStorage(), repoPath, zip);
 
-      // The server's LocalTaskRunner spawns `east-c` by name — put it on PATH.
-      const prevPath = process.env.PATH ?? '';
-      process.env.PATH = `${EAST_C_DIR}${delimiter}${prevPath}`;
       const server: Server = await createServer({ reposDir, port: 0, host: 'localhost' });
       await server.start();
       try {
@@ -187,7 +174,6 @@ describe('remote e3 call -v over HTTP (?verbose=1 query param → server)', () =
         assert.doesNotMatch(q.stderr, /^Timing:$/m, `no verbose block without -v:\n${q.stderr}`);
       } finally {
         await server.stop();
-        process.env.PATH = prevPath;
         removeTestDir(dir);
       }
     });

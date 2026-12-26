@@ -25,7 +25,7 @@ import {
   type ValueTypeOf,
 } from '@elaraai/east';
 import { FunctionCallType } from './api.js';
-import { RunnerType } from './runner.js';
+import { ProgramRunnerType } from './runner.js';
 import { TreePathType } from './structure.js';
 
 /**
@@ -102,8 +102,9 @@ export type FunctionCallDrafted = ValueTypeOf<typeof FunctionCallDraftedType>;
  *   the deployed package named when it started, whatever is deployed since;
  *   for a one-shot call, the anonymous one its start stored, naming the
  *   caller's program, its types and its runner, and no inputs
- * @property runner - The runner it runs on: the function's own, or one the
- *   call named and its caller's grant allowed; a one-shot call's own
+ * @property runner - The runner it runs on: the function's own, `default` when
+ *   its author named none, or one the call named and its caller's grant
+ *   allowed; a one-shot call's own
  * @property verbose - Whether a stock runner runs it with `-v`
  * @property deadline - When its timeout ends: a call still recorded running
  *   once its deadline and a grace have passed is lost
@@ -117,7 +118,7 @@ export const FunctionCallJobType = StructType({
   call:           FunctionCallType,
   workspace:      StringType,
   functionObject: StringType,
-  runner:         RunnerType,
+  runner:         ProgramRunnerType,
   verbose:        BooleanType,
   deadline:       DateTimeType,
   cancel:         OptionType(FunctionCallCancelType),

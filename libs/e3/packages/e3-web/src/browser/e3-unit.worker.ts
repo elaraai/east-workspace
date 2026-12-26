@@ -5,8 +5,8 @@
 
 /**
  * The unit worker the specs' e3 worker starts: it serves units as an app's
- * unit worker does — `serveUnits()`, with east-node-std's platform functions
- * and e3's own — and the hold beside them, holding when its URL says.
+ * unit worker does — `serveUnits()`, with the standard platform functions and
+ * e3's own — and the hold beside them, holding when its URL says.
  *
  * The harness bundles it for Chromium; `e3.worker.ts` starts it.
  *

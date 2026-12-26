@@ -27,11 +27,34 @@
  */
 
 import { none, some, unitSteps, variant, type Unit, type UnitOutput, type UnitStep, type UnitStepResult } from '@elaraai/east';
-import type { Before, RunnerValue, TaskObject, TaskOutputKind } from '@elaraai/e3-types';
+import type { Before, ProgramRunnerValue, RunnerValue, TaskObject, TaskOutputKind } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
+import type { DefaultRunner } from './interfaces.js';
 
 /** A stock runner's wire variant: one that executes units. */
 export type StockRunner = Exclude<RunnerValue, { type: 'custom' }>;
+
+/** What a unit says of the runner that executes it: the platform packages it
+ *  loads, and how it reads a run unit's inputs. A stock runner's wire variant
+ *  holds it, whichever runtime it names. */
+export type UnitLoads = StockRunner['value'];
+
+/**
+ * What the units of a task or a function load, and how they read their inputs:
+ * as the runner its author named says, or, where they named none, the standard
+ * library of the runtime that runs it, each collection opened lazily.
+ *
+ * @param runner - The runner the task or the function is stored with
+ * @param byDefault - What its host runs it on where that names none
+ *   (`TaskRunner.defaultRunner`)
+ * @returns What its units say of their runner
+ * @throws {Error} When the runner is the `custom` runtime, which executes no
+ *   unit.
+ */
+export function unitLoadsOf(runner: ProgramRunnerValue, byDefault: DefaultRunner): UnitLoads {
+  if (runner.type === 'custom') throw new Error('a unit runs on a stock runner, and the custom runtime runs a command of its own');
+  return runner.type === 'default' ? { platforms: [...byDefault.platforms], decode: variant('lazy', null) } : runner.value;
+}
 
 /** The unit's own file in its directory, where a host that keeps files writes
  *  it. */
@@ -70,14 +93,6 @@ export type UnitStage = (name: string, hash: string) => Promise<void>;
 /** A file a unit names, by its name and the object it holds. */
 type UnitObject = readonly [name: string, hash: string];
 
-/** A unit, and the stock runner that executes it. */
-export interface UnitForm {
-  /** The unit. */
-  readonly unit: Unit;
-  /** The runner that executes it. */
-  readonly runner: StockRunner;
-}
-
 /** Where a unit writes an output of a kind, and the files the kind folds
  *  with: a dict's `merge` function, a fold's `zero` and `combine`. */
 function outputOf(kind: TaskOutputKind): { output: UnitOutput; files: UnitObject[] } {
@@ -110,8 +125,8 @@ function place(files: readonly UnitObject[], stage: UnitStage): Promise<void> {
 
 /**
  * A task's `run` unit: its program, the files its output kind folds with, and
- * the inputs, read as the task's runner says (its `decode`) — a piece of a
- * split task's as its whole task's are.
+ * the inputs, read as `loads` says (its `decode`) — a piece of a split task's as
+ * its whole task's are.
  *
  * @remarks
  * The program, the functions that run before it and the files the kind folds
@@ -123,30 +138,28 @@ function place(files: readonly UnitObject[], stage: UnitStage): Promise<void> {
  * directory; and what comes after it, the next of them or the program, is given
  * that Dict ahead of the inputs. The program's step writes the task's output.
  *
- * @param task - The task object: an East body, on a stock runner
+ * @param task - The task object: an East body
+ * @param loads - What the unit loads, and how it reads its inputs
+ *   ({@link unitLoadsOf} the task's runner)
  * @param inputs - The staged inputs, in the body's parameter order, relative
  *   to the unit's directory
  * @param threads - The threads the runner may use
  * @param fetch - Whether the inputs' segments are left to the host, which
  *   places each as the runner asks for it
  * @param stage - Places each object the unit names
- * @returns The unit, and its runner
- * @throws {Error} When the task's body is a command, or its runner is the
- *   `custom` runtime, which executes no unit.
+ * @returns The unit
+ * @throws {Error} When the task's body is not an East program.
  */
 export async function runUnitOf(
   task: TaskObject,
+  { platforms, decode }: UnitLoads,
   inputs: readonly string[],
   threads: number,
   fetch: boolean,
   stage: UnitStage,
-): Promise<UnitForm> {
-  const runner = task.runner;
+): Promise<Unit> {
   const body = task.body;
-  if (body.type !== 'east' || runner.type === 'custom') {
-    throw new Error('a run unit runs an East program on a stock runner');
-  }
-  const { decode } = runner.value;
+  if (body.type !== 'east') throw new Error(`a run unit runs an East program, and this task's body is a ${body.type}`);
   const { output, files } = outputOf(task.output.kind);
   files.push([PROGRAM_FILE, body.value.program]);
 
@@ -162,14 +175,13 @@ export async function runUnitOf(
   const run = variant('run', { program: PROGRAM_FILE, inputs: [...given, ...inputs], output, decode });
 
   await place(files, stage);
-  const unit: Unit = {
+  return {
     work: steps.length === 0 ? run : variant('steps', [...steps, run]),
-    platforms: runner.value.platforms,
+    platforms,
     threads: BigInt(threads),
     fetch,
     result: UNIT_RESULT_FILE,
   };
-  return { unit, runner };
 }
 
 /**
@@ -178,8 +190,8 @@ export async function runUnitOf(
  * range when one is given, or a fold's partials folded in order, starting at
  * its `zero` — and the files the kind folds with, placed by `stage`.
  *
- * @param task - The task object: on a stock runner, with a set, dict or fold
- *   output
+ * @param task - The task object, with a set, dict or fold output
+ * @param loads - What the unit loads ({@link unitLoadsOf} the task's runner)
  * @param parts - The staged parts, in piece order, relative to the unit's
  *   directory
  * @param range - The staged key range, or `null` to merge the parts whole
@@ -187,48 +199,45 @@ export async function runUnitOf(
  * @param fetch - Whether the parts' segments are left to the host, which
  *   places each as the runner asks for it
  * @param stage - Places each object the unit names
- * @returns The unit, and its runner
- * @throws {Error} When the task's runner is the `custom` runtime, or its output
- *   is a value or an array, whose parts no unit merges.
+ * @returns The unit
+ * @throws {Error} When the task's output is a value or an array, whose parts no
+ *   unit merges.
  */
 export async function mergeUnitOf(
   task: TaskObject,
+  { platforms }: UnitLoads,
   parts: readonly string[],
   range: string | null,
   threads: number,
   fetch: boolean,
   stage: UnitStage,
-): Promise<UnitForm> {
-  const runner = task.runner;
-  if (runner.type === 'custom') {
-    throw new Error('a merge unit runs on a stock runner');
-  }
+): Promise<Unit> {
   const kind = task.output.kind;
   if (kind.type === 'value' || kind.type === 'array') {
     throw new Error(`a merge unit assembles a set, dict or fold output, and this task's output is ${kind.type}, whose parts no unit merges`);
   }
   const { output, files } = outputOf(kind);
   await place(files, stage);
-  const unit: Unit = {
+  return {
     work: variant('merge', {
       parts: [...parts],
       range: range === null ? none : some(range),
       output,
     }),
-    platforms: runner.value.platforms,
+    platforms,
     threads: BigInt(threads),
     fetch,
     result: UNIT_RESULT_FILE,
   };
-  return { unit, runner };
 }
 
 /**
- * A function call's `run` unit: its program and its arguments, read as the
- * runner says (its `decode`), whose output is the value the function returns
- * — one blob, or a collection's manifest directory.
+ * A function call's `run` unit: its program and its arguments, read as `loads`
+ * says (its `decode`), whose output is the value the function returns — one
+ * blob, or a collection's manifest directory.
  *
- * @param runner - The stock runner
+ * @param loads - What the unit loads, and how it reads its arguments
+ *   ({@link unitLoadsOf} the call's runner)
  * @param program - The program's file, relative to the unit's directory
  * @param inputs - The arguments' files, in the function's parameter order
  * @param output - The file the value is written to
@@ -238,7 +247,7 @@ export async function mergeUnitOf(
  * @returns The unit
  */
 export function callUnitOf(
-  runner: StockRunner,
+  { platforms, decode }: UnitLoads,
   program: string,
   inputs: readonly string[],
   output: string,
@@ -250,9 +259,9 @@ export function callUnitOf(
       program,
       inputs: [...inputs],
       output: variant('value', output),
-      decode: runner.value.decode,
+      decode,
     }),
-    platforms: runner.value.platforms,
+    platforms,
     threads: BigInt(threads),
     fetch,
     result: UNIT_RESULT_FILE,
@@ -303,12 +312,12 @@ export type PatchJob = Extract<Unit['work'], { type: 'patch' }>['value']['jobs']
  * placing every segment of every index would cost with the record rather than
  * with the change. One placed before the unit runs is not asked for.
  *
- * @param form - The program's unit, and its runner
+ * @param unit - The program's unit
  * @param jobs - The patch's jobs, in the order a refusal is answered in
- * @returns The unit, and its runner
+ * @returns The unit of both
  */
-export function patchedUnitOf({ unit, runner }: UnitForm, jobs: readonly PatchJob[]): UnitForm {
-  return { runner, unit: { ...unit, work: variant('steps', [...unitSteps(unit.work), variant('patch', { jobs: [...jobs] })]), fetch: true } };
+export function patchedUnitOf(unit: Unit, jobs: readonly PatchJob[]): Unit {
+  return { ...unit, work: variant('steps', [...unitSteps(unit.work), variant('patch', { jobs: [...jobs] })]), fetch: true };
 }
 
 /**

@@ -184,9 +184,9 @@ static inline int east_random_bytes(void *buf, size_t len)
 /*  POSIX shims for east-c-std + CLI. MinGW backfilled these; MSVC does */
 /*  not. This header is force-included into every east-c/std/cli TU on  */
 /*  Windows (see /FI in the east-c CMakeLists), so the mappings apply    */
-/*  runtime-wide. Paths are treated as ANSI (UTF-8-as-ANSI), matching    */
-/*  the fopen() usage elsewhere in east-c-std; full Unicode paths would  */
-/*  require the *W APIs and UTF-8<->UTF-16 conversion.                   */
+/*  runtime-wide. A path is in the process's code page, here as in every */
+/*  fopen(): UTF-8 in the CLI, whose manifest says so                   */
+/*  (east-c-cli/src/windows.manifest), and otherwise the host program's. */
 /* ================================================================== */
 
 #include <stdio.h>
@@ -273,13 +273,14 @@ static inline east_DIR *opendir(const char *path)
     if (!d) return NULL;
     size_t plen = strlen(path);
     int has_sep = (plen > 0 && (path[plen - 1] == '/' || path[plen - 1] == '\\'));
-    char pattern[MAX_PATH];
-    int n = snprintf(pattern, sizeof(pattern), "%s%s*", path, has_sep ? "" : "\\");
-    if (n < 0 || n >= (int)sizeof(pattern)) {
+    char *pattern = (char *)malloc(plen + 3);
+    if (!pattern) {
         free(d);
         return NULL;
     }
+    snprintf(pattern, plen + 3, "%s%s*", path, has_sep ? "" : "\\");
     d->handle = FindFirstFileA(pattern, &d->find);
+    free(pattern);
     if (d->handle == INVALID_HANDLE_VALUE) {
         free(d);
         return NULL;

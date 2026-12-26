@@ -25,7 +25,7 @@ import { ArrayType, DictType, SetType, printType } from '@elaraai/east';
 import type { MigrationForm } from '@elaraai/e3-types';
 import type { MigrationDef, RecordDef } from './types.js';
 import { MIGRATION_PURITY, bundleOf, checkPure, sameEastType, signatureOf, type IndexFunction } from './record-guards.js';
-import { DEFAULT_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
+import { DEFAULT_RECORD_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
 
 /** A migration's name is an identifier, as an index's is: a workspace records
  *  the steps it has applied by their names. */
@@ -57,7 +57,7 @@ function declare(
     );
   }
   const subject = `${surface} '${name}'`;
-  const runner = config?.runner ?? DEFAULT_RUNNER;
+  const runner = config?.runner ?? DEFAULT_RECORD_RUNNER;
   // Validate eagerly so a bad runner fails at definition time, not export time.
   runnerToVariant(runner);
   checkPure(`${subject} function`, fn, MIGRATION_PURITY);

@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import yazl from 'yazl';
 import { ArrayType, BlobType, East, DictType, FloatType, IntegerType, NullType, StringType, StructType, SEGMENT_RULE_KEYED, beast2HasIndex, decodeBeast2For, decodeEastIR, encodeBeast2For, encodeBeast2PagedFor, isTypeValueEqual, none, openBeast2PagesFor, readBeast2Type, some, toEastTypeValue, variant } from '@elaraai/east';
-import { E3_RELEASE, PackageObjectType, EnvironmentSpecType, TASK_OBJECT_KIND, decodeCollectionManifest, decodePackageObject, decodeTaskObject, decodeFunctionObject, manifestElementCount } from '@elaraai/e3-types';
+import { E3_RELEASE, PackageObjectType, EnvironmentSpecType, TASK_OBJECT_KIND, decodeCollectionManifest, decodeMigrationObject, decodePackageObject, decodeRecordObject, decodeTaskObject, decodeFunctionObject, manifestElementCount } from '@elaraai/e3-types';
 import { addObject, export_ } from './export.js';
 import { package_ } from './package.js';
 import { customTask, forEach, partition, streamTask, task } from './task.js';
@@ -548,7 +548,7 @@ describe('the typed task object', () => {
     assert.deepStrictEqual(shoutObject.inputs, [{ path: greeting.path, index: none, source: none, partition: none }]);
     assert.deepStrictEqual(shoutObject.output, { path: shout.output.path, kind: variant('value', null) });
     assert.deepStrictEqual(shoutObject.role, variant('data', null));
-    assert.deepStrictEqual(shoutObject.runner, variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }));
+    assert.deepStrictEqual(shoutObject.runner, variant('default', null), 'it names no runner, and its object says so');
     assert.ok(shoutObject.body.type === 'east');
     const program = decodeEastIR(object(shoutObject.body.value.program));
     assert.strictEqual(program.compile([])('hi'), 'HI');
@@ -585,7 +585,8 @@ describe('the typed task object', () => {
 
   it('writes how a task\'s runner reads its inputs: lazily, unless the runner says whole', async () => {
     const greeting = input('greeting', StringType, variant('value', 'hi'));
-    const lazily = task('lazily', [greeting], East.function([StringType], StringType, ($, g) => g));
+    const lazily = task('lazily', [greeting], East.function([StringType], StringType, ($, g) => g),
+      { runner: { runtime: 'east-node', platforms: ['@elaraai/east-node-std'] } });
     const wholly = task('wholly', [greeting], East.function([StringType], StringType, ($, g) => g),
       { runner: { runtime: 'east-c', decode: 'whole' } });
     const { tasks } = await exported('decode-pkg', lazily, wholly);
@@ -593,6 +594,21 @@ describe('the typed task object', () => {
     assert.deepStrictEqual(tasks.get('lazily')!.runner,
       variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }));
     assert.deepStrictEqual(tasks.get('wholly')!.runner, variant('east_c', { platforms: [], decode: variant('whole', null) }));
+  });
+
+  it('writes a migration that names no runner on east-c, as a record\'s other programs are', async () => {
+    const RowV1 = StructType({ line: StringType });
+    const Row = StructType({ line: StringType, qty: IntegerType });
+    const step = East.function([StringType, RowV1], Row, (_$, _id, old) => ({ line: old.line, qty: 0n }));
+    const orders = record('orders', DictType(StringType, Row), {
+      initial: new Map(),
+      migrations: (migration) => [migration.rows('add_qty', step)],
+    });
+    const { pkg, object } = await exported('migration-pkg', orders);
+
+    const recordObject = decodeRecordObject(object(pkg.records.get('orders')!));
+    const migrationObject = decodeMigrationObject(object(recordObject.migrations[0]!.migration));
+    assert.deepStrictEqual(migrationObject.runner, variant('east_c', { platforms: [], decode: variant('lazy', null) }));
   });
 
   it('writes a stream task\'s partitioned inputs, and the merge its dict output folds with', async () => {

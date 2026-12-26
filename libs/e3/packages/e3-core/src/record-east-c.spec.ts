@@ -4,38 +4,37 @@
  */
 
 /**
- * A record's programs on east-c (east-workspace#1573).
+ * A record's programs on east-c (east-workspace#1573, #2101).
  *
  * A record's mutations and indexes declared with no runner run on east-c,
  * naming no platform: their programs call none, so every runtime runs them
- * alike, and east-c starts in milliseconds. Where the east-c a local runner
- * finds cannot run — none is found, or its launcher has no native binary to
- * start — the runner runs them on east-node, as it runs an intake, and the
- * program's log says so on the run that found it. A task's program runs where
- * its author said, east-c or none.
+ * alike, and east-c starts in milliseconds. A local runner runs them, and a
+ * task on east-c alone, on the east-c that comes with e3, whatever the project
+ * has installed; a task that names a library package beside it runs on the
+ * project's. Where there is no east-c a write fails, saying so: nothing runs
+ * it on another runtime.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   DictType, East, IntegerType, PatchType, SortedMap, StringType, StructType, compareFor, diffFor, encodeBeast2For, equalFor, variant,
   type ValueTypeOf,
 } from '@elaraai/east';
-import e3 from '@elaraai/e3';
+import e3, { type Runner } from '@elaraai/e3';
 import { RunnerType, decodeMutationObject, decodeRecordIndexObject, type RunnerValue } from '@elaraai/e3-types';
-import { recordMutate, resolveRecord } from './records.js';
+import { recordMutate, resolveRecord, type MutationOutcome } from './records.js';
 import { packageImport } from './package-files.js';
 import { packageRead } from './packages.js';
 import { datasetWrite } from './trees.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
-import { createTestRepo, removeTestRepo, createTempDir, removeTempDir, withLogStore } from './test-helpers.js';
+import { createTestRepo, removeTestRepo, createTempDir, removeTempDir, withEnv } from './test-helpers.js';
 import { LocalStorage } from './storage/local/index.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
-import type { LogStore, StorageBackend } from './index.js';
+import type { StorageBackend } from './index.js';
 
 const Row = StructType({ owner: StringType, score: IntegerType });
 const RowsType = DictType(StringType, Row);
@@ -46,9 +45,6 @@ const keyOrder = compareFor(StringType);
  *  programs run on when they name no runner. */
 const EAST_C: RunnerValue = variant('east_c', { platforms: [], decode: variant('lazy', null) });
 const sameRunner = equalFor(RunnerType);
-
-/** What the log says of a run whose east-c could not run. */
-const FELL_BACK = 'without recording a result for the unit, so it runs on east-node';
 
 /** A record with an index and a patch door, neither naming a runner: a patch
  *  runs the program that maintains the index. */
@@ -65,28 +61,17 @@ function rowsAfter(n: number): Rows {
   return held;
 }
 
-/** A log store that keeps every append's text, beside writing it. */
-function keeping(inner: LogStore, kept: string[]): LogStore {
-  return {
-    append: async (...args) => {
-      kept.push(args[5]);
-      return inner.append(...args);
-    },
-    read: (...args) => inner.read(...args),
-    flush: (...args) => inner.flush(...args),
-    remove: (...args) => inner.remove(...args),
-  };
-}
-
 describe('a record\'s programs on east-c', () => {
   let repo: string;
   let tempDir: string;
   let storage: StorageBackend;
+  let runner: LocalTaskRunner;
 
   beforeEach(async () => {
     repo = createTestRepo();
     tempDir = createTempDir();
     storage = new LocalStorage(dirname(repo));
+    runner = new LocalTaskRunner(repo);
   });
 
   afterEach(() => {
@@ -94,48 +79,45 @@ describe('a record\'s programs on east-c', () => {
     removeTempDir(tempDir);
   });
 
-  /** Deploys the record to workspace `ws` through `on`, its index built on `runner`. */
-  async function deploy(on: StorageBackend, runner: LocalTaskRunner, ws: string): Promise<void> {
+  /** Deploys the record to workspace `main`. */
+  async function deploy(): Promise<void> {
     const zip = join(tempDir, 'rows.zip');
     await e3.export(e3.package('rows', '1.0.0', rows), zip);
-    await packageImport(on, repo, zip);
-    await workspaceCreate(on, repo, ws);
-    await workspaceDeploy(on, repo, ws, 'rows', '1.0.0', { runner });
+    await packageImport(storage, repo, zip);
+    await workspaceCreate(storage, repo, 'main');
+    await workspaceDeploy(storage, repo, 'main', 'rows', '1.0.0', { runner });
   }
 
   /** Writes the rows after the `n`th write through the patch door, from those after the one before. */
-  async function write(on: StorageBackend, runner: LocalTaskRunner, ws: string, n: number): Promise<void> {
+  function write(n: number): Promise<MutationOutcome> {
     const patch = diffFor(RowsType)(rowsAfter(n - 1), rowsAfter(n));
-    const outcome = await recordMutate(on, runner, repo, ws, 'rows', 'patch',
-      [encodeBeast2For(PatchType(RowsType))(patch)], { actor: 'cli:test' });
-    assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
+    return recordMutate(storage, runner, repo, 'main', 'rows', 'patch', [encodeBeast2For(PatchType(RowsType))(patch)], { actor: 'cli:test' });
   }
 
   /**
-   * A project whose runners e3 finds before any other — its runners are
-   * searched for from its directory, where it puts them first — and runs
-   * `body` in it: east-node, and an east-c launcher that finds no native
-   * binary to start, as one whose platform's package was not installed does,
-   * so no east-c runs whatever this machine has installed.
+   * Runs `body` in a project whose own runners do not work: they are searched
+   * for from its directory, where e3 puts them ahead of any other on the
+   * `PATH`. `ran` is where each notes that it was run.
    */
-  async function inProjectWithoutEastC(body: () => Promise<void>): Promise<void> {
+  async function inProjectOfBrokenRunners(body: (ran: string) => Promise<void>): Promise<void> {
     const project = join(tempDir, 'project');
     const bin = join(project, 'node_modules', '.bin');
+    const ran = join(project, 'ran');
     mkdirSync(bin, { recursive: true });
-    const eastNode = join(dirname(fileURLToPath(import.meta.resolve('@elaraai/east-node-cli'))), '..', 'bin', 'east-node.mjs');
-    writeFileSync(join(bin, 'east-node'), `#!/bin/sh\nexec node ${JSON.stringify(eastNode)} "$@"\n`, { mode: 0o755 });
-    writeFileSync(join(bin, 'east-c'), '#!/bin/sh\necho "east-c: the native binary for this platform is not installed" >&2\nexit 1\n', { mode: 0o755 });
+    for (const name of ['east-c', 'east-node']) {
+      writeFileSync(join(bin, name), `#!/bin/sh\necho ${name} >> ${JSON.stringify(ran)}\necho "Error: the project's own ${name}" >&2\nexit 3\n`, { mode: 0o755 });
+    }
     const cwd = process.cwd();
     process.chdir(project);
     try {
-      await body();
+      await body(ran);
     } finally {
       process.chdir(cwd);
     }
   }
 
   it('declares its mutations and its indexes on east-c, naming no platform, when they name no runner', async () => {
-    await deploy(storage, new LocalTaskRunner(repo), 'main');
+    await deploy();
     const resolved = await resolveRecord(storage, repo, 'main', 'rows');
     assert.ok(resolved !== null);
     const mutation = decodeMutationObject(await storage.objects.read(repo, resolved.mutations.get('patch')!));
@@ -144,43 +126,53 @@ describe('a record\'s programs on east-c', () => {
     assert.ok(sameRunner(index.runner, EAST_C), 'and so does the index');
   });
 
-  it('runs them on east-node where its east-c cannot run, its log saying why once', {
-    skip: process.platform === 'win32' ? 'the runners here are POSIX shell scripts' : false,
+  it('runs them on e3\'s own east-c, whatever the project has installed', {
+    skip: process.platform === 'win32' ? 'the project\'s runners here are POSIX shell scripts' : false,
   }, async () => {
-    const kept: string[] = [];
-    const logged = withLogStore(storage, keeping(storage.logs, kept));
-    await inProjectWithoutEastC(async () => {
-      // Every run goes through the store whose logs are kept: the first whose
-      // east-c could not run — the deploy's index build, or the first write —
-      // says so, and none after it.
-      const runner = new LocalTaskRunner(repo);
-      await deploy(logged, runner, 'main');
-      await write(logged, runner, 'main', 4);
-      await write(logged, runner, 'main', 7);
+    await inProjectOfBrokenRunners(async (ran) => {
+      await deploy();
+      for (const n of [4, 7]) {
+        const outcome = await write(n);
+        assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
+      }
+      assert.ok(!existsSync(ran), 'the project\'s own runners were never run');
     });
-    const said = kept.filter((text) => text.includes(FELL_BACK));
-    assert.strictEqual(said.length, 1, `the runs whose east-c could not run said so once: ${JSON.stringify(said)}`);
-    assert.match(said[0]!, /^e3: east-c exited 1 without recording a result for the unit/);
   });
 
-  it('runs a task\'s program on the east-c its author named, with no east-node in its place', {
-    skip: process.platform === 'win32' ? 'the runners here are POSIX shell scripts' : false,
+  it('fails a write where there is no east-c, saying why, and commits the same write once there is', async () => {
+    await deploy();
+    const missing = join(tempDir, 'no-such-east-c');
+    const failed = await withEnv({ EAST_C_BINARY: missing }, () => write(4));
+    assert.deepStrictEqual(failed, {
+      kind: 'failed', exitCode: -1, stderr: `Error: e3 cannot run east-c: EAST_C_BINARY names ${missing}, which is no file\n`,
+    });
+    const outcome = await write(4);
+    assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
+  });
+
+  it('runs a task on e3\'s own east-c too, and one that names a library package on the project\'s', {
+    skip: process.platform === 'win32' ? 'the project\'s runners here are POSIX shell scripts' : false,
   }, async () => {
-    const n = e3.input('n', IntegerType);
-    const next = e3.task('next', [n], East.function([IntegerType], IntegerType, ($, n) => n.add(1n)), { runner: { runtime: 'east-c' } });
-    const zip = join(tempDir, 'next.zip');
-    await e3.export(e3.package('next', '1.0.0', next), zip);
-    await packageImport(storage, repo, zip);
-    const taskHash = (await packageRead(storage, repo, 'next', '1.0.0')).tasks.get('next')!;
+    const on = async (name: string, runsOn: Runner): Promise<string> => {
+      const task = e3.task(name, [e3.input(`${name}_n`, IntegerType)], East.function([IntegerType], IntegerType, ($, n) => n.add(1n)), { runner: runsOn });
+      const zip = join(tempDir, `${name}.zip`);
+      await e3.export(e3.package(name, '1.0.0', task), zip);
+      await packageImport(storage, repo, zip);
+      return (await packageRead(storage, repo, name, '1.0.0')).tasks.get(name)!;
+    };
+    const plain = await on('plain', { runtime: 'east-c', platforms: ['east-c-std'] });
+    const library = await on('library', { runtime: 'east-c', platforms: ['east-c-std', 'east-c-datascience'] });
     const input = await datasetWrite(storage, repo, 1n, IntegerType);
-    await inProjectWithoutEastC(async () => {
-      const runner = new LocalTaskRunner(repo);
-      const result = await runner.execute(storage, taskHash, [input]);
-      assert.strictEqual(result.state, 'failed', JSON.stringify(result));
-      // Let run anywhere, as a record's program is, it runs on east-node
-      const anywhere = await runner.execute(storage, taskHash, [input], { anyRuntime: true });
-      assert.strictEqual(anywhere.state, 'success', JSON.stringify(anywhere));
-      assert.strictEqual(anywhere.outputHash, await datasetWrite(storage, repo, 2n, IntegerType), 'what east-c would have written');
+    await inProjectOfBrokenRunners(async (ran) => {
+      const own = await runner.execute(storage, plain, [input]);
+      assert.strictEqual(own.state, 'success', JSON.stringify(own));
+      assert.strictEqual(own.outputHash, await datasetWrite(storage, repo, 2n, IntegerType));
+      assert.ok(!existsSync(ran));
+
+      const projects = await runner.execute(storage, library, [input]);
+      assert.strictEqual(projects.state, 'failed', JSON.stringify(projects));
+      assert.strictEqual(projects.exitCode, 3);
+      assert.match(projects.error ?? '', /Error: the project's own east-c$/, 'and its failure is the task\'s: no other runs it');
     });
   });
 });

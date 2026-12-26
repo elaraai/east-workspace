@@ -10,9 +10,10 @@
  * Functions run on the real east-node runner, which e3-core's tests reach
  * through its node_modules: a value returned inline, a collection spliced back
  * from the manifest `exec` writes, a failure, and the size cap. A fake runner
- * planted in a temp node_modules/.bin, and reached via runnerSearchDir, drives
- * what depends only on the process: the command line and the stdin lifeline,
- * a runner that writes nothing, and slow runs. Through a local runner, a
+ * — an east-node planted in a temp node_modules/.bin, and reached via
+ * runnerSearchDir, or an east-c `EAST_C_BINARY` names — drives what depends
+ * only on the process: the command line and the stdin lifeline, a runner that
+ * writes nothing, is not there or does not start, and slow runs. Through a local runner, a
  * stored dataset argument is staged as a task input is, in the repository's
  * scratch root.
  */
@@ -55,6 +56,9 @@ function plantNodeBin(binDir: string, name: string, js: string): string {
   writeFileSync(path.join(binDir, name), `#!/usr/bin/env node\n${js}`, { mode: 0o755 });
   return path.join(binDir, name);
 }
+
+/** This process's environment, with `file` for its east-c. */
+const withEastC = (file: string): Record<string, string> => ({ ...process.env as Record<string, string>, EAST_C_BINARY: file });
 
 /** Plants an executable `name` in `binDir` that prints `text`. */
 function plantEcho(binDir: string, name: string, text: string): void {
@@ -447,16 +451,12 @@ if (mode === 'sleep') setTimeout(() => {}, 30000);
       'fs.writeFileSync(o >= 0 ? args[o + 1] : path.join(path.dirname(unit), "output.beast2"), Buffer.from([1]));',
       'process.stdout.write(args.map((a) => path.basename(a)).join(" ") + " | stdin pipe " + (!s.isCharacterDevice() && !s.isFile()));',
     ].join('\n'));
-    const stock = await runDetached(
-      { bodyIr: new Uint8Array([0]), args: [encodeInt(1n)], runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }), limits },
-      { runnerSearchDir: searchDir },
-    );
+    const eastC = variant('east_c', { platforms: [], decode: variant('lazy', null) });
+    const settings = { env: withEastC(reporter) };
+    const stock = await runDetached({ bodyIr: new Uint8Array([0]), args: [encodeInt(1n)], runner: eastC, limits }, {}, undefined, settings);
     assert.equal(stock.kind, 'success', stock.stderr);
     assert.equal(stock.stdout, 'exec --exit-with-parent unit.beast2 | stdin pipe true');
-    const verbose = await runDetached(
-      { bodyIr: new Uint8Array([0]), args: [], runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }), limits },
-      { runnerSearchDir: searchDir, verbose: true },
-    );
+    const verbose = await runDetached({ bodyIr: new Uint8Array([0]), args: [], runner: eastC, limits }, { verbose: true }, undefined, settings);
     assert.equal(verbose.stdout, 'exec --exit-with-parent unit.beast2 -v | stdin pipe true');
     const custom = await runDetached(
       { bodyIr: new Uint8Array([0]), args: [encodeInt(1n)], runner: variant('custom', { command: [reporter, 'run'] }), limits },
@@ -464,6 +464,23 @@ if (mode === 'sleep') setTimeout(() => {}, 30000);
     );
     assert.equal(custom.kind, 'success', custom.stderr);
     assert.equal(custom.stdout, 'run -i input-0.beast2 -o output.beast2 program.beast2 | stdin pipe false');
+  });
+
+  it('fails where its runner is not there, or does not start, saying which on stderr', async () => {
+    const run = (file: string) => runDetached(
+      { bodyIr: new Uint8Array([0]), args: [], runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }), limits },
+      {}, undefined, { env: withEastC(file) });
+    const missing = path.join(searchDir, 'no-such-east-c');
+    const absent = await run(missing);
+    assert.equal(absent.kind, 'failed');
+    assert.equal((absent as { exitCode: number }).exitCode, -1);
+    assert.equal(absent.stderr, `Error: e3 cannot run east-c: EAST_C_BINARY names ${missing}, which is no file`);
+    // Windows takes a file for a program by its extension, and gives any other to cmd.exe
+    const unrunnable = path.join(searchDir, isWindows ? 'unrunnable-east-c.exe' : 'unrunnable-east-c');
+    writeFileSync(unrunnable, 'no program');
+    const unstarted = await run(unrunnable);
+    assert.equal(unstarted.kind, 'failed');
+    assert.ok(unstarted.stderr.includes(`Error: e3 cannot start ${unrunnable}. `), unstarted.stderr);
   });
 
   it('reports exit-0-without-output as failed', async () => {
@@ -501,6 +518,9 @@ if (mode === 'sleep') setTimeout(() => {}, 30000);
 describe('runDetached over a repository', () => {
   let repo: string;
   let searchDir: string;
+  /** An east-c reporting where it runs and the segments staged beside its
+   *  input, writing an output beside its unit. */
+  let reportStaging: string;
   /** A custom command reporting how its input was staged. */
   let reportInput: string;
   /** A stored table of three thousand rows in three segments, each valued twice its key. */
@@ -516,9 +536,7 @@ describe('runDetached over a repository', () => {
     searchDir = mkdtempSync(path.join(tmpdir(), 'e3-staging-runner-'));
     const binDir = path.join(searchDir, 'node_modules', '.bin');
     mkdirSync(binDir, { recursive: true });
-    // A stock runner reporting where it runs and the segments staged beside
-    // its input, writing an output beside its unit.
-    plantNodeBin(binDir, 'east-c', [
+    reportStaging = plantNodeBin(binDir, 'east-c', [
       'const fs = require("fs");',
       'const path = require("path");',
       'const dir = path.dirname(process.argv.slice(2).find((a) => a.endsWith("unit.beast2")));',
@@ -541,9 +559,9 @@ describe('runDetached over a repository', () => {
   });
 
   it('stages a stored dataset argument as its manifest and segments, in the repository\'s scratch root', async () => {
-    const result = await new LocalTaskRunner(repo).runDetached(
+    const result = await new LocalTaskRunner(repo, undefined, { env: withEastC(reportStaging) }).runDetached(
       { bodyIr: new Uint8Array([0]), args: [{ dataset: table }], runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }), limits },
-      { storage, runnerSearchDir: searchDir },
+      { storage },
     );
     assert.equal(result.kind, 'success', result.stderr);
     const [dir, segments] = result.stdout.split('|');

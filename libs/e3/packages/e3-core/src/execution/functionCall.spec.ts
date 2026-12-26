@@ -11,7 +11,8 @@
  * recorded with the lifetime that end gives it, the first end standing;
  * stopped by a request to cancel it, before it runs or as its run finds the
  * request in its record; and recorded lost once a read finds it running past
- * its deadline and a grace.
+ * its deadline and a grace. And which runner a call may name in place of its
+ * function's own.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
@@ -20,7 +21,7 @@ import { join } from 'node:path';
 import { East, IntegerType, OptionType, SortedMap, StringType, encodeBeast2For, encodeEastIR, equalFor, none, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import {
-  ExecuteResultType, decodeFunctionObject, type FunctionCallJob, type FunctionCallRequest, type OneShotRequest, type RunnerValue,
+  ExecuteResultType, ProgramRunnerType, decodeFunctionObject, type FunctionCallJob, type FunctionCallRequest, type OneShotRequest, type RunnerValue,
 } from '@elaraai/e3-types';
 import { packageImport } from '../package-files.js';
 import { workspaceDeploy } from '../workspaces.js';
@@ -38,6 +39,7 @@ import {
   functionCallRun,
   functionCallStart,
   functionCallStatus,
+  functionRunnerRefusal,
   oneShotCallStart,
   workspaceFunctionResolve,
   type FunctionCallLifetimes,
@@ -148,6 +150,41 @@ describe('functionCall', () => {
     assert.equal((await start('twice', [encodeInt(1n)], { sync: { deadlineMs: 25_000 } })).call.limits.timeoutMs, 25_000n);
     assert.equal((await start('twice', [encodeInt(1n)], { sync: {} })).call.limits.timeoutMs, 60_000n, 'a sync call\'s default');
     assert.equal((await start('twice', [encodeInt(1n)], { ceilings: { timeoutMs: 90_000 } })).call.limits.timeoutMs, 90_000n);
+  });
+
+  it('lets a call name a runner that loads no library its function does not, by the library and not the package\'s name', () => {
+    const lazy = variant('lazy', null);
+    const unnamed = variant('default', null);
+    const onNode = (...platforms: string[]): RunnerValue => variant('east_node', { platforms, decode: lazy });
+    const onC = (...platforms: string[]): RunnerValue => variant('east_c', { platforms, decode: lazy });
+    const NODE_STD = '@elaraai/east-node-std';
+
+    // The standard library moves with the function between runtimes
+    assert.equal(functionRunnerRefusal(onNode(NODE_STD), onC('east-c-std'), 'platform_free'), null);
+    assert.equal(functionRunnerRefusal(unnamed, onNode(NODE_STD), 'platform_free'), null, 'which one that names no runner loads');
+    assert.equal(functionRunnerRefusal(unnamed, onC(), 'platform_free'), null, 'fewer is fine');
+
+    const refused = (err: unknown): boolean => err instanceof PermissionDeniedError && err.path === 'runner';
+    assert.throws(() => functionRunnerRefusal(unnamed, onNode(NODE_STD, '@elaraai/east-node-io'), 'platform_free'), refused, 'a library it does not load');
+    assert.throws(() => functionRunnerRefusal(onC(), onC('east-c-std'), 'platform_free'), refused, 'nor the standard one, where its runner loads none');
+    assert.throws(() => functionRunnerRefusal(variant('custom', { command: ['solve'] }), onC('east-c-std'), 'platform_free'), refused);
+    assert.equal(functionRunnerRefusal(unnamed, onNode('@elaraai/east-node-io'), 'any'), null, 'but under the elevated grant');
+    assert.match(functionRunnerRefusal(unnamed, variant('custom', { command: ['sh'] }), 'any') ?? '', /^the call names the custom runtime/);
+  });
+
+  it('files a call with the runner it runs on, and runs it there: default where its function names none, or the one the call names', async () => {
+    const named: RunnerValue = variant('east_node', { platforms: [], decode: variant('lazy', null) });
+    const unnamed = await start('twice', [encodeInt(1n)]);
+    const naming = await functionCallStart(storage, REPO, WS, 'twice', { ...request([encodeInt(1n)]), runner: some(named) },
+      { caller: 'ada@example.com', lifetimes: LIFETIMES, now });
+
+    const same = equalFor(ProgramRunnerType);
+    for (const [filed, expected] of [[unnamed, variant('default', null)], [naming, named]] as const) {
+      const kept = await storage.calls.get(REPO, WS, filed.call.id);
+      assert.ok(kept !== null && same(kept.runner, expected), `kept to run on ${expected.type}`);
+      await functionCallRun(storage, runner, REPO, WS, filed.call.id, { now });
+      assert.ok(same(runner.getDetachedCalls().at(-1)!.runner, expected), `and handed on as ${expected.type}, which the runner resolves`);
+    }
   });
 
   it('files a call found wrong ended invalid, kept as a failure is, naming nothing it would have read', async () => {

@@ -8,10 +8,12 @@
  *
  * `RunnerType` is the wire image of the SDK's `Runner` union. A known-runtime
  * tag pins the executable to one of the stock runners, which runs units through
- * its `exec` command; `custom` names a command of the author's own.
+ * its `exec` command; `custom` names a command of the author's own. A task or a
+ * function whose author named no runner is stored saying so
+ * ({@link ProgramRunnerType}).
  */
 
-import { VariantType, StructType, ArrayType, StringType, UnitDecodeType, ValueTypeOf } from '@elaraai/east';
+import { VariantType, StructType, ArrayType, NullType, StringType, UnitDecodeType, ValueTypeOf } from '@elaraai/east';
 
 /**
  * Wire representation of a runner — shared by tasks, functions and records.
@@ -36,6 +38,40 @@ export const RunnerType = VariantType({
 export type RunnerType = typeof RunnerType;
 
 export type RunnerValue = ValueTypeOf<typeof RunnerType>;
+
+/**
+ * The runner a task or a function is stored with: a runner its author named
+ * ({@link RunnerType}), or `default`, that they named none.
+ *
+ * @remarks
+ * `default` is the runtime of whichever e3 runs the program, with that
+ * runtime's standard library, each collection input opened lazily. Every e3
+ * says what its own is (`TaskRunner.defaultRunner` in e3-core), so a package
+ * says nothing of where it will run, and a change of what an e3 runs by default
+ * reaches the packages it already holds.
+ *
+ * Tasks and functions alone hold it. A record's programs are pure, need no
+ * library, and name a runtime; and a request names a runner or none, so no
+ * caller can ask for `default`, which loads a library.
+ */
+export const ProgramRunnerType = VariantType({
+  ...RunnerType.cases,
+  default: NullType,
+});
+export type ProgramRunnerType = typeof ProgramRunnerType;
+
+export type ProgramRunnerValue = ValueTypeOf<typeof ProgramRunnerType>;
+
+/**
+ * Each stock runtime's standard platform package: its standard library
+ * (console, files, time, random, …), one family across the runtimes. What
+ * `e3 call --ir` loads for a runtime it is given, unless told otherwise.
+ */
+export const STANDARD_PLATFORM_BY_RUNNER = {
+  east_node: '@elaraai/east-node-std',
+  east_py: 'east-py-std',
+  east_c: 'east-c-std',
+} as const;
 
 /**
  * Insert the runner's `--exit-with-parent` flag into a fully-built argv, for

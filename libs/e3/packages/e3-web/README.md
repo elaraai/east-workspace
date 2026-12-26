@@ -13,9 +13,9 @@ npm install @elaraai/e3-web
 An app runs e3 in three scripts: the page, the e3 worker, and the unit workers the e3 worker starts.
 
 ```typescript
-// unit.worker.ts — where East programs run. east-web-std answers for east-node-std's
-// platform functions, and e3's own reach the e3 worker; an app adds its own packages
-// with serveUnits({ platforms })
+// unit.worker.ts — where East programs run, with east-web-std's platform functions and
+// e3's own, which reach the e3 worker; an app adds its own packages with
+// serveUnits({ platforms })
 import { serveUnits } from '@elaraai/e3-web/units';
 serveUnits();
 ```
@@ -225,9 +225,11 @@ const result = await runner.execute(storage, taskHash, inputHashes);
 import { serveUnits } from '@elaraai/e3-web/units';
 import { PricingPlatform } from './pricing-platform.js';
 
-// east-node-std's platform functions, answered by east-web-std's, e3's own, and an app's own package
+// east-web-std's platform functions, e3's own, and an app's own package
 serveUnits({ platforms: { '@acme/pricing': PricingPlatform } });
 ```
+
+A task or a function whose author named no runner runs here with `@elaraai/east-web-std`, the browser's standard library, as it runs on east-c with `east-c-std` on a machine. One that names east-node with `@elaraai/east-node-std` runs too, on the same platform functions.
 
 | What it runs | What it does |
 |---|---|

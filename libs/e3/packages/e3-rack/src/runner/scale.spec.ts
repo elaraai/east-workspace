@@ -217,7 +217,7 @@ it('starts a stage\'s units together with no rack enrolled', async () => {
   assert.equal(result.state, 'success', result.error);
   const units = unitsOf(placements);
   assert(units.length > 1, `the split has more than one unit: ${units.length}`);
-  assert(units.every((event) => event.where === 'local' && event.reason === 'no-rack-for-tier:node'), 'no rack took a unit');
+  assert(units.every((event) => event.where === 'local' && event.reason === 'no-rack-for-tier:c'), 'no rack took a unit');
   const log = (await f.storage.logs.read(f.repo, f.hash, inputsHash(f.inputs), result.executionId, 'stdout')).data;
   if (together) assert.match(log, /^wave pieces units=\d+ estimate=\d+ from=rows$/m, `its pieces started together, each expecting e3's estimate:\n${log}`);
   else assert.doesNotMatch(log, /^wave /m, 'where no guard runs, one unit ran first to measure');
@@ -244,7 +244,7 @@ it('leases no unit to a rack that caps nothing', async () => {
   assert.equal(result.state, 'success', result.error);
   const units = unitsOf(placements);
   assert(units.length > 1, `the split has more than one unit: ${units.length}`);
-  assert(units.every((event) => event.where === 'local' && event.reason === 'no-rack-caps-units:node'), `every unit ran here, since no rack caps one: ${JSON.stringify(units.slice(0, 3))}`);
+  assert(units.every((event) => event.where === 'local' && event.reason === 'no-rack-caps-units:c'), `every unit ran here, since no rack caps one: ${JSON.stringify(units.slice(0, 3))}`);
   await agent.stop();
 });
 

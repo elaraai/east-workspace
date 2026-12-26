@@ -23,7 +23,7 @@ import {
   decodeTaskObject,
   type TaskObject,
 } from './task.js';
-import { RunnerType } from './runner.js';
+import { RunnerType, type RunnerValue } from './runner.js';
 import { TreePathType } from './structure.js';
 
 describe('TaskObjectType', () => {
@@ -31,10 +31,12 @@ describe('TaskObjectType', () => {
   const rates = [variant('field', 'inputs'), variant('field', 'rates')];
   const jobs = [variant('field', 'records'), variant('field', 'jobs')];
   const totals = [variant('field', 'tasks'), variant('field', 'totals'), variant('field', 'output')];
+  /** A runner its author named, as every form of a task object holds one. */
+  const named: RunnerValue = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
   const base: TaskObject = {
     kind: TASK_OBJECT_KIND,
     body: variant('east', { program: 'a'.repeat(64), before: [] }),
-    runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
+    runner: named,
     inputs: [{ path: sales, index: none, source: none, partition: none }],
     output: { path: totals, kind: variant('value', null) },
     role: variant('data', null),
@@ -75,6 +77,8 @@ describe('TaskObjectType', () => {
         }),
       },
       { ...base, runner: variant('east_py', { platforms: ['east-py-std'], decode: variant('whole', null) }) },
+      // One whose author named no runner
+      { ...base, runner: variant('default', null) },
       { ...base, role: variant('ui', { paths: [sales], functions: ['forecast'], records: ['plans'], pages: [rates] }) },
       // An index of a record, read beside the record itself (and per-source composite index)
       { ...base, inputs: [{ path: jobs, index: some('jobs_by_press'), source: some('own'), partition: none }, { path: jobs, index: none, source: none, partition: none }] },
@@ -183,7 +187,7 @@ describe('TaskObjectType', () => {
       output: TaskOutputType,
       role: TaskRoleType,
       environment: OptionType(StringType),
-    }))({ ...base, inputs: [{ path: sales, partition: some(variant('each', null)) }] });
+    }))({ ...base, runner: named, inputs: [{ path: sales, partition: some(variant('each', null)) }] });
     assert.ok(equalFor(TaskObjectType)(decodeTaskObject(older),
       { ...base, inputs: [{ path: sales, index: none, source: none, partition: some(variant('each', null)) }] }));
   });
@@ -199,7 +203,7 @@ describe('TaskObjectType', () => {
       output: TaskOutputType,
       role: TaskRoleType,
       environment: OptionType(StringType),
-    }))({ ...base, inputs: [{ path: sales, index: none, partition: some({ by: [] }) }] });
+    }))({ ...base, runner: named, inputs: [{ path: sales, index: none, partition: some({ by: [] }) }] });
     assert.throws(() => decodeTaskObject(older), /exported by an older e3 SDK — re-export it with the current one/);
   });
 
@@ -219,7 +223,12 @@ describe('TaskObjectType', () => {
       output: TaskOutputType,
       role: TaskRoleType,
       environment: OptionType(StringType),
-    }))({ ...base, body: variant('east', { program: 'a'.repeat(64) }) });
+    }))({ ...base, runner: named, body: variant('east', { program: 'a'.repeat(64) }) });
+    assert.ok(equalFor(TaskObjectType)(decodeTaskObject(older), base));
+  });
+
+  it('reads a task object exported before a task could name no runner: it keeps the runner it names', () => {
+    const older = encodeBeast2For(StructType({ ...TaskObjectType.fields, runner: RunnerType }))({ ...base, runner: named });
     assert.ok(equalFor(TaskObjectType)(decodeTaskObject(older), base));
   });
 

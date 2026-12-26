@@ -107,7 +107,7 @@ export type DraftAccess = (c: Context, draft: FunctionDraft) => boolean | Promis
  *
  * @example
  * ```ts
- * app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, getRepoPath, transferBackend, {
+ * app.route('/api/repos/:repo/workspaces/:ws/functions', createWorkspaceFunctionRoutes(storage, getRepoPath, transferBackend, getRunner, {
  *   access, draftAccess: allowEveryDraft,
  * }));
  * ```
@@ -238,13 +238,13 @@ export function createPackageFunctionRoutes(
   // GET / - List functions with signatures
   app.get('/', async (c) => {
     const repoPath = getRepoPath(c.req.param('repo')!);
-    return listPackageFunctions(storage, repoPath, c.req.param('pkg')!, c.req.param('version')!);
+    return listPackageFunctions(storage, repoPath, c.req.param('pkg')!, c.req.param('version')!, getRunner(repoPath).defaultRunner);
   });
 
   // GET /:fn - Describe a function
   app.get('/:fn', async (c) => {
     const repoPath = getRepoPath(c.req.param('repo')!);
-    return describePackageFunction(storage, repoPath, c.req.param('pkg')!, c.req.param('version')!, c.req.param('fn')!);
+    return describePackageFunction(storage, repoPath, c.req.param('pkg')!, c.req.param('version')!, c.req.param('fn')!, getRunner(repoPath).defaultRunner);
   });
 
   // POST /:fn - Call synchronously (200 ExecuteResult)
@@ -298,6 +298,8 @@ export function createPackageFunctionRoutes(
  * @param getRepoPath - A repository's identifier from its name
  * @param transferBackend - Runs the calls where the backend runs them, and
  *   hears of their ends
+ * @param getRunner - Each repository's task runner, which says what a function
+ *   whose author named no runner runs on
  * @param options - The host's sync deadline, the grant a runner a call names
  *   is held to, the ceilings, the start's window, the lifetimes, who calls,
  *   and who may pass a draft
@@ -307,6 +309,7 @@ export function createWorkspaceFunctionRoutes(
   storage: StorageBackend,
   getRepoPath: (repo: string) => string,
   transferBackend: TransferBackend,
+  getRunner: GetRunner,
   options: WorkspaceFunctionRoutesOptions,
 ) {
   const app = new Hono();
@@ -335,7 +338,7 @@ export function createWorkspaceFunctionRoutes(
   app.get('/', async (c) => {
     try {
       const { repoPath, pkg } = await deployed(c);
-      return await listFunctionsOf(storage, repoPath, pkg);
+      return await listFunctionsOf(storage, repoPath, pkg, getRunner(repoPath).defaultRunner);
     } catch (err) {
       return sendError(ArrayType(FunctionSignatureType), errorToVariant(err));
     }
@@ -344,7 +347,7 @@ export function createWorkspaceFunctionRoutes(
   app.get('/:fn', async (c) => {
     try {
       const { repoPath, pkg } = await deployed(c);
-      return await describeFunctionOf(storage, repoPath, pkg, c.req.param('fn')!);
+      return await describeFunctionOf(storage, repoPath, pkg, c.req.param('fn')!, getRunner(repoPath).defaultRunner);
     } catch (err) {
       return sendError(FunctionSignatureType, errorToVariant(err));
     }

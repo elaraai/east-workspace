@@ -12,7 +12,7 @@
  */
 
 import type { EastTypeValue } from '@elaraai/east';
-import type { ExecutionStatus, PartitionProgress, RunnerValue, StopReason } from '@elaraai/e3-types';
+import type { ExecutionStatus, PartitionProgress, ProgramRunnerValue, StopReason } from '@elaraai/e3-types';
 import type { CompositeDeltaResult, CompositeDeltaState } from '../record-apply.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 
@@ -82,15 +82,6 @@ export interface TaskExecuteOptions {
    *  (`PATH`, `E3_RUNNER_SEARCH_DIRS`, `E3_FETCH_SEGMENTS`, which only a unit
    *  turns on). */
   extraEnv?: Readonly<Record<string, string>>;
-  /** Whether any stock runtime may run the execution in place of the one its
-   *  task names: a record's mutation or index, or a loop's condition, whose
-   *  program `checkPure` refused a platform call and an async body in, so
-   *  every runtime runs it alike (#1573). A local runner that cannot run its
-   *  east-c — finds none, or the one it finds records no result — runs it on
-   *  east-node, or, where it finds no east-node either, on east-py; no other
-   *  execution falls back. Runtime-only: never hashed, so the execution's
-   *  identity does not depend on it. */
-  anyRuntime?: boolean;
   /** The execution of the split task a unit is part of ({@link SplitScope}),
    *  which the dataflow gives each unit of a split task it runs.
    *  Runtime-only: never hashed, never recorded. */
@@ -315,12 +306,9 @@ export interface IntakeResult {
   /** The manifest the delivery's rows were stored as, through the store's
    *  door. */
   readonly hash: string;
-  /** The runner that took it in, as its command is named: `east-c` or
-   *  `east-node` for a local runner. */
+  /** The runner that took it in, as its command is named: `east-c` for a
+   *  local runner. */
   readonly runner: string;
-  /** Why the runner is not the one the backend prefers, when it is not: a
-   *  local runner's east-c could not run the unit. */
-  readonly fallback?: string;
   /** The runner's peak resident memory, in bytes, when it reported one. */
   readonly peakBytes?: number;
 }
@@ -385,7 +373,8 @@ export type MutationApply =
   /** The delta is refused, and nothing of it is applied. `external`: it writes
    *  a source no mutation may, and is never retried. `conflict`: the write is
    *  stale, and may be made again over the record as it now stands.
-   *  `integrity`: a summary cannot hold a total it comes to. `message` names the
+   *  `integrity`: an index disagrees with its record's rows, or a summary cannot
+   *  hold a total it comes to, and no retry answers it. `message` names the
    *  collection, and says why. */
   | { readonly kind: 'refused'; readonly refusal: 'external' | 'conflict' | 'integrity'; readonly message: string }
   /** The launch did not apply it, and `why`: the execution was served from the
@@ -439,8 +428,9 @@ export interface DetachedSpec {
    *  process. */
   args: DetachedArg[];
   /** wire runner variant: a stock runner runs the call as a unit, a custom
-   *  one its command */
-  runner: RunnerValue;
+   *  one its command, and `default`, a function's whose author named none, is
+   *  whatever runs it by default ({@link TaskRunner.defaultRunner}) */
+  runner: ProgramRunnerValue;
   /** execution limits (all required — the caller applies defaults/clamps) */
   limits: { timeoutMs: number; maxResultBytes: number; maxLogBytes: number };
   /** environment spec object hash (FunctionObject.environment); the runner
@@ -500,6 +490,18 @@ export interface DetachedRunOptions {
    *  function's own, or an IR file's without its extension. Runtime-only: no
    *  runner reads it, and a call without one runs as before. */
   functionName?: string;
+}
+
+/**
+ * What a runner runs a program on whose author named no runner
+ * ({@link TaskRunner.defaultRunner}).
+ */
+export interface DefaultRunner {
+  /** The runtime, by the name its command or its host has: `east-c`, say, or a
+   *  browser's `east-web`. What a task's or a function's details name. */
+  readonly runtime: string;
+  /** The platform packages its units load: the runtime's standard library. */
+  readonly platforms: readonly string[];
 }
 
 /**
@@ -606,10 +608,23 @@ export interface TaskRunner {
    * `estimate`, every unit at once, each expecting an estimate, where
    * something stops a unit that outgrows its share — a local runner under a
    * budget whose guard runs, a cloud runner whose functions stop it; or
-   * `measure`, one unit alone and the rest once it has settled. Absent,
-   * `measure`.
+   * `measure`, one unit alone and the rest once it has settled. A runner that
+   * wraps another says what that one does.
    */
-  readonly firstWave?: 'measure' | 'estimate';
+  readonly firstWave: 'measure' | 'estimate';
+
+  /**
+   * What this runner runs a task or a function on whose author named no runner
+   * (`ProgramRunnerType`'s `default`): its own runtime, with that runtime's
+   * standard library, each collection input opened lazily.
+   *
+   * @remarks
+   * A package says nothing of where it will run, so what a program runs on by
+   * default is for each runner to say. It resolves `default` as it starts the
+   * program, and nothing past it sees one. A runner that wraps another says
+   * what that one does.
+   */
+  readonly defaultRunner: DefaultRunner;
 
   /**
    * Whether this runner runs a split task as one execution of its own,
@@ -619,14 +634,14 @@ export interface TaskRunner {
    * only, after its cache probe missed, once for each launch, and never of
    * one a stage of which was begun here, which the loop takes up again.
    * Answered from what the runner already knows: the loop waits on it before
-   * it launches anything else. Absent, `false`, or throwing, the loop plans
-   * it.
+   * it launches anything else. `false`, or throwing, the loop plans it. A
+   * runner that wraps another says what that one does.
    *
    * @param taskHash - Hash of the TaskObject
    * @param options - The task's name in the dataflow graph
    * @returns Whether the runner takes the task whole
    */
-  takesWhole?(taskHash: string, options: { taskName?: string }): boolean | Promise<boolean>;
+  takesWhole(taskHash: string, options: { taskName?: string }): boolean | Promise<boolean>;
 
   /**
    * Take a delivered collection in, or a run of its segments, through an
@@ -657,8 +672,8 @@ export interface TaskRunner {
    * @throws {DeliveryRefusedError} When the runner refuses the delivery: not a
    *   beast2 collection of the declared type, a malformed or oversized segment,
    *   a row that does not decode, or keys that do not ascend.
-   * @throws {Error} When no runner can run the unit, or the runner fails
-   *   without saying why the delivery is refused.
+   * @throws {Error} When the runner is not there or does not start, saying
+   *   why, or fails without saying why the delivery is refused.
    */
   intake(storage: StorageBackend, spec: IntakeSpec, options?: IntakeOptions): Promise<IntakeResult>;
 

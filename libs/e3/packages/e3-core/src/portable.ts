@@ -123,6 +123,7 @@ export type {
   TaskExecuteOptions,
   TaskResult,
   TaskRunner,
+  DefaultRunner,
   RunningExecution,
   ExecutionLiveness,
   ExpectedPeakWatch,
@@ -626,10 +627,11 @@ export {
   mergeUnitOf,
   callUnitOf,
   intakeUnitOf,
+  unitLoadsOf,
   unitOutputOf,
   unitWritesOf,
   type StockRunner,
-  type UnitForm,
+  type UnitLoads,
   type UnitStage,
 } from './execution/unit-forms.js';
 
@@ -702,6 +704,7 @@ export {
   oneShotExecute,
   oneShotPlatformUse,
   pinCallArguments,
+  programRuntime,
   resolveExecuteLimits,
   resolveJobLimits,
   detachedToExecuteResult,

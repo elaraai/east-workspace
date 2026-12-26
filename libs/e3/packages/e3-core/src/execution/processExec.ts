@@ -14,7 +14,7 @@
  */
 
 import * as fs from 'fs/promises';
-import { existsSync } from 'fs';
+import { accessSync, constants, existsSync, statSync } from 'fs';
 import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
 import type { Readable } from 'stream';
@@ -364,6 +364,60 @@ export function pathOf(env: Readonly<Record<string, string | undefined>>): strin
   return Object.entries(env).find(([name]) => name.toUpperCase() === 'PATH')?.[1];
 }
 
+/**
+ * The `PATH` a process e3 starts is given, which its command is found on.
+ *
+ * @remarks
+ * First `extraBins`: a materialized environment's bin directory. Then, walking
+ * up from each search dir, the project's uv virtualenv ahead of every
+ * `node_modules/.bin`, so a real `.venv/bin/east-py` — a project's own Python
+ * platform module, installed by `uv sync` — beats a shim of the same name; and
+ * every `.bin` rather than the nearest, which often lacks a runner hoisted to
+ * the workspace root. Then the directory of the running node binary, which a
+ * node-based runner's shim (`east-node`) starts again: the `PATH` e3 inherited
+ * need not have it — an in-process e3-api-server inside a VS Code extension
+ * host, or any server started without the user's shell. The base environment's
+ * own `PATH` is last. None of it is part of a task's hashed command.
+ *
+ * @param options - The environment's bins, the search dirs, and the base
+ *   environment (this process's by default)
+ * @returns The `PATH`, each directory of it absolute but those the base names
+ * @internal
+ */
+export function runnerPath(options: Pick<SpawnAndCaptureOptions, 'extraBins' | 'searchDirs' | 'env'>): string {
+  const searchDirs = options.searchDirs ?? [];
+  return [
+    ...(options.extraBins ?? []).map((bin) => (path.isAbsolute(bin) ? bin : path.resolve(bin))),
+    ...new Set(searchDirs.flatMap((dir) => collectVenvBins(dir))),
+    ...new Set(searchDirs.flatMap((dir) => collectNodeModulesBins(dir))),
+    path.dirname(process.execPath),
+    pathOf(options.env ?? process.env) ?? '',
+  ].filter(Boolean).join(path.delimiter);
+}
+
+/**
+ * The file a command names on a `PATH`: as cross-spawn finds it on Windows,
+ * with the extensions `PATHEXT` lists, and as `execvp` does elsewhere.
+ *
+ * @param name - The command
+ * @param searched - The `PATH`
+ * @returns The first file of that name that can be run, or `null` for none
+ * @internal
+ */
+export function findOnPath(name: string, searched: string): string | null {
+  if (process.platform === 'win32') return parseCommand(name, [], { env: { ...process.env, PATH: searched } }).file ?? null;
+  for (const dir of searched.split(path.delimiter)) {
+    const file = path.join(dir, name);
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) return file;
+    } catch {
+      // Not here
+    }
+  }
+  return null;
+}
+
 /** How long a child e3 stopped is read after it has exited, before its pipes
  *  are closed from this side (see spawnAndCapture). */
 const STOP_DRAIN_MS = 5_000;
@@ -693,33 +747,6 @@ export async function spawnAndCapture(
     };
   }
 
-  // Collect every node_modules/.bin walking up from each search dir and
-  // prepend the lot (deduped) so the spawn finds the installed runner
-  // regardless of where in a monorepo the project sits — the nearest .bin
-  // often lacks the runner (it's hoisted to the workspace root), so we
-  // can't stop at the first hit.
-  //
-  // Also prepend the directory of the running node binary: node-based runner
-  // shims (`east-node`) re-exec `node`, so node MUST be resolvable on the spawn
-  // PATH. The PATH e3 inherited is not guaranteed to have it — e.g. an
-  // in-process e3-api-server inside a VS Code extension host (whose PATH lacks
-  // the user's nvm/managed node), or any server started without the user's
-  // shell PATH. e3 itself IS node, so `process.execPath`'s dir always holds a
-  // working node. The inherited PATH stays as the base.
-  const seen = new Set<string>();
-  const projectBins = (options.searchDirs ?? [])
-    .flatMap((d) => collectNodeModulesBins(d))
-    .filter((b) => (seen.has(b) ? false : (seen.add(b), true)));
-  // Prepend the project's uv venv bin dir AHEAD of node_modules/.bin so a real
-  // `.venv/bin/east-py` (a project-owned Python platform module installed by
-  // `uv sync`) beats any `node_modules/.bin` shim of the same name. A uv
-  // project has exactly one `.venv`, so collectVenvBins stops at the first hit
-  // walking up from each search dir. This is the local degenerate of remote
-  // env materialization — purely a child-PATH change, never part of the argv.
-  const venvSeen = new Set<string>();
-  const venvBins = (options.searchDirs ?? [])
-    .flatMap((d) => collectVenvBins(d))
-    .filter((b) => (venvSeen.has(b) ? false : (venvSeen.add(b), true)));
   const spawnOpts: Parameters<typeof spawn>[2] = {
     // Run in the per-execution scratch dir, not the caller's cwd. Tasks
     // address inputs/outputs by absolute path and resolve their runner via
@@ -752,7 +779,6 @@ export async function spawnAndCapture(
     detached: process.platform !== 'win32',
     windowsHide: true,
   };
-  const pathSep = process.platform === 'win32' ? ';' : ':';
   // The child starts from the caller's base environment, or the process's
   // own. The caller's variables come after it, and may not set the ones e3
   // sets for the runner. Windows compares names case-insensitively.
@@ -762,13 +788,10 @@ export async function spawnAndCapture(
       throw new Error(`a runner's environment may not set ${name}, which e3 sets itself`);
     }
   }
-  const base = options.env ?? process.env;
   spawnOpts.env = {
-    ...base,
+    ...(options.env ?? process.env),
     ...options.extraEnv,
-    PATH: [...(options.extraBins ?? []).map((bin) => (path.isAbsolute(bin) ? bin : path.resolve(bin))), ...venvBins, ...projectBins, path.dirname(process.execPath), pathOf(base) ?? '']
-      .filter(Boolean)
-      .join(pathSep),
+    PATH: runnerPath(options),
   };
   // The user and group the child runs as, where the caller names them.
   if (options.uid !== undefined) spawnOpts.uid = options.uid;
@@ -784,7 +807,7 @@ export async function spawnAndCapture(
   // child env, never in the hashed command argv, so taskHash is unaffected.
   const searchDirs = (options.searchDirs ?? []).filter(Boolean).map((dir) => (path.isAbsolute(dir) ? dir : path.resolve(dir)));
   if (searchDirs.length > 0) {
-    spawnOpts.env.E3_RUNNER_SEARCH_DIRS = [...new Set(searchDirs)].join(pathSep);
+    spawnOpts.env.E3_RUNNER_SEARCH_DIRS = [...new Set(searchDirs)].join(path.delimiter);
   }
   // On Windows each runner runs in a job object, through the job launcher,
   // when this install carries it.

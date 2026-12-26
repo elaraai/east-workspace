@@ -29,6 +29,7 @@ import {
   detachedToExecuteResult,
   functionRunnerRefusal,
   invalidExecuteResult,
+  programRuntime,
   resolveExecuteLimits,
   resolveJobLimits,
   splitCallInvalid,
@@ -36,8 +37,10 @@ import {
   splitCallPrepare,
   splitCallResult,
 } from '@elaraai/e3-core/portable';
-import type { DetachedArg, ExecuteCeilings, OneShotGrant, SplitCallJob, SplitCallStore, StorageBackend, TaskRunner } from '@elaraai/e3-core/portable';
-import { type FunctionObject, type PackageObject, type RunnerValue, decodeFunctionObject, inputLabel, pathToString } from '@elaraai/e3-types';
+import type {
+  DefaultRunner, DetachedArg, ExecuteCeilings, OneShotGrant, SplitCallJob, SplitCallStore, StorageBackend, TaskRunner,
+} from '@elaraai/e3-core/portable';
+import { type FunctionObject, type PackageObject, decodeFunctionObject, inputLabel, pathToString } from '@elaraai/e3-types';
 import { sendSuccess, sendError } from '../beast2.js';
 import { errorToVariant } from '../errors.js';
 import {
@@ -76,8 +79,8 @@ async function resolveFunction(
 }
 
 /** A function's signature, as list and describe answer it: what its object
- *  says of it, under its name. */
-function signatureOf(name: string, fnObj: FunctionObject): FunctionSignature {
+ *  says of it, under its name, and what a call of it runs on here. */
+function signatureOf(name: string, fnObj: FunctionObject, byDefault: DefaultRunner): FunctionSignature {
   return {
     name,
     inputs: fnObj.inputs,
@@ -85,6 +88,7 @@ function signatureOf(name: string, fnObj: FunctionObject): FunctionSignature {
     argTypes: fnObj.argTypes,
     outputType: fnObj.outputType,
     runner: fnObj.runner,
+    runtime: programRuntime(fnObj.runner, byDefault),
   };
 }
 
@@ -160,7 +164,6 @@ async function executeFunction(
   if (!Array.isArray(args)) return args;
 
   const bodyIr = await storage.objects.read(repoPath, fnObj.bodyIr);
-  const runnerValue: RunnerValue = req.runner.type === 'some' ? req.runner.value : fnObj.runner;
   const limits = resolveExecuteLimits(req.limits, {
     ...(syncDeadlineMs !== undefined && { syncDeadlineMs }),
     ...(ceilings !== undefined && { ceilings }),
@@ -170,7 +173,7 @@ async function executeFunction(
     {
       bodyIr,
       args,
-      runner: runnerValue,
+      runner: req.runner.type === 'some' ? req.runner.value : fnObj.runner,
       limits,
       environment: fnObj.environment.type === 'some' ? fnObj.environment.value : undefined,
     },
@@ -187,15 +190,24 @@ async function executeFunction(
 /**
  * List a package's functions with their signatures, the package named by its
  * name and version: the package route's.
+ *
+ * @param storage - Storage backend
+ * @param repoPath - The repository
+ * @param pkgName - The package
+ * @param version - Its version
+ * @param byDefault - What the repository's runner runs a function on whose
+ *   author named no runner, which a signature's `runtime` names
+ * @returns The response: each function's signature, or the error
  */
 export async function listPackageFunctions(
   storage: StorageBackend,
   repoPath: string,
   pkgName: string,
-  version: string
+  version: string,
+  byDefault: DefaultRunner,
 ): Promise<Response> {
   try {
-    return await listFunctionsOf(storage, repoPath, await packageRead(storage, repoPath, pkgName, version));
+    return await listFunctionsOf(storage, repoPath, await packageRead(storage, repoPath, pkgName, version), byDefault);
   } catch (err) {
     return sendError(ArrayType(FunctionSignatureType), errorToVariant(err));
   }
@@ -209,19 +221,21 @@ export async function listPackageFunctions(
  * @param storage - Storage backend
  * @param repoPath - The repository
  * @param pkg - The package, decoded
+ * @param byDefault - What the repository's runner runs a function on whose
+ *   author named no runner, which a signature's `runtime` names
  * @returns The response: each function's signature
  *
  * @example
  * ```ts
  * const { hash } = await workspaceGetPackage(storage, repoPath, 'production');
- * return listFunctionsOf(storage, repoPath, await packageObjectRead(storage, repoPath, hash));
+ * return listFunctionsOf(storage, repoPath, await packageObjectRead(storage, repoPath, hash), runner.defaultRunner);
  * ```
  */
-export async function listFunctionsOf(storage: StorageBackend, repoPath: string, pkg: PackageObject): Promise<Response> {
+export async function listFunctionsOf(storage: StorageBackend, repoPath: string, pkg: PackageObject, byDefault: DefaultRunner): Promise<Response> {
   try {
     const signatures: FunctionSignature[] = [];
     for (const [name, fnHash] of pkg.functions) {
-      signatures.push(signatureOf(name, decodeFunctionObject(await storage.objects.read(repoPath, fnHash))));
+      signatures.push(signatureOf(name, decodeFunctionObject(await storage.objects.read(repoPath, fnHash)), byDefault));
     }
     return sendSuccess(ArrayType(FunctionSignatureType), signatures);
   } catch (err) {
@@ -232,17 +246,27 @@ export async function listFunctionsOf(storage: StorageBackend, repoPath: string,
 /**
  * Describe a single function (signature) so dynamic callers can encode args,
  * the package named by its name and version: the package route's.
+ *
+ * @param storage - Storage backend
+ * @param repoPath - The repository
+ * @param pkgName - The package
+ * @param version - Its version
+ * @param fnName - The function
+ * @param byDefault - What the repository's runner runs a function on whose
+ *   author named no runner, which the signature's `runtime` names
+ * @returns The response: its signature, or the error
  */
 export async function describePackageFunction(
   storage: StorageBackend,
   repoPath: string,
   pkgName: string,
   version: string,
-  fnName: string
+  fnName: string,
+  byDefault: DefaultRunner,
 ): Promise<Response> {
   try {
     const fnObj = await resolveFunction(storage, repoPath, pkgName, version, fnName);
-    return sendSuccess(FunctionSignatureType, signatureOf(fnName, fnObj));
+    return sendSuccess(FunctionSignatureType, signatureOf(fnName, fnObj, byDefault));
   } catch (err) {
     return sendError(FunctionSignatureType, errorToVariant(err));
   }
@@ -256,18 +280,22 @@ export async function describePackageFunction(
  * @param repoPath - The repository
  * @param pkg - The package, decoded
  * @param fnName - The function
+ * @param byDefault - What the repository's runner runs a function on whose
+ *   author named no runner, which the signature's `runtime` names
  * @returns The response: its signature; or `task_not_found`, naming it
  *
  * @example
  * ```ts
- * return describeFunctionOf(storage, repoPath, await packageObjectRead(storage, repoPath, hash), 'jobs_on');
+ * return describeFunctionOf(storage, repoPath, await packageObjectRead(storage, repoPath, hash), 'jobs_on', runner.defaultRunner);
  * ```
  */
-export async function describeFunctionOf(storage: StorageBackend, repoPath: string, pkg: PackageObject, fnName: string): Promise<Response> {
+export async function describeFunctionOf(
+  storage: StorageBackend, repoPath: string, pkg: PackageObject, fnName: string, byDefault: DefaultRunner,
+): Promise<Response> {
   try {
     const fnHash = pkg.functions.get(fnName);
     if (fnHash === undefined) throw new TaskNotFoundError(`function '${fnName}'`);
-    return sendSuccess(FunctionSignatureType, signatureOf(fnName, decodeFunctionObject(await storage.objects.read(repoPath, fnHash))));
+    return sendSuccess(FunctionSignatureType, signatureOf(fnName, decodeFunctionObject(await storage.objects.read(repoPath, fnHash)), byDefault));
   } catch (err) {
     return sendError(FunctionSignatureType, errorToVariant(err));
   }

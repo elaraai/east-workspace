@@ -287,8 +287,9 @@ function errorOfExecuteResult(result: ExecuteResult): FuncError {
                     // The draft whose mutation failed, and what its record said of it: what follows the line naming it.
                     draft: ended === null ? none : some({ place: ended.place, refusal: draftWords(result.stderr) }),
                 }),
+                // What failed it, in its runner's words or e3's of a runner it could not start; a runner killed says none
                 message: draft === null
-                    ? `runner exited with code ${printInteger(outcome.value.exitCode)}`
+                    ? runnerFailureOf(result.stderr)?.message ?? `runner exited with code ${printInteger(outcome.value.exitCode)}`
                     : `${draft} failed with exit code ${printInteger(outcome.value.exitCode)}; the function did not run`,
                 stdout: result.stdout,
                 stderr: result.stderr,

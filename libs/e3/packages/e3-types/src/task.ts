@@ -17,7 +17,7 @@
 
 import { StructType, StringType, ArrayType, IntegerType, NullType, OptionType, VariantType, EastTypeValueType, ValueTypeOf } from '@elaraai/east';
 import { TreePathType } from './structure.js';
-import { RunnerType } from './runner.js';
+import { ProgramRunnerType } from './runner.js';
 import { readStored } from './stored.js';
 
 /** The kind tag every task object carries, which the garbage collector
@@ -308,7 +308,7 @@ export type TaskRole = ValueTypeOf<typeof TaskRoleType>;
  * const task: TaskObject = {
  *   kind: TASK_OBJECT_KIND,
  *   body: variant('east', { program: '5e7a3b...', before: [] }),
- *   runner: variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) }),
+ *   runner: variant('default', null),
  *   inputs: [{ path: [variant('field', 'inputs'), variant('field', 'sales')], index: none, source: none, partition: none }],
  *   output: { path: [variant('field', 'tasks'), variant('field', 'totals'), variant('field', 'output')], kind: variant('value', null) },
  *   role: variant('data', null),
@@ -321,9 +321,9 @@ export const TaskObjectType = StructType({
   kind: StringType,
   /** What the task runs. */
   body: TaskBodyType,
-  /** The runtime it runs on. A `custom` runner's command is informational:
-   *  the body's command IR is what spawns. */
-  runner: RunnerType,
+  /** The runtime it runs on; `default` when its author named none. A `custom`
+   *  runner's command is informational: the body's command IR is what spawns. */
+  runner: ProgramRunnerType,
   /** The datasets it reads, in the order its program takes them. */
   inputs: ArrayType(TaskInputType),
   /** Where its output goes, and how it is made. */

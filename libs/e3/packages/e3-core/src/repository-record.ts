@@ -26,6 +26,7 @@ import { dataflowEventsApart } from './upgrades/dataflow-events-apart.js';
 import { dataflowForceTasks } from './upgrades/dataflow-force-tasks.js';
 import { dataflowGraphLoads } from './upgrades/dataflow-graph-loads.js';
 import { executionStopReasons } from './upgrades/execution-stop-reasons.js';
+import { functionCallDefaultRunner } from './upgrades/function-call-default-runner.js';
 import { functionCallDrafts } from './upgrades/function-call-drafts.js';
 import { functionCallIndexInputs } from './upgrades/function-call-index-inputs.js';
 import { recordLoadPlaces } from './upgrades/record-load-places.js';
@@ -71,6 +72,8 @@ import { twoPassProgramsGate } from './upgrades/two-pass-programs-gate.js';
  * - `two-pass-programs-gate`: gates older e3 releases from opening or running
  *   GC over repositories whose packages name functions to run before a program
  *   ({@link twoPassProgramsGate}).
+ * - `function-call-default-runner`: a kept function call's runner may say that
+ *   its function's author named none ({@link functionCallDefaultRunner}).
  *
  * A release that changes a stored form appends its step, and never edits,
  * reorders or removes a step a release has shipped. A test registers a step of
@@ -81,7 +84,7 @@ import { twoPassProgramsGate } from './upgrades/two-pass-programs-gate.js';
 export const REPOSITORY_UPGRADES: RepositoryUpgrade[] = [
   executionStopReasons, dataflowForceTasks, dataflowEventsApart, runningExecutionsIndexed, taskRunsIndexed, statusRevisionTokens,
   functionCallDrafts, functionCallIndexInputs, dataflowAlignBarrier, compositeRecordsGate, dataflowGraphLoads,
-  compositeLoadDeliveries, recordLoadPlaces, twoPassProgramsGate,
+  compositeLoadDeliveries, recordLoadPlaces, twoPassProgramsGate, functionCallDefaultRunner,
 ];
 
 /** How long an open that owes upgrades waits for work running in the

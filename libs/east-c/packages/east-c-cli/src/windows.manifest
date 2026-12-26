@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- What Windows is told of a program that opens the paths e3 gives it.
+     activeCodePage: a path is UTF-8, as East's strings are, whatever the
+     machine's language: Windows 10 1903 and later, and Windows Server 2022.
+     longPathAware: a path may be longer than 260 characters, where the
+     machine's long paths are turned on too. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>

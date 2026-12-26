@@ -108,7 +108,7 @@ import { runTogether, type SharedOptions } from './execution/together.js';
 import { inputsHash, resolveLoadExecutionById } from './executions.js';
 import { touchReachable } from './gc-graph.js';
 import { computeHash, isObjectHash } from './objects.js';
-import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, type CompositeDeltaResult } from './record-apply.js';
+import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult } from './record-apply.js';
 import { deltaMerge, deltaTypeOf } from './record-delta-programs.js';
 import {
   LOAD_PENDING_SLOT,
@@ -944,7 +944,6 @@ export async function recordLoad(
         ...(effectiveForce !== undefined && { force: effectiveForce }),
         ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
         ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
-        anyRuntime: true,
       });
       /** Runs a stage under the load's cancellation and its budget. */
       const bounded = async <T>(stage: (shared: SharedOptions, timedOut: () => boolean) => Promise<T>): Promise<T> => {
@@ -1034,7 +1033,7 @@ export async function recordLoad(
           if (err instanceof ExternalSourceWriteError) return { kind: 'invalid', message: err.message, ...program! };
           // Written anew instead, where a summary's merge adds each source's
           // totals exactly, in whatever order they pass an Integer's range
-          if (!(err instanceof SummaryIntegrityError || err instanceof DeltaConflictError)) throw err;
+          if (!(err instanceof IndexIntegrityError || err instanceof DeltaConflictError)) throw err;
         }
         if (applied !== null) {
           deltaHash = emitted.output;

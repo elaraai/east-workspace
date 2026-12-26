@@ -7,7 +7,7 @@ import type { StopReason } from '@elaraai/e3-types';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { uuidv7 } from '../uuid.js';
 import type {
-  DetachedResult, DetachedRunOptions, DetachedSpec, IntakeOptions, IntakeResult, IntakeSpec, MutationResult, MutationSpec, RunningExecution,
+  DefaultRunner, DetachedResult, DetachedRunOptions, DetachedSpec, IntakeOptions, IntakeResult, IntakeSpec, MutationResult, MutationSpec, RunningExecution,
   SplitUnit, TaskRunner, TaskExecuteOptions, TaskResult,
 } from './interfaces.js';
 
@@ -136,6 +136,13 @@ export class MockTaskRunner implements TaskRunner {
     const result = configured ? await configured(unit) : this.defaultResult;
     return { ...result, executionId: result.executionId ?? uuidv7() };
   }
+
+  /** Nothing stops a unit the mock is asked for, so a stage measures one
+   *  first, unless a test says otherwise. */
+  firstWave: 'measure' | 'estimate' = 'measure';
+
+  /** The mock runs nothing, so what names no runner runs on nothing. */
+  readonly defaultRunner: DefaultRunner = { runtime: 'mock', platforms: [] };
 
   private readonly whole = new Set<string>();
 

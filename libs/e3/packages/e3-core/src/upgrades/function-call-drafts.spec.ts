@@ -6,11 +6,12 @@
 /**
  * The upgrade that carries kept function calls into the form in which a call
  * holds its drafts: it reads what the releases before it stored, and writes
- * the form the next step of a kept call's carries on
- * (`function-call-index-inputs`), which with it leaves this release's form.
- * The contract suite (`contract/repository-record.ts`) runs both over every
- * backend; this holds the forms to the bytes a release stored and to the type
- * this release reads.
+ * the form the next steps of a kept call's carry on
+ * (`function-call-index-inputs`, then `function-call-default-runner`), which
+ * with it leave this release's form. The contract suite
+ * (`contract/repository-record.ts`) runs all three over every backend; this
+ * holds the forms to the bytes a release stored and to the type this release
+ * reads.
  */
 
 import { describe, it } from 'node:test';
@@ -18,6 +19,7 @@ import assert from 'node:assert/strict';
 import { decodeBeast2For, equalFor, none, printFor, type ValueTypeOf } from '@elaraai/east';
 import { FunctionCallJobType, decodeFunctionCallJob, type FunctionCallJob } from '@elaraai/e3-types';
 import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
+import { functionCallDefaultRunner } from './function-call-default-runner.js';
 import { FunctionCallJobBeforeDraftsType, FunctionCallJobWithDraftsType, functionCallDrafts } from './function-call-drafts.js';
 import { functionCallIndexInputs } from './function-call-index-inputs.js';
 
@@ -63,9 +65,9 @@ const RUNNING_1_0_107 = Buffer.from(
 const decodeEarlier = decodeBeast2For(FunctionCallJobBeforeDraftsType);
 const decodeWritten = decodeBeast2For(FunctionCallJobWithDraftsType);
 
-/** A call an earlier release kept, as this release reads it once both steps
- *  of a kept call's form have carried it: holding no draft, none ending it,
- *  each of its inputs naming no index. */
+/** A call an earlier release kept, as this release reads it once every step
+ *  of a kept call's form has carried it: holding no draft, none ending it,
+ *  each of its inputs naming no index, on the runner it named. */
 function carriedOf(earlier: ValueTypeOf<typeof FunctionCallJobBeforeDraftsType>): FunctionCallJob {
   return {
     ...earlier,
@@ -88,7 +90,7 @@ describe('function-call-drafts', () => {
     );
   });
 
-  it('carries the calls an earlier release kept into the form that holds drafts, each holding none, though their lifetimes have ended, and the next step carries them into this release\'s', async () => {
+  it('carries the calls an earlier release kept into the form that holds drafts, each holding none, though their lifetimes have ended, and the next steps carry them into this release\'s', async () => {
     const storage = new InMemoryStorage();
     const kept = [SUCCEEDED_1_0_107, RUNNING_1_0_107].map((bytes) => ({ bytes, earlier: decodeEarlier(bytes) }));
     const stored = async (id: string) => {
@@ -112,7 +114,9 @@ describe('function-call-drafts', () => {
         `the ${earlier.call.state.type} call is stored in the form the step writes, as it was, holding no draft and none ending it: ${printFor(FunctionCallJobWithDraftsType)(written)}`);
     }
 
-    assert.equal(await functionCallIndexInputs.apply(storage, 'repo', null, Date.now() + 60_000), null, 'the next step, whole');
+    for (const step of [functionCallIndexInputs, functionCallDefaultRunner]) {
+      assert.equal(await step.apply(storage, 'repo', null, Date.now() + 60_000), null, `${step.name}, whole`);
+    }
     for (const { earlier } of kept) {
       const rewritten = await (await stored(earlier.call.id)).read();
       assert.ok(rewritten !== null, 'the store holds the call still');

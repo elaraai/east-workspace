@@ -6,7 +6,8 @@
 # scripts/publish-plugins.mjs, plus the east-c-cli launcher + the host-platform
 # per-platform package, and on Windows e3-core's job launcher
 # @elaraai/e3-job-win32-x64), installs them into a throwaway consumer exactly
-# as a user would, and smoke-tests the result — all without touching the real
+# as a user would, and smoke-tests the result, then installs the e3 CLI alone,
+# by npm and by pnpm, and runs a task with it — all without touching the real
 # npm registry or needing trusted-publishing / OIDC.
 #
 # This is the engine behind the release workflow's `validate` job; running it
@@ -35,7 +36,7 @@ PORT=4873
 HOST="127.0.0.1"
 URL="http://${HOST}:${PORT}"
 VERDACCIO_PID=
-# e3-core's manifest, which step 4 injects the job launcher dependency into as
+# e3-core's manifest, which step 5 injects the job launcher dependency into as
 # publish-npm does; restored from $WORK on exit.
 E3_CORE_MANIFEST="libs/e3/packages/e3-core/package.json"
 
@@ -195,7 +196,22 @@ registry=$URL/
 EOF
 export NPM_CONFIG_USERCONFIG="$NPMRC"
 
-# ── 4. Publish the workspace JS packages (real publish path, local registry) ─
+# ── 4. Publish east-c-cli launcher + host-platform package ──────────────────
+# Before the packages below, as the release does: e3-core depends on it.
+log "Publishing east-c-cli (launcher + ${TARGET})"
+PLAT="$WORK/plat" && mkdir -p "$PLAT"
+cp "libs/east-c/build/packages/east-c-cli/$BIN" "$PLAT/"
+cp "libs/east-c/packages/east-c-cli/LICENSE.md" "$PLAT/"
+node scripts/emit-east-c-platform-manifest.mjs --target "$TARGET" --version "$VERSION" --out "$PLAT/package.json"
+node scripts/emit-east-c-platform-readme.mjs   --target "$TARGET" --version "$VERSION" --out "$PLAT/README.md"
+( cd "$PLAT" && npm pack --pack-destination "$WORK" >/dev/null && npm publish "$WORK"/elaraai-east-c-cli-*.tgz --access public >/dev/null )
+
+LAUNCHER="$WORK/launcher"
+cp -r "libs/east-c/packages/east-c-cli" "$LAUNCHER"
+node scripts/inject-east-c-platform-deps.mjs --version "$VERSION" --file "$LAUNCHER/package.json"
+( cd "$LAUNCHER" && npm publish --access public >/dev/null )
+
+# ── 5. Publish the workspace JS packages (real publish path, local registry) ─
 # As publish-npm does: e3-core's job launcher first (Windows), then e3-core with
 # its optionalDependency on it injected. On the other legs verdaccio has no such
 # package, and the consumer's install must still succeed — as it does for the
@@ -211,20 +227,6 @@ log "Publishing @elaraai/* JS packages to verdaccio"
 node scripts/publish-npm.mjs beta --registry "$URL/"
 log "Publishing the agent plugins to verdaccio"
 node scripts/publish-plugins.mjs beta --registry "$URL/"
-
-# ── 5. Publish east-c-cli launcher + host-platform package ──────────────────
-log "Publishing east-c-cli (launcher + ${TARGET})"
-PLAT="$WORK/plat" && mkdir -p "$PLAT"
-cp "libs/east-c/build/packages/east-c-cli/$BIN" "$PLAT/"
-cp "libs/east-c/packages/east-c-cli/LICENSE.md" "$PLAT/"
-node scripts/emit-east-c-platform-manifest.mjs --target "$TARGET" --version "$VERSION" --out "$PLAT/package.json"
-node scripts/emit-east-c-platform-readme.mjs   --target "$TARGET" --version "$VERSION" --out "$PLAT/README.md"
-( cd "$PLAT" && npm pack --pack-destination "$WORK" >/dev/null && npm publish "$WORK"/elaraai-east-c-cli-*.tgz --access public >/dev/null )
-
-LAUNCHER="$WORK/launcher"
-cp -r "libs/east-c/packages/east-c-cli" "$LAUNCHER"
-node scripts/inject-east-c-platform-deps.mjs --version "$VERSION" --file "$LAUNCHER/package.json"
-( cd "$LAUNCHER" && npm publish --access public >/dev/null )
 
 # ── 6. Install into a throwaway consumer and smoke-test ─────────────────────
 log "Installing published packages into a throwaway consumer"
@@ -243,6 +245,7 @@ cat > "$PROJ/package.json" <<EOF
   "dependencies": {
     "@elaraai/east-c-cli": "$VERSION",
     "@elaraai/east-node-cli": "$VERSION",
+    "@elaraai/e3": "$VERSION",
     "@elaraai/e3-cli": "$VERSION",
     "@elaraai/e3-core": "$VERSION",
     "@elaraai/e3-rack": "$VERSION",
@@ -378,5 +381,50 @@ console.log('ok');
 SMOKE
   echo -n "  e3-core runs a runner in its job launcher: "; ( cd "$PROJ" && node job-launcher-smoke.mjs )
 fi
+
+# ── 7. The e3 CLI alone runs a task ─────────────────────────────────────────
+# As whoever is handed a package installs e3: its CLI and nothing else, by npm
+# and by pnpm, which lay node_modules out differently. The package's task names
+# no runner, so it runs on the east-c that came with e3; no other runner is
+# installed. The consumer above exports the package.
+cat > "$PROJ/export-greeting.mjs" <<'SMOKE'
+import { East, StringType, variant } from '@elaraai/east';
+import e3 from '@elaraai/e3';
+
+const who = e3.input('who', StringType, variant('value', 'release'));
+const greeting = e3.task('greeting', [who], East.function([StringType], StringType, (_$, name) => East.str`hello ${name}`));
+await e3.export(e3.package('greet', '1.0.0', greeting), 'greet.zip');
+SMOKE
+( cd "$PROJ" && node export-greeting.mjs )
+for INSTALLER in npm pnpm; do
+  log "The e3 CLI alone, installed by ${INSTALLER}, runs a task that names no runner"
+  ALONE="$WORK/e3-alone-$INSTALLER" && mkdir -p "$ALONE"
+  cp "$NPMRC" "$ALONE/.npmrc"
+  cp "$PROJ/greet.zip" "$ALONE/"
+  cat > "$ALONE/package.json" <<EOF
+{
+  "name": "east-release-dryrun-e3-alone",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": { "@elaraai/e3-cli": "$VERSION" }
+}
+EOF
+  (
+    cd "$ALONE"
+    "$INSTALLER" install >/dev/null
+    for RUNNER in east-node east-py; do
+      if [ -e "node_modules/.bin/$RUNNER" ]; then echo "::error::installing the e3 CLI brought $RUNNER"; exit 1; fi
+    done
+    E3=./node_modules/.bin/e3
+    "$E3" repo create repo
+    "$E3" package import repo greet.zip
+    "$E3" workspace create repo ws
+    "$E3" workspace deploy repo ws greet@1.0.0
+    "$E3" dataflow run repo ws || { "$E3" task logs repo ws.greeting; exit 1; }
+    GREETING="$("$E3" dataset get repo ws.greeting)"
+    echo "  ws.greeting: $GREETING"
+    [ "$GREETING" = '"hello release"' ] || { echo "::error::expected \"hello release\""; exit 1; }
+  )
+done
 
 log "PASS — full @elaraai/* release installs + runs from verdaccio (${TARGET})"

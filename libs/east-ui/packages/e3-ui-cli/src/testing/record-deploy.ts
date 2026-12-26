@@ -11,8 +11,7 @@
  * Each test has a local repository of its own, its workspace on the release a
  * workspace was on; a package is exported, imported and deployed there on a
  * runner, and the plan the deploy made for each record handed back. e3 runs a
- * record's program on the east-c it finds, else on east-node, which this
- * package holds; whichever it finds is held to this checkout's build
+ * record's program on east-c, which is held to this checkout's build
  * (`runners.ts`).
  */
 
@@ -27,7 +26,8 @@ import {
     LocalStorage, LocalTaskRunner, RecordDeployRefusedError, packageImport, recordDescribe, recordHistory, repoInit, workspaceCreate, workspaceDeploy,
     workspaceGetDataset,
 } from '@elaraai/e3-core';
-import { assertThisTreesRunner, runnerFile } from './runners.js';
+import { runnerFile } from '@elaraai/e3-core/test';
+import { assertThisTreesRunner } from './runners.js';
 
 /** A package a spec deploys: what `e3.export` takes. */
 type Package = Parameters<typeof e3.export>[0];
@@ -82,12 +82,9 @@ export function recordDeploy(name: string, first: () => Package): RecordDeploy {
     };
 
     before(() => {
-        // A record's program runs on the east-c e3 finds, else on east-node: each one it finds is this checkout's.
-        const node = runnerFile('east-node', repoAt);
-        if (node === null) assert.fail('e3 finds no east-node, which this package\'s node_modules/.bin holds: run the spec from the package');
-        assertThisTreesRunner('east-node', node, repoAt);
-        const c = runnerFile('east-c', repoAt);
-        if (c !== null) assertThisTreesRunner('east-c', c, repoAt);
+        const eastC = runnerFile('east-c', repoAt);
+        if (eastC === null) assert.fail('e3 finds no east-c, which runs a record\'s programs: make -C libs/east-c build');
+        assertThisTreesRunner('east-c', eastC);
         scratch = mkdtempSync(join(tmpdir(), `e3-ui-${name}-`));
     });
 

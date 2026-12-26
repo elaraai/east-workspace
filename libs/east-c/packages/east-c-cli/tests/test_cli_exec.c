@@ -23,9 +23,17 @@
  * at a time (not on Windows, where this gate does not start a process it does
  * not wait for).
  *
+ * Every unit runs in a directory whose name holds letters outside ASCII, and
+ * DEEP_CASES again below a path longer than the 260 characters Windows held one
+ * to, where its long paths are turned on: this gate carries the CLI's own
+ * Windows settings (src/windows.manifest), so the name it makes is the name the
+ * unit must open.
+ *
  * First, whatever the corpus, a unit given no platform: its program calls one,
  * and fails naming it (#1031). The program and its unit are TypeScript-written
- * fixtures (generate_fixtures.mjs) east-py-cli's tests run too.
+ * fixtures (generate_fixtures.mjs) east-py-cli's tests run too. Then the same
+ * program given its platform, whose line reaches stdout with no byte added, a
+ * carriage return on Windows among them.
  *
  * Skips (exit 77) unless `make test-export` has produced the corpus. Run under
  * ASan/LSan the spawned CLI is itself instrumented, and its stderr is scanned
@@ -289,18 +297,6 @@ static void hold_case(const char *name, const char *dir, EastValue *expected, in
         size_t len = 0;
         uint8_t *said =
             fmt_path(path, sizeof(path), "%s.stderr.txt", dir) ? read_file(path, &len) : NULL;
-#ifdef _WIN32
-        /* A runner's stderr is a text stream, which Windows ends each line of
-         * with "\r\n": the gate holds the words, not the platform's line ends. */
-        if (said) {
-            size_t kept = 0;
-            for (size_t i = 0; i < len; i++)
-                if (!(said[i] == '\r' && i + 1 < len && said[i + 1] == '\n'))
-                    said[kept++] = said[i];
-            said[kept] = '\0';
-            len = kept;
-        }
-#endif
         size_t want = report ? strlen(report) : 0;
         CHECK(report && said && len >= want && memcmp(said + len - want, report, want) == 0,
               "%s: its stderr\n%s\ndoes not end with\n%s", name, said ? (const char *)said : "?",
@@ -375,6 +371,39 @@ static void test_case(const char *bin, const char *corpus, const char *scratch, 
         fmt_path(err, sizeof(err), "%s.stderr.txt", dir))
         hold_case(name, dir, expected, run_exec(bin, unit, err), false);
     east_value_release(expected);
+}
+
+/* Cases that between them read a program, read and write manifest directories
+ * and fold what they hold. */
+static const char *const DEEP_CASES[] = {"array-producer", "merge-folds-arrays",
+                                         "patch-every-segment"};
+#define NUM_DEEP_CASES (sizeof(DEEP_CASES) / sizeof(*DEEP_CASES))
+
+/* Runs DEEP_CASES below a path longer than 260 characters, which Windows opens
+ * only for a program that says it takes one, and only where the machine's
+ * long paths are turned on: elsewhere it says so, and runs none. */
+static void test_deep_paths(const char *bin, const char *corpus, const char *scratch)
+{
+    char deep[1024];
+    if (!fmt_path(deep, sizeof(deep), "%s", scratch)) return;
+    for (int level = 0; level < 3; level++) {
+        char name[101], next[1024];
+        memset(name, 'a' + level, sizeof(name) - 1);
+        name[sizeof(name) - 1] = '\0';
+        if (!fmt_path(next, sizeof(next), "%s/%s", deep, name)) return;
+        if (east_mkdir(next) != 0) {
+#ifdef _WIN32
+            printf("cli exec gate: no unit runs below a path longer than 260 characters: Windows' "
+                   "long paths are turned off here\n");
+#else
+            CHECK(false, "cannot create %s: %s", next, strerror(errno));
+#endif
+            return;
+        }
+        memcpy(deep, next, sizeof(deep));
+    }
+    for (size_t i = 0; i < NUM_DEEP_CASES; i++)
+        test_case(bin, corpus, deep, DEEP_CASES[i]);
 }
 
 #ifndef _WIN32
@@ -728,6 +757,35 @@ static void test_no_platform(const char *bin, const char *scratch)
         CHECK(!file_exists(path), "no platform: an output is written");
 }
 
+/* What a program prints reaches stdout as it printed it, byte for byte, on
+ * every system: the same program given its platform prints a line, and then
+ * `run` prints what it returned. */
+static void test_prints_its_own_bytes(const char *bin, const char *scratch)
+{
+    static const char want[] = "called\n1\n";
+    char out[8192], full[20000];
+    if (!fmt_path(out, sizeof(out), "%s/printed.txt", scratch)) return;
+#ifdef _WIN32
+    /* cmd.exe strips a leading quote unless the whole line is re-quoted. */
+    if (!fmt_path(full, sizeof(full),
+                  "\"\"%s\" run \"%s/platform_call.beast2\" -p east-c-std > \"%s\"\"", bin,
+                  EAST_CLI_FIXTURES, out))
+        return;
+#else
+    if (!fmt_path(full, sizeof(full),
+                  "\"%s\" run \"%s/platform_call.beast2\" -p east-c-std > \"%s\"", bin,
+                  EAST_CLI_FIXTURES, out))
+        return;
+#endif
+    CHECK(system(full) == 0, "prints its own bytes: the program did not run");
+    size_t len = 0;
+    uint8_t *printed = read_file(out, &len);
+    CHECK(printed && len == strlen(want) && memcmp(printed, want, len) == 0,
+          "prints its own bytes: %zu bytes, expected %zu:\n%s", len, strlen(want),
+          printed ? (const char *)printed : "?");
+    free(printed);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 3) {
@@ -745,13 +803,15 @@ int main(int argc, char **argv)
     }
     east_type_of_type_init();
     /* A unit refuses an output directory that holds anything, so every run
-     * starts from fresh copies. */
-    char scratch[] = "cli_exec_XXXXXX";
+     * starts from fresh copies. The letters are U+00E9 and U+6F22, as UTF-8:
+     * no one of Windows' older code pages for the West holds the second. */
+    char scratch[] = "cli_exec_\xc3\xa9\xe6\xbc\xa2_XXXXXX";
     if (!mkdtemp(scratch)) {
         fprintf(stderr, "cannot create a scratch directory\n");
         return 2;
     }
     test_no_platform(argv[1], scratch);
+    test_prints_its_own_bytes(argv[1], scratch);
     /* A path under the corpus has room for the corpus itself and a name after it. */
     char index[8192];
     if (corpus && !fmt_path(index, sizeof(index), "%s/index.beast2", corpus)) return 2;
@@ -777,6 +837,7 @@ int main(int argc, char **argv)
     }
     for (size_t i = 0; i < names->data.array.len; i++)
         test_case(argv[1], corpus, scratch, names->data.array.items[i]->data.string.data);
+    test_deep_paths(argv[1], corpus, scratch);
 #ifndef _WIN32
     test_patch_host(argv[1], corpus, scratch, NULL, -1);
     test_patch_host(argv[1], corpus, scratch, "the store is closed", -1);

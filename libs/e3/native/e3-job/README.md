@@ -65,7 +65,8 @@ installed. CI's Windows e3 job installs it before the tests.
 ## Distribution
 
 The launcher ships as the per-platform npm package `@elaraai/e3-job-win32-x64`
-(`os: win32`, `cpu: x64`), an optional dependency of `@elaraai/e3-core`, on the
+(`os: win32`, `cpu: x64` and `arm64`, whose Windows runs an x64 program as it
+is), an optional dependency of `@elaraai/e3-core`, on the
 same model as the east-c per-platform packages:
 
 - **Generated at release, never committed.** release.yml's `build-e3-job` job

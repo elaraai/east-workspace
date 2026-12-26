@@ -228,16 +228,34 @@ describe("FuncRuntime — call lifecycle", () => {
         assert.ok(equalFor(FunctionCallRequestType)(body, expected), `the order alone: ${printFor(FunctionCallRequestType)(body)}`);
     });
 
-    test("a failed program maps to failed status with its exit code and stderr", async () => {
+    test("a failed program maps to failed status, its message what the program raised, with its exit code and stderr", async () => {
         const { handle } = bound("checked_forecast");
         handle.call(1n, -1.0);
         await h.settle();
         assert.equal(handle.status().type, "failed");
         const err = handle.error();
-        assert.equal(err.type, "some");
-        assert.equal(err.value!.kind.type, "failed");
-        assert.match(err.value!.message, /exited with code 1/);
-        assert.match(err.value!.stderr, /growth must not be negative/);
+        assert.ok(err.type === "some" && err.value.kind.type === "failed");
+        assert.equal(err.value.kind.value.exitCode, 1n);
+        assert.equal(err.value.message, "growth must not be negative");
+        assert.match(err.value.stderr, /^Error: growth must not be negative\n {2}at /);
+    });
+
+    test("a call whose runner e3 could not start says why, and one whose runner said nothing its exit code", async () => {
+        const missing = "e3 cannot run east-c: it is not installed here";
+        for (const [stderr, message] of [
+            [`Error: ${missing}`, missing],
+            ["", "runner exited with code -1"],
+        ] as const) {
+            const { runtime, handle } = bound();
+            const api = createDefaultFunctionApi(h.e3.apiUrl, h.e3.repo, h.options);
+            runtime.initialize({
+                ...api,
+                call: async (...call) => ({ ...await api.call(...call), outcome: variant("failed", { exitCode: -1n }), stderr }),
+            }, h.workspace);
+            handle.call(1n, 1.0);
+            await h.settle();
+            assert.equal(handle.error().value!.message, message);
+        }
     });
 
     test("a call past its timeout maps to failed / timed_out", async (t) => {

@@ -270,7 +270,7 @@ describe('a local runner whose processes run as another user', {
     const object = await storage.objects.write(repo, encodeInSegmentsOf(TableType, 512)(rows));
     const owners: number[] = [];
 
-    const taken = await runIntake(watching(owners), repo, { source: { object }, type: toEastTypeValue(TableType) }, settings, new Map());
+    const taken = await runIntake(watching(owners), repo, { source: { object }, type: toEastTypeValue(TableType) }, settings);
 
     assert.ok(owners.length > 0 && owners.every((owner) => owner === uid), `the user wrote what it took in: ${owners.join(', ')}`);
     assert.deepEqual(notE3s(join(repo, 'objects')), [], 'every object is e3\'s own file');

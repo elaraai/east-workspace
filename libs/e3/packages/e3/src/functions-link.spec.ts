@@ -129,7 +129,7 @@ describe('export_ links East.importFunction references (#628)', () => {
 
   it('accepts a platform dependency the runner provides through its stock family', async () => {
     const greeting = input('greeting', StringType, variant('value', 'hello'));
-    // default runner: east-node + @elaraai/east-node-std, the family of east-py-std
+    // no runner named: the standard library, whichever runtime runs it, east-py-std's family
     const use = task('use_shout', [greeting], East.function([StringType], NullType, ($, s) => { $(sh(s)); }));
     const pkg = package_('importer', '1.0.0', use);
     const zipPath = path.join(tempDir, 'importer-file.zip');
@@ -147,6 +147,19 @@ describe('export_ links East.importFunction references (#628)', () => {
     await assert.rejects(
       export_(pkg, path.join(tempDir, 'bad-runner.zip'), { functions: [manifest] }),
       /task "use_shout" imports pricing\.shout, which calls platform function "log" provided by east-py-std, but its east-node runner lists @elaraai\/east-node-io/,
+    );
+  });
+
+  it('rejects a task that names no runner importing a function whose platform call is not the standard library\'s', async () => {
+    const query = East.platform('sqlite_query', [StringType], NullType);
+    const stored = East.exportFunctions('stored', '1.0.0', { run: East.function([StringType], NullType, ($, s) => { $(query(s)); }) },
+      { providers: { sqlite_query: 'east-py-io' } });
+    const run = East.importFunction('stored', 'run', FunctionType([StringType], NullType));
+    const greeting = input('greeting', StringType, variant('value', 'hello'));
+    const use = task('use_run', [greeting], East.function([StringType], NullType, ($, s) => { $(run(s)); }));
+    await assert.rejects(
+      export_(package_('importer', '1.0.0', use), path.join(tempDir, 'no-runner.zip'), { functions: [stored] }),
+      /task "use_run" imports stored\.run, which calls platform function "sqlite_query" provided by east-py-io, but it names no runner, and so has the standard library alone — give it a runner whose platforms list the package providing "sqlite_query"/,
     );
   });
 
@@ -228,7 +241,15 @@ describe('export_ links East.importFunction references (#628)', () => {
     }
   });
 
-  it('runnerProvides: exact names, stock families, custom runners', () => {
+  it('runnerProvides: exact names, stock families, custom runners, and no runner', () => {
+    // no runner named: the standard library's whole family, and nothing else
+    for (const standard of ['@elaraai/east-node-std', 'east-py-std', 'east-c-std']) {
+      assert.ok(runnerProvides(undefined, standard), standard);
+      assert.ok(runnerProvides(undefined, standard, 'fs_open_beast'), standard);
+    }
+    for (const other of ['east-py-io', '@elaraai/east-node-io', 'east-c-datascience', 'acme']) {
+      assert.ok(!runnerProvides(undefined, other), other);
+    }
     assert.ok(runnerProvides({ runtime: 'east-node', platforms: ['@elaraai/east-node-std'] }, 'east-py-std'));
     assert.ok(runnerProvides({ runtime: 'east-c', platforms: ['east-c-std'] }, '@elaraai/east-node-std'));
     assert.ok(!runnerProvides({ runtime: 'east-node', platforms: ['@elaraai/east-node-std'] }, 'east-py-datascience'));
@@ -382,7 +403,7 @@ describe('export_ resolves an imported workspace package itself (#652)', () => {
 
   it('each owner links against the manifest exported for its own runner, of the functions it imports',
     { skip: hasTools ? false : 'uv and east-py on PATH' }, async () => {
-      // A on the default runner imports the pure `triple`; B on an east-py
+      // A, naming no runner, imports the pure `triple`; B on an east-py
       // runner listing the workspace's `acme_platform` imports `shout`, whose
       // `my.log` that package provides. One export writes two manifests — one
       // per provider set, of the functions its owner imports — and each owner
@@ -403,7 +424,7 @@ describe('export_ resolves an imported workspace package itself (#652)', () => {
       const entries = await readZip(zipPath);
       assert.strictEqual(programOf(entries, 'use_triple').compile([])(4n), 13n);
       assert.strictEqual(countImports(programOf(entries, 'use_shout').ir), 0);
-      // B's providers are the runner's; an owner on the default runner importing `shout` has none for `my.log`
+      // B's providers are the runner's; an owner that names no runner importing `shout` has none for `my.log`
       const c = task('use_shout_default', [s], East.function([StringType], NullType, ($, x) => { $(shout(x)); }));
       await assert.rejects(
         inWorkspace(() => export_(package_('importer', '1.0.0', c), path.join(ws, 'unprovided.zip'))),
@@ -595,7 +616,7 @@ describe('export_ resolves an imported workspace package itself (#652)', () => {
     assert.deepStrictEqual(pythonProviders({ runtime: 'east-py', platforms: ['east-py-std', { custom: 'acme' }] }), ['acme', 'east-py-std']);
     assert.deepStrictEqual(pythonProviders({ runtime: 'east-node', platforms: [{ custom: '@acme/node-platform' }] }), []);
     assert.deepStrictEqual(pythonProviders({ runtime: 'custom', command: ['uv', 'run', 'east-py', 'run'] }), []);
-    assert.deepStrictEqual(pythonProviders(undefined), []);
+    assert.deepStrictEqual(pythonProviders(undefined), ['east-py-std'], 'no runner named: the standard library');
   });
 });
 
@@ -735,7 +756,7 @@ describe('export_ resolves an imported npm workspace package itself (#652)', () 
   });
 
   it('the node providers a runner implies', () => {
-    assert.deepStrictEqual(nodeProviders(undefined), []);
+    assert.deepStrictEqual(nodeProviders(undefined), ['@elaraai/east-node-std'], 'no runner named: the standard library');
     assert.deepStrictEqual(nodeProviders({ runtime: 'east-node', platforms: ['@elaraai/east-node-std', { custom: '@acme/api' }] }), ['@acme/api', '@elaraai/east-node-std']);
     assert.deepStrictEqual(nodeProviders({ runtime: 'east-py', platforms: ['east-py-std', 'east-py-io', { custom: 'acme' }] }), ['@elaraai/east-node-io', '@elaraai/east-node-std']);
     assert.deepStrictEqual(nodeProviders({ runtime: 'east-c', platforms: ['east-c-std'] }), ['@elaraai/east-node-std']);

@@ -48,19 +48,11 @@ test('a line per file as it finishes, naming the runner that took it in, and a s
   ]);
 });
 
-test('a runner that fell back says why once, on the first file it took in', () => {
+test('a file whose every piece an earlier intake finished names no runner', () => {
   const stream = fakeStream(false);
   const intake = intakeReporter(createProgress({ stream }), () => 0);
-  const fallback = 'east-c exited 2 without recording a result for the intake unit (Unknown command: exec)';
-  for (const path of ['inputs/a', 'inputs/b']) {
-    intake.report(event(path, { phase: 'done', bytes: 10 * MB, taken: 'taken', runners: ['east-node'], fallback }));
-  }
-  intake.report(event('inputs/c', { phase: 'done', bytes: 10 * MB, taken: 'taken', runners: [] }));
-  assert.deepStrictEqual(stream.chunks.join('').split('\n').filter(Boolean).slice(1, 4), [
-    `✔ a 10.0 MB in 0.0 s, taken in by east-node, since ${fallback}`,
-    '✔ b 10.0 MB in 0.0 s, taken in by east-node',
-    '✔ c 10.0 MB in 0.0 s, taken in from the pieces an earlier intake finished',
-  ]);
+  intake.report(event('inputs/a', { phase: 'done', bytes: 10 * MB, taken: 'taken', runners: [] }));
+  assert.strictEqual(stream.chunks.join('').split('\n').filter(Boolean)[1], '✔ a 10.0 MB in 0.0 s, taken in from the pieces an earlier intake finished');
 });
 
 test('on a terminal, the live line names the files in flight, their pieces, and the pace across them', () => {
