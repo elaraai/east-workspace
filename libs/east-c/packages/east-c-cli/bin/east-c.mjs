@@ -28,7 +28,8 @@ const require = createRequire(import.meta.url);
 // process.platform-process.arch -> published per-platform package suffix.
 const TARGETS = new Set(['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64']);
 
-const key = `${process.platform}-${process.arch}`;
+// Windows on ARM runs an x64 program as it is, and takes that one.
+const key = process.platform === 'win32' && process.arch === 'arm64' ? 'win32-x64' : `${process.platform}-${process.arch}`;
 if (!TARGETS.has(key)) {
     console.error(
         `east-c: no prebuilt binary for ${key}. Supported platforms: ${[...TARGETS].join(', ')}.`,

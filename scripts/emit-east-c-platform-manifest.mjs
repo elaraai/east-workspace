@@ -35,11 +35,12 @@ function parseArgs(argv) {
 }
 
 const TARGETS = {
-  'linux-x64':    { os: 'linux',  cpu: 'x64'   },
-  'linux-arm64':  { os: 'linux',  cpu: 'arm64' },
-  'darwin-arm64': { os: 'darwin', cpu: 'arm64' },
-  'darwin-x64':   { os: 'darwin', cpu: 'x64'   },
-  'win32-x64':    { os: 'win32',  cpu: 'x64'   },
+  'linux-x64':    { os: 'linux',  cpu: ['x64']   },
+  'linux-arm64':  { os: 'linux',  cpu: ['arm64'] },
+  'darwin-arm64': { os: 'darwin', cpu: ['arm64'] },
+  'darwin-x64':   { os: 'darwin', cpu: ['x64']   },
+  // Windows on ARM runs an x64 program as it is, so it is given this one
+  'win32-x64':    { os: 'win32',  cpu: ['x64', 'arm64'] },
 };
 
 const { target, version, out, package: which } = parseArgs(process.argv.slice(2));
@@ -65,7 +66,7 @@ const manifests = {
       directory: 'libs/east-c/packages/east-c-cli',
   },
   os: [spec.os],
-  cpu: [spec.cpu],
+  cpu: spec.cpu,
   // Per-platform packages ship ONLY the binary — no `bin` field. The `east-c`
   // bin is owned by the launcher (@elaraai/east-c-cli/bin/east-c.mjs), which
   // resolves this package and execs the binary. npm does not reliably link a
@@ -86,7 +87,7 @@ const manifests = {
       directory: 'libs/east-c/packages/east-c-datascience',
   },
   os: [spec.os],
-  cpu: [spec.cpu],
+  cpu: spec.cpu,
   // lib/ holds libeast-c-datascience and libeast-c-nn with every library they
   // load (scripts/stage-datascience.sh). libtorch is not in the tarball: the
   // postinstall fetches the pinned build into libtorch/ beside lib/
@@ -107,7 +108,7 @@ const manifests = {
       directory: 'libs/east-c/packages/east-c-llm',
   },
   os: [spec.os],
-  cpu: [spec.cpu],
+  cpu: spec.cpu,
   // lib/ holds libeast-c-llm, llama.cpp's libraries and every library they
   // load, and the third-party licences (scripts/stage-llm.sh). A model is never here.
   files: ['lib', 'README.md', 'LICENSE.md'],

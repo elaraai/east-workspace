@@ -8,8 +8,9 @@ target_link_libraries(east-c-cli east-c-std ${CMAKE_DL_LIBS})
 # third-party archives kept private, so nothing of theirs can interpose on a
 # package's own libraries. One published binary then serves every package.
 # Not on Windows, where the package is not published and an executable
-# exports nothing.
+# exports nothing. There its manifest has Windows take its paths as UTF-8.
 if(WIN32)
+    target_sources(east-c-cli PRIVATE src/windows.manifest)
     target_link_libraries(east-c-cli psapi)
 else()
     if(CMAKE_VERSION VERSION_LESS 3.24)

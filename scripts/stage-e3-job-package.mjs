@@ -70,7 +70,8 @@ const manifest = {
     directory: 'libs/e3/native/e3-job',
   },
   os: ['win32'],
-  cpu: ['x64'],
+  // Windows on ARM runs an x64 program as it is, so it is given this one
+  cpu: ['x64', 'arm64'],
   // No `bin` and no `exports`: e3-core resolves `${NAME}/e3-job.exe` by path.
   files: ['e3-job.exe', 'README.md', 'LICENSE.md'],
 };
@@ -82,7 +83,7 @@ fs.writeFileSync(path.join(out, 'README.md'), `# ${NAME}
 
 Windows has no process group a signal can address. Its container for "a process and everything it starts" is the Job Object, which Node cannot create. e3-core starts each runner through this launcher, which joins a new job that allows no breakaway and ends every member when its last handle closes, then runs the runner in it: stopping the runner ends the launcher, and with it every process the runner started — as does e3 exiting, or the runner exiting.
 
-This package is published as an **optional dependency** of \`@elaraai/e3-core\`, gated on the host's \`os\` / \`cpu\` so npm installs it only on Windows x64. There is no public API — install \`@elaraai/e3-core\` (or \`@elaraai/e3-cli\`) and it is used automatically. Without it, e3 on Windows runs runners directly and warns (\`E3_NO_JOB_LAUNCHER\`) that stopping one ends only the processes \`taskkill /T\` can find.
+This package is published as an **optional dependency** of \`@elaraai/e3-core\`, gated on the host's \`os\` / \`cpu\` so npm installs it only on Windows (x64, and ARM, which runs it as it is). There is no public API — install \`@elaraai/e3-core\` (or \`@elaraai/e3-cli\`) and it is used automatically. Without it, e3 on Windows runs runners directly and warns (\`E3_NO_JOB_LAUNCHER\`) that stopping one ends only the processes \`taskkill /T\` can find.
 
 ## Source
 

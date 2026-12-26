@@ -57,24 +57,25 @@ endif()
 # libcurl for fetch. On Windows it's vendored statically (Schannel) via the
 # top-level CMakeLists FetchContent; elsewhere it is the system's. macOS always
 # has one, and links it. On Linux a machine may have none (a slim Docker image),
-# and a program linked to it would not start there: it is built with libcurl's
-# headers alone, and the first request opens the library (src/fetch.c).
-if(WIN32 AND TARGET CURL::libcurl)
-    target_link_libraries(east-c-std PRIVATE CURL::libcurl)
-    target_compile_definitions(east-c-std PRIVATE EAST_HAS_CURL=1)
+# and a program linked to it would not start there: it is built with the
+# headers of the vendored release alone, whatever the machine building it has,
+# and the first request opens the library (src/fetch.c).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_fetch_has_curl ON)
+    target_compile_definitions(east-c-std PRIVATE EAST_CURL_AT_FETCH=1)
+    target_include_directories(east-c-std SYSTEM PRIVATE "${curl_SOURCE_DIR}/include")
+    target_link_libraries(east-c-std PRIVATE ${CMAKE_DL_LIBS})
 else()
-    find_package(CURL QUIET)
-    if(CURL_FOUND)
-        target_compile_definitions(east-c-std PRIVATE EAST_HAS_CURL=1)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            target_compile_definitions(east-c-std PRIVATE EAST_CURL_AT_FETCH=1)
-            target_include_directories(east-c-std PRIVATE
-                $<TARGET_PROPERTY:CURL::libcurl,INTERFACE_INCLUDE_DIRECTORIES>)
-            target_link_libraries(east-c-std PRIVATE ${CMAKE_DL_LIBS})
-        else()
-            target_link_libraries(east-c-std PRIVATE CURL::libcurl)
-        endif()
+    if(NOT WIN32)
+        find_package(CURL QUIET)
     endif()
+    if(TARGET CURL::libcurl)
+        set(_fetch_has_curl ON)
+        target_link_libraries(east-c-std PRIVATE CURL::libcurl)
+    endif()
+endif()
+if(_fetch_has_curl)
+    target_compile_definitions(east-c-std PRIVATE EAST_HAS_CURL=1)
 endif()
 
 # Compliance test runner (run via: make test-east-c-std). Built on every
@@ -127,9 +128,10 @@ set_tests_properties(std_platform PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_B
 # Fetch gate, against an HTTP server the test runs on the loopback address:
 # bodies and headers read as Node's fetch reads them, non-2xx answers, at most
 # 20 redirects and only to http or https, credentials kept to their origin,
-# and the method a 303 or a 301 is followed with. Where east-c-std has
-# libcurl, on POSIX; run under ASan/LSan for each request's allocations.
-if(NOT WIN32 AND CURL_FOUND)
+# the method a 303 or a 301 is followed with, which requests share a
+# connection, and the certificates trusted. Where east-c-std has libcurl, on
+# POSIX; run under ASan/LSan for each request's allocations.
+if(NOT WIN32 AND _fetch_has_curl)
     add_executable(test_fetch tests/test_fetch.c)
     target_link_libraries(test_fetch east-c-std Threads::Threads)
     add_test(NAME std_fetch COMMAND test_fetch)
@@ -139,7 +141,7 @@ endif()
 # Fetch gate where libcurl does not open: the program starts all the same, and
 # a request says what to install. The loader takes the empty libcurl.so.4 of
 # this folder before the system's.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CURL_FOUND)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_fetch_no_curl tests/test_fetch_no_curl.c)
     target_link_libraries(test_fetch_no_curl east-c-std)
     set(_no_curl "${CMAKE_CURRENT_BINARY_DIR}/no-curl")
