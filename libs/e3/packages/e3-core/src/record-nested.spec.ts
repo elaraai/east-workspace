@@ -466,29 +466,32 @@ describe('the nested series index on the real runners', () => {
   /**
    * Writes the seeded rows, then each of the issue's writes, then the reduce,
    * into each runtime's workspace — or, sent whole, into its own beside it —
-   * calling `after` with the states after each.
+   * calling `after` with the states after each, and the records it wrote.
    */
-  async function run(after: (what: string, ws: string, held: Record<string, string>) => Promise<void>, way: Way = 'patch'): Promise<void> {
+  async function run(
+    after: (what: string, ws: string, held: Record<string, string>, written: readonly string[]) => Promise<void>, way: Way = 'patch',
+  ): Promise<void> {
     for (const runtime of runtimes) {
       const ws = way === 'patch' ? runtime.ws : `${runtime.ws}-whole`;
       let rows = seeded();
       for (const { name } of RECORDS) await write(ws, name as keyof Rows, new SortedMap([], compareFor(StringType)), rows[name as keyof Rows], way);
-      await after('the seeded rows', runtime.ws, await state(ws));
+      await after('the seeded rows', runtime.ws, await state(ws), RECORDS.map(({ name }) => name));
       for (const step of writes()) {
         const next = step.next(rows);
         await write(ws, step.record, rows[step.record], next, way);
         rows = { ...rows, [step.record]: next };
-        await after(step.what, runtime.ws, await state(ws));
+        await after(step.what, runtime.ws, await state(ws), [step.record]);
       }
       const cleared = await recordMutate(storage, realRunner, repo, ws, 'machines', 'clear', [], { actor: 'cli:test' });
       assert.strictEqual(cleared.kind, 'committed', `${ws}: the reduce: ${cleared.kind === 'failed' ? cleared.stderr : cleared.kind}`);
-      await after('a reduce over every machine', runtime.ws, await state(ws));
+      await after('a reduce over every machine', runtime.ws, await state(ws), ['machines']);
     }
   }
 
   it('maintains every nested index, and every index carrying its lean rows, as a reindex rebuilds it, after each write, hash for hash, on each runtime', async () => {
-    await run(async (what, ws, maintained) => {
-      for (const { name } of RECORDS) {
+    await run(async (what, ws, maintained, written) => {
+      // A reindex builds however often it is asked, and a record not written since its last one is what that one was held to
+      for (const name of written) {
         const rebuilt = await recordReindex(storage, realRunner, repo, ws, name, { actor: 'cli:test' });
         assert.strictEqual(rebuilt.kind, 'committed', `${ws}: ${name}: ${rebuilt.kind === 'failed' ? rebuilt.stderr : rebuilt.kind}`);
       }

@@ -102,6 +102,8 @@ const sides: { of: string; runtime: string; records: string[]; zip: (dir: string
 ];
 
 describe('the edits and the loads a released e3 made to its records, made again by this build', {
+  // Each side writes to a repository of its own, a runner at a time: one after another they take most of a file's ten minutes on Windows
+  concurrency: 2,
   skip: runtimes.some(({ ws }) => ws === 'c') ? false : 'needs east-c on PATH, which the release ran them on',
 }, () => {
   it('has the release\'s answers to every write', () => {
