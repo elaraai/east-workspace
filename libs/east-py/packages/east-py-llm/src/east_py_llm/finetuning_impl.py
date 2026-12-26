@@ -50,6 +50,7 @@ from east_py_llm._tokenizer import (
     ChatMessage,
     format_chat_segments,
     format_sft_example_tokens,
+    opens_reasoning,
     split_atem_output,
 )
 from east_py_llm.types import (
@@ -537,11 +538,8 @@ def llm_finetune_grpo(
             )
             grammar = JsonSchemaPrefixValidator(schema)
         stop_strings = stop_strings_for_protocol([], protocol)
-        lazy_trigger = (
-            "to=user<|message|>"
-            if (grammar is not None and protocol == "atem" and effort != "none")
-            else None
-        )
+        reasons = opens_reasoning(protocol, effort)
+        lazy_trigger = "to=user<|message|>" if (grammar is not None and reasons) else None
 
         optimizer = torch.optim.AdamW(params, lr=base_lr, weight_decay=weight_decay)
         history: list[EastStruct] = []
@@ -625,7 +623,7 @@ def llm_finetune_grpo(
                 valid_full_ids: list[list[int]] = []
                 valid_rewards: list[float] = []
                 for gen_ids, raw_out, _fin in batch_gens:
-                    reas, raw_json = split_atem_output(raw_out, protocol)
+                    reas, raw_json = split_atem_output(raw_out, protocol, reasoning_opened=reasons)
                     ok, decoded, err_msg, err_ptr = decode_east_json_strict(T, raw_json)
                     cand_struct = mk_struct(
                         {

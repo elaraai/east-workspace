@@ -384,8 +384,18 @@ inline std::string sanitize_utf8_drop_incomplete_tail(std::string_view raw)
     return out;
 }
 
+/* Whether the generation prompt leaves the model in its private reasoning, not
+ * its answer. */
+inline bool opens_reasoning(const std::string &protocol, const std::string &effort)
+{
+    return protocol == "atem" && effort != "none";
+}
+
+/* A reply's private reasoning and its answer. One that ends before its answer
+ * opens is all reasoning where the prompt opened it (opens_reasoning), and its
+ * answer is empty. Byte-identical to east-py-llm's `split_atem_output`. */
 inline std::pair<std::optional<std::string>, std::string>
-split_atem_output(const std::string &raw, const std::string &protocol)
+split_atem_output(const std::string &raw, const std::string &protocol, bool reasoning_opened)
 {
     auto strip_trailing = [](std::string s) {
         for (const char *mk : {"<|eot|>", "<|im_end|>", "<|eot_id|>"}) {
@@ -399,10 +409,11 @@ split_atem_output(const std::string &raw, const std::string &protocol)
     }
     const std::string user_mk = "to=user<|message|>";
     size_t pos = raw.find(user_mk);
-    if (pos == std::string::npos) {
+    bool answered = pos != std::string::npos;
+    if (!answered && !reasoning_opened) {
         return {std::nullopt, strip_trailing(raw)};
     }
-    std::string reasoning = raw.substr(0, pos);
+    std::string reasoning = answered ? raw.substr(0, pos) : strip_trailing(raw);
     for (const char *tok :
          {"<|start|>assistant to=self<|message|>", "<|eom|>", "<|start|>assistant"}) {
         size_t idx = 0;
@@ -416,7 +427,7 @@ split_atem_output(const std::string &raw, const std::string &protocol)
     std::optional<std::string> r_opt =
         (a == std::string::npos) ? std::nullopt
                                  : std::optional<std::string>(reasoning.substr(a, b - a + 1));
-    std::string answer = strip_trailing(raw.substr(pos + user_mk.size()));
+    std::string answer = answered ? strip_trailing(raw.substr(pos + user_mk.size())) : "";
     return {r_opt, answer};
 }
 
@@ -602,9 +613,19 @@ inline StrictDecodeResult decode_east_json_strict(EastType *target_type, std::st
         east_json_reader_free(reader);
         return out;
     }
+    ValuePtr held(val);
+    /* An answer with prose after it is not one */
+    if (!east_json_reader_expect_end(reader, &err)) {
+        const char *rptr = east_json_reader_error_pointer(reader);
+        out.parse_error = err ? std::string(err) : "expected end of document";
+        out.parse_pointer = rptr ? std::string(rptr) : "";
+        if (err) std::free(err);
+        east_json_reader_free(reader);
+        return out;
+    }
     east_json_reader_free(reader);
     out.ok = true;
-    out.value = ValuePtr(val);
+    out.value = std::move(held);
     return out;
 }
 

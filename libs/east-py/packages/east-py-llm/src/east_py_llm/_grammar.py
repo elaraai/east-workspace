@@ -11,8 +11,11 @@ and decodes the completed JSON strictly via ``JsonReader.open_value_text``.
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
 import re
+from collections import deque
 from enum import IntEnum
 from typing import Any
 
@@ -33,6 +36,8 @@ _ASCII_DIGITS = set("0123456789")
 _WS = set(" \t\r\n")
 _ESCAPES = set('"\\/bfnrtu')
 _DAYS_IN_MONTH = (0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+# How deep a document may nest, well inside python's own recursion limit
+_MAX_DEPTH = 400
 
 
 def _is_leap_year(year: int) -> bool:
@@ -50,6 +55,23 @@ def _valid_east_scalar_json(raw_slice: str, scalar_type: EastType) -> bool:
             reader.close()
     except Exception:
         return False
+
+
+def _literal(value: Any) -> str:
+    """The one JSON text the validator takes for a constant, a member of an enum or a field's name."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def _canonical(text: str) -> str:
+    """A JSON value's text with its keys in order and one spelling to a number, to tell two apart by."""
+    return json.dumps(
+        json.loads(text, parse_int=float), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+
+
+def _may_go_on(s: str, end: int) -> bool:
+    """Whether a value that is whole at ``end`` is a number the text stops in, which more digits may follow."""
+    return end >= len(s) and s[end - 1] in _ASCII_DIGITS
 
 
 def _skip_ws(s: str, i: int) -> int:
@@ -221,8 +243,19 @@ def _parse_json_number(
     return ParseState.COMPLETE, j
 
 
+def _two_digits_ok(digits: str, low: int, high: int) -> bool:
+    """Whether two digits, or the first of them, are or can become a number from ``low`` to ``high``."""
+    if len(digits) == 1:
+        return low // 10 <= int(digits) <= high // 10
+    return low <= int(digits) <= high
+
+
 def _datetime_prefix_ok(text: str) -> bool:
-    """Validate a partial RFC 3339 date-time prefix (completed tokens use ``JsonReader``)."""
+    """Whether a partial RFC 3339 date-time can be finished as one East reads.
+
+    A completed one goes through ``JsonReader``. Second 60 is left out: East reads
+    it at the end of a UTC day alone, which the offset still to come decides.
+    """
     n = len(text)
     for idx in range(min(n, 19)):
         ch = text[idx]
@@ -237,23 +270,18 @@ def _datetime_prefix_ok(text: str) -> bool:
                 return False
         elif ch not in _ASCII_DIGITS:
             return False
-    if n >= 7:
-        month = int(text[5:7])
-        if not (1 <= month <= 12):
+    if text[:4] == "0000":  # East's first year is 1
+        return False
+    if n >= 6 and not _two_digits_ok(text[5:7], 1, 12):
+        return False
+    if n >= 9:
+        year, month = int(text[0:4]), int(text[5:7])
+        max_day = 28 if (month == 2 and not _is_leap_year(year)) else _DAYS_IN_MONTH[month]
+        if not _two_digits_ok(text[8:10], 1, max_day):
             return False
-    if n >= 10:
-        year = int(text[0:4])
-        month = int(text[5:7])
-        day = int(text[8:10])
-        max_day = 29 if (month == 2 and _is_leap_year(year)) else (28 if month == 2 else _DAYS_IN_MONTH[month])
-        if not (1 <= day <= max_day):
+    for at, high in ((11, 23), (14, 59), (17, 59)):
+        if n > at and not _two_digits_ok(text[at : at + 2], 0, high):
             return False
-    if n >= 13 and int(text[11:13]) > 23:
-        return False
-    if n >= 16 and int(text[14:16]) > 59:
-        return False
-    if n >= 19 and int(text[17:19]) > 60:
-        return False
     if n <= 19:
         return True
 
@@ -263,6 +291,8 @@ def _datetime_prefix_ok(text: str) -> bool:
         frac_start = pos
         while pos < n and text[pos] in _ASCII_DIGITS:
             pos += 1
+        if pos - frac_start > 3:  # East keeps milliseconds: more digits say nothing, without end
+            return False
         if pos == n:
             return True
         if pos == frac_start:
@@ -271,23 +301,29 @@ def _datetime_prefix_ok(text: str) -> bool:
     tz = text[pos:]
     if tz in ("Z", "z"):
         return True
-    if tz[0] not in ("+", "-"):
-        return False
-    if len(tz) > 6:
+    if tz[0] not in ("+", "-") or len(tz) > 6:
         return False
     for k, ch in enumerate(tz[1:], start=1):
-        if k == 3:
-            if ch != ":":
-                return False
-        elif ch not in _ASCII_DIGITS:
+        if ch != ":" if k == 3 else ch not in _ASCII_DIGITS:
             return False
-    if len(tz) >= 3 and int(tz[1:3]) > 23:
+    if len(tz) >= 2 and not _two_digits_ok(tz[1:3], 0, 23):
         return False
-    return not (len(tz) == 6 and int(tz[4:6]) > 59)
+    if len(tz) >= 5 and not _two_digits_ok(tz[4:6], 0, 59):
+        return False
+    # An offset does not reach past East's first day, or its last: the least it can become, in minutes
+    least = tz + "+00:00"[len(tz) :]
+    offset, minute = (int(hm[0:2]) * 60 + int(hm[3:5]) for hm in (least[1:], text[11:16]))
+    if tz[0] == "+":
+        return text[:10] != "0001-01-01" or offset <= minute
+    return text[:10] != "9999-12-31" or offset <= 24 * 60 - 1 - minute
 
 
 class JsonSchemaPrefixValidator:
-    """Prefix-validates partial JSON strings against an East JSON Schema."""
+    """Prefix-validates partial JSON strings against an East JSON Schema.
+
+    A prefix is accepted only where it can still be finished: a set takes no comma
+    once it holds every value it can, nor an element that could only repeat one.
+    """
 
     def __init__(self, schema: dict[str, Any]) -> None:
         self.root_schema = schema
@@ -404,7 +440,7 @@ class JsonSchemaPrefixValidator:
         *,
         utf8_tail: bytes = b"",
     ) -> tuple[ParseState, int]:
-        if depth > 48:
+        if depth > _MAX_DEPTH:
             return ParseState.INVALID, i
         schema = self._resolve(raw_schema)
         i = _skip_ws(s, i)
@@ -443,15 +479,13 @@ class JsonSchemaPrefixValidator:
             return _finish_union(best_complete, best_prefix)
 
         if "const" in schema:
-            lit = json.dumps(schema["const"], separators=(",", ":"), ensure_ascii=False)
-            return _match_literal(s, i, lit, utf8_tail=utf8_tail)
+            return _match_literal(s, i, _literal(schema["const"]), utf8_tail=utf8_tail)
 
         if "enum" in schema and isinstance(schema["enum"], list):
             best_complete = None
             best_prefix = None
             for val in schema["enum"]:
-                lit = json.dumps(val, separators=(",", ":"), ensure_ascii=False)
-                st, end = _match_literal(s, i, lit, utf8_tail=utf8_tail)
+                st, end = _match_literal(s, i, _literal(val), utf8_tail=utf8_tail)
                 if st == ParseState.COMPLETE and (best_complete is None or end > best_complete):
                     best_complete = end
                 elif st == ParseState.PREFIX and (best_prefix is None or end > best_prefix):
@@ -551,10 +585,10 @@ class JsonSchemaPrefixValidator:
         item_schema = schema.get("items")
         min_items = int(schema.get("minItems", 0))
         max_items = schema.get("maxItems")
-        unique_items = bool(schema.get("uniqueItems", False))
-        is_east_dict = schema.get("x-east-type") == "Dict"
-        seen_items: set[str] | None = set() if unique_items else None
-        seen_dict_keys: set[str] | None = set() if is_east_dict else None
+        # A Dict's entries differ by key, a Set's elements whole
+        by_key = schema.get("x-east-type") == "Dict" and "key" in (self._ordered_keys(item_schema or {}) or ())
+        unique = by_key or bool(schema.get("uniqueItems", False))
+        seen: set[str] = set()
 
         if s[j] == "]":
             return (ParseState.COMPLETE, j + 1) if min_items == 0 else (ParseState.INVALID, j)
@@ -571,25 +605,19 @@ class JsonSchemaPrefixValidator:
                 sub = {}
             elem_start = j
             st, j = self._parse_node(sub, s, j, depth + 1, utf8_tail=utf8_tail)
-            if st != ParseState.COMPLETE:
+            if st == ParseState.INVALID:
                 return st, j
-            if seen_items is not None or seen_dict_keys is not None:
-                try:
-                    parsed_elem = json.loads(s[elem_start:j])
-                except json.JSONDecodeError:
+            if st == ParseState.PREFIX or _may_go_on(s, j):
+                # Bytes of an unfinished character are in a string, which has no end of values
+                if unique and not utf8_tail and self._only_repeats(sub, s, elem_start, seen, by_key=by_key):
                     return ParseState.INVALID, elem_start
-                if seen_items is not None:
-                    canon = json.dumps(parsed_elem, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-                    if canon in seen_items:
-                        return ParseState.INVALID, elem_start
-                    seen_items.add(canon)
-                if seen_dict_keys is not None and isinstance(parsed_elem, dict) and "key" in parsed_elem:
-                    key_canon = json.dumps(
-                        parsed_elem["key"], sort_keys=True, separators=(",", ":"), ensure_ascii=False
-                    )
-                    if key_canon in seen_dict_keys:
-                        return ParseState.INVALID, elem_start
-                    seen_dict_keys.add(key_canon)
+                return ParseState.PREFIX, j
+            if unique:
+                element = s[elem_start:j]
+                value = _canonical(_literal(json.loads(element)["key"]) if by_key else element)
+                if value in seen:
+                    return ParseState.INVALID, elem_start
+                seen.add(value)
             idx += 1
             j = _skip_ws(s, j)
             if j < 0:
@@ -606,7 +634,119 @@ class JsonSchemaPrefixValidator:
             if j < 0:
                 return ParseState.INVALID, i
             if j >= n:
-                return (ParseState.INVALID, j) if utf8_tail else (ParseState.PREFIX, j)
+                if utf8_tail or (
+                    unique
+                    and isinstance(item_schema, dict)
+                    and self._only_repeats(item_schema, s, n, seen, by_key=by_key)
+                ):
+                    return ParseState.INVALID, j
+                return ParseState.PREFIX, j
+
+    def _only_repeats(
+        self, item: dict[str, Any], s: str, i: int, seen: set[str], *, by_key: bool
+    ) -> bool:
+        """Whether every element that finishes the one started at ``s[i:]`` is one ``seen`` already."""
+        if not seen:
+            return False
+        if by_key:
+            fields = self._fields_finishing(item, s, i, len(seen))
+            values = fields["key"] if fields is not None else None
+        else:
+            values = self._finishing(item, s, i, len(seen))
+        return values is not None and values <= seen
+
+    def _finishing(
+        self, schema: dict[str, Any], s: str, i: int, limit: int
+    ) -> set[str] | None:
+        """The values that finish the one started at ``s[i:]``, or every value of the type at the
+        end of ``s``: their canonical texts, or ``None`` for more than ``limit``.
+
+        East keeps to immutable types in a set and in a dict's keys, so an array here is none of
+        its own. A recursive type (``$ref``) has no end of values.
+        """
+        i = _skip_ws(s, i)
+        rest = s[i:]
+        branches = schema.get("oneOf") or schema.get("anyOf")
+        found: set[str] = set()
+        if isinstance(branches, list):
+            for branch in branches:
+                if rest and self._parse_node(branch, s, i, 0)[0] == ParseState.INVALID:
+                    continue
+                values = self._finishing(branch, s, i, limit)
+                if values is None:
+                    return None
+                found |= values
+        elif "const" in schema or "enum" in schema or schema.get("type") in ("null", "boolean"):
+            members = (
+                [schema["const"]]
+                if "const" in schema
+                else schema.get("enum", [None] if schema.get("type") == "null" else [True, False])
+            )
+            found = {_canonical(text) for text in map(_literal, members) if text.startswith(rest)}
+        elif schema.get("x-east-type") == "Integer":
+            digits = deque([rest[1:]])
+            while digits and len(found) <= limit:
+                text = digits.popleft()
+                if text not in ("", "-"):
+                    found.add(f'"{text}"')
+                digits.extend(
+                    text + ch
+                    for ch in "-0123456789"
+                    if self._pattern_prefix_ok(text + ch, "", east_type="Integer")
+                )
+        elif schema.get("x-east-type") == "DateTime":
+            if not re.search(r"(?:[Zz]|[+-]\d\d:\d\d)$", rest):
+                return None
+            found = {f'{rest}"'}
+        else:
+            fields = self._fields_finishing(schema, s, i, limit)
+            if fields is None or any(values is None for values in fields.values()):
+                return None
+            each = [(name, sorted(values or ())) for name, values in sorted(fields.items())]
+            if math.prod(len(values) for _, values in each) > limit:
+                return None
+            for row in itertools.product(*(values for _, values in each)):
+                found.add(
+                    "{" + ",".join(f"{_literal(name)}:{v}" for (name, _), v in zip(each, row, strict=True)) + "}"
+                )
+        return found if len(found) <= limit else None
+
+    def _fields_finishing(
+        self, schema: dict[str, Any], s: str, i: int, limit: int
+    ) -> dict[str, set[str] | None] | None:
+        """What :meth:`_finishing` gives of each field of the struct started at ``s[i:]``.
+
+        ``None`` where the schema is not a struct's, whose fields are all there and in order.
+        """
+        props = schema.get("properties")
+        if not isinstance(props, dict) or self._ordered_keys(schema) is None:
+            return None
+        n = len(s)
+        j = _skip_ws(s, i)
+        j = _skip_ws(s, j + 1) if j < n else n
+        out: dict[str, set[str] | None] = {}
+        for at, (name, sub) in enumerate(props.items()):
+            # Past the comma, the name and the colon, as far as the text has them
+            for part in ([","] if at else []) + [_literal(name), ":"]:
+                j = _skip_ws(s, j + len(part)) if s.startswith(part, j) else n
+            if j < n:
+                st, end = self._parse_node(sub, s, j, 0)
+                if st == ParseState.COMPLETE and not _may_go_on(s, end):
+                    out[name] = {_canonical(s[j:end])}
+                    j = _skip_ws(s, end)
+                    continue
+            out[name] = self._finishing(sub, s, j, limit)
+            j = n
+        return out
+
+    @staticmethod
+    def _ordered_keys(schema: dict[str, Any]) -> list[str] | None:
+        """A struct's field names, which come in order and all of them; ``None`` for another object."""
+        props = schema.get("properties")
+        required = schema.get("required")
+        if schema.get("additionalProperties") is not False or not isinstance(props, dict):
+            return None
+        return list(props) if isinstance(required, list) and set(required) == set(props) else None
 
     def _parse_object(
         self,
@@ -630,56 +770,34 @@ class JsonSchemaPrefixValidator:
         props: dict[str, Any] = raw_props if isinstance(raw_props, dict) else {}
         required = set(schema.get("required", [])) if isinstance(schema.get("required"), list) else set()
         add_props = schema.get("additionalProperties", True)
-        ordered_keys: list[str] | None = (
-            list(props.keys())
-            if (add_props is False and props and required == set(props.keys()))
-            else None
-        )
+        ordered_keys = self._ordered_keys(schema)
         seen_keys: set[str] = set()
 
         if s[j] == "}":
             return (ParseState.COMPLETE, j + 1) if not required else (ParseState.INVALID, j)
 
         while True:
-            expected_key = (
-                ordered_keys[len(seen_keys)]
-                if (ordered_keys is not None and len(seen_keys) < len(ordered_keys))
-                else None
-            )
-            if ordered_keys is not None and expected_key is None:
-                return ParseState.INVALID, j
-            kst, kend, kraw = _parse_json_string(s, j, utf8_tail=utf8_tail)
-            if kst == ParseState.INVALID:
-                return ParseState.INVALID, j
-            if kst == ParseState.PREFIX:
-                if add_props is False and props:
-                    # Verify partial key matches next required property (or any remaining allowed property)
-                    partial_bytes = (kraw[1:] if len(kraw) >= 1 else "").encode("utf-8") + utf8_tail
-                    if expected_key is not None:
-                        if not expected_key.encode("utf-8").startswith(partial_bytes):
-                            return ParseState.INVALID, j
-                    elif not any(
-                        k.encode("utf-8").startswith(partial_bytes) and k not in seen_keys
-                        for k in props
-                    ):
-                        return ParseState.INVALID, j
-                return ParseState.PREFIX, kend
-            try:
-                key = str(json.loads(kraw))
-            except json.JSONDecodeError:
-                return ParseState.INVALID, j
-            if key in seen_keys:
-                return ParseState.INVALID, j
-            if expected_key is not None and key != expected_key:
-                return ParseState.INVALID, j
-            if key in props:
+            if add_props is False:
+                # One of the names there are: the next of a struct's, or any not used yet
+                left = [k for k in props if k not in seen_keys]
+                key, kst, kend = "", ParseState.INVALID, j
+                for name in left[:1] if ordered_keys is not None else left:
+                    st, end = _match_literal(s, j, _literal(name), utf8_tail=utf8_tail)
+                    if st != ParseState.INVALID:
+                        key, kst, kend = name, st, end
+                        if st == ParseState.COMPLETE:
+                            break
+                if kst != ParseState.COMPLETE:
+                    return kst, kend
                 val_schema = props[key]
-            elif add_props is False:
-                return ParseState.INVALID, j
-            elif isinstance(add_props, dict):
-                val_schema = add_props
             else:
-                val_schema = {}
+                kst, kend, kraw = _parse_json_string(s, j, utf8_tail=utf8_tail)
+                if kst != ParseState.COMPLETE:
+                    return kst, kend if kst == ParseState.PREFIX else j
+                key = str(json.loads(kraw))
+                if key in seen_keys:
+                    return ParseState.INVALID, j
+                val_schema = props.get(key, add_props if isinstance(add_props, dict) else {})
             seen_keys.add(key)
 
             j = _skip_ws(s, kend)
@@ -712,7 +830,7 @@ class JsonSchemaPrefixValidator:
                 )
             if s[j] != ",":
                 return ParseState.INVALID, j
-            if add_props is False and props and len(seen_keys) >= len(props):
+            if add_props is False and len(seen_keys) >= len(props):
                 return ParseState.INVALID, j
             j = _skip_ws(s, j + 1)
             if j < 0:
@@ -766,6 +884,7 @@ def decode_east_json_strict(
         reader = JsonReader.open_value_text(text, "")
         try:
             val = reader.read_value(target_type)
+            reader.expect_end()  # an answer with prose after it is not one
             return True, val, None, None
         finally:
             reader.close()

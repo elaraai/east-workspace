@@ -1451,10 +1451,9 @@ class GgufCausalLM:
                     allowed = self._allowed_tokens_for_grammar(
                         logits, grammar, json_prefix, piece_bytes, eos_ids, greedy=greedy
                     )
-                    if allowed is not None:
-                        mask = torch.full_like(logits, float("-inf"))
-                        mask[allowed] = logits[allowed]
-                        logits = mask
+                    mask = torch.full_like(logits, float("-inf"))
+                    mask[allowed] = logits[allowed]
+                    logits = mask
 
                 tok_id = self._sample_token(logits, temperature, top_p, top_k, min_p, gens[orig])
                 if tok_id in eos_ids:
@@ -1619,7 +1618,11 @@ class GgufCausalLM:
         eos_ids: set[int],
         *,
         greedy: bool = False,
-    ) -> list[int] | None:
+    ) -> list[int]:
+        """The tokens the schema takes after ``prefix``, the likeliest first.
+
+        Raises where there is none: an answer never goes on without its schema.
+        """
         vocab = logits.shape[0]
         # Fast top-k scan first (avoids sorting 202K vocab on every decode step)
         k_fast = min(vocab, 64 if greedy else 512)
@@ -1639,11 +1642,11 @@ class GgufCausalLM:
                 valid.append(tid)
                 if greedy:
                     return valid
-        if valid or k_fast >= vocab:
-            return valid if valid else None
+        if valid:
+            return valid
 
         # Fallback: scan full sorted vocabulary if no top-k candidate matched
-        order = torch.argsort(logits, descending=True).tolist()
+        order = torch.argsort(logits, descending=True).tolist() if k_fast < vocab else []
         for tid in order[k_fast:]:
             if tid in eos_ids:
                 if grammar.check_bytes(prefix) == ParseState.COMPLETE:
@@ -1658,7 +1661,12 @@ class GgufCausalLM:
                 valid.append(tid)
                 if greedy or len(valid) >= 32:
                     return valid
-        return valid if valid else None
+        if not valid:
+            raise RuntimeError(
+                "no token of this model goes on with the answer under its JSON Schema, which so far is "
+                + repr(prefix.decode("utf-8", errors="replace"))
+            )
+        return valid
 
     def _sample_token(
         self,

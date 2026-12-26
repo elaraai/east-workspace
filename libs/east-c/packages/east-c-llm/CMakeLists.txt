@@ -91,6 +91,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 add_dependencies(test_llm_compliance east-c-llm)
 
+# What llm_common.h makes of a model's text, with no model (ctest)
+add_executable(test_llm_common tests/test_llm_common.cc)
+target_include_directories(test_llm_common PRIVATE
+    src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../east-c-datascience/src)
+target_include_directories(test_llm_common SYSTEM PRIVATE
+    "${EAST_LLAMA_PREFIX}/include"
+    "${EAST_LLAMA_PREFIX}/include/llama-common")
+target_link_libraries(test_llm_common PRIVATE east-c ${_llama_libs} ${CMAKE_DL_LIBS})
+set_target_properties(test_llm_common PROPERTIES BUILD_RPATH "${EAST_LLAMA_PREFIX}/lib")
+add_test(NAME llm_common COMMAND test_llm_common)
+
 # Hardened as east-c is (east_c_harden, packages/east-c/CMakeLists.txt). The
 # libraries it links prebuilt are as their own build made them.
 get_property(_east_c_llm_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
