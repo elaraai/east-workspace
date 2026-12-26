@@ -13,8 +13,9 @@ const example = East.platform("__PACKAGE_NAME__.example", [ArrayType(FloatType)]
 //    package's `east_functions`), referred to by package, name and type. At export
 //    e3 finds the package in the uv workspace, exports its functions (east-py
 //    export-functions) and embeds the IR in the task: the deployed program is pure
-//    IR, so the task runs on the DEFAULT runner (east-node) with no python at run
-//    time. The type must equal the exported one exactly — e3 checks it at export.
+//    IR, so the task runs on the DEFAULT runner (east-c, which comes with e3) with
+//    no python at run time. The type must equal the exported one exactly — e3
+//    checks it at export.
 const scale = East.importFunction(
   "__PACKAGE_NAME__",
   "scale",
