@@ -19,7 +19,7 @@ import {
 } from '@elaraai/e3-core/portable';
 import { locateAll, type KeyBound, type KeySearchTarget, type Located } from './key-search.js';
 import {
-  backendIdOf, comparators, DeadlinePassedError, decodedSegments, onReleaseDecodedSegments, Pace, reached, readFence, rowsBefore, rowUnder,
+  backendIdOf, comparators, DeadlinePassedError, eachSegment, onReleaseDecodedSegments, Pace, reached, readFence, rowsBefore, rowUnder,
   SegmentCorruptError, segmentForKey, segmentOfRow,
 } from './segments.js';
 import { openIndexForRead, VirtualCompositeIndex, type IndexReader, type RowPart, type RowSpan } from './virtual-index.js';
@@ -374,29 +374,43 @@ async function rowsIn(
 ): Promise<unknown[]> {
   if (segments instanceof VirtualCompositeIndex) return segments.rowsIn(storage, repo, spans, part, deadline);
   const { cumulative } = segments;
-  const touched: number[] = [];
+  // What is taken of each segment, and where in the answer it goes: known from
+  // the manifest's counts, so a segment is let go once its rows are taken. The
+  // spans ascend, so each segment's runs lie together.
+  const touched: { segments: DatasetSegments; index: number; runs: { from: number; to: number; at: number }[] }[] = [];
+  let size = 0;
   for (const { from, to } of spans) {
-    if (to <= from) continue;
-    for (let s = segmentOfRow(cumulative, from), last = segmentOfRow(cumulative, to - 1); s <= last; s++) touched.push(s);
-  }
-  if (touched.length === 0) return [];
-  const decoded = await decodedSegments(storage, repo, segments, touched, deadline);
-  const pace = new Pace();
-  const out: unknown[] = [];
-  for (const { from, to } of spans) {
-    let row = from;
-    while (row < to) {
-      const s = segmentOfRow(cumulative, row);
-      const base = rowsBefore(cumulative, s);
-      const end = Math.min(to, cumulative[s]!);
-      const segment = decoded.get(s);
-      if (segment === undefined) return reached(out, 'row');
-      for (let i = row - base; i < end - base; i++) out.push(part(segment, i));
+    for (let row = from; row < to;) {
+      const index = segmentOfRow(cumulative, row);
+      const base = rowsBefore(cumulative, index);
+      const end = Math.min(to, cumulative[index]!);
+      const run = { from: row - base, to: end - base, at: size };
+      const last = touched[touched.length - 1];
+      if (last?.index === index) last.runs.push(run);
+      else touched.push({ segments, index, runs: [run] });
+      size += end - row;
       row = end;
-      if (pace.due()) await pace.turn();
     }
   }
-  return out;
+  const pace = new Pace();
+  const out: unknown[] = new Array(size);
+  // How far the answer reaches: up to the first segment left unread
+  let reach = size;
+  await eachSegment(storage, repo, touched, deadline, async (segment, at) => {
+    const { runs } = touched[at]!;
+    if (segment === undefined) {
+      reach = Math.min(reach, runs[0]!.at);
+      return;
+    }
+    if (runs[0]!.at >= reach) return;
+    for (const run of runs) {
+      for (let i = run.from; i < run.to; i++) out[run.at + i - run.from] = part(segment, i);
+      if (pace.due()) await pace.turn();
+    }
+  });
+  if (reach === size) return out;
+  out.length = reach;
+  return reached(out, 'row');
 }
 
 /**
@@ -417,14 +431,83 @@ export function collectionOf(typeValue: EastTypeValue, elements: readonly unknow
 }
 
 /**
- * The rows a Dict holds under some keys — each read from the segment its fence
- * places the key in, every such segment read once, several at a time, through
- * the kept segments, and searched by bisection.
+ * What a Dict holds under some keys, each made into an answer — read from the
+ * segment its fence places the key in, every such segment read once, several at
+ * a time, through the kept segments, searched by bisection for its keys, and
+ * let go.
  *
  * @remarks
- * Given a deadline (#1836), no segment read starts past it, and the rows are
+ * Given a deadline (#1836), no segment read starts past it, and the answers are
  * those of the first keys the segments read reach, up to the first key whose
  * segment was left unread.
+ *
+ * @typeParam T - What each key is answered with
+ * @param storage - The backend the Dict is read through
+ * @param repo - The repository it is in
+ * @param segments - The opened Dict
+ * @param keys - The keys, in any order
+ * @param deadline - When no segment read may start, on `Date.now()`'s clock, if any
+ * @param answer - Makes a key's answer, of the key, the row it is at or would
+ *   take in the Dict's order, and the `[key, value]` pair held under it, if any
+ * @returns Each key's answer, in the keys' order: every key's, or under a
+ *   deadline the first so many, at least one
+ * @throws {SegmentCorruptError} When a segment does not hold what its manifest
+ *   says of it
+ * @throws {DeadlinePassedError} When the deadline passed before the first key's
+ *   segment was read
+ *
+ * @example
+ * ```ts
+ * // The position of each key, whether or not the Dict holds it
+ * const positions = await underKeys(storage, repo, segments, keys, undefined, (_key, row) => row);
+ * ```
+ */
+export async function underKeys<T>(
+  storage: StorageBackend, repo: string, segments: DatasetSegments, keys: readonly unknown[], deadline: number | undefined,
+  answer: (key: unknown, row: number, pair: readonly [unknown, unknown] | undefined) => T,
+): Promise<T[]> {
+  const cmp = comparators(segmentKeyTypeOf(segments.typeValue)!);
+  const out: T[] = new Array(keys.length);
+  // The keys each segment can hold, by their places, in the order first named
+  const owned = new Map<number, number[]>();
+  const empty = segments.segmentCount === 0;
+  const firstFence = empty ? undefined : readFence(segments, 0);
+  for (const [i, key] of keys.entries()) {
+    if (empty || cmp(key, firstFence) < 0) {
+      out[i] = answer(key, 0, undefined);
+      continue;
+    }
+    const owner = segmentForKey(segments, key);
+    const places = owned.get(owner);
+    if (places === undefined) owned.set(owner, [i]);
+    else places.push(i);
+  }
+  const needed = [...owned].map(([index, places]) => ({ segments, index, places }));
+  const pace = new Pace();
+  // How far the answers reach: up to the first key whose segment was left unread
+  let reach = keys.length;
+  await eachSegment(storage, repo, needed, deadline, async (segment, at) => {
+    const { index, places } = needed[at]!;
+    if (segment === undefined) {
+      reach = Math.min(reach, places[0]!);
+      return;
+    }
+    const base = rowsBefore(segments.cumulative, index);
+    for (const i of places) {
+      if (i >= reach) return;
+      // A key past the segment's last sits where the next segment begins.
+      const { at: row, pair } = rowUnder(segment, cmp, keys[i]);
+      out[i] = answer(keys[i], base + row, pair);
+      if (pace.due()) await pace.turn();
+    }
+  });
+  if (reach === keys.length) return out;
+  out.length = reach;
+  return reached(out, 'key');
+}
+
+/**
+ * The rows a Dict holds under some keys ({@link underKeys}).
  *
  * @param storage - The backend the Dict is read through
  * @param repo - The repository it is in
@@ -441,35 +524,7 @@ export function collectionOf(typeValue: EastTypeValue, elements: readonly unknow
 export async function rowsByKey(
   storage: StorageBackend, repo: string, segments: DatasetSegments, keys: readonly unknown[], deadline?: number,
 ): Promise<option<unknown>[]> {
-  if (keys.length === 0 || segments.segmentCount === 0) return keys.map(() => none);
-  const cmp = comparators(segmentKeyTypeOf(segments.typeValue)!);
-  const firstFence = readFence(segments, 0);
-  const owners: number[] = new Array(keys.length);
-  const needed: number[] = [];
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!;
-    if (cmp(key, firstFence) < 0) {
-      owners[i] = -1;
-    } else {
-      const owner = segmentForKey(segments, key);
-      owners[i] = owner;
-      needed.push(owner);
-    }
-  }
-  const decoded = needed.length === 0 ? new Map() : await decodedSegments(storage, repo, segments, needed, deadline);
-  const rows: option<unknown>[] = [];
-  for (const [i, key] of keys.entries()) {
-    const owner = owners[i]!;
-    if (owner < 0) {
-      rows.push(none);
-      continue;
-    }
-    const segment = decoded.get(owner);
-    if (segment === undefined) return reached(rows, 'key');
-    const { pair } = rowUnder(segment, cmp, key);
-    rows.push(pair === undefined ? none : some(pair[1]));
-  }
-  return rows;
+  return underKeys(storage, repo, segments, keys, deadline, (_key, _row, pair): option<unknown> => (pair === undefined ? none : some(pair[1])));
 }
 
 /**

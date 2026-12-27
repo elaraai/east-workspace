@@ -479,16 +479,70 @@ export interface SegmentRef {
 }
 
 /**
- * The segments of one or more collections a request touches, read under the
- * single {@link SEGMENT_READ_CONCURRENCY} limit through the kept segments: what
+ * Reads segments of one or more collections through the kept segments,
+ * {@link SEGMENT_READ_CONCURRENCY} at a time, and gives each to `take` as it
+ * lands, one after another. A read that takes what it needs of each holds no
+ * more of them than are read at once, however many it touches, beside those the
+ * backend keeps.
+ *
+ * @remarks
+ * The segments start in the order named, and land in any. Given a deadline
+ * (#1836), no read starts once it has passed: a segment the backend already
+ * keeps landed costs no read and is given whatever the time, and one left
+ * unread is given as `undefined`. Every segment named before the first left
+ * unread was started before it, and is given. This is the one place a read asks
+ * its deadline: what is done with a segment in hand costs no read, and goes on
+ * whatever the time.
+ *
+ * A segment counts as in hand until what `take` returns settles, so one that
+ * gives the event loop its turns ({@link Pace}) holds the next read off.
+ *
+ * @param storage - The backend the collections are read through
+ * @param repo - The repository they are in
+ * @param refs - The segments, no two the same, in priority order
+ * @param deadline - When no read may start, on `Date.now()`'s clock, if any
+ * @param take - Takes what the read needs of a segment, or hears that it was
+ *   left unread, with its place in `refs`
+ * @throws {SegmentCorruptError} When a segment does not hold what its manifest
+ *   says of it
+ * @throws What `take` throws: no segment starts after it
+ *
+ * @example
+ * ```ts
+ * // The first key of each segment, holding eight segments at most
+ * const firsts: unknown[] = new Array(refs.length);
+ * await eachSegment(storage, repo, refs, undefined, (segment, at) => { firsts[at] = segment!.key(0); });
+ * ```
+ */
+export async function eachSegment(
+  storage: StorageBackend,
+  repo: string,
+  refs: readonly SegmentRef[],
+  deadline: number | undefined,
+  take: (segment: DecodedSegment | undefined, at: number) => void | Promise<void>,
+): Promise<void> {
+  let before: Promise<unknown> = Promise.resolve();
+  await eachAtMost([...refs.keys()], SEGMENT_READ_CONCURRENCY, async (at) => {
+    const { segments, index } = refs[at]!;
+    const segment = await decodedSegment(storage, repo, segments, index, !pastDeadline(deadline));
+    // One is taken at a time: several that each worked between their own turns
+    // would hold the event loop for all of theirs together.
+    const taken = before.then(() => take(segment, at));
+    before = taken.catch(() => { /* raised by the read it is of */ });
+    await taken;
+  });
+}
+
+/**
+ * The segments of one or more collections a request touches, read together
+ * ({@link eachSegment}) and held until its answer is made: what
  * {@link decodedSegments} reads one collection by.
  *
  * @remarks
  * Duplicate `(segments, index)` references are deduplicated in first-seen
  * order, which is the order they are read in. Given a deadline, no read starts
  * once it has passed; segments already kept landed are still returned with no
- * store read. This is the one place a read asks its deadline: what is done with
- * the segments in hand costs no read, and goes on whatever the time.
+ * store read.
  *
  * @param storage - The backend the collections are read through
  * @param repo - The repository they are in
@@ -518,17 +572,15 @@ export async function decodedSegmentsAcross(
     }
   }
   const out = new Map<DatasetSegments, Map<number, DecodedSegment>>();
-  await eachAtMost(wanted, SEGMENT_READ_CONCURRENCY, async ({ segments, index }) => {
-    const segment = decodedSegment(storage, repo, segments, index, !pastDeadline(deadline));
-    if (segment !== undefined) {
-      const resolved = await segment;
-      let byIndex = out.get(segments);
-      if (byIndex === undefined) {
-        byIndex = new Map();
-        out.set(segments, byIndex);
-      }
-      byIndex.set(index, resolved);
+  await eachSegment(storage, repo, wanted, deadline, (segment, at) => {
+    if (segment === undefined) return;
+    const { segments, index } = wanted[at]!;
+    let byIndex = out.get(segments);
+    if (byIndex === undefined) {
+      byIndex = new Map();
+      out.set(segments, byIndex);
     }
+    byIndex.set(index, segment);
   });
   return out;
 }
