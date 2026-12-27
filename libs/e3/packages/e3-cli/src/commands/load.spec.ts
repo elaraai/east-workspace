@@ -5,14 +5,16 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   ArrayType,
+  EastTypeType,
   IntegerType,
   StringType,
   StructType,
   decodeBeast2,
+  printFor,
   toEastTypeValue,
   variant,
 } from '@elaraai/east';
@@ -27,6 +29,7 @@ import {
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
 import { parseDeliveryText, parseLoadSpec, loadCommand, resolveDatasetHashRef } from './load.js';
 import { getCommand, parseGetFormat } from './get.js';
+import { setCommand } from './set.js';
 
 const DeliveryRow = StructType({ id: StringType, qty: IntegerType });
 const DeliveryArray = ArrayType(DeliveryRow);
@@ -119,7 +122,7 @@ describe('e3 load and e3 dataset get -o (CLI unit)', () => {
     assert.equal(noSrc.exitCode, 1);
     assert.match(noSrc.stderr, /Provide a delivery file/);
 
-    const both = await withExitCapture(() => loadCommand(repo, 'orders.erp', 'a.json', { workspace: 'main', hash: 'a'.repeat(64) }));
+    const both = await withExitCapture(() => loadCommand(repo, 'orders.erp', 'a.east', { workspace: 'main', hash: 'a'.repeat(64) }));
     assert.equal(both.exitCode, 1);
     assert.match(both.stderr, /Specify only one/);
 
@@ -136,7 +139,22 @@ describe('e3 load and e3 dataset get -o (CLI unit)', () => {
     assert.match(own.stderr, /solution mutation source/i);
   });
 
-  it('resolveDatasetHashRef resolves @.inputs.<name> and @<name>, and parseDeliveryText reports both East and JSON errors on stdin', async () => {
+  it('loadCommand and setCommand refuse a .json and a .csv file, naming what they read', async () => {
+    for (const [name, text] of [['rows.json', '[{"id":"A","qty":"1"}]'], ['rows.csv', 'id,qty\nA,1\n']] as const) {
+      const file = join(tempDir, name);
+      writeFileSync(file, text);
+
+      const loaded = await withExitCapture(() => loadCommand(repo, 'orders.erp', file, { workspace: 'main' }));
+      assert.equal(loaded.exitCode, 1);
+      assert.match(loaded.stderr, /Unsupported delivery extension '\.(json|csv)'\. Use \.beast2, \.east, -, @<dataset>, --from-file, or --hash/);
+
+      const set = await withExitCapture(() => setCommand(repo, 'main.feed', file, { type: printFor(EastTypeType)(toEastTypeValue(DeliveryArray)) }));
+      assert.equal(set.exitCode, 1);
+      assert.match(set.stderr, /Unknown file extension: \.(json|csv)\. Supported: \.beast2, \.east/);
+    }
+  });
+
+  it('resolveDatasetHashRef resolves @.inputs.<name> and @<name>', async () => {
     await workspaceSetDataset(storage, repo, 'main', [variant('field', 'inputs'), variant('field', 'feed')], [
       { id: 'A', qty: 11n },
       { id: 'B', qty: 22n },
@@ -151,11 +169,19 @@ describe('e3 load and e3 dataset get -o (CLI unit)', () => {
       () => resolveDatasetHashRef({ type: 'local', path: repo }, 'main', '@'),
       /Invalid dataset reference/,
     );
+  });
 
-    assert.throws(
-      () => parseDeliveryText('-', Buffer.from('not-east-and-not-json!!!', 'utf-8'), toEastTypeValue(DeliveryArray)),
-      /Failed to parse stdin delivery as East \(.+\) or JSON \(.+\)/,
-    );
+  it('parseDeliveryText reads East text from stdin and a .east file, a line end after it, and refuses JSON', () => {
+    const rows = [{ id: 'A', qty: 11n }];
+    const type = toEastTypeValue(DeliveryArray);
+    const text = Buffer.from(`${printFor(DeliveryArray)(rows)}\n`, 'utf-8');
+    for (const ext of ['-', '.east']) {
+      assert.deepEqual(decodeBeast2(parseDeliveryText(ext, text, type)).value, rows);
+    }
+
+    const json = Buffer.from('[{"id":"A","qty":"11"}]', 'utf-8');
+    assert.throws(() => parseDeliveryText('-', json, type), /Failed to parse stdin delivery: .+/);
+    assert.throws(() => parseDeliveryText('.east', json, type), /Failed to parse \.east delivery: .+/);
   });
 
   it('getCommand -o streams segmented collection datasets to .beast2 and formats to json/east files', async () => {

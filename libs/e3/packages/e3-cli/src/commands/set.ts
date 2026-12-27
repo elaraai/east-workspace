@@ -9,8 +9,7 @@
  * Usage:
  *   e3 dataset set . ws.name ./data.beast2
  *   e3 dataset set . ws.name ./data.east
- *   e3 dataset set . ws.name ./data.json --type ".Integer"
- *   e3 dataset set . ws.name ./data.csv --type-file schema.east
+ *   e3 dataset set . ws.name ./data.east --type ".Integer"
  *   e3 dataset set . ws.name --from-file ./deliveries/TABLE.beast2
  *   e3 dataset set https://server/repos/myrepo ws.name ./data.east
  *
@@ -40,11 +39,8 @@ import {
 import {
   decodeBeast2,
   parseFor,
-  fromJSONFor,
-  decodeCsvFor,
   EastTypeType,
   type EastTypeValue,
-  type StructTypeValue,
   parseInferred,
   toEastTypeValue,
 } from '@elaraai/east';
@@ -186,35 +182,8 @@ export async function setCommand(
         }
         break;
       }
-      case '.json': {
-        if (!providedType) {
-          exitError('JSON files require --type or --type-file. Example: --type ".Integer"');
-        }
-        const content = fileContent.toString('utf-8');
-        const jsonValue = JSON.parse(content);
-        const fromJSON = fromJSONFor(providedType);
-        value = fromJSON(jsonValue);
-        type = providedType;
-        break;
-      }
-      case '.csv': {
-        if (!providedType) {
-          exitError('CSV files require --type or --type-file. Example: --type-file schema.east');
-        }
-        if (providedType.type !== 'Array') {
-          exitError('CSV files require an Array type. Example: --type ".Array .Struct [...]"');
-        }
-        const elementType = providedType.value as EastTypeValue;
-        if (elementType.type !== 'Struct') {
-          exitError('CSV files require Array of Struct type. Example: --type ".Array .Struct [{name: \\"x\\", type: .Integer}]"');
-        }
-        const decoder = decodeCsvFor(elementType as StructTypeValue);
-        value = decoder(fileContent);
-        type = providedType;
-        break;
-      }
       default:
-        exitError(`Unknown file extension: ${ext}. Supported: .beast2, .east, .json, .csv`);
+        exitError(`Unknown file extension: ${ext}. Supported: .beast2, .east`);
     }
 
     if (location.type === 'local') {

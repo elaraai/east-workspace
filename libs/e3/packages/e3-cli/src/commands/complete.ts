@@ -29,7 +29,7 @@ import { buildWorkspaceIndex } from '../path-resolver.js';
 const TOP_LEVEL = [
   'repo', 'package', 'workspace', 'dataset', 'task', 'dataflow', 'auth',
   'run', 'call', 'mutate', 'load', 'seed', 'history', 'compact', 'reindex', 'verify',
-  'watch', 'convert', 'completion',
+  'watch', 'completion',
 ];
 
 /** Subcommand names per noun group. */

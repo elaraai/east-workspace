@@ -9,8 +9,8 @@
  *
  * Usage:
  *   e3 load <repo> -w <ws> <record>.<source> ./delivery.beast2
- *   e3 load <repo> -w <ws> <record>.<source> ./delivery.east|.json|.csv
- *   e3 load <repo> -w <ws> <record>.<source> -                (stdin)
+ *   e3 load <repo> -w <ws> <record>.<source> ./delivery.east
+ *   e3 load <repo> -w <ws> <record>.<source> -                (East text on stdin)
  *   e3 load <repo> -w <ws> <record>.<source> @.inputs.erp     (existing dataset)
  *   e3 load <repo> -w <ws> <record>.<source> --from-file ./huge.beast2
  *   e3 load <repo> -w <ws> <record>.<source> --hash <sha256>
@@ -18,14 +18,7 @@
 
 import { readFile, stat } from 'node:fs/promises';
 import { extname } from 'node:path';
-import {
-  decodeCsvFor,
-  fromJSONFor,
-  parseFor,
-  some,
-  type EastTypeValue,
-  type StructTypeValue,
-} from '@elaraai/east';
+import { parseFor, some, type EastTypeValue } from '@elaraai/east';
 import {
   COMPOSITE_SOURCE_NAME,
   MAX_LOAD_BYTES,
@@ -97,52 +90,14 @@ async function readStdinUtf8(): Promise<string> {
   return Buffer.concat(chunks).toString('utf-8');
 }
 
-/** Parses text delivery input (`.east`, `.json`, `.csv`, or `-` stdin) into BEAST2 bytes. */
+/** Parses a delivery of East text, a `.east` file's or stdin's (`-`), into BEAST2 bytes. */
 export function parseDeliveryText(ext: string, raw: Buffer, deliveryType: EastTypeValue): Uint8Array {
-  let value: unknown;
-  switch (ext) {
-    case '.east': {
-      const parsed = parseFor(deliveryType)(raw.toString('utf-8'));
-      if (!parsed.success) throw new Error(`Failed to parse .east delivery: ${parsed.error}`);
-      value = parsed.value;
-      break;
-    }
-    case '.json': {
-      const jsonVal: unknown = JSON.parse(raw.toString('utf-8'));
-      value = fromJSONFor(deliveryType)(jsonVal);
-      break;
-    }
-    case '.csv': {
-      if (deliveryType.type !== 'Array') {
-        throw new Error('CSV delivery requires a source whose deliveryType is an Array of Struct');
-      }
-      const elem = deliveryType.value as EastTypeValue;
-      if (elem.type !== 'Struct') {
-        throw new Error('CSV delivery requires a source whose deliveryType is an Array of Struct');
-      }
-      value = decodeCsvFor(elem as StructTypeValue)(raw);
-      break;
-    }
-    case '-': {
-      const text = raw.toString('utf-8').trim();
-      const eastParsed = parseFor(deliveryType)(text);
-      if (eastParsed.success) {
-        value = eastParsed.value;
-      } else {
-        try {
-          const jsonVal: unknown = JSON.parse(text);
-          value = fromJSONFor(deliveryType)(jsonVal);
-        } catch (jsonErr) {
-          const jsonMsg = jsonErr instanceof Error ? jsonErr.message : String(jsonErr);
-          throw new Error(`Failed to parse stdin delivery as East (${eastParsed.error}) or JSON (${jsonMsg})`);
-        }
-      }
-      break;
-    }
-    default:
-      throw new Error(`Unsupported delivery extension '${ext}'. Use .beast2, .east, .json, .csv, -, @<dataset>, --from-file, or --hash`);
+  if (ext !== '.east' && ext !== '-') {
+    throw new Error(`Unsupported delivery extension '${ext}'. Use .beast2, .east, -, @<dataset>, --from-file, or --hash`);
   }
-  return encodeDatasetBlob(deliveryType, value);
+  const parsed = parseFor(deliveryType)(raw.toString('utf-8'));
+  if (!parsed.success) throw new Error(`Failed to parse ${ext === '-' ? 'stdin' : '.east'} delivery: ${parsed.error}`);
+  return encodeDatasetBlob(deliveryType, parsed.value);
 }
 
 async function resolveRemoteManualSource(

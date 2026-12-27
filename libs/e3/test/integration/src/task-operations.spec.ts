@@ -99,7 +99,7 @@ describe('task operations - basic repository functionality', () => {
   it('help commands work', async () => {
     // Test that help commands exit successfully
     // Top-level commands
-    const topCommands = ['dataflow', 'run', 'convert'];
+    const topCommands = ['dataflow', 'run'];
     // Subcommands under repo, package, workspace
     const subCommands = [
       ['repo', 'create'],

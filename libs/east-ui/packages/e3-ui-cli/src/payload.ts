@@ -11,8 +11,8 @@
  * via `decodeBeast2For(IRType)` and compiles in-browser. The Node→browser
  * serialization boundary decouples the two `@elaraai/east` instances.
  *
- * Format is auto-detected from the file extension (mirroring `e3 convert` /
- * `e3 dataset set`), with an explicit `--from` override.
+ * Format is auto-detected from the file extension, with an explicit `--from`
+ * override.
  *
  * @packageDocumentation
  */
