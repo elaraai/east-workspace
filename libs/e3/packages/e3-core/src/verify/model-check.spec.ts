@@ -10,6 +10,7 @@ import {
   assertModelHolds,
   canonicalStateKey,
   compositeRecordCommitGcModel,
+  deployBesideMutationsModel,
   fedLoadDataflowModel,
   fnv1a128Hex,
   formatModelViolation,
@@ -435,6 +436,39 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
         assert.equal(res.violation?.kind, 'invariant');
         if (res.violation?.kind === 'invariant') {
           assert.equal(res.violation.property, 'no-dangling-ref');
+        }
+      });
+    }
+
+    for (const resets of [false, true]) {
+      const deploy = resets ? 'a deploy that resets the record' : 'a deploy that migrates the record';
+
+      it(`proves ${deploy}, killed at any step, beside two mutations and two-sweep GC, where any lock may run out at any step`, () => {
+        const res = assertModelHolds(deployBesideMutationsModel({ resets }));
+        assert.ok(res.exploredStates > 10_000, `expected every interleaving of the steps, got ${res.exploredStates} states`);
+      });
+
+      it(`catches ${deploy} writing over a mutation already answered (negative control)`, () => {
+        const res = modelCheck(deployBesideMutationsModel({ resets, deployWritesUnchecked: true }));
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') {
+          assert.equal(res.violation.property, 'answered-is-kept');
+          assert.equal(res.violation.trace.at(-1)?.action, 'deploy:write-ref');
+        }
+      });
+
+      it(`catches a mutation running the old package's program over what ${deploy} left (negative control)`, () => {
+        const unasked = deployBesideMutationsModel({ resets, migrationsUnasked: true });
+        const res = modelCheck(unasked);
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') assert.equal(res.violation.property, 'rows-of-its-own-package');
+
+        // With no deploy killed, it takes a lock that ran out
+        const unkilled = modelCheck({ ...deployBesideMutationsModel({ resets, migrationsUnasked: true, maxCrashes: 0 }) });
+        assert.equal(unkilled.violation?.kind, 'invariant');
+        if (unkilled.violation?.kind === 'invariant') {
+          assert.equal(unkilled.violation.property, 'rows-of-its-own-package');
+          assert.ok(unkilled.violation.trace.some(({ action }) => action.endsWith(':lease-runs-out')));
         }
       });
     }
