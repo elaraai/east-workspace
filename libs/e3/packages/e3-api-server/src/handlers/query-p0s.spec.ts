@@ -19,7 +19,8 @@ import {
   encodeBeast2SegmentsFor, none, some, toEastTypeValue, variant,
 } from '@elaraai/east';
 import {
-  DatasetPathError, InMemoryTransferBackend, PayloadTooLargeError, RecordHistoryDepthError, datasetWrite, plainState, repoInit, writeRecordState,
+  DatasetPathError, InMemoryTransferBackend, PayloadTooLargeError, RecordHistoryDepthError, WorkspaceConflictError, datasetWrite, plainState, repoInit,
+  writeRecordState,
 } from '@elaraai/e3-core';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import {
@@ -111,7 +112,7 @@ async function seedRecord(storage: InMemoryStorage, n: number, perSegment = 20):
   }));
   await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
     packageName: 'plans', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
-  })));
+  })), null);
   await storage.datasets.write(REPO, WS, 'inputs/dict', variant('value', { hash: dictHash, versions: new Map() }));
   await storage.datasets.write(REPO, WS, 'inputs/empty', variant('value', { hash: emptyDictHash, versions: new Map() }));
   await storage.datasets.write(REPO, WS, 'records/plans', variant('value', { hash: stateHash, versions: new Map() }));
@@ -633,7 +634,7 @@ describe('HTTP route hardening, validation, CORS, ETags, and Cache-Control', () 
     }));
     await storage.refs.workspaceWrite(REPO, 'hist-ws', encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'hist', packageVersion: '1.0.0', packageHash: histPkg, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     await storage.datasets.write(REPO, 'hist-ws', 'records/rec_a', variant('value', { hash: dictHash, versions: new Map([['.records.rec_a', cA]]) }));
     await storage.datasets.write(REPO, 'hist-ws', 'records/rec_b', variant('value', { hash: dictHash, versions: new Map([['.records.rec_b', cB]]) }));
     const leakAttempt = await recApp.request(`/api/repos/${REPO}/workspaces/hist-ws/records/rec_a/history?from=${cB}`);
@@ -716,7 +717,7 @@ describe('PR 3.1 e3-api-server hardening: decodeBody limits, 413/400 error mappi
     assert.equal(((await expLimit.json()) as { error: { type: string } }).error.type, 'bad_request');
   });
 
-  it('returns HTTP 413 (not 200 internal) across all 8 routes for deflate bombs, and 400 for Beast2LimitError & RecordHistoryDepthError', async () => {
+  it('returns HTTP 413 (not 200 internal) across all 8 routes for deflate bombs, 400 for Beast2LimitError & RecordHistoryDepthError, and 409 for a write another\'s refused', async () => {
     const storage = new InMemoryStorage();
     await seedRecord(storage, 5, 5);
     const transfer = new InMemoryTransferBackend({ storage, getRepoPath: () => REPO });
@@ -751,7 +752,7 @@ describe('PR 3.1 e3-api-server hardening: decodeBody limits, 413/400 error mappi
     }));
     await storage.refs.workspaceWrite(REPO, 'put-ws', encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'put-pkg', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     await storage.datasets.write(REPO, 'put-ws', 'inputs/note', variant('value', { hash: noteHash, versions: new Map() }));
 
     const bomb = encodeBeast2For(StringType)('Q'.repeat(66 * 1024 * 1024));
@@ -775,12 +776,13 @@ describe('PR 3.1 e3-api-server hardening: decodeBody limits, 413/400 error mappi
       assert.equal(res.headers.get('Cache-Control'), 'no-store', label);
     }
 
-    // e3ErrorHandler maps RecordHistoryDepthError, Beast2LimitError, DatasetPathError -> 400 and PayloadTooLargeError -> 413
+    // e3ErrorHandler maps RecordHistoryDepthError, Beast2LimitError, DatasetPathError -> 400, WorkspaceConflictError -> 409 and PayloadTooLargeError -> 413
     const errApp = new Hono();
     errApp.onError(e3ErrorHandler);
     errApp.get('/depth', () => { throw new RecordHistoryDepthError('plans', 50_000); });
     errApp.get('/limit', () => { throw new Beast2LimitError('maxEntries', 70_000, null, 'too many entries'); });
     errApp.get('/path', () => { throw new DatasetPathError(WS, 'bad', 'invalid segment'); });
+    errApp.get('/conflict', () => { throw new WorkspaceConflictError(WS); });
     errApp.get('/large', () => { throw new PayloadTooLargeError('too big'); });
 
     const rDepth = await errApp.request('/depth');
@@ -794,6 +796,12 @@ describe('PR 3.1 e3-api-server hardening: decodeBody limits, 413/400 error mappi
     const rPath = await errApp.request('/path');
     assert.equal(rPath.status, 400);
     assert.equal(((await rPath.json()) as { error: { type: string } }).error.type, 'bad_request');
+
+    const rConflict = await errApp.request('/conflict');
+    assert.equal(rConflict.status, 409);
+    assert.deepEqual(await rConflict.json(), {
+      error: { type: 'workspace_conflict', message: `workspace '${WS}' was changed by another writer, and that change was not written over` },
+    });
 
     const rLarge = await errApp.request('/large');
     assert.equal(rLarge.status, 413);

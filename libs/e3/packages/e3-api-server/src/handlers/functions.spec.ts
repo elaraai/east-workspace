@@ -382,7 +382,7 @@ describe('draft access', () => {
     await storage.refs.packageWrite(REPO, 'plans', '1.0.0', pkg);
     await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'plans', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     await storage.datasets.write(REPO, WS, 'records/jobs', variant('value', { hash: state, versions: new Map([['.records.jobs', genesis]]) }));
 
     // Each reducer's run leaves a state the store holds, and the function answers

@@ -16,9 +16,10 @@ import {
   DataflowRunType, E3_RELEASE, ExecutionOwnerType, ExecutionStatusType, RepositoryRecordType, RepositoryUpgradeProgressType, dataflowForce,
   type DataflowRun, type DatasetRef, type ExecutionOwner, type ExecutionStatus, type RepositoryUpgradeProgress,
 } from '@elaraai/e3-types';
-import { ExecutionCorruptError } from '../errors.js';
+import { ExecutionCorruptError, WorkspaceConflictError } from '../errors.js';
 import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
+import { removeAsRead } from './dataset-ref-store.js';
 import { MALFORMED_HASHES, MALFORMED_IDS, MALFORMED_NAMES, hashRefusal, idRefusal, nameRefusal } from './malformed.js';
 import type { BackendSetup } from './setup.js';
 
@@ -167,8 +168,8 @@ export function refStoreTests(setup: BackendSetup): void {
       const { storage, repo } = await setup(t);
       assert.equal(await storage.refs.workspaceRead(repo, 'ws'), null);
       assert.deepEqual([...await storage.refs.workspaceReadAll(repo)], [], 'a repository with no workspace has no records');
-      await storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([1, 2, 3]));
-      await storage.refs.workspaceWrite(repo, 'other', new Uint8Array([4]));
+      await storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([1, 2, 3]), null);
+      await storage.refs.workspaceWrite(repo, 'other', new Uint8Array([4]), null);
       assert.deepEqual(new Uint8Array((await storage.refs.workspaceRead(repo, 'ws'))!), new Uint8Array([1, 2, 3]));
       assert.deepEqual((await storage.refs.workspaceList(repo)).sort(), ['other', 'ws']);
       const all = await storage.refs.workspaceReadAll(repo);
@@ -215,10 +216,58 @@ export function refStoreTests(setup: BackendSetup): void {
       assert.deepEqual(await states.getEventsSince(repo, 'ws', runId, 0), [], 'and their events');
       assert.equal((await storage.refs.workspaceSweep(repo)).status, 'done', 'a sweep with nothing left to do is done at once');
 
-      await storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([5]));
+      await storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([5]), null);
       assert.deepEqual(await storage.datasets.list(repo, 'ws'), [], 'a workspace made under the name has no ref of the one removed');
       assert.deepEqual(await storage.refs.dataflowRunList(repo, 'ws'), [], 'nor its runs');
       assert.equal(await states.readLatest(repo, 'ws'), null, 'nor their states');
+    });
+
+    it('writes a workspace\'s record over only the one its writer read, and over none where none was to be there', async (t) => {
+      const { storage, repo } = await setup(t);
+      const [first, second, third] = [1, 2, 3].map((byte) => new Uint8Array([byte])) as [Uint8Array, Uint8Array, Uint8Array];
+      const read = async (): Promise<Uint8Array | null> => {
+        const bytes = await storage.refs.workspaceRead(repo, 'ws');
+        return bytes === null ? null : new Uint8Array(bytes);
+      };
+      /** A write the store refuses, naming the workspace, and which leaves its
+       *  record and its revision as they were. */
+      const refused = async (state: Uint8Array, held: Uint8Array | null, message: string): Promise<void> => {
+        const before = [await read(), await storage.refs.workspaceRevision(repo, 'ws')];
+        await assert.rejects(storage.refs.workspaceWrite(repo, 'ws', state, held), (err: unknown) =>
+          err instanceof WorkspaceConflictError && err.workspace === 'ws', message);
+        assert.deepEqual([await read(), await storage.refs.workspaceRevision(repo, 'ws')], before, `${message}: nothing is written`);
+      };
+
+      await refused(second, first, 'the workspace is not there');
+      await storage.refs.workspaceWrite(repo, 'ws', first, null);
+      await refused(second, null, 'one is there, where none was to be');
+      await storage.refs.workspaceWrite(repo, 'ws', second, first);
+      assert.deepEqual(await read(), second);
+      await refused(third, first, 'another writer has written since');
+      await storage.refs.workspaceWrite(repo, 'ws', second, second);
+      assert.deepEqual(await read(), second, 'a record written over itself');
+
+      // The record alone is compared: a dataset's write, which moves the
+      // workspace's revision, refuses nobody
+      await storage.datasets.write(repo, 'ws', 'inputs/x', variant('unassigned', null));
+      await storage.refs.workspaceWrite(repo, 'ws', third, second);
+      await storage.refs.workspaceRemove(repo, 'ws');
+      await refused(first, third, 'it has been removed');
+      assert.deepEqual(await storage.refs.workspaceList(repo), []);
+    });
+
+    it('lets one of two writers that read the same record write it, and one of two that found none', async (t) => {
+      const { storage, repo } = await setup(t);
+      const race = async (held: Uint8Array | null, states: readonly [Uint8Array, Uint8Array]): Promise<Uint8Array> => {
+        const ended = await Promise.allSettled(states.map((state) => storage.refs.workspaceWrite(repo, 'ws', state, held)));
+        const landed = states.filter((_, i) => ended[i]!.status === 'fulfilled');
+        assert.equal(landed.length, 1, `one lands: ${ended.map(({ status }) => status).join(', ')}`);
+        for (const each of ended) assert.ok(each.status === 'fulfilled' || each.reason instanceof WorkspaceConflictError);
+        assert.deepEqual(new Uint8Array((await storage.refs.workspaceRead(repo, 'ws'))!), landed[0]);
+        return landed[0]!;
+      };
+      const made = await race(null, [new Uint8Array([1]), new Uint8Array([2])]);
+      await race(made, [new Uint8Array([3]), new Uint8Array([4])]);
     });
 
     it('moves a workspace\'s revision with every write of its record, its dataset refs and the repository\'s runs, a unit\'s write leaving it, and answers none for no workspace', async (t) => {
@@ -234,15 +283,16 @@ export function refStoreTests(setup: BackendSetup): void {
         return after;
       };
 
-      let revision = await moved('its record written', null, () => storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([1])));
-      revision = await moved('its record written again', revision, () => storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([2])));
+      const record = new Uint8Array([1]);
+      let revision = await moved('its record written', null, () => storage.refs.workspaceWrite(repo, 'ws', record, null));
+      revision = await moved('its record written again', revision, () => storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([2]), record));
       const ref: DatasetRef = variant('value', { hash: HASH, versions: new Map() });
       revision = await moved('a dataset ref written', revision, () => storage.datasets.write(repo, 'ws', 'inputs/x', ref));
       revision = await moved('a dataset ref written conditionally', revision, async () => {
         const held = await storage.datasets.readVersioned(repo, 'ws', 'inputs/x');
         await storage.datasets.writeIf(repo, 'ws', 'inputs/x', ref, held!.revision);
       });
-      revision = await moved('a dataset ref removed', revision, () => storage.datasets.remove(repo, 'ws', 'inputs/x'));
+      revision = await moved('a dataset ref removed', revision, () => removeAsRead(storage, repo, 'ws', 'inputs/x'));
       revision = await moved('every dataset ref removed', revision, () => storage.datasets.removeAll(repo, 'ws'));
       const id = uuidv7();
       revision = await moved('an execution written', revision, () => storage.refs.executionWrite(repo, TASK, INPUTS, id, running(id)));
@@ -255,14 +305,14 @@ export function refStoreTests(setup: BackendSetup): void {
       revision = await moved('a unit deleted', revision, () => storage.refs.executionDelete(repo, TASK, OTHER_INPUTS, unit));
 
       // Another workspace's record moves its own revision, and not this one's.
-      await storage.refs.workspaceWrite(repo, 'other', new Uint8Array([3]));
+      await storage.refs.workspaceWrite(repo, 'other', new Uint8Array([3]), null);
       assert.equal(await storage.refs.workspaceRevision(repo, 'ws'), revision, 'another workspace\'s record leaves it');
       const other = await storage.refs.workspaceRevision(repo, 'other');
       assert.ok(other !== null && other !== revision, 'each workspace has a revision of its own');
 
       await storage.refs.workspaceRemove(repo, 'ws');
       assert.equal(await storage.refs.workspaceRevision(repo, 'ws'), null, 'removed, no revision');
-      await storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([4]));
+      await storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([4]), null);
       assert.notEqual(await storage.refs.workspaceRevision(repo, 'ws'), revision, 'made again under the name, another');
     });
 
@@ -681,7 +731,7 @@ export function refStoreTests(setup: BackendSetup): void {
       for (const workspace of MALFORMED_NAMES['workspace']) {
         const refused = nameRefusal('workspace', workspace);
         await assert.rejects(storage.refs.workspaceRead(repo, workspace), refused);
-        await assert.rejects(storage.refs.workspaceWrite(repo, workspace, new Uint8Array([1])), refused);
+        await assert.rejects(storage.refs.workspaceWrite(repo, workspace, new Uint8Array([1]), null), refused);
         await assert.rejects(storage.refs.workspaceRemove(repo, workspace), refused);
         await assert.rejects(storage.refs.workspaceRevision(repo, workspace), refused);
         await assert.rejects(storage.refs.dataflowRunGet(repo, workspace, runId), refused);

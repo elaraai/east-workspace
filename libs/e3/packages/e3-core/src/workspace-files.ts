@@ -67,6 +67,9 @@ const MACHINE_FILES: DeployFiles = {
  * @throws {InvalidNameError} If `name` is no workspace's name, before the lock
  *   is taken
  * @throws {WorkspaceLockError} If workspace is locked by another process
+ * @throws {WorkspaceConflictError} When another writer has changed a record, an
+ *   input or the workspace since the deploy read it: the deploy stops there,
+ *   and deploying again finishes it
  * @throws {RecordDeployRefusedError} When a record cannot be carried into the
  *   package: it changed type with no migration, its applied migrations are not
  *   the package's, the policy runs none, or the package drops it

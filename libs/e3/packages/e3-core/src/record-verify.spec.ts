@@ -467,7 +467,8 @@ describe('verifyRecord (3-tier streaming verifier)', () => {
       const index = await storage.objects.write(repo, declaration);
       const named = await storage.objects.write(repo, encodeBeast2For(RecordObjectType)({ ...recordObject, indexes: new Map([['rows', index]]) }));
       const packageHash = await storage.objects.write(repo, encodeBeast2For(PackageObjectType)({ ...pkg, records: new Map([...pkg.records, ['wide_composite', named]]) }));
-      await storage.refs.workspaceWrite(repo, 'ws-wide', encodeBeast2For(WorkspaceRecordType)(some({ ...deployed, packageHash })));
+      await storage.refs.workspaceWrite(repo, 'ws-wide', encodeBeast2For(WorkspaceRecordType)(some({ ...deployed, packageHash })),
+        await storage.refs.workspaceRead(repo, 'ws-wide'));
       return verifyRecord(storage, repo, 'ws-wide', 'wide_composite', { tier: 'structural' });
     };
     const corrupt = (r: VerifyRecordReport): string[] => r.issues.filter((i) => i.code === 'index_declaration_corrupt').map((i) => i.message);

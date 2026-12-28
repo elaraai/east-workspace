@@ -136,6 +136,7 @@ import { assertStateDeclared, readRecordState, type RecordIndexRefs, type Record
 import { keptObject } from './memo.js';
 import {
   actorRefusal,
+  appliedMigrations,
   casBackoffMs,
   nextVersions,
   noStateYet,
@@ -921,7 +922,7 @@ export async function recordLoad(
       }
 
       const baseState = await readRecordState(storage, repo, existing.ref.value.hash);
-      assertStateDeclared(recordName, resolved, baseState);
+      assertStateDeclared(recordName, resolved, baseState, appliedMigrations(held.versions));
       const baseSourcePrimary = baseState.sources.get(sourceName)!;
       const effectiveForce = forceRetry ? true : opts.force;
 
@@ -1149,7 +1150,7 @@ export async function recordLoad(
         if (!latest || latest.ref.type !== 'value') return noStateYet(recordName);
 
         const latestState = await readRecordState(storage, repo, latest.ref.value.hash);
-        assertStateDeclared(recordName, resolved, latestState);
+        assertStateDeclared(recordName, resolved, latestState, appliedMigrations(latest.ref.value.versions));
 
         // If the SAME source moved concurrently (including ABA delivery/exec changes),
         // re-run from the outer loop so we never overwrite a newer load out of order,

@@ -68,6 +68,7 @@ import {
   checkName,
   callRoots,
   checkPageLimit,
+  checkWorkspaceHeld,
   completeUtf8Length,
   computeHash,
   executionRoots,
@@ -655,10 +656,12 @@ class WebRefStore implements RefStore {
     return this.records.get(recordKeys.workspace(repo, name));
   }
 
-  /** Writes the record, and moves the workspace's revision, in one transaction. */
-  async workspaceWrite(repo: string, name: string, state: Uint8Array): Promise<void> {
+  /** Compares the record with the one its caller read, writes it, and moves the
+   *  workspace's revision, in one transaction. */
+  async workspaceWrite(repo: string, name: string, state: Uint8Array, held: Uint8Array | null): Promise<void> {
     checkName('workspace', name);
-    await writeRecords(this.records, (tx) => {
+    await this.records.transact(async (tx) => {
+      checkWorkspaceHeld(name, await tx.get(recordKeys.workspace(repo, name)), held);
       tx.put(recordKeys.workspace(repo, name), state);
       tx.put(recordKeys.workspaceRevision(repo, name), newRevision());
     });
@@ -1230,15 +1233,29 @@ class WebDatasetRefStore implements DatasetRefStore {
   }
 
   async writeIf(repo: string, ws: string, path: string, ref: DatasetRef, expectedRevision: string | null): Promise<{ revision: string }> {
+    const revision = crypto.randomUUID();
+    await this.changeIf(repo, ws, path, expectedRevision, (tx, key) => tx.put(key, encodeRevisioned({ revision, ref })));
+    return { revision };
+  }
+
+  /**
+   * Changes a ref's record only if the ref is still at a revision, and moves
+   * the workspace's revision, in one transaction.
+   *
+   * @param expectedRevision - The revision; null for no ref
+   * @param change - Makes the change, given the transaction and the ref's key
+   * @throws {DatasetRefConflictError} When the ref is at another
+   */
+  private async changeIf(
+    repo: string, ws: string, path: string, expectedRevision: string | null, change: (tx: RecordsTransaction, key: RecordKey) => void,
+  ): Promise<void> {
     const key = this.key(repo, ws, path);
-    return this.records.transact(async (tx) => {
+    await this.records.transact(async (tx) => {
       const current = await tx.get(key);
       const currentRevision = current === null ? null : decodeRevisioned(current).revision;
       if (currentRevision !== expectedRevision) throw new DatasetRefConflictError(ws, path, expectedRevision, currentRevision);
-      const revision = crypto.randomUUID();
-      tx.put(key, encodeRevisioned({ revision, ref }));
+      change(tx, key);
       tx.put(recordKeys.workspaceRevision(repo, ws), newRevision());
-      return { revision };
     });
   }
 
@@ -1269,12 +1286,8 @@ class WebDatasetRefStore implements DatasetRefStore {
     return refs;
   }
 
-  async remove(repo: string, ws: string, path: string): Promise<void> {
-    const key = this.key(repo, ws, path);
-    await writeRecords(this.records, (tx) => {
-      tx.delete(key);
-      tx.put(recordKeys.workspaceRevision(repo, ws), newRevision());
-    });
+  async remove(repo: string, ws: string, path: string, revision: string): Promise<void> {
+    await this.changeIf(repo, ws, path, revision, (tx, key) => tx.delete(key));
   }
 
   async removeAll(repo: string, ws: string): Promise<void> {

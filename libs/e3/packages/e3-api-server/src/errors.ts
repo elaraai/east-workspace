@@ -12,6 +12,7 @@ import {
   WorkspaceNotFoundError,
   WorkspaceNotDeployedError,
   WorkspaceExistsError,
+  WorkspaceConflictError,
   WorkspaceLockError,
   PackageNotFoundError,
   PackageExistsError,
@@ -46,6 +47,7 @@ export function errorToHttpStatus(err: unknown): number {
   if (err instanceof WorkspaceNotFoundError) return 404;
   if (err instanceof WorkspaceNotDeployedError) return 409;
   if (err instanceof WorkspaceExistsError) return 409;
+  if (err instanceof WorkspaceConflictError) return 409;
   if (err instanceof WorkspaceLockError) return 409;
   if (err instanceof PackageNotFoundError) return 404;
   if (err instanceof PackageExistsError) return 409;
@@ -80,6 +82,7 @@ function errorToType(err: unknown): string {
   if (err instanceof WorkspaceNotFoundError) return 'workspace_not_found';
   if (err instanceof WorkspaceNotDeployedError) return 'workspace_not_deployed';
   if (err instanceof WorkspaceExistsError) return 'workspace_exists';
+  if (err instanceof WorkspaceConflictError) return 'workspace_conflict';
   if (err instanceof WorkspaceLockError) return 'workspace_locked';
   if (err instanceof PackageNotFoundError) return 'package_not_found';
   if (err instanceof PackageExistsError) return 'package_exists';
@@ -146,8 +149,9 @@ export function sendUpgradePending(err: RepositoryUpgradePendingError): Response
  * Whether `err` is an HTTP-level request refusal (`PayloadTooLargeError` -> 413,
  * `Beast2LimitError` / `DatasetPathError` / `RecordHistoryDepthError` -> 400,
  * a load's `RecordSourceNotFoundError` -> 404, `RecordSourceNotLoadedError` /
- * `RecordLoadIdUsedError` -> 409) that routes answer with JSON error status
- * codes rather than a 200 BEAST2 `internal` error envelope.
+ * `RecordLoadIdUsedError` -> 409, `WorkspaceConflictError` -> 409) that routes
+ * answer with JSON error status codes rather than a 200 BEAST2 `internal` error
+ * envelope.
  *
  * @param err - Caught error
  * @returns `true` when `err` should be answered via {@link sendJsonError}
@@ -160,7 +164,8 @@ export function isRequestRefusal(err: unknown): boolean {
     err instanceof RecordHistoryDepthError ||
     err instanceof RecordSourceNotFoundError ||
     err instanceof RecordSourceNotLoadedError ||
-    err instanceof RecordLoadIdUsedError
+    err instanceof RecordLoadIdUsedError ||
+    err instanceof WorkspaceConflictError
   );
 }
 

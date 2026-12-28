@@ -34,6 +34,7 @@ import {
 } from '@elaraai/e3-types';
 import { WorkspaceLockError, checkName, lockStateToHolderInfo, type LockHolderInfo } from '../../errors.js';
 import { getBootId, getPidStartTime, isProcessAlive } from '../../execution/processHelpers.js';
+import { withKeyedLock } from '../../keyed-mutex.js';
 import { atomicWriteFile, isTransientFsError, readReplacedFile } from './localHelpers.js';
 import type { LockAcquireOptions, LockHandle, LockService } from '../interfaces.js';
 
@@ -581,6 +582,41 @@ export async function acquireWorkspaceLock(
       await removeIfEmpty(path.dirname(held));
     },
   };
+}
+
+/** Upper bound on how long a conditional write waits for its turn. What it does
+ *  in it (read, compare, atomic rename) is microseconds, so a turn comes
+ *  almost at once; the bound only matters if a holder crashed in one, whose
+ *  lock the process-liveness check reclaims. */
+const WRITE_TURN_TIMEOUT_MS = 30_000;
+
+/**
+ * Runs a read, compare and write of one record in the record's turn: no other
+ * conditional write of it, by this process or another, runs meanwhile.
+ *
+ * @remarks
+ * The lock is what holds other processes off. This process's own writers wait
+ * for each other first, by a key in memory, so many of them at once never
+ * stampede the lock. A read takes neither, so none waits for a writer's turn.
+ *
+ * @param repoPath - Path to the e3 repository
+ * @param resource - The lock's name, one for the record: no workspace's own,
+ *   so whichever lock the caller holds on the workspace is another
+ * @param write - Reads, compares and writes
+ * @returns What `write` returns
+ * @throws {WorkspaceLockError} When the turn does not come in time
+ */
+export async function inWriteTurn<T>(repoPath: string, resource: string, write: () => Promise<T>): Promise<T> {
+  return withKeyedLock(`w\0${repoPath}\0${resource}`, async () => {
+    const lock = await acquireWorkspaceLock(repoPath, resource, variant('dataset_write', null), {
+      mode: 'exclusive', wait: true, timeout: WRITE_TURN_TIMEOUT_MS,
+    });
+    try {
+      return await write();
+    } finally {
+      await lock.release();
+    }
+  });
 }
 
 // =============================================================================

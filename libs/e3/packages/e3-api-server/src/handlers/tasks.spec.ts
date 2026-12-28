@@ -49,7 +49,7 @@ describe('task routes', () => {
     }));
     await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'counts', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     app = new Hono();
     const runner = new MockTaskRunner();
     app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, () => REPO, () => runner));
@@ -162,7 +162,7 @@ describe('task listing', () => {
     }));
     await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'three', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     const app = new Hono();
     const runner = new MockTaskRunner();
     app.route('/api/repos/:repo/workspaces/:ws/tasks', createTaskRoutes(storage, () => REPO, () => runner));

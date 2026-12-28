@@ -92,7 +92,7 @@ export function repoStoreTests(setup: RepositoriesSetup): void {
       const id = uuidv7();
       await storage.objects.write(repo, new TextEncoder().encode('an object'));
       await storage.refs.packageWrite(repo, 'pkg', '1.0.0', HASH);
-      await storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([1]));
+      await storage.refs.workspaceWrite(repo, 'ws', new Uint8Array([1]), null);
       await storage.refs.executionWrite(repo, TASK, INPUTS, id, variant('failed', {
         executionId: id, inputHashes: [], startedAt: new Date(), completedAt: new Date(), exitCode: 1n, peakBytes: none, unit: false,
       }));

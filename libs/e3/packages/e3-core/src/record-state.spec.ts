@@ -25,7 +25,8 @@ import { packageImport } from './package-files.js';
 import { packageRead } from './packages.js';
 import { owedIndexes } from './record-indexes.js';
 import {
-  PLAIN_SOURCE, assertStateDeclared, heldUnder, plainState, readRecordState, sourceNames, writeRecordState, type RecordIndexRefs, type RecordStateRefs,
+  PLAIN_SOURCE, assertMigrationsDeclared, assertStateDeclared, heldUnder, plainState, readRecordState, sourceNames, writeRecordState, type RecordIndexRefs,
+  type RecordStateRefs,
 } from './record-state.js';
 import { buildDeployIndexes, recordReindex, recordSystemCommit, writableSources } from './records.js';
 import { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
@@ -95,14 +96,35 @@ describe('a record\'s state', () => {
     assert.ok(!heldUnder(composite.sources, ['own', 'plan']));
 
     const declared = (sources: string[], indexes: [string, string][]) =>
-      ({ sources: new Map(sources.map((name) => [name, people])), indexes: new Map(indexes) });
+      ({ sources: new Map(sources.map((name) => [name, people])), indexes: new Map(indexes), migrations: [] });
     const both: [string, string][] = [['by_status', hash('1')], ['totals', hash('2')]];
-    assertStateDeclared('jobs', declared(['erp', 'own'], both), composite);
-    assertStateDeclared('jobs', declared([], [['by_status', hash('1')]]), indexed);
-    assert.throws(() => assertStateDeclared('jobs', declared(['own', 'plan'], both), composite), /declares 'own', 'plan', and its stored state holds 'erp', 'own'/);
-    assert.throws(() => assertStateDeclared('jobs', declared(['erp', 'own'], [['by_status', hash('1')]]), indexed), /declares 'erp', 'own', and its stored state holds no sources/);
-    assert.throws(() => assertStateDeclared('jobs', declared([], both), composite), /declares no sources, and its stored state holds 'erp', 'own'/);
-    assert.throws(() => assertStateDeclared('jobs', declared([], both), indexed), /missing deployed index 'totals'/);
+    assertStateDeclared('jobs', declared(['erp', 'own'], both), composite, []);
+    assertStateDeclared('jobs', declared([], [['by_status', hash('1')]]), indexed, []);
+    assert.throws(() => assertStateDeclared('jobs', declared(['own', 'plan'], both), composite, []), /declares 'own', 'plan', and its stored state holds 'erp', 'own'/);
+    assert.throws(() => assertStateDeclared('jobs', declared(['erp', 'own'], [['by_status', hash('1')]]), indexed, []), /declares 'erp', 'own', and its stored state holds no sources/);
+    assert.throws(() => assertStateDeclared('jobs', declared([], both), composite, []), /declares no sources, and its stored state holds 'erp', 'own'/);
+    assert.throws(() => assertStateDeclared('jobs', declared([], both), indexed, []), /missing deployed index 'totals'/);
+  });
+
+  it('has had the migrations its record declares, in their order and no others, or is refused by name', () => {
+    const declared = (...migrations: string[]) =>
+      ({ sources: new Map(), indexes: new Map([['by_status', hash('1')]]), migrations: migrations.map((name) => ({ name })) });
+    for (const chain of [[], ['to_minutes'], ['to_minutes', 'by_shift']]) {
+      assertMigrationsDeclared('jobs', declared(...chain), chain);
+      assertStateDeclared('jobs', declared(...chain), indexed, chain);
+    }
+    const said = (applied: string, declares: string): Error => new Error(
+      `record 'jobs' has had migrations ${applied} applied, and the package this write was made for declares ${declares}. ` +
+      'The workspace was deployed since: send it again. If it is refused again, a deploy stopped part way: deploy again.');
+    for (const [applied, declares, expected] of [
+      [['to_minutes'], [], said('\'to_minutes\'', 'none')],
+      [[], ['to_minutes'], said('none', '\'to_minutes\'')],
+      [['to_minutes', 'by_shift'], ['to_minutes'], said('\'to_minutes\', \'by_shift\'', '\'to_minutes\'')],
+      [['by_shift', 'to_minutes'], ['to_minutes', 'by_shift'], said('\'by_shift\', \'to_minutes\'', '\'to_minutes\', \'by_shift\'')],
+    ] as const) {
+      assert.throws(() => assertMigrationsDeclared('jobs', declared(...declares), applied), expected);
+      assert.throws(() => assertStateDeclared('jobs', declared(...declares), indexed, applied), expected, 'and before the state is looked at');
+    }
   });
 
   it('names the sources mutations may write: a plain record\'s one, and those a composite declares', () => {

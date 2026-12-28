@@ -260,7 +260,7 @@ describe('gc', () => {
       } as PackageObject));
       await storage.refs.workspaceWrite(testRepoPath, 'main', encodeBeast2For(WorkspaceRecordType)(some({
         packageName: 'scan', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(), currentRunId: none,
-      })));
+      })), null);
       await storage.datasets.write(testRepoPath, 'main', 'inputs/x', variant('value', { hash: value, versions: new Map() }));
 
       const datasets = storage.datasets;

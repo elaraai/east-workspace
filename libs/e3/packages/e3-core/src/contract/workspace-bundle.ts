@@ -160,7 +160,8 @@ export function workspaceBundleTests(setup: BackendSetup): void {
       }));
       const deployed = await workspaceGetState(storage, repo, PROD);
       assert.ok(deployed !== null);
-      await storage.refs.workspaceWrite(repo, PROD, encodeBeast2For(WorkspaceRecordType)(some({ ...deployed, currentRunId: some(uuidv7()) })));
+      await storage.refs.workspaceWrite(repo, PROD, encodeBeast2For(WorkspaceRecordType)(some({ ...deployed, currentRunId: some(uuidv7()) })),
+        await storage.refs.workspaceRead(repo, PROD));
       return { storage, repo };
     };
 

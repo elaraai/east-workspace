@@ -295,7 +295,8 @@ describe('a deploy\'s record migrations', () => {
       records.set(name, await storage.objects.write(repo, encodeBeast2For(StructType(fields))(earlier)));
     }
     const packageHash = await storage.objects.write(repo, encodeBeast2For(PackageObjectType)({ ...pkg, records }));
-    await storage.refs.workspaceWrite(repo, workspace, encodeBeast2For(WorkspaceRecordType)(some({ ...state, packageHash })));
+    await storage.refs.workspaceWrite(repo, workspace, encodeBeast2For(WorkspaceRecordType)(some({ ...state, packageHash })),
+      await storage.refs.workspaceRead(repo, workspace));
   }
 
   it('keeps the records of a workspace whose package an SDK before sources exported: its state, slots and history, with a $deploy commit', async () => {
@@ -363,7 +364,8 @@ describe('a deploy\'s record migrations', () => {
       records.set(name, await storage.objects.write(repo, encodeBeast2For(UnreadRecordType)({ ...record, migrations: [] })));
     }
     const packageHash = await storage.objects.write(repo, encodeBeast2For(PackageObjectType)({ ...pkg, records }));
-    await storage.refs.workspaceWrite(repo, ws, encodeBeast2For(WorkspaceRecordType)(some({ ...state, packageHash })));
+    await storage.refs.workspaceWrite(repo, ws, encodeBeast2For(WorkspaceRecordType)(some({ ...state, packageHash })),
+      await storage.refs.workspaceRead(repo, ws));
     const before = { record: await storage.refs.workspaceRead(repo, ws), ref: await ref() };
 
     const checked = await workspaceDeploymentReads(storage, repo, ws).then(() => null, (err: unknown) => err);

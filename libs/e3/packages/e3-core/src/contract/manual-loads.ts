@@ -35,7 +35,7 @@ import { MockTaskRunner } from '../execution/MockTaskRunner.js';
 import { packageImport } from '../package-files.js';
 import { recordLoad, recordLoadSubmit } from '../record-load.js';
 import { recordHistory } from '../records.js';
-import type { DatasetRefStore, StorageBackend } from '../storage/interfaces.js';
+import type { StorageBackend } from '../storage/interfaces.js';
 import { loadIsTerminal } from '../storage/record-load-transitions.js';
 import { storeCollection } from '../store-collection.js';
 import { InProcessRecordLoadDispatch } from '../transfer/in-process-loads.js';
@@ -44,6 +44,7 @@ import { uuidv7 } from '../uuid.js';
 import { InProcessUnitRunner } from '../verify/sim-runner.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { workspaceCreate } from '../workspaces.js';
+import { writingRefs } from './other-writers.js';
 import type { BackendSetup } from './setup.js';
 import { stopsAfter } from './stopping-writes.js';
 
@@ -169,12 +170,6 @@ async function lab(t: TestContext, setup: BackendSetup) {
       return (await recordHistory(storage, repo, ws, 'orders')).filter(({ commit }) => commit.mutation === '$load:erp');
     },
   };
-}
-
-/** The backend with `writeIf` as a case makes it. */
-function writingRefs(storage: StorageBackend, writeIf: DatasetRefStore['writeIf']): StorageBackend {
-  const datasets = Object.create(storage.datasets, { writeIf: { value: writeIf } }) as DatasetRefStore;
-  return Object.create(storage, { datasets: { value: datasets } }) as StorageBackend;
 }
 
 /**

@@ -30,7 +30,7 @@ import {
 import { InMemoryStorage } from '@elaraai/e3-core/test';
 import {
   BEAST2_CONTENT_TYPE, E3_RELEASE, PackageJobResponseType, PackageObjectType, RecordObjectType, RecordIndexObjectType,
-  WorkspaceDeployRequestType, WorkspaceDeployStatusType, WorkspaceInfoType, WorkspaceRecordType, WorkspaceStateType, dataflowForce,
+  WorkspaceCopyRequestType, WorkspaceDeployRequestType, WorkspaceDeployStatusType, WorkspaceInfoType, WorkspaceRecordType, WorkspaceStateType, dataflowForce,
   type WorkspaceDeployStatus,
 } from '@elaraai/e3-types';
 import { createWorkspaceRoutes } from '../routes/workspaces.js';
@@ -312,7 +312,7 @@ async function seedStatusWorkspaces(storage: InMemoryStorage): Promise<void> {
   }));
   await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
     packageName: 'one', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(0), currentRunId: none,
-  })));
+  })), null);
   await storage.datasets.write(REPO, WS, 'inputs/x', variant('value', { hash: x, versions: new Map() }));
   await workspaceCreate(storage, REPO, 'empty');
 }
@@ -347,6 +347,30 @@ describe('workspace routes', () => {
     assert.deepEqual(answer.value.map(({ name, deployed, packageName }) => [name, deployed, packageName.type === 'some' ? packageName.value : null]).sort(),
       [['empty', false, null], [WS, true, 'one']]);
     assert.deepEqual([all.calls, each.calls], [1, 0]);
+  });
+
+  it('refuse a copy whose target another writer made meanwhile, 409 workspace_conflict, saying what to do, and leave the target as it was made', async () => {
+    const refs = storage.refs;
+    const write = refs.workspaceWrite.bind(refs);
+    const made = encodeBeast2For(WorkspaceRecordType)(none);
+    refs.workspaceWrite = async (...record) => {
+      refs.workspaceWrite = write;
+      await write(REPO, 'copied', made, null);
+      return write(...record);
+    };
+    const response = await app.request(`/api/repos/r/workspaces/${WS}/copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
+      body: encodeBeast2For(WorkspaceCopyRequestType)({ to: 'copied' }),
+    });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), {
+      error: {
+        type: 'workspace_conflict',
+        message: `the copy of '${WS}' to 'copied' stopped part way: another writer has made a workspace 'copied', which was not written over. Copy again.`,
+      },
+    });
+    assert.deepEqual(await refs.workspaceRead(REPO, 'copied'), made);
   });
 
   it('get a workspace from its record alone: its state, that nothing is deployed to it, or that there is none, never listing the repository', async () => {

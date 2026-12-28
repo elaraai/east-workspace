@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import { SortedMap, StringType, encodeBeast2For, toEastTypeValue, variant } from '@elaraai/east';
 import type { DatasetRef, PackageObject } from '@elaraai/e3-types';
+import { DeployRefs } from './deploy-refs.js';
 import { planInputDeployments } from './input-deploy.js';
 import { LocalStorage } from './storage/local/index.js';
 import type { StorageBackend } from './storage/interfaces.js';
@@ -54,16 +55,19 @@ describe('planInputDeployments', () => {
     removeTestRepo(repo);
   });
 
+  /** The workspace's ref of the input, as a deploy reads it. */
+  const refsOf = (ws: string): Promise<DeployRefs> => DeployRefs.read(storage, repo, ws, ['inputs/x']);
+
   it('gives an input the new package no longer marks as one its value when nobody set it', async () => {
     await storage.datasets.write(repo, 'kept', 'inputs/x', given);
-    const plans = await planInputDeployments(storage, repo, 'kept', pkg(false, given), pkg(true, given), 'keep-edited');
+    const plans = planInputDeployments(await refsOf('kept'), pkg(false, given), pkg(true, given), 'keep-edited');
     assert.deepEqual(plans.map(({ plan }) => plan), [{ input: 'inputs/x', action: variant('package', null) }]);
   });
 
   it('resets one someone set, under either policy, and says why', async () => {
     await storage.datasets.write(repo, 'set', 'inputs/x', other);
     for (const policy of ['keep-edited', 'reset'] as const) {
-      const [deployment] = await planInputDeployments(storage, repo, 'set', pkg(false, given), pkg(true, given), policy);
+      const [deployment] = planInputDeployments(await refsOf('set'), pkg(false, given), pkg(true, given), policy);
       assert.deepEqual(deployment?.plan.action,
         variant('reset', { reason: 'is no longer an input of the new package, which gives it its value', policy: false }));
       assert.equal(deployment?.kept, undefined, 'the package\'s value is written');
@@ -72,7 +76,7 @@ describe('planInputDeployments', () => {
 
   it('drops one the new package does not declare at all', async () => {
     await storage.datasets.write(repo, 'gone', 'inputs/x', other);
-    const plans = await planInputDeployments(storage, repo, 'gone', pkg(false, null), pkg(true, given), 'keep-edited');
+    const plans = planInputDeployments(await refsOf('gone'), pkg(false, null), pkg(true, given), 'keep-edited');
     assert.deepEqual(plans.map(({ plan }) => plan), [{ input: 'inputs/x', action: variant('drop', null) }]);
   });
 });

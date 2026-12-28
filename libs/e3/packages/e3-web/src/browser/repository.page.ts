@@ -200,7 +200,7 @@ servePage({
       }));
       await storage.refs.packageWrite(REPO, 'greeting', '1.0.0', pkg);
       const orphan = await storage.objects.write(REPO, encoder.encode('an object nothing names'));
-      await storage.refs.workspaceWrite(REPO, WORKSPACE, encodeBeast2For(WorkspaceRecordType)(none));
+      await storage.refs.workspaceWrite(REPO, WORKSPACE, encodeBeast2For(WorkspaceRecordType)(none), null);
       const { revision } = await storage.datasets.writeIf(REPO, WORKSPACE, GREETING, greetingRef(value), null);
       const executionId = uuidv7();
       await storage.refs.executionWrite(REPO, TASK, INPUTS, executionId, succeeded(executionId, value));

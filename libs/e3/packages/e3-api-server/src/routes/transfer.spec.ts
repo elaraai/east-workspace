@@ -46,7 +46,7 @@ describe('dataset transfer routes', () => {
     }));
     await storage.refs.workspaceWrite(repo, 'ws', encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'rows', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(), currentRunId: none,
-    })));
+    })), null);
     await storage.datasets.write(repo, 'ws', 'inputs/rows', variant('unassigned', null));
 
     // The delivery's bytes are in the store whole, as an object, and the memo

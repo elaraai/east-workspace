@@ -13,7 +13,8 @@
  * each one a run would take from the execution cache is kept, as that run
  * would write it, and every other is left for the next run. And over a deploy
  * that stops at any of its writes, which loses no record and no input someone
- * set, and which the next deploy finishes.
+ * set, and which the next deploy finishes; and one another writer lands beside
+ * (`deploy-beside-writers.ts`).
  */
 
 import { describe, it, before, after, type TestContext } from 'node:test';
@@ -39,10 +40,13 @@ import { RecordDeployRefusedError } from '../errors.js';
 import { recordHistory } from '../records.js';
 import { workspaceGetDataset, workspaceGetDatasetHash, workspaceSetDataset } from '../trees.js';
 import { uuidv7 } from '../uuid.js';
-import { workspaceCreate, workspaceGetPackage, type WorkspaceDeployOptions } from '../workspaces.js';
+import { workspaceCreate, workspaceGetPackage, workspaceGetState, type WorkspaceDeployOptions } from '../workspaces.js';
 import type { OutputsKept } from '../dataflow.js';
 import { workspaceDeploy, workspaceExport } from '../workspace-files.js';
 import type { StorageBackend } from '../storage/interfaces.js';
+import { removeAsRead } from './dataset-ref-store.js';
+import { deployBesideWritersTests } from './deploy-beside-writers.js';
+import { leaseLapsed } from './other-writers.js';
 import type { BackendContext, BackendSetup } from './setup.js';
 import { stopsAfter } from './stopping-writes.js';
 
@@ -669,6 +673,27 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       assert.deepEqual(await storage.datasets.read(repo, WS, 'tasks/read/output'), output, 'the ref a run\'s cache hit leaves');
     });
 
+    it('a run that ends as a deploy lands names itself in the workspace\'s record, and leaves it naming the deploy\'s package', async (t) => {
+      const { context, runner } = await ran(t);
+      const { storage, repo } = context;
+      const write = storage.refs.workspaceWrite.bind(storage.refs);
+      let writes = 0;
+      storage.refs.workspaceWrite = async (...record) => {
+        // The run has read the record it is about to write its run into
+        if (++writes === 1) await workspaceDeploy(leaseLapsed(storage), repo, WS, OUT_PKG, '1.1.0');
+        return write(...record);
+      };
+      t.after(() => { storage.refs.workspaceWrite = write; });
+
+      const ended = await run(context, WS, runner);
+      storage.refs.workspaceWrite = write;
+      assert.equal(ended.success, true);
+      const state = await workspaceGetState(storage, repo, WS);
+      assert.equal(state?.packageVersion, '1.1.0', 'the workspace names the package the deploy did');
+      assert.deepEqual(state?.currentRunId, some(ended.runId), 'and the run');
+      assert.equal(writes, 3, 'the run\'s write, which is refused, the deploy\'s, and the run\'s again');
+    });
+
     it('a plan sets no output', async (t) => {
       const { context } = await ran(t);
       await workspaceCreate(context.storage, context.repo, 'other');
@@ -780,7 +805,7 @@ export function workspaceDeployTests(setup: BackendSetup): void {
     it('refuses a record its deployment declares and the workspace has no ref for, naming it, and mints it under reset', async (t) => {
       const { storage, repo } = await backend(t);
       await deployed({ storage, repo }, WS);
-      await storage.datasets.remove(repo, WS, 'records/counter');
+      await removeAsRead(storage, repo, WS, 'records/counter');
 
       await assert.rejects(workspaceDeploy(storage, repo, WS, STOPPED_PKG, '2.0.0'), (err: Error) => {
         assert.ok(err instanceof RecordDeployRefusedError);
@@ -795,6 +820,8 @@ export function workspaceDeployTests(setup: BackendSetup): void {
       assert.equal(await workspaceGetDataset(storage, repo, WS, counter), 9n, 'the package\'s initial value, once asked for');
     });
   });
+
+  deployBesideWritersTests(setup);
 }
 
 /** A task's output dataset path. */

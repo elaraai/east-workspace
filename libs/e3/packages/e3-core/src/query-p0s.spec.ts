@@ -113,7 +113,7 @@ async function seedWorkspace(storage: InMemoryStorage, ws = WS): Promise<{ state
   }));
   await storage.refs.workspaceWrite(REPO, ws, encodeBeast2For(WorkspaceRecordType)(some({
     packageName: 'test-pkg', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
-  })));
+  })), null);
   await storage.datasets.write(REPO, ws, 'inputs/note', variant('value', { hash: noteHash, versions: new Map() }));
   await storage.datasets.write(REPO, ws, 'records/plans', variant('value', { hash: stateHash, versions: new Map() }));
   return { stateHash, primaryHash, pkgHash };
@@ -355,7 +355,7 @@ describe('recordHistory cursor ownership & validation', () => {
     }));
     await storage.refs.workspaceWrite(REPO, ws, encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'hist-pkg', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     return chains;
   }
 
@@ -567,7 +567,7 @@ describe('PR 3.1 e3-core hardening: readHeadType, argument bombs, argPreview, ac
     }));
     await s2.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'pair-pkg', packageVersion: '1.0.0', packageHash: pkg2, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     await s2.datasets.write(REPO, WS, 'inputs/pair', variant('value', { hash: initHash, versions: new Map() }));
     await workspaceSetDatasetBytes(s2, REPO, WS, [variant('field', 'inputs'), variant('field', 'pair')], [sharedBlob]);
 
@@ -590,7 +590,7 @@ describe('PR 3.1 e3-core hardening: readHeadType, argument bombs, argPreview, ac
     }));
     await s3.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'nulls-pkg', packageVersion: '1.0.0', packageHash: pkg3, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     await s3.datasets.write(REPO, WS, 'inputs/nulls', variant('value', { hash: init3, versions: new Map() }));
     // Non-collection Array<Null> exceeding 4M entries is rejected with Beast2LimitError
     const bigNulls = encodeBeast2For(NullArrType)({ xs: new Array<null>(4_000_001).fill(null) });
@@ -636,7 +636,7 @@ describe('PR 3.1 e3-core hardening: readHeadType, argument bombs, argPreview, ac
     }));
     await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'rec-pkg', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     await storage.datasets.write(REPO, WS, 'records/items', variant('value', { hash: primaryHash, versions: new Map() }));
 
     // A runner whose every launch fails: what reaches it is decoded there, and
@@ -741,7 +741,7 @@ describe('PR 3.1 e3-core hardening: readHeadType, argument bombs, argPreview, ac
     // if keptObject leaked across backends, resolveRecord(storageB, ...) would return recA instead of rejecting!
     await storageB.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
       packageName: 'p0-pkg', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
-    })));
+    })), null);
     await assert.rejects(resolveRecord(storageB, REPO, WS, 'plans'), /not found|Object/i);
 
     // ResolveRecordIndex miss populates recordStateCache; subsequent recordIndexNames does zero storage reads

@@ -26,9 +26,8 @@
 
 import { isTypeValueStructurallyEqual, variant, type EastTypeValue } from '@elaraai/east';
 import type { DatasetRef, InputPlan, InputPolicy, PackageObject, Structure } from '@elaraai/e3-types';
-import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
+import type { DeployRefs } from './deploy-refs.js';
 import { typeChange } from './record-deploy.js';
-import type { StorageBackend } from './storage/interfaces.js';
 
 /** What a deploy does to one input, and the ref it keeps. */
 export interface InputDeployment {
@@ -100,9 +99,7 @@ type Held =
 /**
  * What the workspace holds of an input the deployed package declares.
  *
- * @param storage - Storage backend
- * @param repo - Repository identifier
- * @param ws - Workspace name
+ * @param held - The ref the workspace holds, or null for none
  * @param prior - The package the workspace has deployed, which declares the
  *   input
  * @param input - The input's ref path
@@ -110,14 +107,7 @@ type Held =
  *   `set`, with the ref it holds, when someone set it; `file` when it holds a
  *   value and the package took the input from a file
  */
-async function heldValue(
-  storage: StorageBackend,
-  repo: string,
-  ws: string,
-  prior: PackageObject,
-  input: string,
-): Promise<Held> {
-  const held = await storage.datasets.read(repo, ws, input);
+function heldValue(held: DatasetRef | null, prior: PackageObject, input: string): Held {
   if (held === null || held.type === 'unassigned') return { kind: 'package' };
   if (prior.sources.has(input)) return { kind: 'file' };
   if (held.type === 'value' && held.value.versions.has('$userSet')) return { kind: 'set', ref: held };
@@ -148,12 +138,10 @@ async function heldValue(
  * the new package's value: `package`, or `reset` when the workspace may hold
  * a value someone set.
  *
- * The workspace's refs are read a few at a time, and only those of the inputs
- * the deployed package declares that the new one does not take from a file.
+ * It decides from the refs the deploy read, which hold every input of the two
+ * packages, and reads nothing itself.
  *
- * @param storage - Storage backend
- * @param repo - Repository identifier
- * @param ws - Workspace name
+ * @param refs - The workspace's refs, as the deploy read them
  * @param pkg - The package being deployed
  * @param prior - The package the workspace has deployed, or null when it has
  *   none
@@ -165,24 +153,21 @@ async function heldValue(
  *   order, and then each the deployed package declares that the new one does
  *   not, in that package's
  */
-export async function planInputDeployments(
-  storage: StorageBackend,
-  repo: string,
-  ws: string,
+export function planInputDeployments(
+  refs: DeployRefs,
   pkg: PackageObject,
   prior: PackageObject | null,
   policy: InputPolicy,
   resolveFileSources = true,
-): Promise<InputDeployment[]> {
+): InputDeployment[] {
   const declared = structureInputs(pkg.data.structure);
   const datasets = structureDatasets(pkg.data.structure);
   const before = prior === null ? new Map<string, EastTypeValue>() : structureInputs(prior.data.structure);
   const held = new Map<string, Held>();
   if (prior !== null) {
-    const asked = [...before.keys()].filter((input) => datasets.has(input) && !pkg.sources.has(input));
-    await eachAtMost(asked, OBJECT_CONCURRENCY, async (input) => {
-      held.set(input, await heldValue(storage, repo, ws, prior, input));
-    });
+    for (const input of before.keys()) {
+      if (datasets.has(input) && !pkg.sources.has(input)) held.set(input, heldValue(refs.at(input), prior, input));
+    }
   }
   const file = (input: string, path: string): InputDeployment =>
     ({ plan: { input, action: variant('file', { path, taken: resolveFileSources }) } });

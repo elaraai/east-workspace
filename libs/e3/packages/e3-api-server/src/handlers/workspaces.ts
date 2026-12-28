@@ -27,7 +27,7 @@ import {
 import type { DatasetStatus, StorageBackend, TaskRunner, TaskStatus, WorkspaceDeployStore } from '@elaraai/e3-core/portable';
 import { sendSuccess, sendError } from '../beast2.js';
 import { conditionalHeaders, sendNotModified, workspaceStatusTag } from '../conditional.js';
-import { errorToVariant } from '../errors.js';
+import { errorToVariant, sendRouteError } from '../errors.js';
 import { heldByStoppingRun, sendLockRefusal, sendRetryableError, stoppingRunBefore } from '../stopping-run.js';
 import { LockStatusType, WorkspaceInfoType, WorkspaceStatusResultType } from '../types.js';
 
@@ -88,7 +88,8 @@ export async function createWorkspace(
  *   `workspace_not_found` for a source that does not exist,
  *   `workspace_locked` for a target a dataflow runs in or something else holds
  *   (or a source held exclusively), or `invalid_name` for a name no workspace
- *   can have, or a target that is the source
+ *   can have, or a target that is the source; or 409 `workspace_conflict` for
+ *   a target another writer made meanwhile, which was not written over
  */
 export async function copyWorkspace(
   storage: StorageBackend,
@@ -106,7 +107,7 @@ export async function copyWorkspace(
       packageVersion: state === null ? none : some(state.packageVersion),
     });
   } catch (err) {
-    return sendError(WorkspaceInfoType, errorToVariant(err));
+    return sendRouteError(WorkspaceInfoType, err);
   }
 }
 

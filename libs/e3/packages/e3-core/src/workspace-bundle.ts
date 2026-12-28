@@ -16,9 +16,9 @@
  * copy's does.
  */
 
-import { Beast2ElementWriter, decodeBeast2ElementsFor, encodeBeast2For, none, some, variant } from '@elaraai/east';
+import { Beast2ElementWriter, decodeBeast2ElementsFor, none, some, variant } from '@elaraai/east';
 import {
-  WorkspaceBundleType, WorkspaceRecordType, executionStatusRoots, pathToString,
+  WorkspaceBundleType, executionStatusRoots, pathToString,
   type DatasetRef, type WorkspaceBundleEntry, type WorkspaceBundleHead,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost, readInOrder } from './concurrency.js';
@@ -35,7 +35,7 @@ import { packageObjectRead } from './packages.js';
 import { withRunningWork } from './running-work.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import { taskObjectRead } from './tasks.js';
-import { readStateOrThrow } from './workspaces.js';
+import { readStateOrThrow, writeNewWorkspace } from './workspaces.js';
 
 /**
  * The most bytes of an object one entry of a bundle carries: a larger object
@@ -412,6 +412,8 @@ async function importBundle(storage: StorageBackend, repo: string, ws: string, s
  * @param ws - Workspace name
  * @param head - The workspace: its package, refs and executions
  * @param options - Whether to write the package's ref
+ * @throws {WorkspaceExistsError} When another writer has made a workspace of
+ *   the name meanwhile
  * @internal
  */
 export async function writeMadeWorkspace(
@@ -437,13 +439,13 @@ export async function writeMadeWorkspace(
   await eachAtMost([...head.datasets], OBJECT_CONCURRENCY, ([path, ref]) => storage.datasets.write(repo, ws, path, ref));
   // The record last, as a deploy writes it: a make cut short leaves no
   // workspace that reads as whole
-  await storage.refs.workspaceWrite(repo, ws, encodeBeast2For(WorkspaceRecordType)(some({
+  await writeNewWorkspace(storage, repo, ws, some({
     packageName: name,
     packageVersion: version,
     packageHash: hash,
     deployedAt: head.deployedAt,
     currentRunId: none,
-  })));
+  }));
 }
 
 /**

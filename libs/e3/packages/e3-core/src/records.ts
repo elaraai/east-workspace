@@ -57,8 +57,8 @@ import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-loa
 import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOptions, type SummaryMergeOutcome } from './record-composite.js';
 import { buildRecordIndexes, owedIndexes, reconciledIndexes } from './record-indexes.js';
 import {
-  PLAIN_SOURCE, assertRecordIndexesMatch, assertStateDeclared, heldUnder, plainState, readRecordState, recordStateObject, rowsUnder, sourceNames,
-  stateWith, type RecordRows, type RecordStateRefs,
+  PLAIN_SOURCE, assertMigrationsDeclared, assertRecordIndexesMatch, assertStateDeclared, heldUnder, namedSteps, plainState, readRecordState,
+  recordStateObject, rowsUnder, sourceNames, stateWith, type RecordRows, type RecordStateRefs,
 } from './record-state.js';
 import { DatasetSegments, readManifest } from './dataset-open.js';
 import { storedDatasetValue } from './dataset-adopt.js';
@@ -69,6 +69,7 @@ import { computeHash, isObjectHash } from './objects.js';
 import { inputsHash } from './executions.js';
 import { workspaceGetPackage } from './workspaces.js';
 import { refPathToKeypath } from './dataset-refs.js';
+import type { DeployRefs } from './deploy-refs.js';
 import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, checkName, lockStateToHolderInfo } from './errors.js';
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
@@ -393,11 +394,6 @@ export function appliedMigrations(versions: ReadonlyMap<string, string>): string
   return slot === undefined || slot === '' ? [] : slot.split(',');
 }
 
-/** A list of migration steps' names as a refusal says it. */
-export function namedSteps(names: readonly string[]): string {
-  return names.length === 0 ? 'none' : names.map((name) => `'${name}'`).join(', ');
-}
-
 /**
  * The East type of the dataset leaf at a ref path, as a package's structure
  * declares it.
@@ -421,6 +417,14 @@ export function recordLeafType(structure: Structure, refPath: string): EastTypeV
  * The outcome of a mutation attempt. Only `committed` writes anything durable;
  * every other outcome leaves the repo byte-identical (bar unreferenced objects
  * GC reclaims).
+ *
+ * @remarks
+ * Any other outcome says that the request had not landed when it was answered.
+ * A request sent twice under one key may have another sending under way still,
+ * which can land afterwards. A call that throws says nothing of whether the
+ * request landed. So a caller that has to know sends its request with a key
+ * ({@link RecordMutateOptions.idempotencyKey}), and sends it again with the
+ * same one.
  */
 export type MutationOutcome =
   /** New state + commit written, record ref swung to the new commit. */
@@ -429,10 +433,12 @@ export type MutationOutcome =
   | { kind: 'invalid'; message: string }
   /** The program failed (incl. a body's `$.error`), or the call was aborted. */
   | { kind: 'failed'; exitCode: number; stderr: string }
-  /** The program exceeded its time budget. */
+  /** The program exceeded its time budget: the request had not landed when it
+   *  was answered. */
   | { kind: 'timed_out'; ms: number; stderr: string }
   /** The compare-and-swap lost the race `attempts` times, or a delta op
-   *  disagreed with the state it landed on — `detail` names the key. */
+   *  disagreed with the state it landed on — `detail` names the key. The
+   *  request had not landed when it was answered. */
   | { kind: 'conflict'; attempts: number; detail?: string };
 
 export interface RecordMutateOptions {
@@ -1029,11 +1035,79 @@ async function unitAnswer(
  * it left there. Only a delta its launch left is read from the store, by the
  * launch that then applies it. No row of a write is read by this process.
  *
+ * A request with a key may have been sent before, and that sending may land
+ * while this one is at work, or have landed with its answer lost. So one that
+ * is about to be answered anything but `committed`, or to throw, looks for its
+ * key on the record's ref first, and is answered with the commit that holds it
+ * if there is one ({@link landedCommit}).
+ *
  * @throws {InvalidNameError} When `ws` is no workspace's name, before a lock
  *   is taken
  * @throws {WorkspaceLockError} When a deploy or a removal holds the workspace
+ * @throws {Error} When the workspace was deployed since the request was made,
+ *   or a deploy of it stopped part way, so the record's state is not one the
+ *   package the request was made for declares
  */
 export async function recordMutate(
+  storage: StorageBackend,
+  runner: TaskRunner,
+  repo: string,
+  ws: string,
+  recordName: string,
+  mutationName: string,
+  args: Uint8Array[],
+  opts: RecordMutateOptions,
+): Promise<MutationOutcome> {
+  const key = opts.idempotencyKey;
+  const landed = async (): Promise<MutationOutcome | null> => (key === undefined ? null : landedCommit(storage, repo, ws, recordName, key));
+  let outcome: MutationOutcome;
+  try {
+    outcome = await mutateRecord(storage, runner, repo, ws, recordName, mutationName, args, opts);
+  } catch (err) {
+    const committed = await landed();
+    if (committed === null) throw err;
+    return committed;
+  }
+  return outcome.kind === 'committed' ? outcome : await landed() ?? outcome;
+}
+
+/**
+ * The commit a request landed as, found by its key on the record's ref, for a
+ * request about to be answered as a failure.
+ *
+ * @remarks
+ * It takes no lock: a request refused because a deploy holds the workspace may
+ * have landed before the deploy began. Where the ref does not read, or the
+ * workspace cannot be woken for the commit, nothing is found, and what the
+ * request was about to be answered stands.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param ws - Workspace name
+ * @param recordName - The record's name
+ * @param key - The request's idempotency key
+ * @returns The outcome, or null when the ref answers no such key
+ */
+async function landedCommit(
+  storage: StorageBackend, repo: string, ws: string, recordName: string, key: string,
+): Promise<MutationOutcome | null> {
+  try {
+    const resolved = await resolveRecord(storage, repo, ws, recordName);
+    if (resolved === null) return null;
+    const ref = await storage.datasets.read(repo, ws, resolved.refPath);
+    if (ref?.type !== 'value') return null;
+    const commitHash = keyedCommit(ref.value.versions, resolved.selfKeypath, key);
+    if (commitHash === undefined) return null;
+    await wakeWorkspace(storage, repo, ws);
+    return { kind: 'committed', commitHash, stateHash: ref.value.hash };
+  } catch {
+    return null;
+  }
+}
+
+/** One sending of a request: what {@link recordMutate} runs, and answers unless
+ *  the request landed otherwise. */
+async function mutateRecord(
   storage: StorageBackend,
   runner: TaskRunner,
   repo: string,
@@ -1106,7 +1180,7 @@ export async function recordMutate(
           program.catch(() => { /* raised when the run takes it */ });
         }
         const state = await readRecordState(storage, repo, existing.ref.value.hash);
-        assertStateDeclared(recordName, resolved, state);
+        assertStateDeclared(recordName, resolved, state, appliedMigrations(existing.ref.value.versions));
 
         // Clamp the program's time budget to what remains of the hard deadline,
         // so a single run cannot overrun it.
@@ -1184,7 +1258,10 @@ export async function recordMutate(
                     await wakeWorkspace(storage, repo, ws);
                     return { kind: 'committed', commitHash: latestKeyed, stateHash: latest.ref.value.hash };
                   }
+                  // The patch was made for the package the record was resolved
+                  // in: a deploy may have landed since
                   const latestState = await readRecordState(storage, repo, latest.ref.value.hash);
+                  assertStateDeclared(recordName, resolved, latestState, appliedMigrations(latest.ref.value.versions));
                   const rebased = await tryRebasePatch(storage, runner, repo, resolved, state, write.delta!, write.changes, latestState, run, hardDeadline);
                   if (rebased !== null) {
                     if ('failure' in rebased) return rebased.failure;
@@ -1298,10 +1375,11 @@ function isSparsePatchArg(arg: Uint8Array | undefined): boolean {
 
 /**
  * Attempts a zero-rerun CAS rebase for a sparse `mutation.patch()` when a
- * concurrent write moved a source this patch did not touch.
+ * concurrent write moved a source this patch did not touch. The caller has
+ * found `latestState` to be one the package declares
+ * ({@link assertStateDeclared}).
  *
- * Returns `null` when any touched source or index declaration moved
- * (requiring a normal CAS retry).
+ * Returns `null` when any touched source moved (requiring a normal CAS retry).
  */
 async function tryRebasePatch(
   storage: StorageBackend,
@@ -1315,12 +1393,6 @@ async function tryRebasePatch(
   run: RunContext,
   hardDeadline?: number,
 ): Promise<{ readonly state: RecordStateRefs; readonly unstored?: readonly NamedObject[] } | UnitFailure | null> {
-  // Sources and index schemas must still match declared package.
-  if (!heldUnder(latestState.sources, sourceNames(resolved))) return null;
-  if (latestState.indexes.size !== resolved.indexes.size) return null;
-  for (const [name, hash] of resolved.indexes) {
-    if (latestState.indexes.get(name)?.index !== hash) return null;
-  }
   // Every touched source must still be at `baseState`'s manifest.
   for (const src of changes.sources.keys()) {
     if (latestState.sources.get(src) !== baseState.sources.get(src)) return null;
@@ -1854,6 +1926,9 @@ export interface RecordReindexOptions {
  * @throws {InvalidNameError} When `ws` is no workspace's name, before a lock
  *   is taken
  * @throws {WorkspaceLockError} When a deploy or a removal holds the workspace
+ * @throws {Error} When the record has had other migrations applied than the
+ *   package declares: the workspace was deployed since, or a deploy of it
+ *   stopped part way
  */
 export async function recordReindex(
   storage: StorageBackend,
@@ -1884,6 +1959,7 @@ export async function recordReindex(
     for (let attempt = 1; ; attempt++) {
       const existing = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
       if (!existing || existing.ref.type !== 'value') return noStateYet(recordName);
+      assertMigrationsDeclared(recordName, resolved, appliedMigrations(existing.ref.value.versions));
       const state = await readRecordState(storage, repo, existing.ref.value.hash);
       const outcome = await buildRecordIndexes(storage, runner, repo, wanted, state, {
         force: true,
@@ -2017,18 +2093,25 @@ export async function buildDeployIndexes(
 }
 
 /**
- * Commit a deploy's index builds: one `$reindex` commit per record, on the ref
- * the deploy has just written.
+ * Commit a deploy's index builds: one `$reindex` commit per record, over the
+ * ref the deploy has just written ({@link commitDeployRecords}) and no other.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param held - The workspace's refs, as the deploy read or last wrote them
+ * @param builds - What the deploy built
+ * @throws {WorkspaceConflictError} When another writer has changed a record
+ *   since the deploy wrote it
  */
 export async function commitDeployIndexes(
   storage: StorageBackend,
   repo: string,
-  ws: string,
+  held: DeployRefs,
   builds: readonly DeployIndexBuild[],
 ): Promise<void> {
   const at = new Date();
   for (const { path, state, refs } of builds) {
-    const existing = await storage.datasets.read(repo, ws, path);
+    const existing = held.at(path);
     if (!existing || existing.type !== 'value' || existing.value.hash !== state) {
       throw new Error(`record '${path}' does not hold the state its indexes were built over (${state})`);
     }
@@ -2043,11 +2126,10 @@ export async function commitDeployIndexes(
     });
     // A reindex, like the one recordReindex commits: the idempotency slots
     // ride along.
-    await storage.datasets.write(repo, ws, path,
-      variant('value', {
-        hash: stateHash,
-        versions: nextVersions(existing.value.versions, selfKeypath, commitHash),
-      }));
+    await held.write(path, variant('value', {
+      hash: stateHash,
+      versions: nextVersions(existing.value.versions, selfKeypath, commitHash),
+    }));
   }
 }
 
@@ -2117,19 +2199,22 @@ export type DeployRecordCommit =
  * workspace's export holds its records with the rows it had loaded, and what
  * they were loaded from.
  *
- * Deploy holds the workspace lock exclusively, so every ref write here is
- * uncontended, and the tasks lock, since a migration's states are named by
- * nothing until these commits.
+ * Each commit goes over the ref the deploy decided it from, and no other: a
+ * write that lands on the record while the deploy is at work, as one can where
+ * a lock is a lease, stops the deploy there. The deploy holds the tasks lock,
+ * since a migration's states are named by nothing until these commits.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
- * @param ws - Workspace name
+ * @param held - The workspace's refs, as the deploy read them
  * @param commits - what the deploy decided, one entry per record it keeps
+ * @throws {WorkspaceConflictError} When another writer has changed a record
+ *   since the deploy read it
  */
 export async function commitDeployRecords(
   storage: StorageBackend,
   repo: string,
-  ws: string,
+  held: DeployRefs,
   commits: readonly DeployRecordCommit[],
 ): Promise<void> {
   const at = new Date();
@@ -2149,7 +2234,7 @@ export async function commitDeployRecords(
     switch (commit.kind) {
       case 'mint': {
         const head = await system(undefined, commit.state, '$init');
-        await storage.datasets.write(repo, ws, commit.path, variant('value', {
+        await held.write(commit.path, variant('value', {
           hash: commit.state,
           versions: nextVersions(undefined, selfKeypath, head, {
             ...commit.imported,
@@ -2165,7 +2250,7 @@ export async function commitDeployRecords(
             await system(commit.prior.versions.get(selfKeypath), commit.prior.hash, '$deploy'))
           : new Map(commit.prior.versions);
         if (commit.loads !== undefined) applyDeployedLoads(versions, commit.loads);
-        await storage.datasets.write(repo, ws, commit.path, variant('value', { hash: commit.prior.hash, versions }));
+        await held.write(commit.path, variant('value', { hash: commit.prior.hash, versions }));
         break;
       }
       case 'migrate': {
@@ -2186,7 +2271,7 @@ export async function commitDeployRecords(
           ...(commit.prior.versions.has(IDEM_SLOT) && { [IDEM_COMMIT_SLOT]: head }),
         }, answeredBy(head!, rememberedRequests(commit.prior.versions, selfKeypath)));
         if (commit.loads !== undefined) applyDeployedLoads(versions, commit.loads);
-        await storage.datasets.write(repo, ws, commit.path, variant('value', {
+        await held.write(commit.path, variant('value', {
           hash: commit.steps[commit.steps.length - 1]!.state,
           versions,
         }));
@@ -2194,7 +2279,7 @@ export async function commitDeployRecords(
       }
       case 'reset': {
         const head = await system(undefined, commit.state, '$reset');
-        await storage.datasets.write(repo, ws, commit.path, variant('value', {
+        await held.write(commit.path, variant('value', {
           hash: commit.state,
           versions: nextVersions(undefined, selfKeypath, head, {
             ...commit.imported,
@@ -2205,7 +2290,7 @@ export async function commitDeployRecords(
         break;
       }
       case 'unassign': {
-        await storage.datasets.write(repo, ws, commit.path, variant('unassigned', null));
+        await held.write(commit.path, variant('unassigned', null));
         break;
       }
     }
@@ -2691,6 +2776,9 @@ export interface RecordSystemCommitOptions {
  * @throws {InvalidNameError} When `ws` is no workspace's name, before a lock
  *   is taken
  * @throws {WorkspaceLockError} When a deploy or a removal holds the workspace
+ * @throws {Error} When the record has had other migrations applied than the
+ *   package declares: the workspace was deployed since, or a deploy of it
+ *   stopped part way
  */
 export async function recordSystemCommit(
   storage: StorageBackend,
@@ -2737,6 +2825,7 @@ export async function recordSystemCommit(
         };
       }
       if (!genesis && current === null) return noStateYet(recordName);
+      if (current !== null) assertMigrationsDeclared(recordName, resolved, appliedMigrations(current.versions));
       if (opts.expectedHead !== undefined && head !== opts.expectedHead) {
         return { kind: 'invalid', message: `record '${recordName}' has moved on from the head expected, ${opts.expectedHead}: read its history again` };
       }

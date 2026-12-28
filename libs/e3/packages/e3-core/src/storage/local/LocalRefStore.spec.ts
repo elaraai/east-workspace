@@ -344,7 +344,7 @@ describe('LocalRefStore records and names', () => {
     await assert.rejects(store.packageWrite(repo, '../pkg', '1.0.0', 'a'.repeat(64)), InvalidNameError);
     await assert.rejects(store.packageWrite(repo, 'pkg', '..', 'a'.repeat(64)), InvalidNameError);
     await assert.rejects(store.packageResolve(repo, 'pkg', '1/0'), InvalidNameError);
-    await assert.rejects(store.workspaceWrite(repo, 'a/b', new Uint8Array()), InvalidNameError);
+    await assert.rejects(store.workspaceWrite(repo, 'a/b', new Uint8Array(), null), InvalidNameError);
     await assert.rejects(store.workspaceRead(repo, 'ws#dataflow'), InvalidNameError);
     await assert.rejects(store.dataflowRunList(repo, '..'), InvalidNameError);
   });
@@ -371,7 +371,7 @@ describe('LocalRefStore records and names', () => {
 
   it('removes a workspace\'s state, its execution state and its run records with it', async () => {
     const store = new LocalRefStore();
-    await store.workspaceWrite(repo, 'main', new Uint8Array([1]));
+    await store.workspaceWrite(repo, 'main', new Uint8Array([1]), null);
     await fs.mkdir(join(repo, 'workspaces', 'main', 'data'), { recursive: true });
     await fs.writeFile(join(repo, 'workspaces', 'main', 'execution.beast2'), new Uint8Array([1]));
     await fs.mkdir(join(repo, 'dataflows', 'main'), { recursive: true });

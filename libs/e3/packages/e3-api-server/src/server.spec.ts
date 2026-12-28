@@ -93,7 +93,7 @@ async function seedHalves(repoPath: string): Promise<void> {
   }));
   await storage.refs.workspaceWrite(repoPath, 'ws', encodeBeast2For(WorkspaceRecordType)(some({
     packageName: 'halves', packageVersion: '1.0.0', packageHash, deployedAt: new Date(0), currentRunId: none,
-  })));
+  })), null);
   await storage.datasets.write(repoPath, 'ws', 'inputs/halves', ref);
 }
 

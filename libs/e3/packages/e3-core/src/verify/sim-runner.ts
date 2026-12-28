@@ -757,10 +757,10 @@ export class FaultInjectingStorage implements StorageBackend {
     this.refs = new Proxy(inner.refs, {
       get: (target, prop, receiver) => {
         if (prop === 'workspaceWrite') {
-          return async (repo: string, name: string, state: Uint8Array) => {
+          return async (repo: string, name: string, state: Uint8Array, held: Uint8Array | null) => {
             maybeTransientRef(`refs.workspaceWrite(${name})`);
             checkDynamoBytes(`workspace:${name}`, state.byteLength);
-            return target.workspaceWrite(repo, name, state);
+            return target.workspaceWrite(repo, name, state, held);
           };
         }
         if (prop === 'packageWrite') {

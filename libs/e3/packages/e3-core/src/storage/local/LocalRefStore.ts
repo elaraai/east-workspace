@@ -11,7 +11,9 @@ import {
 } from '@elaraai/e3-types';
 import type { ExecutionOwner, ExecutionStatus, DataflowRun, RepositoryRecord, RepositoryUpgradeProgress } from '@elaraai/e3-types';
 import type { BatchResult, RefStore } from '../interfaces.js';
-import { isNotFoundError, ExecutionCorruptError, checkHash, checkId, checkName, checkPageLimit } from '../../errors.js';
+import {
+  isNotFoundError, ExecutionCorruptError, checkHash, checkId, checkName, checkPageLimit, checkWorkspaceHeld,
+} from '../../errors.js';
 import { isUuidv7 } from '../../uuid.js';
 import { isObjectHash } from '../../objects.js';
 import { compareUnitKeys } from '../../upgrades/parts.js';
@@ -20,7 +22,7 @@ import {
   atomicWriteFile, executionPath, executionRevisionPath, moveRevision, readReplacedFile, readRevision, runOf, runningAttemptOf, runningPath,
   runsPath, workspaceRevisionPath,
 } from './localHelpers.js';
-import { removeStaleLocks } from './LocalLockService.js';
+import { inWriteTurn, removeStaleLocks } from './LocalLockService.js';
 
 /** A record that names an object by its hash. */
 const encodeHash = encodeBeast2For(StringType);
@@ -294,10 +296,17 @@ export class LocalRefStore implements RefStore {
     return this.readWorkspaceRecord(repo, name);
   }
 
-  async workspaceWrite(repo: string, name: string, state: Uint8Array): Promise<void> {
-    // Atomic stage-and-rename: a concurrent reader sees the old or new complete
-    // state, never a 0-byte truncation window.
-    await atomicWriteFile(this.workspacePath(repo, name), state);
+  async workspaceWrite(repo: string, name: string, state: Uint8Array, held: Uint8Array | null): Promise<void> {
+    const file = this.workspacePath(repo, name);
+    // The record's turn, which no other write of it shares: a lock of its own,
+    // beside whichever the caller holds on the workspace. A workspace's name
+    // holds no `~`, so the resource is no workspace's.
+    await inWriteTurn(repo, `${name}~record`, async () => {
+      checkWorkspaceHeld(name, await this.readWorkspaceRecord(repo, name), held);
+      // Atomic stage-and-rename: a concurrent reader sees the old or new complete
+      // state, never a 0-byte truncation window.
+      await atomicWriteFile(file, state);
+    });
     await moveRevision(workspaceRevisionPath(repo, name));
   }
 

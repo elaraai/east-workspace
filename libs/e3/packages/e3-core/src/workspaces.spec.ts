@@ -623,7 +623,7 @@ describe('workspaces', () => {
       });
       const state = (await workspaceGetState(storage, testRepo, 'ws'))!;
       await storage.refs.workspaceWrite(testRepo, 'ws',
-        encodeBeast2For(WorkspaceRecordType)(some({ ...state, currentRunId: some(runId) })));
+        encodeBeast2For(WorkspaceRecordType)(some({ ...state, currentRunId: some(runId) })), await storage.refs.workspaceRead(testRepo, 'ws'));
 
       const exportZip = join(tempDir, 'run-exported.zip');
       await workspaceExport(storage, testRepo, 'ws', exportZip, 'run-exported', '1.0.0');
@@ -707,7 +707,7 @@ describe('workspaces', () => {
         return sweep(repo, cursor);
       };
       const write = refs.workspaceWrite.bind(refs);
-      refs.workspaceWrite = (repo, name, state) => { calls.push(`write ${name}`); return write(repo, name, state); };
+      refs.workspaceWrite = (repo, name, state, held) => { calls.push(`write ${name}`); return write(repo, name, state, held); };
 
       await workspaceCopy(storage, testRepo, 'from', 'onto');
       assert.deepStrictEqual(calls, ['remove onto', 'sweep ', 'sweep more', 'write onto'], 'the removal, its sweep until done, then the record');
