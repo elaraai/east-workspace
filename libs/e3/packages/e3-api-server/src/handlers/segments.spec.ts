@@ -8,7 +8,11 @@
  * bytes its rows are in, and a search and a read decode the rows they answer
  * with; a row whose value does not decode is refused where it is read, as the
  * segment's fault, and a search past it answers; and a key is found, or
- * placed, by bisection. The segments of every backend given no budget are kept
+ * placed, by bisection. A read of many segments takes one at a time and holds no
+ * more than are read at once, starting none past its deadline; one that needs
+ * them in order has so many read ahead of it, until it lets each go; and the
+ * rows under some keys are found reading each segment that can hold one once. The
+ * segments of every backend given no budget are kept
  * together to 64 MiB, the least recently used let go first; a backend its host
  * gives a budget keeps its own apart, to that budget — those it kept before it
  * among them, and a lower one at once — until the host lets them go, and they
@@ -24,11 +28,12 @@ import type { DatasetSegments } from '@elaraai/e3-core/portable';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import { decodeCollectionManifest, encodeCollectionManifest } from '@elaraai/e3-types';
 import { createDatasetRoutes } from '../routes/datasets.js';
-import { cachedSegments } from './dataset-reads.js';
+import { cachedSegments, underKeys } from './dataset-reads.js';
 import { getValuePage } from './datasets.js';
 import {
-  DECODED_SEGMENTS_MAX_WEIGHT, SegmentCorruptError, comparators, decodedSegmentStats, decodedSegments, firstWhere, keepDecodedSegments,
-  releaseDecodedSegments, rowUnder,
+  DECODED_SEGMENTS_MAX_WEIGHT, DeadlinePassedError, SEGMENTS_READ_AHEAD, SEGMENT_READ_CONCURRENCY, SegmentCorruptError, SegmentsAhead,
+  comparators, decodedSegmentStats, decodedSegments, eachSegment, firstWhere, keepDecodedSegments, releaseDecodedSegments, rowUnder,
+  type SegmentRef,
 } from './segments.js';
 
 const REPO = 'segments-kept';
@@ -140,6 +145,201 @@ describe('a row whose value does not decode', () => {
   });
 });
 
+/** A collection of so many segments of ten rows, its backend keeping none but the one read last; `started` hears each read of one as it starts, which waits on what it returns. */
+async function segmentsOfTen(count: number, started: (i: number) => void | Promise<void>): Promise<{ storage: InMemoryStorage; segments: DatasetSegments }> {
+  const { storage, hash } = await stored(encodeInSegmentsOf(HalvesType, 10)(halvesOf(10 * count)));
+  keepDecodedSegments(storage, 1);
+  const segments = await cachedSegments(storage, REPO, hash);
+  assert.equal(segments.segmentCount, count);
+  const places = new Map(segments.manifest.entries.map((entry, i) => [entry.hash, i]));
+  const objects = storage.objects;
+  const read = objects.read.bind(objects);
+  objects.read = async (repo: string, object: string) => {
+    const place = places.get(object);
+    if (place !== undefined) await started(place);
+    return read(repo, object);
+  };
+  return { storage, segments };
+}
+
+/** Every segment of a collection, in its order. */
+const refsOf = (segments: DatasetSegments): SegmentRef[] => Array.from({ length: segments.segmentCount }, (_, index) => ({ segments, index }));
+
+/** The next turn of the event loop. */
+const turn = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
+
+describe('a read of many segments', () => {
+  it('takes one at a time, and holds no more than are read at once', async () => {
+    let started = 0;
+    let taken = 0;
+    let most = 0;
+    const { storage, segments } = await segmentsOfTen(40, () => {
+      started++;
+      most = Math.max(most, started - taken);
+    });
+    const refs = refsOf(segments).reverse();
+    const firsts: unknown[] = [];
+    let taking = false;
+    await eachSegment(storage, REPO, refs, undefined, async (segment, at) => {
+      assert.ok(!taking, 'the one before it was taken');
+      taking = true;
+      await turn();
+      firsts[at] = segment!.key(0);
+      taking = false;
+      taken++;
+    });
+    assert.deepEqual(firsts, refs.map(({ index }) => BigInt(20 * index)), 'each is given with its place');
+    assert.deepEqual([started, most], [40, SEGMENT_READ_CONCURRENCY]);
+  });
+
+  it('starts none past its deadline, and gives one the backend keeps all the same', async (t) => {
+    const started: number[] = [];
+    const { storage, segments } = await segmentsOfTen(40, (i) => {
+      started.push(i);
+      t.mock.timers.tick(1);
+    });
+    keepDecodedSegments(storage, MiB);
+    // A clock that each read moves on a millisecond as it starts: a deadline 5 ms off lets five of them start.
+    t.mock.timers.enable({ apis: ['Date'], now: 0 });
+    await decodedSegments(storage, REPO, segments, [30]);
+    const refs = [7, 3, 9, 1, 2, 12, 30, 11].map((index) => ({ segments, index }));
+    const firsts: unknown[] = [];
+    await eachSegment(storage, REPO, refs, Date.now() + 5, (segment, at) => { firsts[at] = segment?.key(0); });
+    assert.deepEqual(started, [30, 7, 3, 9, 1, 2], 'in the order named');
+    assert.deepEqual(firsts, [140n, 60n, 180n, 20n, 40n, undefined, 600n, undefined]);
+  });
+
+  it('raises what the taking of one throws, or the store, and starts none after it', async () => {
+    let started = 0;
+    const taking = await segmentsOfTen(40, () => { started++; });
+    await assert.rejects(
+      eachSegment(taking.storage, REPO, refsOf(taking.segments), undefined, () => { throw new Error('not this one'); }),
+      { message: 'not this one' },
+    );
+    assert.equal(started, SEGMENT_READ_CONCURRENCY, 'those started with it, and no other');
+
+    started = 0;
+    const reading = await segmentsOfTen(40, (i) => {
+      started++;
+      if (i === 3) throw new Error('the store is away');
+    });
+    await assert.rejects(eachSegment(reading.storage, REPO, refsOf(reading.segments), undefined, () => {}), { message: 'the store is away' });
+    assert.ok(started <= 2 * SEGMENT_READ_CONCURRENCY, `${started} were started`);
+  });
+});
+
+describe('segments read ahead of a read that needs them in order', () => {
+  it('are read eight at a time, so many past the one waited on, and one let go before then is not read', async () => {
+    const started: number[] = [];
+    let flying = 0;
+    let most = 0;
+    const { storage, segments } = await segmentsOfTen(200, async (i) => {
+      started.push(i);
+      most = Math.max(most, ++flying);
+      await turn();
+      flying--;
+    });
+    const ahead = new SegmentsAhead(storage, REPO, refsOf(segments), undefined);
+    /** The segments started once there is room for no more. */
+    const settled = async (): Promise<number[]> => {
+      for (let i = 0; i < 40; i++) await turn();
+      return started;
+    };
+    const upTo = (last: number): number[] => Array.from({ length: last + 1 }, (_, i) => i);
+    assert.deepEqual(await settled(), upTo(SEGMENTS_READ_AHEAD), 'before any is waited on, those ahead of the first');
+    assert.equal((await ahead.segment(10))!.key(0), 200n);
+    assert.deepEqual(await settled(), upTo(10 + SEGMENTS_READ_AHEAD));
+    assert.equal((await ahead.segment(3))!.key(0), 60n, 'one before it is still held');
+    assert.deepEqual(await settled(), upTo(10 + SEGMENTS_READ_AHEAD), 'and starts none');
+
+    ahead.letGo(100);
+    for (const place of refsOf(segments).keys()) {
+      if (place !== 100) assert.equal((await ahead.segment(place))!.key(0), BigInt(20 * place));
+      ahead.letGo(place);
+    }
+    await ahead.close();
+    assert.deepEqual(started, upTo(199).filter((i) => i !== 100), 'each once, in order');
+    assert.equal(most, SEGMENT_READ_CONCURRENCY);
+  });
+
+  it('are left unread past the deadline, but those the backend keeps', async (t) => {
+    const started: number[] = [];
+    const { storage, segments } = await segmentsOfTen(40, (i) => {
+      started.push(i);
+      t.mock.timers.tick(1);
+    });
+    keepDecodedSegments(storage, MiB);
+    t.mock.timers.enable({ apis: ['Date'], now: 0 });
+    await decodedSegments(storage, REPO, segments, [30]);
+    const refs = [7, 3, 9, 1, 2, 12, 30, 11].map((index) => ({ segments, index }));
+    const ahead = new SegmentsAhead(storage, REPO, refs, Date.now() + 5);
+    const firsts: unknown[] = [];
+    for (const place of refs.keys()) firsts.push((await ahead.segment(place))?.key(0));
+    await ahead.close();
+    assert.deepEqual(started, [30, 7, 3, 9, 1, 2], 'in the order named');
+    assert.deepEqual(firsts, [140n, 60n, 180n, 20n, 40n, undefined, 600n, undefined]);
+  });
+
+  it('raise a read\'s fault where it is waited on, or one it kept from starting, and none starts after it', async () => {
+    let started = 0;
+    const { storage, segments } = await segmentsOfTen(40, async (i) => {
+      started++;
+      await turn();
+      if (i === 5) throw new Error('the store is away');
+    });
+    const ahead = new SegmentsAhead(storage, REPO, refsOf(segments), undefined);
+    for (const place of [0, 1, 2, 3, 4, 6, 7]) assert.equal((await ahead.segment(place))!.key(0), BigInt(20 * place), `segment ${place}, before it or beside it`);
+    await assert.rejects(ahead.segment(5), { message: 'the store is away' });
+    await assert.rejects(ahead.segment(39), { message: 'the store is away' });
+    await ahead.close();
+    assert.ok(started <= 2 * SEGMENT_READ_CONCURRENCY, `${started} were started`);
+  });
+
+  it('are read no more once closed, which waits on those in flight', async () => {
+    const landed: number[] = [];
+    let started = 0;
+    const { storage, segments } = await segmentsOfTen(40, async (i) => {
+      started++;
+      await turn();
+      landed.push(i);
+      if (i === 5) throw new Error('the store is away');
+    });
+    const ahead = new SegmentsAhead(storage, REPO, refsOf(segments), undefined);
+    await ahead.close();
+    assert.deepEqual([started, landed.length], [SEGMENT_READ_CONCURRENCY, SEGMENT_READ_CONCURRENCY], 'a fault no one waits on is no one\'s');
+    await turn();
+    assert.equal(started, SEGMENT_READ_CONCURRENCY);
+  });
+});
+
+describe('the rows under some keys', () => {
+  it('are found in the keys\' order, held or not, each segment that can hold one read once', async () => {
+    const halves = halvesOf(500);
+    const { storage, hash } = await stored(encodeInSegmentsOf(HalvesType, 97)(halves));
+    const segments = await cachedSegments(storage, REPO, hash);
+    const before = decodedSegmentStats().decodes;
+    // Of segments 4, 0, none (below the first key), 4, 5, 5 (past the last key), 2 and 0
+    const keys = [800n, 3n, -1n, 801n, 998n, 999n, 400n, 3n];
+    const answers = await underKeys(storage, REPO, segments, keys, undefined, (key, row, pair) => ({ key, row, pair }));
+    assert.deepEqual(answers, keys.map((key) => ({
+      key,
+      row: [...halves.keys()].filter((held) => held < key).length,
+      pair: halves.has(key) ? [key, halves.get(key)] : undefined,
+    })));
+    assert.equal(decodedSegmentStats().decodes - before, 4);
+  });
+
+  it('are the first keys\' alone, up to the first whose segment a deadline leaves unread', async () => {
+    const { storage, hash } = await stored(encodeInSegmentsOf(HalvesType, 97)(halvesOf(500)));
+    const segments = await cachedSegments(storage, REPO, hash);
+    await decodedSegments(storage, REPO, segments, [0]);
+    const past = (keys: bigint[]): Promise<unknown[]> => underKeys(storage, REPO, segments, keys, Date.now() - 1, (key) => key);
+    assert.deepEqual(await past([2n, 5n, 400n, 6n]), [2n, 5n], 'not the key after it, though its segment is kept');
+    assert.deepEqual(await past([-1n, 400n]), [-1n], 'a key below the first needs no segment');
+    await assert.rejects(past([400n, 2n]), DeadlinePassedError);
+  });
+});
+
 /** Reads segment `i` of a collection through the kept segments: 1 when it was walked, 0 when it was kept. */
 async function walked(storage: InMemoryStorage, segments: DatasetSegments, i: number): Promise<number> {
   const before = decodedSegmentStats().decodes;
@@ -178,8 +378,7 @@ describe('the segments of every backend given no budget', () => {
       if (lru.length > 12) lru.shift();
       assert.equal(await walked(storage, segments, i), at >= 0 ? 0 : 1, `segment ${i} is ${at >= 0 ? 'kept' : 'walked'}`);
     }
-    const now = decodedSegmentStats();
-    assert.deepEqual([now.budget, now.segments, now.weight], [DECODED_SEGMENTS_MAX_WEIGHT, 12, 12 * weight], 'twelve kept, and nothing else');
+    assert.deepEqual(sharedStats(), { budget: DECODED_SEGMENTS_MAX_WEIGHT, segments: 12, weight: 12 * weight }, 'twelve kept, and nothing else');
     for (const i of lru) assert.equal(await walked(storage, segments, i), 0, `segment ${i} is kept`);
 
     // Another backend given none keeps its segments among these.

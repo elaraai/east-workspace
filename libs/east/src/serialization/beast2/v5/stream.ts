@@ -1487,7 +1487,11 @@ export class Beast2Pages<T extends EastType = EastType> {
     if (i < 0 || i >= this.indexData.offsets.length) {
       throw new Error(`beast2 v5: segment ${i} out of range (${this.indexData.offsets.length} segments)`);
     }
-    const reader = this.frameReader(i);
+    // A row handed out must not hold its segment's bytes, so a Blob is read as a
+    // copy of its own (`readBytes`). Over Node's `Buffer`, as an inflated frame
+    // is, that read is a view: the frame is read as the plain array under it.
+    const { buffer } = this.frameReader(i);
+    const reader = new BufferReader(new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength), 0);
     const n = reader.readVarint();
     if (n !== this.indexData.counts[i]) {
       throw new Error(`beast2 v5: segment ${i} declares ${n} elements, index says ${this.indexData.counts[i]}`);

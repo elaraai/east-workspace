@@ -32,10 +32,10 @@ import { workspaceGetDatasetStatus, type DatasetSegments, type StorageBackend } 
 import { sendJsonError } from '../errors.js';
 import {
   cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf, keysOf as readKeysOf, locateAllIn, openForRead, openIndexReader, openTarget,
-  pageError, pageRows, readDataset, rowsByKey, searchTarget, type IndexReader, type RowSpan,
+  pageError, pageRows, readDataset, rowsByKey, searchTarget, underKeys, type IndexReader, type RowSpan,
 } from './dataset-reads.js';
 import { compileKeySearch, keySearchMemo, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
-import { comparators, decodedSegments, encoders, firstPassDeadline, parsers, reached, readFence, rowUnder, segmentForKey } from './segments.js';
+import { encoders, firstPassDeadline, parsers } from './segments.js';
 
 /** Cached BEAST2 encoder for `datasetRowsType(K, V)` keyed by the Dict's EastTypeValue object. */
 const rowsEncoderCache = new WeakMap<EastTypeValue, (value: unknown) => Uint8Array>();
@@ -314,7 +314,7 @@ export async function getDatasetRows(
 
     let answers: { key: unknown; row: option<unknown>; position: bigint }[];
     try {
-      answers = await rowsAt(storage, repoPath, segments, asked, keyType, limits.deadline);
+      answers = await rowsAt(storage, repoPath, segments, asked, limits.deadline);
     } catch (err) {
       return corruptRefusal(err, 'dataset_not_canonical');
     }
@@ -406,7 +406,7 @@ async function rowsOfRuns(
   try {
     // The entries take half the time left, so the rows they name have the rest; keys alone are decoded from the index.
     const entryKeys = await readKeysOf(storage, repoPath, index, spans, firstPassDeadline(limits.deadline)) as { ik: unknown; k: unknown }[];
-    answers = await rowsAt(storage, repoPath, segments, entryKeys.map((entry) => entry.k), keyType, limits.deadline);
+    answers = await rowsAt(storage, repoPath, segments, entryKeys.map((entry) => entry.k), limits.deadline);
   } catch (err) {
     return corruptRefusal(err, 'dataset_not_canonical');
   }
@@ -426,47 +426,15 @@ async function rowsOfRuns(
   });
 }
 
-/** Each key's row, or its absence, and its position, from the segments that
- *  can hold the keys, each read once: under a deadline, those of the first keys
- *  the segments read reach, at least one, else a `DeadlinePassedError`. */
-async function rowsAt(
-  storage: StorageBackend, repoPath: string, segments: DatasetSegments, keys: readonly unknown[], keyType: EastTypeValue,
-  deadline: number | undefined,
+/** Each key's row, or its absence, and its position ({@link underKeys}): under
+ *  a deadline, those of the first keys the segments read reach, at least one,
+ *  else a `DeadlinePassedError`. */
+function rowsAt(
+  storage: StorageBackend, repoPath: string, segments: DatasetSegments, keys: readonly unknown[], deadline: number | undefined,
 ): Promise<{ key: unknown; row: option<unknown>; position: bigint }[]> {
-  if (keys.length === 0) return [];
-  if (segments.segmentCount === 0) return keys.map((key) => ({ key, row: none, position: 0n }));
-  const cmp = comparators(keyType);
-  const firstFence = readFence(segments, 0);
-  const owners: number[] = new Array(keys.length);
-  const needed: number[] = [];
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!;
-    if (cmp(key, firstFence) < 0) {
-      owners[i] = -1;
-    } else {
-      const owner = segmentForKey(segments, key);
-      owners[i] = owner;
-      needed.push(owner);
-    }
-  }
-  const decoded = needed.length === 0 ? new Map() : await decodedSegments(storage, repoPath, segments, needed, deadline);
-  const answers: { key: unknown; row: option<unknown>; position: bigint }[] = [];
-  for (const [i, key] of keys.entries()) {
-    const owner = owners[i]!;
-    if (owner < 0) {
-      answers.push({ key, row: none, position: 0n });
-      continue;
-    }
-    const segment = decoded.get(owner);
-    if (segment === undefined) return reached(answers, 'key');
-    const base = owner === 0 ? 0 : segments.cumulative[owner - 1]!;
-    // A key past the segment's last sits where the next segment begins.
-    const { at, pair } = rowUnder(segment, cmp, key);
-    answers.push(pair === undefined
-      ? { key, row: none, position: BigInt(base + at) }
-      : { key: pair[0], row: some(pair[1]), position: BigInt(base + at) });
-  }
-  return answers;
+  return underKeys(storage, repoPath, segments, keys, deadline, (key, row, pair) => (pair === undefined
+    ? { key, row: none, position: BigInt(row) }
+    : { key: pair[0], row: some(pair[1]), position: BigInt(row) }));
 }
 
 /**

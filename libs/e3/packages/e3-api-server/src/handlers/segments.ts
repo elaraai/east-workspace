@@ -52,6 +52,10 @@ import { eachAtMost, type DatasetSegments, type StorageBackend } from '@elaraai/
 /** How many segment objects one request reads at once. */
 export const SEGMENT_READ_CONCURRENCY = 8;
 
+/** How many segments past the one it waits on a merge has read ahead of it
+ *  ({@link SegmentsAhead}). */
+export const SEGMENTS_READ_AHEAD = 64;
+
 /** How many steps a read takes, each a row decoded or a fence compared, before
  *  it gives the event loop a turn ({@link Pace}). */
 export const STEPS_PER_TURN = 16_384;
@@ -384,29 +388,31 @@ async function decode(segments: DatasetSegments, i: number): Promise<{ segment: 
  * keeps, or read and walked once and kept.
  *
  * @remarks
- * A caller past its deadline starts no read (`read` false): it is given the
- * segment only where the backend keeps it landed, which costs no read. One
- * another request is still reading is left to that request: waiting on it
- * would take the caller as far past its deadline as that read runs.
+ * This is the one place a read asks its deadline (#1836): what is done with a
+ * segment in hand costs no read, and goes on whatever the time. A caller past
+ * its deadline starts no read: it is given the segment only where the backend
+ * keeps it landed, which costs none. One another request is still reading is
+ * left to that request: waiting on it would take the caller as far past its
+ * deadline as that read runs.
  *
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
  * @param segments - The opened collection
  * @param i - The segment's index
- * @param read - Whether a read of it may start, or be waited on
- * @returns The segment's rows, or `undefined` when no read may start and the
- *   backend does not keep it landed
+ * @param deadline - When no read may start, or be waited on, on `Date.now()`'s clock, if any
+ * @returns The segment's rows, or `undefined` when the deadline has passed and
+ *   the backend does not keep it landed
  * @throws {SegmentCorruptError} When the segment does not hold what its manifest
  *   says of it: another element count, a first key that is not its fence, or
  *   a last key at or past the next segment's fence
  */
 function decodedSegment(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, i: number, read: boolean,
+  storage: StorageBackend, repo: string, segments: DatasetSegments, i: number, deadline: number | undefined,
 ): Promise<DecodedSegment> | undefined {
   const kept = own.get(storage) ?? shared;
   const key = `${backendIdOf(storage)}\u0000${repo}\u0000${typeKeyOf(segments.typeValue)}\u0000${segments.manifest.entries[i]!.hash}`;
   let entry = kept.entries.get(key);
-  if (!read && entry?.landed !== true) return undefined;
+  if (entry?.landed !== true && pastDeadline(deadline)) return undefined;
   if (entry !== undefined) {
     hits++;
     kept.entries.delete(key);
@@ -442,34 +448,25 @@ async function checked(decoded: Promise<DecodedSegment>, segments: DatasetSegmen
 }
 
 /**
- * The segments of a collection a request touches, their rows to read: each
- * read once, {@link SEGMENT_READ_CONCURRENCY} at a time, through the kept
- * segments.
- *
- * @remarks
- * Given a deadline (#1836), no read starts once it has passed: those started
- * before it land, and are kept, and the answer holds the segments read and
- * those the backend already kept, which cost no read whatever the time. The
- * segments are then read in the order `indices` first names them, so what
- * is read before the deadline is what the caller needs first. Without one,
- * every segment is read, in the collection's order.
+ * Some segments of a collection, their rows to read: each read once
+ * ({@link eachSegment}), and all of them held until the answer they are for is
+ * made. A read of any number of them holds fewer by {@link eachSegment} itself.
  *
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
  * @param segments - The opened collection
  * @param indices - The segments, in any order, repeats and all
- * @param deadline - When no read may start, on `Date.now()`'s clock, if any
  * @returns Each segment's rows, by its index
  * @throws {SegmentCorruptError} When a segment does not hold what its manifest
  *   says of it
  */
 export async function decodedSegments(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, indices: Iterable<number>, deadline?: number,
+  storage: StorageBackend, repo: string, segments: DatasetSegments, indices: Iterable<number>,
 ): Promise<Map<number, DecodedSegment>> {
-  const wanted = [...new Set(indices)];
-  if (deadline === undefined) wanted.sort((a, b) => a - b);
-  const read = await decodedSegmentsAcross(storage, repo, wanted.map((index) => ({ segments, index })), deadline);
-  return read.get(segments) ?? new Map<number, DecodedSegment>();
+  const refs = [...new Set(indices)].map((index) => ({ segments, index }));
+  const out = new Map<number, DecodedSegment>();
+  await eachSegment(storage, repo, refs, undefined, (segment, at) => { out.set(refs[at]!.index, segment!); });
+  return out;
 }
 
 /** Reference to one segment of one opened collection, for a batched read across collections. */
@@ -479,58 +476,169 @@ export interface SegmentRef {
 }
 
 /**
- * The segments of one or more collections a request touches, read under the
- * single {@link SEGMENT_READ_CONCURRENCY} limit through the kept segments: what
- * {@link decodedSegments} reads one collection by.
+ * Reads segments of one or more collections through the kept segments,
+ * {@link SEGMENT_READ_CONCURRENCY} at a time, and gives each to `take` as it
+ * lands, one after another. A read that takes what it needs of each holds no
+ * more of them than are read at once, however many it touches, beside those the
+ * backend keeps.
  *
  * @remarks
- * Duplicate `(segments, index)` references are deduplicated in first-seen
- * order, which is the order they are read in. Given a deadline, no read starts
- * once it has passed; segments already kept landed are still returned with no
- * store read. This is the one place a read asks its deadline: what is done with
- * the segments in hand costs no read, and goes on whatever the time.
+ * The segments start in the order named, and land in any. Given a deadline
+ * (#1836), no read starts once it has passed: a segment the backend already
+ * keeps landed costs no read and is given whatever the time, and one left
+ * unread is given as `undefined`. Every segment named before the first left
+ * unread was started before it, and is given.
+ *
+ * A segment counts as in hand until what `take` returns settles, so one that
+ * gives the event loop its turns ({@link Pace}) holds the next read off.
  *
  * @param storage - The backend the collections are read through
  * @param repo - The repository they are in
- * @param refs - Segment references, in priority order
+ * @param refs - The segments, no two the same, in priority order
  * @param deadline - When no read may start, on `Date.now()`'s clock, if any
- * @returns Each collection's decoded segments, by segment index
+ * @param take - Takes what the read needs of a segment, or hears that it was
+ *   left unread, with its place in `refs`
  * @throws {SegmentCorruptError} When a segment does not hold what its manifest
  *   says of it
+ * @throws What `take` throws: no segment starts after it
+ *
+ * @example
+ * ```ts
+ * // The first key of each segment, holding eight segments at most
+ * const firsts: unknown[] = new Array(refs.length);
+ * await eachSegment(storage, repo, refs, undefined, (segment, at) => { firsts[at] = segment!.key(0); });
+ * ```
  */
-export async function decodedSegmentsAcross(
+export async function eachSegment(
   storage: StorageBackend,
   repo: string,
-  refs: Iterable<SegmentRef>,
-  deadline?: number,
-): Promise<Map<DatasetSegments, Map<number, DecodedSegment>>> {
-  const seen = new Map<DatasetSegments, Set<number>>();
-  const wanted: SegmentRef[] = [];
-  for (const ref of refs) {
-    let indices = seen.get(ref.segments);
-    if (indices === undefined) {
-      indices = new Set();
-      seen.set(ref.segments, indices);
-    }
-    if (!indices.has(ref.index)) {
-      indices.add(ref.index);
-      wanted.push(ref);
+  refs: readonly SegmentRef[],
+  deadline: number | undefined,
+  take: (segment: DecodedSegment | undefined, at: number) => void | Promise<void>,
+): Promise<void> {
+  let before: Promise<unknown> = Promise.resolve();
+  await eachAtMost([...refs.keys()], SEGMENT_READ_CONCURRENCY, async (at) => {
+    const { segments, index } = refs[at]!;
+    const segment = await decodedSegment(storage, repo, segments, index, deadline);
+    // One is taken at a time: several that each worked between their own turns
+    // would hold the event loop for all of theirs together.
+    const taken = before.then(() => take(segment, at));
+    before = taken.catch(() => { /* raised by the read it is of */ });
+    await taken;
+  });
+}
+
+/** What {@link SegmentsAhead} gives of a segment that was not read. */
+const UNREAD: Promise<undefined> = Promise.resolve(undefined);
+
+/**
+ * Segments of one or more collections, read through the kept segments ahead of
+ * a read that needs them in about the order named, as a merge does, each held
+ * until it is let go: {@link SEGMENT_READ_CONCURRENCY} at a time, and none
+ * named more than {@link SEGMENTS_READ_AHEAD} past the furthest waited on. So a
+ * merge holds the segments it is at and those next ahead of it, however many it
+ * goes over.
+ *
+ * @remarks
+ * Given a deadline (#1836), segments are left unread as {@link eachSegment}
+ * leaves them. No read starts once one has failed: the fault is raised when its
+ * segment is waited on, or one that was never started for it.
+ *
+ * @example
+ * ```ts
+ * const ahead = new SegmentsAhead(storage, repo, refs, deadline);
+ * try {
+ *   for (const place of refs.keys()) {
+ *     const segment = await ahead.segment(place);
+ *     if (segment === undefined) break;     // the deadline left it unread
+ *     firsts.push(segment.key(0));
+ *     ahead.letGo(place);
+ *   }
+ * } finally {
+ *   await ahead.close();
+ * }
+ * ```
+ */
+export class SegmentsAhead {
+  /** The reads started, and those that are not to be, by their places. */
+  private readonly reads: (Promise<DecodedSegment | undefined> | undefined)[] = [];
+  /** The landing of each read in flight, which starts the next. */
+  private readonly landings = new Set<Promise<void>>();
+  /** The place to start next, and the furthest waited on. */
+  private next = 0;
+  private reached = 0;
+  private failure: { readonly error: unknown } | undefined;
+
+  /**
+   * @param storage - The backend the collections are read through
+   * @param repo - The repository they are in
+   * @param refs - The segments, no two the same, in about the order they are needed
+   * @param deadline - When no read may start, on `Date.now()`'s clock, if any
+   */
+  constructor(
+    private readonly storage: StorageBackend,
+    private readonly repo: string,
+    private readonly refs: readonly SegmentRef[],
+    private readonly deadline: number | undefined,
+  ) {
+    this.start();
+  }
+
+  /**
+   * Waits on a segment.
+   *
+   * @param place - Its place in the segments named, not one let go
+   * @returns Its rows, or `undefined` when the deadline left it unread
+   * @throws {SegmentCorruptError} When it, or one before it, does not hold what
+   *   its manifest says of it
+   */
+  async segment(place: number): Promise<DecodedSegment | undefined> {
+    this.reached = Math.max(this.reached, place);
+    this.start();
+    for (;;) {
+      const read = this.reads[place];
+      if (read !== undefined) return read;
+      if (this.failure !== undefined) throw this.failure.error;
+      await Promise.race(this.landings);
     }
   }
-  const out = new Map<DatasetSegments, Map<number, DecodedSegment>>();
-  await eachAtMost(wanted, SEGMENT_READ_CONCURRENCY, async ({ segments, index }) => {
-    const segment = decodedSegment(storage, repo, segments, index, !pastDeadline(deadline));
-    if (segment !== undefined) {
-      const resolved = await segment;
-      let byIndex = out.get(segments);
-      if (byIndex === undefined) {
-        byIndex = new Map();
-        out.set(segments, byIndex);
-      }
-      byIndex.set(index, resolved);
+
+  /**
+   * Lets a segment go, one the read is past or never comes to: if it is not
+   * read yet, it is not read.
+   *
+   * @param place - Its place in the segments named
+   */
+  letGo(place: number): void {
+    this.reads[place] = UNREAD;
+  }
+
+  /**
+   * Starts no more reads, as a read does once it is answered.
+   *
+   * @returns Once those in flight have settled, whatever came of them
+   */
+  async close(): Promise<void> {
+    this.next = this.refs.length;
+    await Promise.all(this.landings);
+  }
+
+  /** Starts the reads there is room for. */
+  private start(): void {
+    const last = Math.min(this.refs.length - 1, this.reached + SEGMENTS_READ_AHEAD);
+    for (; this.next <= last && this.landings.size < SEGMENT_READ_CONCURRENCY && this.failure === undefined; this.next++) {
+      if (this.reads[this.next] !== undefined) continue;
+      const { segments, index } = this.refs[this.next]!;
+      const read = decodedSegment(this.storage, this.repo, segments, index, this.deadline);
+      this.reads[this.next] = read ?? UNREAD;
+      if (read === undefined) continue;
+      const landing = read.then(() => {}, (error: unknown) => { this.failure ??= { error }; }).then(() => {
+        this.landings.delete(landing);
+        this.start();
+      });
+      this.landings.add(landing);
     }
-  });
-  return out;
+  }
 }
 
 /**

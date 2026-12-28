@@ -112,15 +112,15 @@ When `delivery` is an `e3.input(...)` or a `task.output`, the source is a **fed 
 When `delivery` is an `EastType`, the source is a **manual source** loaded on demand without a dataflow run:
 - Each manual source has a durable, per-source **strict FIFO queue** (`RecordLoadStore`). Loads for the same `<record>.<source>` execute strictly in submission order (`queued → running → committed | noop | invalid | failed | conflict | cancelled | lost`), while sibling sources and solution mutations run concurrently.
 - Each delivery is validated against `deliveryType`, capped at `MAX_LOAD_BYTES` (10 GiB), content-addressed by SHA-256 (deduplicating identical deliveries before upload), and pinned from GC while queued or kept.
-- `e3 load` streams `.beast2` deliveries with `--from-file` (O(1) RAM), parses `.east` / `.json` / `.csv` or `-` (stdin) using the source's `deliveryType`, or references an existing workspace dataset (`@<dataset>`) or stored hash (`--hash <sha256>`).
+- `e3 load` streams `.beast2` deliveries with `--from-file` (O(1) RAM), parses East text, a `.east` file's or stdin's (`-`), using the source's `deliveryType`, or references an existing workspace dataset (`@<dataset>`) or stored hash (`--hash <sha256>`).
 - Pass `--no-wait` (remote repositories) to enqueue and return the load job ID immediately; `--force` bypasses the transform execution cache; `-j` / `--memory` tune local load runners; `-v` emits runner profiling to the workspace-scoped load log readable via `e3 task logs <repo> <ws>.<record>.<source>`.
 
 ```bash
 # Stream a large .beast2 delivery (O(1) RAM) into a manual source
 e3 load ./repo orders.wms -w main --from-file ./wms-delta.beast2
 
-# Parse JSON/CSV/East directly against the source's declared deliveryType
-e3 load ./repo orders.wms -w main ./wms-delta.json
+# Parse East text against the source's declared deliveryType
+e3 load ./repo orders.wms -w main ./wms-delta.east
 
 # Load from an existing workspace dataset or stored object hash
 e3 load ./repo orders.wms -w main @.inputs.staging_wms

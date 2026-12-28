@@ -21,7 +21,9 @@
  *    one hold every row before it, and all of their rows but those of each
  *    source's last are before it: so a row's place says between which fences
  *    it lies, and in which segment of each source.
- * 2. Those segments, read together ({@link decodedSegmentsAcross}).
+ * 2. Those segments, read some way ahead of the merge and each let go once its
+ *    source is past it ({@link SegmentsAhead}), so a read of any number of rows
+ *    holds a segment of each source and those next ahead.
  * 3. The merge over them, in the rows' order: each run is reached from where
  *    the one before it ended, by steps the rows to pass allow.
  *
@@ -36,8 +38,8 @@ import {
   eachAtMost, type DatasetSegments, type ResolvedRecordIndex, type StorageBackend,
 } from '@elaraai/e3-core/portable';
 import {
-  comparators, decodedSegmentsAcross, firstWhere, Pace, reached, readFence, rowsBefore, SEGMENT_READ_CONCURRENCY, segmentOfRow,
-  SegmentCorruptError, type DecodedSegment, type SegmentRef,
+  comparators, firstWhere, Pace, reached, readFence, rowsBefore, SEGMENT_READ_CONCURRENCY, segmentOfRow,
+  SegmentCorruptError, SegmentsAhead, type DecodedSegment, type SegmentRef,
 } from './segments.js';
 
 /** A span of a collection's rows, `[from, to)`. */
@@ -152,23 +154,49 @@ class LeastFirst {
   }
 }
 
-/** One source's rows, read forwards over the segments in hand. */
+/** One source's rows, read forwards over the segments read ahead, one of them in hand. */
 class SourceRows {
   /** The source's next row. */
   next = 0;
   /** The row {@link aim} aimed at last. */
   aimed = 0;
-  /** The segment holding the next row: its place, its first row, the row after its last, and its rows, if in hand. */
+  /** The segment holding the next row: its place, its first row, the row after its last, and its rows, once {@link read}. */
   private index = 0;
   private base = 0;
-  private end = 0;
+  private end: number;
   private segment: DecodedSegment | undefined;
 
-  constructor(private readonly segments: DatasetSegments, private readonly held: ReadonlyMap<number, DecodedSegment> | undefined) {}
+  /**
+   * @param segments - The source
+   * @param ahead - The segments read ahead, this source's among them
+   * @param places - The place there of each of this source's, by its index
+   */
+  constructor(
+    private readonly segments: DatasetSegments,
+    private readonly ahead: SegmentsAhead,
+    private readonly places: ReadonlyMap<number, number>,
+  ) {
+    this.end = segments.cumulative[0]!;
+  }
 
   /** Whether every row of the source is passed. */
   get done(): boolean {
     return this.next >= this.segments.elementCount;
+  }
+
+  /** Passes the rows before one, and lets go of the segments that hold no other. */
+  passTo(row: number): void {
+    this.next = row;
+    if (row < this.end) return;
+    const { cumulative, segmentCount } = this.segments;
+    const index = this.done ? segmentCount : segmentOfRow(cumulative, row);
+    for (; this.index < index; this.index++) {
+      const place = this.places.get(this.index);
+      if (place !== undefined) this.ahead.letGo(place);
+    }
+    this.segment = undefined;
+    this.base = rowsBefore(cumulative, index);
+    this.end = this.done ? this.base : cumulative[index]!;
   }
 
   /**
@@ -176,33 +204,38 @@ class SourceRows {
    * not in hand, at that segment's first, whose key its fence is.
    *
    * @returns The key aimed at, or `undefined` when the next row's own segment
-   *   is needed and not in hand
+   *   is to be {@link read} first
    */
   aim(rows: number): unknown {
     const { cumulative, elementCount } = this.segments;
-    if (this.next >= this.end) {
-      this.index = segmentOfRow(cumulative, this.next);
-      this.base = rowsBefore(cumulative, this.index);
-      this.end = cumulative[this.index]!;
-      this.segment = this.held?.get(this.index);
-    }
     const row = Math.min(this.next + rows, elementCount) - 1;
-    if (row < this.end) return this.keyOf(row, this.index, this.base, this.segment);
-    const index = segmentOfRow(cumulative, row);
-    return this.keyOf(row, index, rowsBefore(cumulative, index), this.held?.get(index));
-  }
-
-  private keyOf(row: number, index: number, base: number, segment: DecodedSegment | undefined): unknown {
-    if (row > base && segment !== undefined) {
-      this.aimed = row;
-      return segment.key(row - base);
+    if (row >= this.end) {
+      const index = segmentOfRow(cumulative, row);
+      this.aimed = rowsBefore(cumulative, index);
+      return readFence(this.segments, index);
     }
-    if (base < this.next) return undefined;
-    this.aimed = base;
-    return readFence(this.segments, index);
+    if (row > this.base && this.segment !== undefined) {
+      this.aimed = row;
+      return this.segment.key(row - this.base);
+    }
+    if (this.next > this.base) return undefined;
+    this.aimed = this.base;
+    return readFence(this.segments, this.index);
   }
 
-  /** What a read takes of the next row, once {@link aim} has aimed at it: `undefined` when its segment is not in hand. */
+  /**
+   * Takes the next row's segment in hand, once it is read.
+   *
+   * @returns Its rows, or `undefined` when a deadline left it unread, or no span
+   *   was to need it
+   */
+  async read(): Promise<DecodedSegment | undefined> {
+    const place = this.places.get(this.index);
+    if (this.segment === undefined && place !== undefined) this.segment = await this.ahead.segment(place);
+    return this.segment;
+  }
+
+  /** What a read takes of the next row, once {@link aim} has aimed at it: `undefined` until its segment is {@link read}. */
   take(part: RowPart): unknown {
     return this.segment === undefined ? undefined : part(this.segment, this.next - this.base);
   }
@@ -212,6 +245,8 @@ class SourceRows {
 interface Layout {
   /** Every segment they may lie in, in the order the spans need them. */
   readonly needed: readonly SegmentRef[];
+  /** For each source, the place there of each of its segments, by its index. */
+  readonly places: readonly ReadonlyMap<number, number>[];
   /** For each span, a row of each source that its first row is not before. */
   readonly starts: readonly (readonly number[])[];
 }
@@ -254,13 +289,14 @@ export class VirtualCompositeIndex {
   /**
    * The rows in some spans of the merge, in order, each a part of its row: the
    * segments they may lie in read once, several at a time, through the kept
-   * segments, and merged over.
+   * segments, ahead of the merge over them, and each let go once its source is
+   * past it.
    *
    * @remarks
    * As a plain collection's rows are read (`dataset-reads.ts`): given a
    * deadline, no segment read starts past it, and the rows are those the
-   * segments in hand reach, up to the first that needs one left unread. The
-   * merge itself goes on whatever the time, giving the event loop its turns
+   * segments read before it reach, up to the first that needs one left unread.
+   * The merge itself goes on whatever the time, giving the event loop its turns
    * ({@link Pace}).
    *
    * @param storage - The backend the index is read through
@@ -281,15 +317,15 @@ export class VirtualCompositeIndex {
     const asked = spans.filter(({ from, to }) => to > from);
     if (asked.length === 0) return [];
     const pace = new Pace();
-    const { needed, starts } = await this.layout(asked, pace);
-    const held = await decodedSegmentsAcross(storage, repo, needed, deadline);
+    const { needed, places, starts } = await this.layout(asked, pace);
+    const ahead = new SegmentsAhead(storage, repo, needed, deadline);
 
-    const sources = this.sources.map((segments) => new SourceRows(segments, held.get(segments)));
+    const sources = this.sources.map((segments, s) => new SourceRows(segments, ahead, places[s]!));
     const byKey = new LeastFirst(this.cmp);
     const out: unknown[] = [];
     // The rows passed, over every source; how many rows on each is aimed, none
-    // when they are to be aimed again; and whether one needs a segment the
-    // read does not have.
+    // when they are to be aimed again; and whether one has a segment to read
+    // before it can be.
     let passed = 0;
     let step = 0;
     let unread = false;
@@ -307,52 +343,69 @@ export class VirtualCompositeIndex {
     /** Passes the source aimed at the least key up to that row, and aims it again. */
     const pass = (source: SourceRows): void => {
       passed += source.aimed + 1 - source.next;
-      source.next = source.aimed + 1;
+      source.passTo(source.aimed + 1);
       if (source.done) return byKey.pop();
       const key = source.aim(step);
       if (key === undefined) unread = true;
       else byKey.replace(key);
     };
+    /** The source aimed at the least key: none while one has a segment to read first. */
     const least = (): SourceRows | undefined => (unread || byKey.least === undefined ? undefined : sources[byKey.least]);
+    /** The same, once those segments are read: none when one is left unread. */
+    const leastRead = async (): Promise<SourceRows | undefined> => {
+      for (const source of sources) {
+        if (!source.done && source.aim(step) === undefined && await source.read() === undefined) return undefined;
+      }
+      aimAll(step);
+      return least();
+    };
     const short = (): unknown[] => {
       if (deadline !== undefined) return reached(out, 'row');
       throw new SegmentCorruptError('beast2 v5: a composite index\'s rows are not where its fences place them — its segments are not strictly ascending');
     };
 
-    for (const [i, { from, to }] of asked.entries()) {
-      for (const [s, source] of sources.entries()) {
-        const start = starts[i]![s]!;
-        if (start <= source.next) continue;
-        passed += start - source.next;
-        source.next = start;
-        step = 0;
-      }
-      // Up to the span's first row. Aimed `step` rows on, each source has at
-      // most `step - 1` rows before the least key aimed at, but the one it is
-      // of, which has `step` to it: while there are that many to pass, all of
-      // that one's are among them.
-      while (passed < from) {
-        const ahead = from - passed;
-        const rows = ahead <= ROWS_PASSED_SINGLY * sources.length ? 1 : Math.floor(ahead / (2 * sources.length));
-        if (rows !== step) aimAll(rows);
-        while (from - passed > sources.length * (step - 1)) {
-          const source = least();
+    try {
+      for (const [i, { from, to }] of asked.entries()) {
+        for (const [s, source] of sources.entries()) {
+          const start = starts[i]![s]!;
+          if (start <= source.next) continue;
+          passed += start - source.next;
+          source.passTo(start);
+          step = 0;
+        }
+        // Up to the span's first row. Aimed `step` rows on, each source has at
+        // most `step - 1` rows before the least key aimed at, but the one it is
+        // of, which has `step` to it: while there are that many to pass, all of
+        // that one's are among them.
+        while (passed < from) {
+          const left = from - passed;
+          const rows = left <= ROWS_PASSED_SINGLY * sources.length ? 1 : Math.floor(left / (2 * sources.length));
+          if (rows !== step) aimAll(rows);
+          while (from - passed > sources.length * (step - 1)) {
+            const source = least() ?? await leastRead();
+            if (source === undefined) return short();
+            pass(source);
+            if (pace.due()) await pace.turn();
+          }
+        }
+        if (step !== 1) aimAll(1);
+        while (passed < to) {
+          const source = least() ?? await leastRead();
           if (source === undefined) return short();
+          let row = source.take(part);
+          if (row === undefined) {
+            if (await source.read() === undefined) return short();
+            row = source.take(part);
+          }
+          out.push(row);
           pass(source);
           if (pace.due()) await pace.turn();
         }
       }
-      if (step !== 1) aimAll(1);
-      while (passed < to) {
-        const source = least();
-        const row = source?.take(part);
-        if (source === undefined || row === undefined) return short();
-        out.push(row);
-        pass(source);
-        if (pace.due()) await pace.turn();
-      }
+      return out;
+    } finally {
+      await ahead.close();
     }
-    return out;
   }
 
   /**
@@ -396,10 +449,12 @@ export class VirtualCompositeIndex {
     }
 
     const needed: SegmentRef[] = [];
+    const places = sources.map(() => new Map<number, number>());
     const named = sources.map(() => -1);
     const need = (source: number, index: number): void => {
       if (index <= named[source]!) return;
       named[source] = index;
+      places[source]!.set(index, needed.length);
       needed.push({ segments: sources[source]!, index });
     };
     // Each source's last segment begun by the span's first row, and the rows
@@ -429,7 +484,7 @@ export class VirtualCompositeIndex {
         if (ends >= begins) need(source, index);
       }
     }
-    return { needed, starts };
+    return { needed, places, starts };
   }
 
   /**

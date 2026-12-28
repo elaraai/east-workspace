@@ -112,7 +112,7 @@ Dataset paths use the flat form `<ws>.<name>`. The CLI resolves `<name>` against
 
 ```bash
 e3 dataset get <repo> <ws.name> [-f east|json|beast2]
-e3 dataset set <repo> <ws.name> <file> [--type <spec>] [--type-file <path>]
+e3 dataset set <repo> <ws.name> <file> [--type <spec>] [--type-file <path>]   # From a .beast2 or .east file
 e3 dataset set <repo> <ws.name> --from-file <path.beast2> [-j <n>] [--memory <size>]   # Take a beast2 file in as the value, as a deploy does
 e3 dataset list <repo> <ws> [-l]                # List dataset paths (with -l for table view)
 e3 dataset status <repo> <ws.name>              # Show one dataset's kind/type/status/size
@@ -279,7 +279,6 @@ curl -H "Authorization: Bearer $(e3 auth token https://example.com)" \
 ### Utilities
 
 ```bash
-e3 convert [input] [--from <fmt>] [--to <fmt>] [-o <out>] [--type <spec>]
 e3 completion install        # Detect your shell and wire up tab completion
 e3 completion uninstall      # Undo the above
 e3 completion {bash|zsh|fish}  # Print the raw script (manual install)
@@ -340,6 +339,9 @@ release may reshape it. Application code should use
 | `e3 run <repo> <pkg>/<task>`                     | `e3 run <repo> <pkg>.<task>`                          |
 | `e3 watch <repo> <ws> <source>`                  | `e3 watch <source> <repo> <ws>`                       |
 | `--concurrency <n>`, `--partition-concurrency <n>` | `-j <n>` / `--jobs <n>`                             |
+| `e3 convert <in> -o <out>`                       | `east-c convert <in> [--type <spec>] -o <out>` (`@elaraai/east-c-cli`) |
+| `e3 dataset set` or `e3 load` of a `.json` file  | `east-c convert <in>.json --type <spec> -o <out>.beast2`, then set or load that |
+| `e3 dataset set` or `e3 load` of a `.csv` file   | Decode it in code with `decodeCsvFor` (`@elaraai/east`), then set or load the `.beast2` |
 
 ## Example
 

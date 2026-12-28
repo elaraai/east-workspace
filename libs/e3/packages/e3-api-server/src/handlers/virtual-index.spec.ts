@@ -20,9 +20,10 @@
  *   drawn from a seed, held to the sorted entries: whole, and once a deadline
  *   has passed with some of their segments in hand, from the first on.
  * - What a read costs beside the same read of one collection: the store reads
- *   it makes and the rounds it makes them in, the rows it decodes and the most
- *   of them between two turns of the event loop, and what it answers once its
- *   deadline has passed with every segment in hand.
+ *   it makes and the rounds it makes them in, the segments it holds at once, the
+ *   rows it decodes and the most of them between two turns of the event loop,
+ *   and what it answers when its deadline passes part way, or has passed with
+ *   every segment in hand.
  * - Shared `SEGMENT_READ_CONCURRENCY = 8` cap enforced across 12 sources simultaneously.
  * - Deadline discipline: the entries reached on `getDatasetRuns` / `rowsOfRuns`
  *   vs strict `503 timed_out` on `placeDatasetRuns` / `withinDatasetRuns` / `findDatasetKeys`.
@@ -77,14 +78,15 @@ import {
   writeRecordState,
   type StorageBackend,
 } from '@elaraai/e3-core/portable';
-import { InMemoryStorage } from '@elaraai/e3-core';
+import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import { findDatasetKey, getDatasetPage } from './datasets.js';
 import { findDatasetKeys, getDatasetRows, getDatasetRuns } from './dataset-batches.js';
 import { placeDatasetRuns, withinDatasetRuns } from './dataset-place.js';
 import { cachedSegments, elementsOf, keysOf, locateAllIn, openIndexReader, VirtualCompositeIndex, type RowSpan } from './dataset-reads.js';
 import type { KeyBound } from './key-search.js';
 import {
-  STEPS_PER_TURN, SEGMENT_READ_CONCURRENCY, DeadlinePassedError, decodedSegmentStats, keepDecodedSegments, releaseDecodedSegments,
+  STEPS_PER_TURN, SEGMENTS_READ_AHEAD, SEGMENT_READ_CONCURRENCY, DeadlinePassedError, SegmentsAhead, decodedSegmentStats, keepDecodedSegments,
+  releaseDecodedSegments,
 } from './segments.js';
 
 const REPO = 'test-repo';
@@ -667,9 +669,10 @@ interface Twins {
 /**
  * Sources of so many entries each, their keys drawn by `ikOf`, through a
  * backend that lands the reads asked in one turn together, as a store far away
- * does.
+ * does. Their segments are cut as any collection's are, or hold `perSegment`
+ * entries each.
  */
-async function twins(sizes: readonly number[], ikOf: (row: number, source: number) => bigint): Promise<Twins> {
+async function twins(sizes: readonly number[], ikOf: (row: number, source: number) => bigint, perSegment?: number): Promise<Twins> {
   const raw = new InMemoryStorage();
   await raw.repos.create(REPO);
   let reads = 0;
@@ -698,8 +701,11 @@ async function twins(sizes: readonly number[], ikOf: (row: number, source: numbe
   keepDecodedSegments(storage, 512 * 1024 * 1024);
   const entries: TwinEntry[] = [];
   const opened: DatasetSegments[] = [];
-  const store = async (keys: readonly TwinEntry[]): Promise<DatasetSegments> => DatasetSegments.open(storage, REPO,
-    await datasetWrite(raw, REPO, new SortedMap(keys.map((key) => [key, `v${key.ik}`] as const), compareTwin), TwinType));
+  const store = async (keys: readonly TwinEntry[]): Promise<DatasetSegments> => {
+    const value = new SortedMap(keys.map((key) => [key, `v${key.ik}`] as const), compareTwin);
+    return DatasetSegments.open(storage, REPO, perSegment === undefined
+      ? await datasetWrite(raw, REPO, value, TwinType) : await storeSegmentsOf(raw, REPO, encodeInSegmentsOf(TwinType, perSegment)(value)));
+  };
   for (const [s, size] of sizes.entries()) {
     const own = Array.from({ length: size }, (_, i): TwinEntry => ({ ik: ikOf(i, s), k: variant(SOURCES[s]!, BigInt(i)) }));
     entries.push(...own);
@@ -843,6 +849,59 @@ describe('what a read of a composite index costs beside the same read of one col
       } finally {
         releaseDecodedSegments(storage);
       }
+    }
+  });
+
+  it('holds a segment of each source and those read ahead, however many it goes over', async (t) => {
+    const sources = 16;
+    const { storage, composite, entries } = await twins(new Array<number>(sources).fill(2_000), (row, s) => BigInt((row * 7919 + s * 131) % 50_000), 20);
+    const letGo = SegmentsAhead.prototype.letGo;
+    let gone = 0;
+    let most = 0;
+    const before = decodedSegmentStats().decodes;
+    // Those walked, less those let go: the most just before one is let go, or at the end
+    const count = (): void => { most = Math.max(most, decodedSegmentStats().decodes - before - gone); };
+    t.mock.method(SegmentsAhead.prototype, 'letGo', function counted(this: SegmentsAhead, place: number) {
+      count();
+      gone++;
+      letGo.call(this, place);
+    });
+    try {
+      for (const [what, spans] of [
+        ['every row', [{ from: 0, to: entries.length }]],
+        ['300 runs of one row', Array.from({ length: 300 }, (_, i): RowSpan => ({ from: i * 100, to: i * 100 + 1 }))],
+      ] as const) {
+        releaseDecodedSegments(storage);
+        gone = decodedSegmentStats().decodes - before;
+        most = 0;
+        const first = gone;
+        const keys = await keysOf(storage, REPO, composite, spans) as TwinEntry[];
+        count();
+        const wanted = spans.flatMap(({ from, to }) => entries.slice(from, to));
+        assert.ok(keys.length === wanted.length && keys.every((key, i) => compareTwin(key, wanted[i]!) === 0), what);
+        const walked = decodedSegmentStats().decodes - before - first;
+        t.diagnostic(`${what}: ${walked} segments walked, at most ${most} held`);
+        assert.ok(walked > 1_000, `${what}: ${walked} segments walked`);
+        assert.ok(most <= SEGMENTS_READ_AHEAD + 3 * sources, `${what}: ${most} segments held at once`);
+      }
+    } finally {
+      releaseDecodedSegments(storage);
+    }
+  });
+
+  it('answers the first rows alone when its deadline passes part way, and starts no read after it', async (t) => {
+    const { storage, composite, entries } = await twins(new Array<number>(5).fill(2_000), (row, s) => BigInt((row * 7919 + s * 131) % 50_000), 20);
+    const before = decodedSegmentStats().decodes;
+    // A clock that moves on with each segment walked
+    t.mock.method(Date, 'now', () => decodedSegmentStats().decodes - before);
+    try {
+      const keys = await keysOf(storage, REPO, composite, [{ from: 0, to: entries.length }], 100) as TwinEntry[];
+      const walked = decodedSegmentStats().decodes - before;
+      assert.ok(walked >= 100 && walked < 100 + SEGMENT_READ_CONCURRENCY, `${walked} segments walked`);
+      assert.ok(keys.length > 80 * 20 && keys.length <= walked * 20, `${keys.length} rows of ${walked} segments`);
+      assert.ok(keys.every((key, i) => compareTwin(key, entries[i]!) === 0));
+    } finally {
+      releaseDecodedSegments(storage);
     }
   });
 

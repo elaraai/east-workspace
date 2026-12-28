@@ -21,7 +21,6 @@
  *   run       <pkg.task> <inputs...> -o <out>     (ad-hoc)
  *   call      <pkg.fn> [args...] [-o <out>]       (named functions, or --ir <file>)
  *   watch     <source> [<ws>]
- *   convert   <input> [...]
  *
  * Every command that takes <repo> accepts a local path or http(s) URL — the
  * transport is detected from the argument.
@@ -54,7 +53,6 @@ import { verifyCommand } from './commands/verify.js';
 import { logsCommand, DEFAULT_TAIL_LINES } from './commands/logs.js';
 import { datasetStatusCommand } from './commands/dataset-status.js';
 import { findCommand } from './commands/find.js';
-import { convertCommand } from './commands/convert.js';
 import { watchCommand } from './commands/watch.js';
 import { createAuthCommand } from './commands/auth.js';
 import { createRackCommand } from './commands/rack.js';
@@ -257,8 +255,8 @@ program
       .description('Set a dataset value from a file (path: <ws>.<name>)')
       .argument('[repo]', 'Repository path or URL (default: $E3_REPO or .)')
       .argument('<path>', 'Dataset path (<ws>.<name>)')
-      .argument('[file]', 'Path to .east, .beast2, .json, or .csv file')
-      .option('--type <typespec>', 'Inline .east type specification (required for .json/.csv)')
+      .argument('[file]', 'Path to a .beast2 or .east file')
+      .option('--type <typespec>', 'Inline .east type specification: the type a .east file is read as, or the one a .beast2 file must have')
       .option('--type-file <path>', 'Read .east type specification from a file (alternative to --type)')
       .option('--from-file <path>', 'Take an existing .beast2 file in as the value — read a segment at a time, never whole, and never modified')
       .option('-j, --jobs <n>', 'Cores: runner processes --from-file takes the file in on, a piece each (local repositories; default: $E3_JOBS, else the CPUs available to e3)')
@@ -415,7 +413,7 @@ program
   .description('Load a delivery into a manual external source of a composite record (target: record.source)')
   .argument('<repo>', 'Repository path or URL')
   .argument('<target>', 'Source specifier: record.source')
-  .argument('[file]', 'Delivery file (.beast2, .east, .json, .csv), - for stdin, or @<dataset> for an existing dataset')
+  .argument('[file]', 'Delivery file (.beast2 or .east), - for East text on stdin, or @<dataset> for an existing dataset')
   .option('-w, --workspace <ws>', 'Workspace holding the record (required)')
   .option('--from-file <path>', 'Stream an existing .beast2 delivery file without reading it whole')
   .option('--hash <sha256>', 'Load a delivery object already stored in the repository by SHA-256 hash')
@@ -518,19 +516,6 @@ program
   .option('--abort-on-change', 'Abort running execution when file changes')
   .option('--functions <path...>', 'Function manifests (east-py / east-node export-functions) for East.importFunction packages built elsewhere; a package of this uv or npm workspace is exported and linked by itself')
   .action(watchCommand);
-
-// ---------------------------------------------------------------------------
-// convert
-// ---------------------------------------------------------------------------
-program
-  .command('convert')
-  .description('Convert between .east, .json, and .beast2 formats')
-  .argument('[input]', 'Input file path (default: read from stdin)')
-  .option('--from <format>', 'Input format: east, json, beast2 (default: auto-detect)')
-  .option('--to <format>', 'Output format: east, json, beast2', 'east')
-  .option('-o, --output <path>', 'Output file path (default: stdout)')
-  .option('--type <typespec>', 'Type specification in .east format')
-  .action(convertCommand);
 
 // ---------------------------------------------------------------------------
 // completion (shell scripts) + __complete (hidden handler for the scripts)

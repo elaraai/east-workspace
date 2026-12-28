@@ -23,7 +23,7 @@ import {
   equalFor, isVariant, keyAtOrPast, keyLeaves, printFor, segmentKeyTypeOf, some, StringType, toEastTypeValue, type EastTypeValue, type option, type variant,
 } from '@elaraai/east';
 import type { DatasetSegments, StorageBackend } from '@elaraai/e3-core/portable';
-import { comparators, DeadlinePassedError, decodedSegmentsAcross, firstWhere, Pace, parsers, readFence, rowsBefore, type DecodedSegment, type SegmentRef } from './segments.js';
+import { comparators, DeadlinePassedError, eachSegment, firstWhere, Pace, parsers, readFence, rowsBefore, type DecodedSegment, type SegmentRef } from './segments.js';
 
 /**
  * One key search: exactly one form — `key` (a whole-key `.east` literal),
@@ -622,31 +622,50 @@ export async function locateAll(
 ): Promise<Located[]> {
   if (preds.length === 0 || sources.length === 0) return preds.map(() => ({ row: 0, key: undefined, hasKey: false }));
   const pace = new Pace();
-  // Where each predicate falls in each source
-  const placed: (Located | number)[][] = [];
-  const needed: SegmentRef[] = [];
-  for (const pred of preds) {
-    const places = sources.map((segments) => placedByFences(segments, pred));
-    for (const [s, place] of places.entries()) {
-      if (typeof place === 'number') needed.push({ segments: sources[s]!, index: place });
+  // Where each predicate falls in each source: by the fences, or else in a
+  // segment, which is read once for every predicate landing in it, and let go
+  const placed: Located[][] = preds.map(() => new Array<Located>(sources.length));
+  const needed: (SegmentRef & { readonly source: number; readonly landing: number[] })[] = [];
+  const reads = sources.map(() => new Map<number, number[]>());
+  for (const [p, pred] of preds.entries()) {
+    for (const [source, segments] of sources.entries()) {
+      const place = placedByFences(segments, pred);
+      if (typeof place !== 'number') {
+        placed[p]![source] = place;
+        continue;
+      }
+      const landing = reads[source]!.get(place);
+      if (landing !== undefined) {
+        landing.push(p);
+        continue;
+      }
+      const first = [p];
+      reads[source]!.set(place, first);
+      needed.push({ segments, index: place, source, landing: first });
     }
-    placed.push(places);
     if (pace.due()) await pace.turn();
   }
-  const decoded = await decodedSegmentsAcross(storage, repo, needed, deadline);
-  const held = sources.map((segments) => decoded.get(segments));
   // The predicates landing in a segment the deadline left unread.
-  const unread = placed.filter((places) => places.some((place, s) => typeof place === 'number' && held[s]?.has(place) !== true)).length;
-  if (unread > 0) {
-    throw new DeadlinePassedError(`the deadline passed with ${unread} of the batch's ${preds.length} search bounds not yet found`);
+  const unread = new Set<number>();
+  await eachSegment(storage, repo, needed, deadline, async (segment, at) => {
+    const { segments, index, source, landing } = needed[at]!;
+    for (const p of landing) {
+      if (segment === undefined) {
+        unread.add(p);
+        continue;
+      }
+      placed[p]![source] = boundaryIn(segments, index, segment, preds[p]!);
+      if (pace.due()) await pace.turn();
+    }
+  });
+  if (unread.size > 0) {
+    throw new DeadlinePassedError(`the deadline passed with ${unread.size} of the batch's ${preds.length} search bounds not yet found`);
   }
   const cmp = comparators(segmentKeyTypeOf(sources[0]!.typeValue)!);
   const out: Located[] = [];
-  for (const [p, pred] of preds.entries()) {
+  for (const places of placed) {
     const total: Located = { row: 0, key: undefined, hasKey: false };
-    for (const [s, segments] of sources.entries()) {
-      const place = placed[p]![s]!;
-      const { row, key, hasKey } = typeof place === 'number' ? boundaryIn(segments, place, held[s]!.get(place)!, pred) : place;
+    for (const { row, key, hasKey } of places) {
       total.row += row;
       if (hasKey && (!total.hasKey || cmp(key, total.key) < 0)) {
         total.key = key;

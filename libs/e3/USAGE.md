@@ -780,7 +780,7 @@ Dataset paths use the flat form `<ws>.<name>`. The CLI resolves `<name>` against
 
 ```bash
 e3 dataset get <repo> <ws.name> [-f east|json|beast2] [-o <path>]   # Print or stream to file in O(1) RAM
-e3 dataset set <repo> <ws.name> <file> [--type <spec>] [--type-file <path>]
+e3 dataset set <repo> <ws.name> <file> [--type <spec>] [--type-file <path>]   # From a .beast2 or .east file
 e3 dataset set <repo> <ws.name> --from-file <path.beast2> [-j <n>] [--memory <size>]   # Take a beast2 file in as the value
 e3 dataset list <repo> <ws> [-l]                 # List paths (with -l for type/status/size table)
 e3 dataset status <repo> <ws.name>               # Kind, type, status, size (+ segments/rows for a collection)
@@ -1119,8 +1119,8 @@ each, never read whole, so a task split over it runs in pieces; any other value
 as a copy of the file, which stays yours to write again. Each is checked by
 its header, as a delivery is, and is not decoded whole. The output is written
 to `-o` as the value itself, a collection from its segments a segment at a
-time: the file at `-o` is replaced, never written into, as `e3 call -o` and
-`e3 convert -o` replace theirs. In a directory you may not write, where nothing
+time: the file at `-o` is replaced, never written into, as `e3 call -o`
+replaces its own. In a directory you may not write, where nothing
 can be made beside it, a file nothing else links to is written into, and one
 another name links to is refused.
 
@@ -1216,7 +1216,6 @@ The source file is the first argument — that's the thing you're editing, the r
 ### Utilities
 
 ```bash
-e3 convert [input] [--from <fmt>] [--to <fmt>] [-o <out>] [--type <spec>]
 e3 completion install            # Detect $SHELL and wire up tab completion
 e3 completion uninstall          # Undo
 e3 completion {bash|zsh|fish}    # Print the raw script if you'd rather install it yourself
@@ -1438,7 +1437,7 @@ e3 dataflow run . dev --force
 
 ## File Formats
 
-e3 supports three formats for data:
+`e3 dataset set` and `e3 load` read a `.beast2` or a `.east` file.
 
 ### .east (Human-Readable)
 
@@ -1449,22 +1448,38 @@ e3 supports three formats for data:
 (name="Alice", age=30) # Struct
 ```
 
-### .json
-
-```json
-{"type": "Integer", "value": "42"}
-```
-
 ### .beast2 (Binary)
 
 Compact binary format with self-describing types. Use for efficiency.
 
+### .json
+
+`e3 dataset get -f json` writes a value as JSON, and an argument of `e3 call`
+or `e3 mutate` may be a `.json` file. An Integer is written as a string:
+
+```json
+[{"name": "Alice", "age": "30"}]
+```
+
 ### Converting
 
+`east-c`, from `@elaraai/east-c-cli`, converts between the three. Only a
+`.beast2` file says its own type, so a text file is given one:
+
 ```bash
-e3 convert data.beast2                    # → .east (default)
-e3 convert data.east --to beast2 -o out.beast2
-e3 convert data.json --to east
+east-c convert data.beast2                                   # Print it as East text
+east-c convert data.json --type ".Integer" -o data.beast2    # JSON to beast2
+east-c convert data.beast2 -o data.json                      # beast2 to JSON
+```
+
+A CSV file is read in code, against its row's type:
+
+```typescript
+import { readFileSync, writeFileSync } from 'node:fs';
+import { ArrayType, IntegerType, StringType, StructType, decodeCsvFor, encodeBeast2For } from '@elaraai/east';
+
+const Row = StructType({ id: StringType, qty: IntegerType });
+writeFileSync('rows.beast2', encodeBeast2For(ArrayType(Row))(decodeCsvFor(Row)(readFileSync('rows.csv'))));
 ```
 
 ---

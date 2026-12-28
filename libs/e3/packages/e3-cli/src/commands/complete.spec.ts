@@ -74,7 +74,7 @@ describe('completionCandidates — static', () => {
 
   it('returns empty when no rule matches a position', async () => {
     // cword beyond known shape and no special rule
-    const c = await completionCandidates('5', ['convert', 'file.east', '--from', 'east', '--to', '']);
+    const c = await completionCandidates('5', ['watch', 'src/index.ts', '.', 'dev', '--start', '']);
     assert.deepStrictEqual(c, []);
   });
 });
