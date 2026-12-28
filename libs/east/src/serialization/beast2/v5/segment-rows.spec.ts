@@ -14,7 +14,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  ArrayType, DictType, FunctionType, IntegerType, SetType, StringType, StructType,
+  ArrayType, BlobType, DictType, FunctionType, IntegerType, SetType, StringType, StructType,
   type EastType,
 } from "../../../types.js";
 import { compareFor, equalFor } from "../../../comparison.js";
@@ -23,7 +23,7 @@ import { East, SortedMap } from "../../../index.js";
 import { SourceMap } from "../../../location.js";
 import { BufferReader, BufferWriter } from "../../binary-utils.js";
 import { buildPlatformContext } from "../shared.js";
-import { encodeBeast2PagedFor, encodeBeast2SegmentsFor, openBeast2PagesFor, type Beast2SyncRangeReader } from "../index.js";
+import { encodeBeast2PagedFor, encodeBeast2SegmentsFor, openBeast2LazyFor, openBeast2PagesFor, type Beast2SyncRangeReader } from "../index.js";
 import { asTypeValue } from "./type-section.js";
 import { TAG_NEW, TAG_REF, type V5DecodeContext } from "./codec.js";
 import { decodedWeightFor } from "./weight.js";
@@ -93,6 +93,35 @@ describe("beast2 v5 a segment's rows, read one at a time", () => {
     assert.ok(!Object.isFrozen(first[1]));
     assert.ok(plain.element(1) !== first && (plain.element(1) as typeof first)[1] !== first[1], "each read builds its own");
     assert.deepEqual(first, ["b", { tags: ["y", "z"], n: 2n }]);
+  });
+
+  test("a Blob read out of a segment is its own bytes, and holds no other of the segment's", () => {
+    const Files = DictType(BlobType, StructType({ name: StringType, thumb: BlobType }));
+    const files = new SortedMap(Array.from({ length: 50 }, (_, i) => [
+      new Uint8Array([i, 1]), { name: "n".repeat(500), thumb: new Uint8Array([i, 2, 3, 4]) },
+    ] as const), compareFor(BlobType));
+    const at = new Uint8Array([7, 1]);
+    for (const codec of ["deflate", "none"] as const) {
+      const bytes = encodeBeast2PagedFor(Files, { codec })(files as never);
+      // As the store reads a file, a Node `Buffer`, whose own `slice` is a view; and as a browser does
+      for (const source of [Buffer.from(bytes), bytes]) {
+        const pages = openBeast2PagesFor(Files)(source);
+        const rows = beast2SegmentRowsFor(Files)(pages, 0);
+        const [key, value] = rows.element(7) as [Uint8Array, { thumb: Uint8Array }];
+        const read: [string, Uint8Array, Uint8Array][] = [
+          ["a row's key", rows.key(7) as Uint8Array, at],
+          ["a row's key, with its value", key, at],
+          ["a row's value", value.thumb, files.get(at)!.thumb],
+          ["a keyed read's", pages.get(at)!.thumb, files.get(at)!.thumb],
+          ["a window's", [...pages.slice(7, 1).values()][0]!.thumb, files.get(at)!.thumb],
+          ["a lazily opened value's", openBeast2LazyFor(Files, { frozen: true })(source).get(at)!.thumb, files.get(at)!.thumb],
+        ];
+        for (const [what, blob, wanted] of read) {
+          assert.deepEqual([...blob], [...wanted], `${codec}, ${what}`);
+          assert.equal(blob.buffer.byteLength, wanted.byteLength, `${codec}, ${what}: the bytes it holds`);
+        }
+      }
+    }
   });
 
   test("rows read from the bytes weigh the bytes; a Set's, and rows that hold a function, are decoded whole and weigh their decode", () => {
