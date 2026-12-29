@@ -395,6 +395,28 @@ export type UnitOutcome = ValueTypeOf<typeof UnitOutcomeType>;
 export const UNIT_REFUSED_EXIT_CODE = 4;
 
 /**
+ * The status a runner's `exec` exits with for how its unit ended.
+ *
+ * @param outcome - How the unit ended
+ * @returns 0 for `ok`, 1 for `failed`, and {@link UNIT_REFUSED_EXIT_CODE} for
+ *   `conflict` and `refused`
+ *
+ * @example
+ * ```ts
+ * unitExitCode(variant("ok", null)); // 0
+ * unitExitCode(variant("refused", { case: "$conflict", message: "row 7 is not as it was" })); // 4
+ * ```
+ */
+export function unitExitCode(outcome: UnitOutcome): number {
+  switch (outcome.type) {
+    case "ok": return 0;
+    case "failed": return 1;
+    case "conflict":
+    case "refused": return UNIT_REFUSED_EXIT_CODE;
+  }
+}
+
+/**
  * Formats what a host writes to a unit's stderr for how the unit ended.
  *
  * @param outcome - How the unit ended
@@ -464,9 +486,9 @@ export type UnitStepResult = ValueTypeOf<typeof UnitStepResultType>;
  *
  * @remarks
  * The runner exits 0 when the outcome is `ok`, 1 when it is `failed`, and
- * {@link UNIT_REFUSED_EXIT_CODE} when it is `conflict` or `refused`. It exits 2,
- * leaving no result, when the unit cannot be read or its result cannot be
- * written. Any other exit, or an exit of 0, 1 or
+ * {@link UNIT_REFUSED_EXIT_CODE} when it is `conflict` or `refused`
+ * ({@link unitExitCode}). It exits 2, leaving no result, when the unit cannot
+ * be read or its result cannot be written. Any other exit, or an exit of 0, 1 or
  * {@link UNIT_REFUSED_EXIT_CODE} with no result, is a crash. Two runners agree
  * on a unit when their outcomes are equal, they began as many steps, and each
  * step's `unchanged` are equal: `peakBytes` and `timings` are measurements.

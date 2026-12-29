@@ -22,8 +22,7 @@ import {
   compareFor, decodeCollectionManifest, dictPatchOpsType, encodeBeast2For, executeUnit, none, toEastTypeValue, variant, type EastType, type Unit,
 } from '@elaraai/east';
 import {
-  DELTA_CONFLICT, RecordIndexObjectType, RecordSummaryTotalsType, TASK_OBJECT_KIND, encodeDatasetBlob, mutationDeltaType,
-  type DeltaTarget, type TaskObject,
+  DELTA_CONFLICT, RecordIndexObjectType, RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType, type DeltaTarget,
 } from '@elaraai/e3-types';
 import { planLaunch } from '../record-launch.js';
 import { SEAM_READ_AHEAD } from '../store-collection.js';
@@ -261,15 +260,11 @@ describe('what a program emitted, applied in memory', () => {
 
   it('makes a task\'s output of its first input, and leaves that input for a program that emitted nothing', async () => {
     const base = targets.targets.get('primary')!;
-    const task: TaskObject = {
-      kind: TASK_OBJECT_KIND, body: variant('east', { program: 'a'.repeat(64), before: [] }), runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
-      inputs: [{ path: [], index: none, source: none, partition: none }], output: { path: [], kind: variant('patch', { fold: none }) }, role: variant('data', null), environment: none,
-    };
     const changed = async (operations: Array<[bigint, unknown]>) => {
       const ops = await datasetWrite(storage, repo, sorted(IntegerType, operations), DictType(IntegerType, dictPatchOpsType(IntegerType)));
       const program = await programLeft(ops);
       const { host, given, notes } = hosting();
-      const patched = await applyInMemory(storage, repo, program, async () => (await outputPatchOf(storage, repo, task, [base]))!, host);
+      const patched = await applyInMemory(storage, repo, program, () => outputPatchOf(storage, repo, none, [base]), host);
       return { patched, given, notes, model: await modelPatched(storage, repo, base, ops, false) };
     };
 

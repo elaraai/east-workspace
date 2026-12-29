@@ -14,17 +14,20 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import {
-  ArrayType, DictType, East, FloatType, FunctionType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, diffFor,
-  encodeBeast2For, encodeEastIR, equalFor, none, printFor, some, toEastTypeValue, variant,
+  ArrayType, BooleanType, DictType, East, FloatType, FunctionType, IntegerType, MatrixType, NullType, OptionType, RecursiveType, SetType, SortedMap, SortedSet,
+  StringType, StructType, VariantType, VectorType, compareFor, diffFor, encodeBeast2For, encodeEastIR, equalFor, isVariant, none, printFor, printType, some,
+  toEastTypeValue, variant,
   type EastType, type ValueTypeOf, type option,
 } from '@elaraai/east';
+import { randomStream, randomType, randomValueFor, seedFuzz } from '@elaraai/east/internal';
 import {
   RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, mutationDeltaType, patchOpsType, type DeltaTarget,
 } from '@elaraai/e3-types';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { computeHash } from './objects.js';
 import {
-  deltaMerge, deltaRoute, entriesMoved, rowsNotIn, storedRelay, summaryNet, totalsMoved, type DeltaArm, type PatchProgram, type RangeProgram,
+  deltaMerge, deltaRoute, entriesMoved, rowsNotIn, storedAlike, storedRelay, summaryNet, totalsMoved,
+  type DeltaArm, type PatchProgram, type RangeProgram,
 } from './record-delta-programs.js';
 import { summaryFold } from './record-fold.js';
 import { LocalStorage } from './storage/local/index.js';
@@ -269,6 +272,115 @@ describe('the programs of a stored change, as e3 runs them', () => {
 
     it('are of a Dict and nothing else', () => {
       assert.throws(() => rowsNotIn(toEastTypeValue(ArrayType(JobType))), /a source's rows are a Dict, not \.Array/);
+    });
+  });
+
+  describe('whether equal values are stored alike', () => {
+    const List = ArrayType(IntegerType);
+    const Names = SetType(StringType);
+
+    it('is so of a type whose values hold each type of list, set and dict in one place at most', () => {
+      for (const type of [
+        JobType, FloatType, List, Names, DictType(StringType, IntegerType), VectorType(IntegerType), SetType(VectorType(BooleanType)),
+        StructType({ list: List, names: Names, hours: DictType(StringType, FloatType), others: ArrayType(StringType) }),
+        OptionType(List), VariantType({ planned: List, done: List, other: Names }),
+        RecursiveType((self) => StructType({ hours: IntegerType, next: OptionType(self) })),
+      ] as EastType[]) assert.equal(storedAlike(type), true, printType(type));
+    });
+
+    it('is not of one that may hold one in two places, nor one that holds Floats as raw memory', () => {
+      for (const type of [
+        StructType({ planned: List, done: List }), StructType({ planned: List, done: OptionType(List) }), StructType({ names: Names, more: StructType({ names: Names }) }),
+        ArrayType(List), DictType(StringType, Names), StructType({ either: VariantType({ planned: List, done: Names }), done: Names }),
+        RecursiveType((self) => StructType({ parts: ArrayType(self) })), RecursiveType((self) => StructType({ list: List, next: OptionType(self) })),
+        VectorType(FloatType), MatrixType(FloatType), StructType({ at: VectorType(FloatType) }), SetType(VectorType(FloatType)), DictType(VectorType(FloatType), IntegerType),
+      ] as EastType[]) assert.equal(storedAlike(type), false, printType(type));
+    });
+
+    /** Types as a row has them, and others, from a fixed stream. */
+    function* types(seed: number, count: number): Generator<EastType> {
+      seedFuzz(seed);
+      const next = randomStream(seed + 1);
+      for (let i = 0; i < count; i++) {
+        if (next() < 0.5) {
+          yield randomType(0, { includeFunctions: false });
+          continue;
+        }
+        // Several fields, some of one type
+        const drawn = Array.from({ length: 2 + Math.floor(next() * 4) }, () => randomType(1, { includeFunctions: false, includeRecursive: false }));
+        yield StructType(drawn.map((type, at) => [`f${at}`, at > 0 && next() < 0.3 ? drawn[0]! : type] as const));
+      }
+    }
+
+    /** A value made again: `held` given, two alike lists, sets or dicts of one type
+     *  are one; and with none, each is its own, and each NaN of a vector another. */
+    function rebuilt(type: EastType, value: unknown, held: Map<string, unknown> | null): unknown {
+      const whole = (build: () => unknown): unknown => {
+        if (held === null) return build();
+        const at = `${printType(type)} ${(printFor(type) as (value: unknown) => string)(value)}`;
+        if (!held.has(at)) held.set(at, build());
+        return held.get(at);
+      };
+      const ordered = (key: EastType) => compareFor(key) as (a: unknown, b: unknown) => -1 | 0 | 1;
+      switch (type.type) {
+        case 'Array': return whole(() => (value as unknown[]).map((one) => rebuilt(type.value, one, held)));
+        case 'Set': return whole(() => new SortedSet([...value as Iterable<unknown>].map((key) => rebuilt(type.key, key, held)), ordered(type.key)));
+        case 'Dict': return whole(() => new SortedMap(
+          [...value as Iterable<[unknown, unknown]>].map(([key, one]): [unknown, unknown] => [rebuilt(type.key, key, held), rebuilt(type.value, one, held)]), ordered(type.key)));
+        case 'Struct': return Object.fromEntries(Object.entries(type.fields as Record<string, EastType>)
+          .map(([name, field]) => [name, rebuilt(field, (value as Record<string, unknown>)[name], held)]));
+        case 'Variant': {
+          assert.ok(isVariant(value));
+          return variant(value.type, rebuilt((type.cases as Record<string, EastType>)[value.type]!, value.value, held));
+        }
+        case 'Recursive': return rebuilt(type.node, value, held);
+        case 'Vector': {
+          if (held !== null || !(value instanceof Float64Array)) return value;
+          const copy = new Float64Array(value);
+          const bits = new BigUint64Array(copy.buffer);
+          copy.forEach((one, at) => { if (Number.isNaN(one)) bits[at] = 0xfff8000000000000n; });
+          return copy;
+        }
+        default: return value;
+      }
+    }
+
+    /** Values of a type, each made twice: with all it can hold in two places so held, and with none. */
+    const pairsOf = (type: EastType, count: number): { readonly shared: unknown; readonly apart: unknown }[] => {
+      const next = randomValueFor(type) as () => unknown;
+      return Array.from({ length: count }, () => next()).map((value) => ({ shared: rebuilt(type, value, new Map()), apart: rebuilt(type, value, null) }));
+    };
+    /** Whether two values are stored as the same bytes, a row's each. */
+    const alike = (type: EastType): ((a: unknown, b: unknown) => boolean) => {
+      const encode = encodeBeast2For(DictType(StringType, type)) as (value: unknown) => Uint8Array;
+      const stored = (value: unknown): string => computeHash(encode(new SortedMap([['row', value]], compareFor(StringType))));
+      return (a, b) => stored(a) === stored(b);
+    };
+
+    it('is said of no type two equal values of which are other bytes, over types and values of a fixed stream', () => {
+      let [said, differed] = [0, 0];
+      for (const type of types(4, 3_000)) {
+        const same = alike(type);
+        const differing = pairsOf(type, 6).filter(({ shared, apart }) => !same(shared, apart));
+        if (storedAlike(type)) {
+          said++;
+          assert.deepEqual(differing, [], printType(type));
+        } else if (differing.length > 0) differed++;
+      }
+      // Both arms of the rule were tried, and the one that asks for the bytes had cause
+      assert.ok(said > 1_000 && differed > 100, `${said} types said to be alike, and ${differed} seen not to be`);
+    });
+
+    it('decides how rows are compared, so that those given are those stored otherwise', async () => {
+      for (const type of types(5, 40)) {
+        const same = alike(type);
+        const pairs = pairsOf(type, 6).map((pair, i) => ({ at: `row ${i}`, ...pair }));
+        const RowsType = DictType(StringType, type);
+        const stored = (rows: [string, unknown][]): Promise<string> => datasetWrite(storage, repo, new SortedMap(rows, compareFor(StringType)), RowsType);
+        const answer = await run(rowsNotIn(toEastTypeValue(RowsType)),
+          [await stored(pairs.map(({ at, shared }) => [at, shared])), await stored(pairs.map(({ at, apart }) => [at, apart]))], null);
+        holds(RowsType, answer, pairs.filter(({ shared, apart }) => !same(shared, apart)).map(({ at, shared }) => [at, shared]));
+      }
     });
   });
 

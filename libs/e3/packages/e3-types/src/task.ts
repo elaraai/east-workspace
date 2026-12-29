@@ -241,12 +241,12 @@ export type TaskInput = ValueTypeOf<typeof TaskInputType>;
  *   IR bundle, starting at `zero`, the hash of a stored value.
  * - `patch`: emitted operations, by key, applied to the Set or the Dict that is
  *   the task's first input: the output is that collection as they leave it, or
- *   as it was where none is emitted. The program is given it as its first
- *   parameter, as it is every input. With `fold`, the hash of a `(K, Option<V>,
- *   A) -> Option<V>` IR bundle, what is emitted under a key is a change `A` the
- *   value there is folded with, in place of an operation. An execution whose
- *   operations the collection refuses fails with an exit code of its own
- *   (`UNIT_REFUSED_EXIT_CODE` in `@elaraai/east`).
+ *   as it was where none is emitted. The program takes it as its first
+ *   parameter, as it takes every input, and does not read it. With `fold`, the
+ *   hash of a `(K, Option<V>, A) -> Option<V>` IR bundle, what is emitted under a
+ *   key is a change `A` the value there is folded with, in place of an operation.
+ *   An execution whose operations the collection refuses fails with an exit code
+ *   of its own (`UNIT_REFUSED_EXIT_CODE` in `@elaraai/east`).
  */
 export const TaskOutputKindType = VariantType({
   value: NullType,

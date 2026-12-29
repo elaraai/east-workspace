@@ -54,7 +54,7 @@ import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type
 import { deltaMerge, emittedTypeOf, summaryNet } from './record-delta-programs.js';
 import { appliedDelta, executeLaunch, executePatch, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
-import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOptions, type SummaryMergeOutcome } from './record-composite.js';
+import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOutcome } from './record-composite.js';
 import { buildRecordIndexes, owedIndexes, reconciledIndexes } from './record-indexes.js';
 import {
   PLAIN_SOURCE, assertMigrationsDeclared, assertRecordIndexesMatch, assertStateDeclared, heldUnder, namedSteps, plainState, readRecordState,
@@ -1430,7 +1430,7 @@ async function tryRebasePatch(
     const remaining = hardDeadline === undefined ? undefined : hardDeadline - Date.now();
     if (remaining !== undefined && remaining <= 0) return null;
     const timer = remaining === undefined ? undefined : setTimeout(() => deadlineCtrl.abort(), remaining);
-    const options: SummaryMergeOptions = {
+    const options: TaskExecuteOptions = {
       signal: run.signal === undefined ? deadlineCtrl.signal : AbortSignal.any([run.signal, deadlineCtrl.signal]),
       ...(run.verbose !== undefined && { verbose: run.verbose }),
     };
@@ -1438,24 +1438,16 @@ async function tryRebasePatch(
       const { typeValue } = await DatasetSegments.open(storage, repo, deltaHash);
       const rebuilt = new Map<string, SummaryMergeOutcome>();
       await eachAtMost([...movedSummaries], OBJECT_CONCURRENCY, async ([idxName, latest]) => {
-        const entry = rebasedIndexes.get(idxName)!;
-        const totals = async (force: boolean): Promise<SummaryMergeOutcome> => {
-          const launched = { ...options, force };
-          const { execution } = await executePatch(storage, runner, repo, summaryNet(typeValue, idxName), [latest, deltaHash], launched);
-          if (execution.state === 'success' && execution.outputHash !== undefined) return { merged: execution.outputHash, cached: execution.cached };
-          // A sum the summary refuses as it stands, or a task that did not end:
-          // made again whole, which says why where it cannot be either
-          const indexObj = await keptObject(storage, repo, entry.index, decodeRecordIndexObject);
-          return mergeSummaryManifests(storage, runner, repo, indexObj, entry.sources, launched);
-        };
-        const answered = await totals(false);
-        // What the cache served is kept from gc by a record that gc may have
-        // pruned since: it is looked for, and renewed, before the commit names
-        // it. What `latest` and the sources hold is not: the ref names it, or
-        // this patch has just written it
-        const whole = !('merged' in answered) || answered.cached !== true
-          || await touchReachable(storage, repo, [answered.merged], { held: [latest, ...entry.sources.values()] });
-        rebuilt.set(idxName, whole ? answered : await totals(true));
+        const { execution } = await executePatch(storage, runner, repo, summaryNet(typeValue, idxName), [latest, deltaHash], options);
+        if (execution.state === 'success' && execution.outputHash !== undefined) {
+          rebuilt.set(idxName, { merged: execution.outputHash, cached: execution.cached });
+          return;
+        }
+        // A sum the summary refuses as it stands, or a task that did not end:
+        // made again whole, which says why where it cannot be either
+        const { index, sources } = rebasedIndexes.get(idxName)!;
+        const indexObj = await keptObject(storage, repo, index, decodeRecordIndexObject);
+        rebuilt.set(idxName, await mergeSummaryManifests(storage, runner, repo, indexObj, sources, options));
       });
       for (const idxName of movedSummaries.keys()) {
         const merged = rebuilt.get(idxName)!;

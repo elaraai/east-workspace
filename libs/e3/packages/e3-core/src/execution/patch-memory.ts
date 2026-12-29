@@ -35,7 +35,7 @@
  * @packageDocumentation
  */
 
-import { InMemoryUnitIO, UNIT_REFUSED_EXIT_CODE, type Unit, type UnitOutcome } from '@elaraai/east';
+import { InMemoryUnitIO, unitExitCode, type Unit, type UnitOutcome } from '@elaraai/east';
 import { patchUnitLandings, type UnitPatchLanding } from '@elaraai/east/internal';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
 import { SEAM_READ_AHEAD, storePatchOutput } from '../store-collection.js';
@@ -114,7 +114,7 @@ export type MemoryPatched<T, E> =
  *
  * @example
  * ```ts
- * const patched = await applyInMemory(storage, repo, { unit, files }, () => planLaunch(storage, repo, launch.targets, emitted), {
+ * const patched = await applyInMemory(storage, repo, { unit, files }, patchAfter(storage, repo, task, inputHashes, launch)!.plan, {
  *   run: async (patch, staged) => {
  *     const io = new InMemoryUnitIO(staged);
  *     const { outcome } = await executeUnit(patch, io, { platforms: () => [] });
@@ -165,7 +165,7 @@ export async function applyInMemory<T, E = never>(
       if (more.length === 0) {
         // Why is the unit's to say, as a program's failure is
         await host.note(`the patch failed: ${given.said()}`);
-        return { failed: outcome.value.message, exitCode: outcome.type === 'failed' ? 1 : UNIT_REFUSED_EXIT_CODE };
+        return { failed: outcome.value.message, exitCode: unitExitCode(outcome) };
       }
       for (const file of more) asked.add(file);
       await host.note(`the patch reads on past the segments it was given: running it again with ${more.join(', ')} and those after`);

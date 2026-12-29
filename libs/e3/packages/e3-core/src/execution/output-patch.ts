@@ -8,12 +8,10 @@
  * `patch`): the patch that makes its output, and how the output is looked for
  * before its execution is recorded a success (#2141).
  *
- * The task's program is given the collection as its first parameter, as it is
- * every input, and emits the operations on it. A patch after the program
- * applies them, where a mutation's applies its delta: beside the program on a
- * machine (`staged-patch.ts`), or in a unit of its own over what the program
- * left in memory (`patch-memory.ts`). The collection is staged once, for both,
- * and unread, so the execution reads what it changes and not what the
+ * The task's program takes the collection as its first parameter, as it takes
+ * every input, does not read it, and emits the operations on it. The patch after
+ * the program (`program-patch.ts`) applies them. The collection is staged once,
+ * for both, and unread, so the execution reads what it changes and not what the
  * collection holds.
  *
  * Portable: it reaches nothing of Node.
@@ -22,7 +20,7 @@
  */
 
 import { none, some, variant } from '@elaraai/east';
-import type { TaskObject } from '@elaraai/e3-types';
+import type { TaskObject, TaskOutputKind } from '@elaraai/e3-types';
 import { touchReachable } from '../gc-graph.js';
 import { keptObject } from '../memo.js';
 import type { StorageBackend } from '../storage/interfaces.js';
@@ -37,10 +35,9 @@ const PATCHED_FILE = 'patched.beast2';
 /** An object as its bytes: a fold is read by its runner alone. */
 const asBytes = (bytes: Uint8Array): Uint8Array => bytes;
 
-/** The input a task's output is made of, or `null` for a task that makes its
- *  output anew. */
-function changedInput(task: TaskObject, inputHashes: readonly string[]): string | null {
-  if (task.output.kind.type !== 'patch') return null;
+/** The input the output is made of, of a task whose output is its first input
+ *  changed. */
+function changedInput(inputHashes: readonly string[]): string {
   const base = inputHashes[0];
   if (base === undefined) throw new Error("the task's output is its first input changed, and it has no input");
   return base;
@@ -58,24 +55,22 @@ function changedInput(task: TaskObject, inputHashes: readonly string[]): string 
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
- * @param task - The task object
- * @param inputHashes - Its inputs
- * @returns The patch, whose answer is the output's hash; or `null` for a task
- *   whose output its program makes
+ * @param fold - The function its operations are folded with, by its hash, as the
+ *   task's output kind says
+ * @param inputHashes - The task's inputs
+ * @returns The patch, whose answer is the output's hash
  * @throws {Error} When the task has no input, or its fold cannot be read.
  *
  * @example
  * ```ts
- * const plan = await outputPatchOf(storage, repo, task, inputHashes);
- * const unit = plan === null ? program : patchedUnitOf(program, plan.jobs.map(({ job }) => job));
+ * const plan = await outputPatchOf(storage, repo, kind.value.fold, inputHashes);
+ * const unit = patchedUnitOf(program, plan.jobs.map(({ job }) => job));
  * ```
  */
 export async function outputPatchOf(
-  storage: StorageBackend, repo: string, task: TaskObject, inputHashes: readonly string[],
-): Promise<PatchPlan<string> | null> {
-  const base = changedInput(task, inputHashes);
-  if (base === null || task.output.kind.type !== 'patch') return null;
-  const { fold } = task.output.kind.value;
+  storage: StorageBackend, repo: string, fold: Extract<TaskOutputKind, { type: 'patch' }>['value']['fold'], inputHashes: readonly string[],
+): Promise<PatchPlan<string>> {
+  const base = changedInput(inputHashes);
   return {
     jobs: [{
       base,
@@ -134,6 +129,5 @@ export interface OutputOf {
  * ```
  */
 export function touchOutput(storage: StorageBackend, repo: string, of: OutputOf, outputHash: string): Promise<boolean> {
-  const base = changedInput(of.task, of.inputHashes);
-  return touchReachable(storage, repo, [outputHash], base === null ? {} : { held: [base] });
+  return touchReachable(storage, repo, [outputHash], of.task.output.kind.type === 'patch' ? { held: [changedInput(of.inputHashes)] } : {});
 }

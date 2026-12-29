@@ -54,13 +54,14 @@ import {
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { DatasetSegments, readManifest } from './dataset-open.js';
+import type { TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
+import { ranTogether, type WorkRan } from './execution/together.js';
 import { inputsHash } from './executions.js';
 import { computeHash, isObjectHash } from './objects.js';
+import { executeWhole } from './record-launch.js';
 import { patchMoved } from './record-patch.js';
 import { storeCollection, type CollectionSource } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
-import type { SplitScope, TaskExecuteOptions, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
-import type { PartitionProgress } from '@elaraai/e3-types';
 
 const compareString = compareFor(StringType);
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
@@ -262,22 +263,9 @@ export async function primarySplice(
   };
 }
 
-/** Options forwarded to `TaskRunner.execute` during Stage 3 summary merges. */
-export interface SummaryMergeOptions {
-  readonly force?: boolean;
-  readonly signal?: AbortSignal;
-  readonly verbose?: boolean;
-  readonly taskName?: string;
-  readonly onPartitionProgress?: (progress: PartitionProgress) => void;
-  readonly onWaiting?: (needs: number | null) => void;
-  readonly onRequeued?: (requeue: UnitRequeue) => void;
-  readonly splitScope?: SplitScope;
-  readonly whole?: boolean;
-}
-
 /** Result of a Stage 3 summary merge or reconciliation. */
 export type SummaryMergeOutcome =
-  | { readonly merged: string; readonly cached?: boolean; readonly peakBytes?: number }
+  | (WorkRan & { readonly merged: string })
   | { readonly handedBack: string }
   | {
     readonly cancelled: true;
@@ -361,7 +349,7 @@ export function buildSummaryMergeTask(
  * @param repo - Repository identifier
  * @param indexObj - Summary `RecordIndexObject` (`form.type === 'summary'`)
  * @param sourceManifests - Source name -> per-source summary manifest hash
- * @param opts - Optional cancellation, verbosity, and runner progress hooks
+ * @param options - The merge's options, where it runs
  * @returns Merged summary manifest hash, handed-back reason, or failure description
  */
 export async function mergeSummaryManifests(
@@ -370,7 +358,7 @@ export async function mergeSummaryManifests(
   repo: string,
   indexObj: RecordIndexObject,
   sourceManifests: ReadonlyMap<string, string>,
-  opts: SummaryMergeOptions = {},
+  options: TaskExecuteOptions = {},
 ): Promise<SummaryMergeOutcome> {
   if (indexObj.form.type !== 'summary') {
     return { failure: { kind: 'invalid', message: `mergeSummaryManifests requires a summary index, got '${indexObj.form.type}'` } };
@@ -398,31 +386,9 @@ export async function mergeSummaryManifests(
   await storage.objects.write(repo, programBytes);
   const taskHash = await storage.objects.write(repo, taskBytes);
 
-  const result = await runner.execute(storage, taskHash, nonEmpty, {
-    ...launchOptions(opts),
-    ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
-    ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
-    ...(opts.whole !== undefined && { whole: opts.whole }),
-  });
+  const result = await executeWhole(storage, runner, repo, taskHash, nonEmpty, [], options);
   const ended = await endOf(storage, repo, taskHash, inputsHash(nonEmpty), result);
-  if (ended !== null) return ended;
-  return {
-    merged: result.outputHash!,
-    cached: result.cached,
-    ...(result.peakBytes !== undefined && { peakBytes: result.peakBytes }),
-  };
-}
-
-/** What of a summary's options a launch of its own takes. */
-function launchOptions(opts: SummaryMergeOptions): TaskExecuteOptions {
-  return {
-    ...(opts.force !== undefined && { force: opts.force }),
-    ...(opts.signal !== undefined && { signal: opts.signal }),
-    ...(opts.verbose !== undefined && { verbose: opts.verbose }),
-    ...(opts.taskName !== undefined && { taskName: opts.taskName }),
-    ...(opts.onWaiting !== undefined && { onWaiting: opts.onWaiting }),
-    ...(opts.onRequeued !== undefined && { onRequeued: opts.onRequeued }),
-  };
+  return ended ?? { ...ranTogether([result]), merged: result.outputHash! };
 }
 
 /** How many bytes of a failed launch's log its outcome says: the last. */
@@ -488,24 +454,24 @@ export type SummaryReconciled =
  *
  * Changes are added one after another, and a total may pass the largest Integer,
  * or below nothing, before another brings it back; or the totals changed may be
- * wrong. So a sum a summary refuses is made again whole, from each source's own,
- * by {@link mergeSummaryManifests}.
+ * wrong, or the store have lost some of them. So where what moved cannot be added
+ * they are made again whole, from each source's own, by
+ * {@link mergeSummaryManifests}.
  *
  * @param storage - Storage backend
  * @param runner - Task runner
  * @param repo - Repository identifier
- * @param name - The summary, as a refusal names it
- * @param indexObj - Its `RecordIndexObject`
+ * @param indexObj - The summary's `RecordIndexObject`
  * @param made - The totals the write made
  * @param latest - What the record is to hold: each source's own totals, the
  *   written source's among them; and the totals of every source it holds now
  * @param written - The source the write changed, whose change `made` holds
- * @param opts - Optional cancellation and verbosity
+ * @param options - Each launch's options
  * @returns The totals, or how a task ended otherwise
  *
  * @example
  * ```ts
- * const reconciled = await reconcileSummaryMerged(storage, runner, repo, 'by_month', indexObj, made, { sources, merged }, 'erp');
+ * const reconciled = await reconcileSummaryMerged(storage, runner, repo, indexObj, made, { sources, merged }, 'erp');
  * if ('merged' in reconciled) made = reconciled.totals;
  * ```
  */
@@ -513,42 +479,39 @@ export async function reconcileSummaryMerged(
   storage: StorageBackend,
   runner: Pick<TaskRunner, 'execute'>,
   repo: string,
-  name: string,
   indexObj: RecordIndexObject,
   made: SummaryTotals,
   latest: { readonly sources: ReadonlyMap<string, string>; readonly merged: string },
   written: string,
-  opts: SummaryMergeOptions = {},
+  options: TaskExecuteOptions = {},
 ): Promise<SummaryReconciled> {
   if (indexObj.form.type !== 'summary') {
     return { failure: { kind: 'invalid', message: `reconcileSummaryMerged requires a summary index, got '${indexObj.form.type}'` } };
   }
   const { sources } = latest;
   const summed = async (): Promise<SummaryReconciled> => {
-    const outcome = await mergeSummaryManifests(storage, runner, repo, indexObj, sources, opts);
+    const outcome = await mergeSummaryManifests(storage, runner, repo, indexObj, sources, options);
     return 'merged' in outcome ? { ...outcome, totals: { kind: 'summed', merged: outcome.merged, sources } } : outcome;
   };
   const moves = movesOf(made, latest, written);
   if (moves === null) return summed();
 
   let { merged } = made;
-  let cached = true;
-  let peakBytes: number | undefined;
+  const ran: WorkRan[] = [];
   for (const { before, after } of moves) {
     // Where they are what moved and nothing more, they are what it is now
     if (merged === before) {
       merged = after;
       continue;
     }
-    const patched = await patchMoved(storage, runner, repo, { target: name, summary: true, before, after, held: [merged] }, launchOptions(opts));
-    if (patched.kind === 'refused') return summed();
+    const patched = await patchMoved(storage, runner, repo, { summary: true, before, after, held: [merged] }, options);
+    if (patched === null) return summed();
     if (patched.kind === 'ended') return (await endOf(storage, repo, patched.taskHash, patched.inputsHash, patched.execution))!;
     merged = patched.manifests[0]!;
-    cached &&= patched.cached;
-    if (patched.peakBytes !== undefined) peakBytes = Math.max(peakBytes ?? 0, patched.peakBytes);
+    ran.push(patched);
   }
   return {
-    merged, cached, ...(peakBytes !== undefined && { peakBytes }),
+    ...ranTogether(ran), merged,
     totals: made.kind === 'changed' ? { kind: 'changed', merged, over: latest.merged } : { kind: 'summed', merged, sources },
   };
 }

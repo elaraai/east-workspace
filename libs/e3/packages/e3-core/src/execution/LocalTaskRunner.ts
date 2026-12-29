@@ -16,7 +16,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { unitSteps, type UnitResult } from '@elaraai/east';
+import { UNIT_REFUSED_EXIT_CODE, unitExitCode, unitOutcomeReport, unitSteps, type UnitResult } from '@elaraai/east';
 import type { TaskObject } from '@elaraai/e3-types';
 import { RunnerNotFoundError } from '../errors.js';
 import { inputsHash, evaluateCommandIr } from '../executions.js';
@@ -24,7 +24,7 @@ import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type {
   DetachedResult, DetachedRunOptions, DetachedSpec, ExecutionLiveness, IntakeOptions, IntakeResult, IntakeSpec, MergeParts,
-  MutationApply, MutationResult, MutationSpec, RunningExecution, SplitUnit, TaskRunner, TaskExecuteOptions, TaskResult, UnitRequeue,
+  MutationResult, MutationSpec, RunningExecution, SplitUnit, TaskRunner, TaskExecuteOptions, TaskResult, UnitRequeue,
 } from './interfaces.js';
 import { ExecutionAttempt, readTaskObject, toTaskResult } from './attempt.js';
 import { probeExecutionCache as probeCache, type ExecuteOptions, type ExecutionIds, type ExecutionResult } from './cache.js';
@@ -33,7 +33,7 @@ import { getBootId, getPidStartTime, isProcessAlive, processOwner } from './proc
 import { checkProcessSettings, giveDirectory, marshalInputsToDir, spawnAndCapture, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
 import { runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
 import { SegmentFetcher } from './segment-fetch.js';
-import { launchMutation, planLaunch, storedBeside, type MutationLaunch } from '../record-launch.js';
+import { launchMutation, type MutationLaunch } from '../record-launch.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import { materializeEnvironment } from './environment.js';
 import { runDetached } from './runDetached.js';
@@ -43,8 +43,8 @@ import { unitCap, unitCgroups } from './cgroups.js';
 import {
   LOCAL_DEFAULT_RUNNER, clearUnitOutput, readUnitResult, stageMergeUnit, stageRunUnit, storeUnitOutput, unitArgv, type TaskUnit,
 } from './units.js';
-import { UNIT_EMITTED_FILE, stepsSaid, type PatchPlan } from './unit-forms.js';
-import { outputPatchOf } from './output-patch.js';
+import { stepsSaid } from './unit-forms.js';
+import { patchAfter, storeExecution, type ExecutionStored, type ProgramPatched } from './program-patch.js';
 import { StagedPatch } from './staged-patch.js';
 import { executeSplitTask as runSplitTask, isSplitTask, type SplitTaskDriver as SharedSplitTaskDriver, type UnitExecutor } from './engine.js';
 import { executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, type StepTaskExecutor } from './loop.js';
@@ -832,10 +832,9 @@ export async function taskExecuteBody(
   // and for a merge of what a loop's steps added, whose task runs no program
   // of its own; otherwise the author's own command.
   const stock = task.runner.type !== 'custom' && (task.body.type === 'east' || (merge !== null && task.body.type === 'collect'));
-  // What the delta it emits is applied to in this launch: a mutation's program
-  // is a whole task, never a unit of one, runs on a stock runner, and its output
-  // is what it emits.
-  const mutation = stock && kind === 'task' && merge === null && task.output.kind.type !== 'patch' ? options.mutation : undefined;
+  // What follows its program in the runner's process: a stock runner's alone. A
+  // mutation's program is a whole task, never a unit of one.
+  const after = stock && merge === null ? patchAfter(storage, repo, task, inputHashes, (kind === 'task' ? options.mutation : undefined) ?? null) : null;
   // The attempt's records, as every runner writes them.
   const attempt = new ExecutionAttempt(storage, repo, taskHash, inputHashes, ids, isUnit);
 
@@ -867,25 +866,18 @@ export async function taskExecuteBody(
     // a hard link would rewrite the object itself — so it gets copies, and a
     // collection spliced into one file.
     const staged = merge === null ? inputHashes : [...(merge.range === null ? [] : [merge.range]), ...merge.parts];
-    // The collections a patch may change are staged beside them: a mutation's,
-    // or the one input the output is made of. Neither runs on past the other's
-    // failure, into a directory being removed.
-    const change = stock && merge === null ? await outputPatchOf(storage, repo, task, inputHashes) : null;
+    // The collections a patch may change are staged beside them, an input it
+    // changes among them. Neither runs on past the other's failure, into a
+    // directory being removed.
     const marshalling = marshalInputsToDir(storage, repo, scratchDir, staged, {
       link: stock,
       manifests: stock,
       ...(fetcher !== null && { fetcher, owner: options }),
-      ...(change !== null && { except: new Set(change.jobs.map(({ job }) => job.base)) }),
+      ...(after !== null && { except: after.changes }),
     });
-    const stagePatch = <T>(plan: PatchPlan<T>): Promise<StagedPatch<T>> => StagedPatch.stage(storage, repo, scratchDir, plan, options);
-    const changing = change === null ? null : stagePatch(change);
-    const launching = mutation === undefined ? null : planLaunch(storage, repo, mutation.targets, UNIT_EMITTED_FILE).then(stagePatch);
-    await Promise.allSettled([marshalling, changing, launching]);
-    /** The patch that makes the output, of its first input. */
-    const changed = patching = await changing;
-    /** The patch that applies a mutation's delta. */
-    const launched = await launching;
-    const patch = patching = launched ?? changed;
+    const stagingPatch = after?.plan().then((plan) => StagedPatch.stage(storage, repo, scratchDir, plan, options));
+    await Promise.allSettled([marshalling, stagingPatch]);
+    const patch = patching = await stagingPatch ?? null;
     const inputPaths = await marshalling;
     const fetching = fetcher !== null && fetcher.size > 0;
     if (fetching) fetcher.start();
@@ -971,10 +963,10 @@ export async function taskExecuteBody(
       args = unitArgv(unit.runner, unit, options.verbose, program);
     }
 
-    /** What the patch came to, once it has: a mutation's answer, which stores
-     *  the collections it changed, or says why the record refuses it; or what
-     *  stores the output it made. */
-    const patched: { apply: (() => Promise<MutationApply>) | null; make: (() => Promise<string>) | null } = { apply: null, make: null };
+    /** What the patch came to, once it has: what stores the collections it
+     *  changed and answers for them, or gives the answer of a record that refuses
+     *  the write. */
+    const patched: { store: (() => Promise<ProgramPatched>) | null } = { store: null };
     /** What the log says of an execution whose program a patch follows: where its
      *  time went. */
     let launchSaid: string | null = null;
@@ -1057,26 +1049,34 @@ export async function taskExecuteBody(
      *  with when the guard or the attempt's cap stopped it. A unit ends well
      *  only when its runner recorded an `ok` result, or a mutation's when it
      *  recorded why the record refuses the write: its program ran, and its delta
-     *  is the execution's output either way. The result is the last thing a
-     *  runner writes, so one that a signal ended after it had done its work. */
+     *  is the execution's output either way. How a unit ended is what its runner
+     *  recorded, which is the last thing it does but say so and exit: a signal
+     *  that ended the process after changes nothing of it, and an exit that says
+     *  a unit ended well, or was refused, where nothing recorded it so is an
+     *  error. */
     const spawnRunner = async (held: Attempt): Promise<ExecutionResult | Requeue | null> => {
       const { result, recorded } = await runUnder(held);
       if (patch !== null && unit !== null && recorded !== null) launchSaid = stepsSaid(unit.unit, recorded.steps);
       const done = recorded?.outcome.type === 'ok';
+      /** The code the runner's process ends with, by what it recorded. */
+      const says = recorded === null ? null : unitExitCode(recorded.outcome);
       if (result.exitCode !== 0) {
         const stopped = await stoppedRunner(result, held);
         if (stopped !== null) return stopped;
-      } else if (unit !== null && !done) {
-        return await errorResult('the runner exited 0 without recording an ok result for its unit', 0);
+      }
+      if (unit !== null && result.exitCode !== says) {
+        if (result.exitCode === 0) return await errorResult('the runner exited 0 without recording an ok result for its unit', 0);
+        if (result.exitCode === UNIT_REFUSED_EXIT_CODE) {
+          return await errorResult(`the runner exited ${UNIT_REFUSED_EXIT_CODE} without recording that its unit was refused`, UNIT_REFUSED_EXIT_CODE);
+        }
       }
       if (result.exitCode === 0 || (done && result.signal !== null)) {
-        if (launched !== null && done) patched.apply = () => launched.store(recorded.steps);
-        if (changed !== null && done) patched.make = () => changed.store(recorded.steps);
+        if (patch !== null && done) patched.store = () => patch.store(recorded.steps);
         return null;
       }
-      const refused = recorded === null ? null : launched?.refused(recorded.outcome) ?? null;
+      const refused = recorded === null ? null : patch?.refused(recorded.outcome) ?? null;
       if (refused !== null) {
-        patched.apply = () => Promise.resolve(refused);
+        patched.store = () => Promise.resolve(refused);
         return null;
       }
       const unstarted = unit === null || recorded !== null || result.stoppedByE3 ? null : startFailure(program, result);
@@ -1087,6 +1087,12 @@ export async function taskExecuteBody(
       // and nothing follows its words
       if (patch !== null && unit !== null && (recorded === null || recorded.steps.length === unitSteps(unit.unit.work).length)) {
         await attempt.note(`${launchSaid === null ? '' : `${launchSaid}; `}it ran task ${taskHash} over ${inputHashes.join(', ')}; ${patch.said()}`);
+      }
+      if (result.signal !== null && recorded !== null) {
+        // Its last words may not have reached its log
+        const report = unitOutcomeReport(recorded.outcome);
+        await attempt.note(`runner killed by ${result.signal}, once it had recorded how its unit ended: ${report}`);
+        return await attempt.recordFailed(says, `Exit code: ${says}\nstderr:\n${report}`, peakBytes);
       }
       if (result.exitCode === null && result.signal !== null) {
         return await stoppedResult('failed', `runner killed by ${result.signal}`);
@@ -1192,18 +1198,16 @@ export async function taskExecuteBody(
     // past the other's failure, into a directory being removed. Where a patch
     // made the output, what the program emitted is not kept.
     const flushed = launchSaid === null ? attempt.flushLog() : attempt.note(launchSaid).then(() => attempt.flushLog());
-    const { apply, make } = patched;
-    const storing = make !== null ? make()
-      : unit !== null ? storeUnitOutput(storage, repo, unit)
-        : storeDatasetFile(storage, repo, outputPath, { canonical: stock });
-    let stored: Awaited<ReturnType<typeof storedBeside>>;
+    let stored: ExecutionStored;
     try {
-      stored = await storedBeside(storing, apply === null ? null : { store: apply });
+      stored = await storeExecution(after,
+        () => (unit !== null ? storeUnitOutput(storage, repo, unit) : storeDatasetFile(storage, repo, outputPath, { canonical: stock })),
+        patched.store);
     } catch (err) {
       return await attempt.recordError(`Failed to read output: ${err}`, 0, flushed);
     }
     const succeeded = await attempt.recordSuccess(stored.outputHash, peakBytes, flushed);
-    if (stored.applied !== undefined) mutation!.answered(executionId, stored.applied);
+    if (stored.applied !== undefined) options.mutation!.answered(executionId, stored.applied);
     return succeeded;
   } finally {
     // Nothing more is asked for once the runners have exited.

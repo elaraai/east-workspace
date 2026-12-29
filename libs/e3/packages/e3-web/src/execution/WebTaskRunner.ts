@@ -24,12 +24,13 @@
  * cross-origin isolated. A task over a large input splits it into pieces
  * (`e3.partition`), each piece's unit staging its piece.
  *
- * A mutation's delta is applied in the launch that ran its program, by a second
- * unit over what the first left in memory (`applyInMemory`), so neither holds
- * up the e3 worker's thread. So is the output made of a task whose output is its
- * first input changed (`outputPatchOf`). That one is staged with the segments
- * its changes land in and those beside them, not its collections whole; one that
- * needs another asks for it, and is run again with it.
+ * The patch that follows a program (`patchAfter`), which applies a mutation's
+ * delta or makes the output of a task whose output is its first input changed,
+ * is a second unit of the same execution, over what the first left in memory
+ * (`applyInMemory`), so neither holds up the e3 worker's thread. It is staged
+ * with the segments its changes land in and those beside them, not its
+ * collections whole; one that needs another asks for it, and is run again with
+ * it.
  *
  * Every execution it records is owned by the tab's session — the session of
  * the locks adapter it is given, which `WebStorage`'s lock holders name too —
@@ -54,6 +55,7 @@ import {
   equalFor,
   readBeast2Manifest,
   spliceBeast2,
+  unitExitCode,
   type Unit,
 } from '@elaraai/east';
 import { manifestByteSize, type ExecutionOwner, type TaskObject } from '@elaraai/e3-types';
@@ -63,7 +65,6 @@ import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
   OBJECT_CONCURRENCY,
-  UNIT_EMITTED_FILE,
   applyInMemory,
   callUnitOf,
   deliveryPiece,
@@ -79,14 +80,13 @@ import {
   launchMutation,
   mergeUnitOf,
   openDatasetObject,
-  outputPatchOf,
-  planLaunch,
+  patchAfter,
   probeExecutionCache,
   readTaskObject,
   runUnitOf,
   storeCollection,
   storeDatasetBytes,
-  storedBeside,
+  storeExecution,
   toTaskResult,
   unitInputFile,
   unitLoadsOf,
@@ -100,16 +100,17 @@ import {
   type ExecutionIds,
   type ExecutionLiveness,
   type ExecutionResult,
+  type ExecutionStored,
   type IntakeOptions,
   type IntakeResult,
   type IntakeSpec,
   type MemoryPatchHost,
   type MemoryPatched,
   type MergeParts,
-  type MutationApply,
   type MutationLaunch,
   type MutationResult,
   type MutationSpec,
+  type ProgramPatched,
   type RunningExecution,
   type SplitUnit,
   type StepTaskExecutor,
@@ -165,16 +166,6 @@ const DELIVERY_FILE = 'delivery.beast2';
 
 /** A unit's run an abort ended. */
 type Stopped = Extract<UnitRun, { kind: 'aborted' }>;
-
-/** What the patch after a program came to. */
-interface AfterProgram {
-  /** Stores the output it made, where the task's is its first input changed. */
-  output: (() => Promise<string>) | null;
-  /** A mutation's delta, once its launch has an answer for it. */
-  launched: { readonly store: () => Promise<MutationApply> } | null;
-  /** Why it came to neither, where its unit failed or none could run it. */
-  unpatched: Extract<MemoryPatched<never, Stopped>, { failed: string } | { unrun: string }> | null;
-}
 
 const utf8 = new TextEncoder();
 const utf8Text = new TextDecoder();
@@ -604,13 +595,13 @@ export class WebTaskRunner implements TaskRunner {
       files.set(name, await storage.objects.read(this.repo, hash));
     };
     const loads = unitLoadsOf(task.runner, this.defaultRunner);
-    /** What makes the output of the first input, where the task's is that input changed. */
-    const change = merge === null ? await outputPatchOf(storage, this.repo, task, inputHashes) : null;
+    /** What follows its program, in a unit of its own. */
+    const after = merge === null ? patchAfter(storage, this.repo, task, inputHashes, mutation) : null;
     let unit: Unit;
     if (merge === null) {
-      const inputs = await this.stageDatasets(storage, inputHashes, files, new Set(change?.jobs.map(({ job }) => job.base)));
-      // The input a patch changes is staged without its segments, and opens only where they may be asked for
-      unit = await runUnitOf(task, loads, inputs, UNIT_THREADS, change !== null, stage);
+      const inputs = await this.stageDatasets(storage, inputHashes, files, after?.changes);
+      // An input a patch changes is staged without its segments, and opens only where they may be asked for
+      unit = await runUnitOf(task, loads, inputs, UNIT_THREADS, after !== null && after.changes.size > 0, stage);
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
       unit = merge.range === null
@@ -642,15 +633,7 @@ export class WebTaskRunner implements TaskRunner {
     };
     const signal = options.signal !== undefined ? { signal: options.signal } : {};
     let run: UnitRun;
-    const after: AfterProgram = { output: null, launched: null, unpatched: null };
-    /** What stores what a patch came to, or `null`, once what became of it is
-     *  kept, where it came to nothing. */
-    const storeOf = <T>(patched: MemoryPatched<T, Stopped>): (() => Promise<T>) | null => {
-      if ('store' in patched) return patched.store;
-      if ('ended' in patched) run = patched.ended;
-      else after.unpatched = patched;
-      return null;
-    };
+    let patched: MemoryPatched<ProgramPatched, Stopped> | null = null;
     const host: MemoryPatchHost<Stopped> = {
       run: async (patchUnit, patchFiles) => {
         const patch = await this.pool.run(patchUnit, patchFiles, { ...signal, onLog });
@@ -664,7 +647,7 @@ export class WebTaskRunner implements TaskRunner {
       note: (line) => attempt.note(line),
     };
     /** A unit failed, which its stderr says the reason of. */
-    const recordFailed = (exitCode = 1): Promise<ExecutionResult> => {
+    const recordFailed = (exitCode: number): Promise<ExecutionResult> => {
       const said = tail.text.trim();
       return attempt.recordFailed(exitCode, `Exit code: ${exitCode}${said === '' ? '' : `\nstderr:\n${said}`}`);
     };
@@ -675,14 +658,9 @@ export class WebTaskRunner implements TaskRunner {
         onStart,
         ...(options.onWaiting !== undefined && { onWaiting: options.onWaiting }),
       });
-      if (run.kind === 'done' && run.result.outcome.type === 'ok') {
-        const program = { unit, files: run.files };
-        if (change !== null) {
-          after.output = storeOf(await applyInMemory(storage, this.repo, program, () => Promise.resolve(change), host));
-        } else if (mutation !== null) {
-          const store = storeOf(await applyInMemory(storage, this.repo, program, () => planLaunch(storage, this.repo, mutation.targets, UNIT_EMITTED_FILE), host));
-          after.launched = store === null ? null : { store };
-        }
+      if (after !== null && run.kind === 'done' && run.result.outcome.type === 'ok') {
+        patched = await applyInMemory(storage, this.repo, { unit, files: run.files }, after.plan, host);
+        if ('ended' in patched) run = patched.ended;
       }
     } finally {
       // Every line the unit wrote is in its log before its end is recorded.
@@ -700,12 +678,13 @@ export class WebTaskRunner implements TaskRunner {
         // An execution's units are given no timeout.
         return attempt.recordError('the unit ran past a timeout it was not given');
       case 'done': {
-        if (run.result.outcome.type === 'failed') return recordFailed();
-        const { output, launched, unpatched } = after;
-        if (unpatched !== null) return 'failed' in unpatched ? recordFailed(unpatched.exitCode) : attempt.recordError(unpatched.unrun);
-        let stored: Awaited<ReturnType<typeof storedBeside>>;
+        const { result, files: written } = run;
+        if (result.outcome.type === 'failed') return recordFailed(unitExitCode(result.outcome));
+        if (patched !== null && 'failed' in patched) return recordFailed(patched.exitCode);
+        if (patched !== null && 'unrun' in patched) return attempt.recordError(patched.unrun);
+        let stored: ExecutionStored;
         try {
-          stored = await storedBeside(output !== null ? output() : storeWritten(storage, this.repo, run.files, unitOutputOf(unit)), launched);
+          stored = await storeExecution(after, () => storeWritten(storage, this.repo, written, unitOutputOf(unit)), patched !== null && 'store' in patched ? patched.store : null);
         } catch (err) {
           return attempt.recordError(`Failed to read output: ${String(err)}`, 0);
         }

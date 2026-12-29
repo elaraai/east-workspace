@@ -42,14 +42,13 @@ import {
 import type { RecordIndexObject } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
+import { ObjectNotFoundError } from './errors.js';
 import type { TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 import { pieceSizes } from './execution/pieces.js';
-import { runTogether } from './execution/together.js';
+import { ranTogether, runTogether, type WorkRan } from './execution/together.js';
 import { inputsHash } from './executions.js';
 import { computeHash } from './objects.js';
 import {
-  DeltaConflictError,
-  IndexIntegrityError,
   checkLeadingRefusals,
   compositeWritten,
   deltaEntries,
@@ -76,26 +75,34 @@ export interface SourceDelta {
   readonly delta: string;
 }
 
-/** A launch that did not succeed, for no reason of the collection's: nothing of
- *  the changes stands. Which collection's it was, and its execution. */
+/** An execution that did not succeed, for no reason of the collection's: nothing
+ *  of the changes stands. */
 export interface LaunchEnded {
   readonly kind: 'ended';
+  /** The collection it was of. */
   readonly target: string;
   readonly taskHash: string;
   readonly inputsHash: string;
   readonly execution: TaskResult;
 }
 
+/** A collection does not take its changes: an operation is not as the entry it
+ *  lands on, or a total is one no summary holds. The launch it was of says which. */
+interface ChangesRefused {
+  readonly kind: 'refused';
+}
+
 /** What {@link patchSource} came to. */
 export type SourcePatched =
   /** The delta is applied: the manifests it left. */
-  | { readonly kind: 'patched'; readonly result: CompositeDeltaResult; readonly cached: boolean; readonly peakBytes?: number }
+  | (WorkRan & { readonly kind: 'patched'; readonly result: CompositeDeltaResult })
+  | ChangesRefused
   | LaunchEnded;
 
 /** A collection the delta changes, as it is held. */
 interface Collection {
   readonly arm: DeltaArm;
-  /** The collection, as a refusal names it. */
+  /** The collection, as a launch of it that did not succeed is said to be of. */
   readonly target: string;
   /** Its manifest. */
   readonly base: string;
@@ -105,7 +112,7 @@ interface Collection {
 
 /** One collection to change. */
 interface Change {
-  /** The collection, as a refusal names it. */
+  /** The collection, as a launch of it that did not succeed is said to be of. */
   readonly target: string;
   readonly held: DatasetSegments;
   /** Says what the changes do to it, between two of its keys. */
@@ -174,7 +181,6 @@ function changesOf(delta: DatasetSegments, arm: DeltaArm): ChangesRun[] {
   }
   return found;
 }
-
 
 /** Where the changes each segment holds land in a collection, and what they weigh
  *  there. */
@@ -261,10 +267,8 @@ function launchesOf(change: Change, { spans, weights }: Landing, target: number)
 /** What {@link launchChanges} came to. */
 type ChangesLaunched =
   /** Every collection's manifest once changed, in the order they were given. */
-  | { readonly kind: 'changed'; readonly manifests: string[]; readonly cached: boolean; readonly peakBytes?: number }
-  /** A collection does not take its changes, and why: an operation that is not as
-   *  the entry it lands on, or a total no summary holds. */
-  | { readonly kind: 'refused'; readonly message: string; readonly summary: boolean }
+  | (WorkRan & { readonly kind: 'changed'; readonly manifests: string[] })
+  | ChangesRefused
   | LaunchEnded;
 
 /**
@@ -289,8 +293,7 @@ async function launchChanges(
   const launches = changes.map((change, i) => launchesOf(change, landings[i]!, target));
 
   const manifests = new Map<Launch, string>();
-  let cached = true;
-  let peakBytes: number | undefined;
+  const ran: WorkRan[] = [];
   const runOf = storedRuns(storage, repo);
   const ended = await runTogether(launches.flat(), options.width ?? OBJECT_CONCURRENCY, options, async (launch, shared) => {
     const { change: { target, held, program }, from, to } = launch;
@@ -304,13 +307,12 @@ async function launchChanges(
       to: to === held.segmentCount ? none : some(held.fenceSync(to)),
     });
     const { taskHash, inputHashes, execution, refused } = await executePatch(storage, runner, repo, program, [base, ...reads, bounds], { ...options, ...shared });
-    if (refused) return { kind: 'refused' as const, message: `${target}: ${execution.error}`, summary: program.fold !== null };
+    if (refused) return { kind: 'refused' as const };
     if (execution.state !== 'success' || execution.outputHash === undefined) {
       return { kind: 'ended' as const, target, taskHash, inputsHash: inputsHash(inputHashes), execution };
     }
     manifests.set(launch, execution.outputHash);
-    cached &&= execution.cached;
-    if (execution.peakBytes !== undefined) peakBytes = Math.max(peakBytes ?? 0, execution.peakBytes);
+    ran.push(execution);
     return undefined;
   });
   if (ended !== undefined) return ended;
@@ -320,7 +322,7 @@ async function launchChanges(
     const parts = launches[i]!.map((launch) => manifests.get(launch)!);
     return parts.length === 1 ? parts[0]! : storeCollection(storage, repo, held.typeValue, parts.map((stored) => ({ stored })));
   }));
-  return { kind: 'changed', manifests: written, cached, ...(peakBytes !== undefined && { peakBytes }) };
+  return { kind: 'changed', manifests: written, ...ranTogether(ran) };
 }
 
 /**
@@ -360,10 +362,11 @@ function storedRuns(storage: StorageBackend, repo: string): (stored: DatasetSegm
  * @param load - The delta, the source it is of, and the record's collections
  * @param options - Each launch's options: its cancellation, whether it is run
  *   again where the cache would serve it, and whom to tell what
- * @returns The manifests it left, or the launch that did not succeed
- * @throws {DeltaConflictError} When a change disagrees with the row it lands on
+ * @returns The manifests it left; or that a collection refuses its changes, or the
+ *   launch that did not succeed
  * @throws {ExternalSourceWriteError} When the delta's program refused its write
- * @throws {IndexIntegrityError} When a change leaves a total no summary holds
+ * @throws {DeltaConflictError} When the delta's program found its write stale,
+ *   which no load's does
  * @throws {Error} When the delta names a collection the record does not hold
  *
  * @example
@@ -395,8 +398,7 @@ export async function patchSource(
     return [{ place, change: { target, held, program: deltaRoute(delta.typeValue, arm), reads: [{ stored: delta, runs }] } }];
   }))).flat();
   const launched = await launchChanges(storage, runner, repo, planned.map(({ change }) => change), options);
-  if (launched.kind === 'ended') return launched;
-  if (launched.kind === 'refused') throw new (launched.summary ? IndexIntegrityError : DeltaConflictError)(launched.message);
+  if (launched.kind !== 'changed') return launched;
 
   const written = new Map(planned.map(({ place }, i) => [place, launched.manifests[i]!]));
   const sources = new Map<string, string>();
@@ -414,8 +416,7 @@ export async function patchSource(
     if (merged) index.merged = manifest;
     else index.sources.set(source, manifest);
   }
-  const { cached, peakBytes } = launched;
-  return { kind: 'patched', result: compositeWritten(state, { sources, indexes }), cached, ...(peakBytes !== undefined && { peakBytes }) };
+  return { ...ranTogether([launched]), kind: 'patched', result: compositeWritten(state, { sources, indexes }) };
 }
 
 /** Where a collection is written: by the arm of the delta it takes and the
@@ -447,10 +448,36 @@ function collectionsOf(state: CompositeDeltaState, source: string, deltaType: Ea
   return collections;
 }
 
+/**
+ * What work over something a record holds comes to; or `null` where it cannot be
+ * done, since a step of it failed, or the store has lost an object of what the
+ * record holds.
+ *
+ * @remarks
+ * For work whose caller has all it takes to go without: a `source.loadDiff` is
+ * given every row its source is to hold, and a summary's totals are the sum of
+ * its sources'. So a record that has lost an object of an index is mended by the
+ * next load of its source. An execution that failed is recorded, as any is. One
+ * that was stopped, or handed back by where it ran, says nothing of the kind, and
+ * ends the work.
+ *
+ * @param work - The work
+ * @returns What it came to, or `null`; or the execution that was stopped
+ */
+export async function whereItCan<T extends { readonly kind: string }>(work: () => Promise<T | LaunchEnded | null>): Promise<T | LaunchEnded | null> {
+  try {
+    const answer = await work();
+    if (answer?.kind !== 'ended') return answer;
+    const { cancelled, handedBack } = (answer as LaunchEnded).execution;
+    return cancelled === true || handedBack !== undefined ? answer : null;
+  } catch (err) {
+    if (err instanceof ObjectNotFoundError) return null;
+    throw err;
+  }
+}
+
 /** What became of one collection, to be done to others. */
 export interface CollectionMoved {
-  /** The collections, as a refusal names them. */
-  readonly target: string;
   /** Whether they are a summary's totals, which what moved is added to, or an
    *  index's entries, which come, change and go. */
   readonly summary: boolean;
@@ -461,14 +488,12 @@ export interface CollectionMoved {
   readonly held: readonly string[];
 }
 
-/** What {@link patchMoved} came to. */
-export type MovedPatched =
-  /** The manifest each collection now has, in the order they were given. */
-  | { readonly kind: 'patched'; readonly manifests: readonly string[]; readonly cached: boolean; readonly peakBytes?: number }
-  /** One of them does not take what moved: it does not hold what it should, or it
-   *  lies in segments an older release cut. */
-  | { readonly kind: 'refused'; readonly message: string }
-  | LaunchEnded;
+/** Collections once what became of another is done to them: the manifest each now
+ *  has, in the order they were given. */
+export interface MovedPatched extends WorkRan {
+  readonly kind: 'patched';
+  readonly manifests: readonly string[];
+}
 
 /**
  * Does to collections what became of another between two versions of it.
@@ -476,42 +501,47 @@ export type MovedPatched =
  * @remarks
  * Only the segments the two versions do not share are read of them, and of the
  * others the segments what moved lands in. So it costs what moved, whatever any
- * of them holds, and nothing where nothing did.
+ * of them holds, and runs nothing where nothing did.
  *
  * @param storage - Storage backend
  * @param runner - Task runner
  * @param repo - Repository identifier
  * @param moved - The two versions, and the collections
  * @param options - Each launch's options
- * @returns The manifests the collections now have; or that one refuses it, or the
- *   launch that did not succeed
+ * @returns The manifests the collections now have; or `null` where they are to be
+ *   made anew: one of them does not hold what moved, or lies in segments an older
+ *   release cut, or it cannot be done ({@link whereItCan}); or the launch that was
+ *   stopped
  *
  * @example
  * ```ts
- * const patched = await patchMoved(storage, runner, repo, { target: 'by_month', summary: true, before, after, held: [totals] });
- * if (patched.kind === 'patched') patched.manifests[0]; // the totals, with what moved added
+ * const patched = await patchMoved(storage, runner, repo, { summary: true, before, after, held: [totals] });
+ * if (patched?.kind === 'patched') patched.manifests[0]; // the totals, with what moved added
  * ```
  */
-export async function patchMoved(
+export function patchMoved(
   storage: StorageBackend,
   runner: Pick<TaskRunner, 'execute'>,
   repo: string,
-  { target, summary, before, after, held }: CollectionMoved,
+  { summary, before, after, held }: CollectionMoved,
   options: TaskExecuteOptions = {},
-): Promise<MovedPatched> {
-  if (before === after) return { kind: 'patched', manifests: held, cached: true };
-  const distinct = [...new Set(held)];
-  const [was, is, ...collections] = await Promise.all([before, after, ...distinct].map((hash) => DatasetSegments.open(storage, repo, hash)));
-  for (const { hash, manifest } of collections) {
-    const cut = manifestCutElsewhere(manifest);
-    if (cut !== null) return { kind: 'refused', message: `${target}: manifest ${hash.slice(0, 8)} was cut ${cut}` };
-  }
-  const reads = await Promise.all([unshared(storage, repo, was!, is!), unshared(storage, repo, is!, was!)]);
-  const program = summary ? totalsMoved(was!.typeValue) : entriesMoved(was!.typeValue);
-  const launched = await launchChanges(storage, runner, repo, collections.map((collection) => ({ target, held: collection, program, reads })), options);
-  if (launched.kind !== 'changed') return launched;
-  const now = new Map(distinct.map((hash, i) => [hash, launched.manifests[i]!]));
-  return { ...launched, kind: 'patched', manifests: held.map((hash) => now.get(hash)!) };
+): Promise<MovedPatched | LaunchEnded | null> {
+  return whereItCan(async () => {
+    const distinct = [...new Set(held)];
+    const collections = await Promise.all(distinct.map((hash) => DatasetSegments.open(storage, repo, hash)));
+    // Asked where nothing moved too: what an older release cut is not to be kept
+    if (collections.some(({ manifest }) => manifestCutElsewhere(manifest) !== null)) return null;
+    if (before === after) return { kind: 'patched', manifests: held, cached: true };
+    const [was, is] = await Promise.all([DatasetSegments.open(storage, repo, before), DatasetSegments.open(storage, repo, after)]);
+    const reads = await Promise.all([unshared(storage, repo, was, is), unshared(storage, repo, is, was)]);
+    const program = summary ? totalsMoved(was.typeValue) : entriesMoved(was.typeValue);
+    const target = summary ? "a summary's totals" : "an index's entries";
+    const launched = await launchChanges(storage, runner, repo, collections.map((collection) => ({ target, held: collection, program, reads })), options);
+    if (launched.kind === 'refused') return null;
+    if (launched.kind === 'ended') return launched;
+    const now = new Map(distinct.map((hash, i) => [hash, launched.manifests[i]!]));
+    return { ...launched, kind: 'patched', manifests: held.map((hash) => now.get(hash)!) };
+  });
 }
 
 /**

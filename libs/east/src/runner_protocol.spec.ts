@@ -6,13 +6,14 @@
 /**
  * `unitOutcomeReport`: the lines a host writes to a unit's stderr for how the
  * unit ended. east-c and east-py write the same lines themselves, which the
- * runner corpus holds each to (`test/runner_corpus.spec.ts`). And `unitSteps`:
- * a unit's work as the steps a runner does.
+ * runner corpus holds each to (`test/runner_corpus.spec.ts`), as it does to
+ * the status `unitExitCode` gives. And `unitSteps`: a unit's work as the steps a
+ * runner does.
  */
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { none, unitOutcomeReport, unitSteps, variant, type UnitOutcome, type UnitStep } from "./index.js";
+import { none, unitExitCode, unitOutcomeReport, unitSteps, variant, type UnitOutcome, type UnitStep } from "./index.js";
 
 const LOCATIONS = [
   { filename: "src/fold.ts", line: 12n, column: 7n },
@@ -27,6 +28,18 @@ describe("unitSteps", () => {
     assert.deepEqual(unitSteps(merge), [merge]);
     assert.deepEqual(unitSteps(variant("steps", [merge, patch])), [merge, patch]);
     assert.deepEqual(unitSteps(variant("steps", [])), []);
+  });
+});
+
+describe("unitExitCode", () => {
+  it("is 0 for a unit that ended ok, 1 for one that failed, and 4 for a patch that was refused, by its base or its delta", () => {
+    const outcomes: UnitOutcome[] = [
+      variant("ok", null),
+      variant("failed", { message: "too many words: 2", locations: [] }),
+      variant("conflict", { job: 0n, message: "stock below zero", locations: LOCATIONS }),
+      variant("refused", { case: "$conflict", message: "row 7 is not as it was" }),
+    ];
+    assert.deepEqual(outcomes.map(unitExitCode), [0, 1, 4, 4]);
   });
 });
 

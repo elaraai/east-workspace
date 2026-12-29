@@ -43,6 +43,7 @@ import {
   DictType,
   East,
   EastTypeValueType,
+  FloatType,
   FunctionType,
   IntegerType,
   NullType,
@@ -507,16 +508,84 @@ export function totalsMoved(totalsType: EastTypeValue): RangeProgram {
 }
 
 /**
+ * The types of the lists, sets and dicts a value of a type may hold, each in one
+ * place at most; or `null` where two that are equal may be stored as different
+ * bytes.
+ *
+ * @remarks
+ * There are two ways they may. beast2 writes a list, set or dict a value holds in
+ * a second place as a reference to the first, where one of the same type can be
+ * there: so one value that holds a list twice, and another that holds two lists
+ * alike, are equal and are other bytes. And it writes a vector or a matrix of
+ * Floats as the memory it is, where a NaN is one of many.
+ *
+ * @param type - The type
+ * @param within - The recursive types `type` is part of
+ * @returns The types, none for a value that holds none; or `null`
+ */
+function heldOnce(type: EastType, within: readonly EastType[] = []): EastType[] | null {
+  if (within.includes(type)) return [];
+  /** Those of each part, where a value holds every part; `null` where two may be one. */
+  const beside = (parts: readonly EastType[]): EastType[] | null => {
+    const held: EastType[] = [];
+    for (const part of parts) {
+      const own = heldOnce(part, within);
+      if (own === null || own.some((one) => held.some((other) => isTypeEqual(one, other)))) return null;
+      held.push(...own);
+    }
+    return held;
+  };
+  /** Whether many values of a type may lie side by side: none holds one. */
+  const repeats = (of: EastType): boolean => heldOnce(of, within)?.length === 0;
+  switch (type.type) {
+    case 'Vector':
+    case 'Matrix': return isTypeEqual(type.element, FloatType) ? null : [];
+    case 'Array': return repeats(type.value) ? [type] : null;
+    // A key holds no list, set or dict: it may be a vector, or hold one
+    case 'Set': return heldOnce(type.key, within) === null ? null : [type];
+    case 'Dict': return heldOnce(type.key, within) !== null && repeats(type.value) ? [type] : null;
+    case 'Struct': return beside(Object.values(type.fields));
+    case 'Variant': {
+      // A value is of one case, so what two of them hold is not held twice
+      const cases = Object.values(type.cases).map((of) => heldOnce(of, within));
+      return cases.includes(null) ? null : cases.flatMap((held) => held!);
+    }
+    // One value of it holds others, so each may hold what the next does
+    case 'Recursive': return heldOnce(type.node, [...within, type])?.length === 0 ? [] : null;
+    case 'Ref':
+    case 'Function':
+    case 'AsyncFunction': return null;
+    default: return [];
+  }
+}
+
+/**
+ * Whether equal values of a type are always stored as the same bytes, wherever
+ * each was made ({@link heldOnce}).
+ *
+ * @param type - The type
+ * @returns Whether they are
+ * @internal
+ */
+export function storedAlike(type: EastType): boolean {
+  return heldOnce(type) !== null;
+}
+
+/**
  * `(a, b) → Boolean`: whether two values are stored as different bytes.
  *
  * @remarks
- * Two that are equal may be: one that holds a list in two places, and one that
- * holds two lists alike. What is made of the one is then stored otherwise than
- * what is made of the other, so a comparison that called them the same would
- * leave an index other bytes than a build gives it.
+ * What is made of one row is stored otherwise than what is made of another that
+ * is equal, where the two are stored otherwise themselves. A comparison that
+ * called them the same would then leave an index other bytes than a build gives
+ * it. So where that may be, their bytes are compared, which writes both. Of every
+ * other type East's own equality says it, and reads no further than the first
+ * difference.
  */
 function storedOtherwise(type: EastType) {
-  return East.function([type, type], BooleanType, (_$, a, b) => East.Blob.encodeBeast(a, 'v2').notEquals(East.Blob.encodeBeast(b, 'v2')));
+  return East.function([type, type], BooleanType, storedAlike(type)
+    ? (_$, a, b) => East.notEqual<EastType>(a, b)
+    : (_$, a, b) => East.Blob.encodeBeast(a, 'v2').notEquals(East.Blob.encodeBeast(b, 'v2')));
 }
 
 /**

@@ -430,17 +430,13 @@ export {
 
 // A mutation's delta, applied in the launch that ran its program: what every
 // runner that does it shares
-export {
-  launchMutation,
-  planLaunch,
-  storedBeside,
-  type LaunchJob,
-  type LaunchPlan,
-  type MutationLaunch,
-} from './record-launch.js';
+export { launchMutation, type MutationLaunch } from './record-launch.js';
 
-// What a program emitted applied in its execution, for a runner whose units'
-// files are in memory
+// The patch that follows a program in its execution, a mutation's or that of a
+// task whose output is its first input changed, and what the two leave stored:
+// what every runner shares; and the patch run where the units' files are in
+// memory
+export { patchAfter, storeExecution, type ExecutionStored, type ProgramPatch, type ProgramPatched } from './execution/program-patch.js';
 export {
   applyInMemory,
   type MemoryPatchHost,
@@ -449,9 +445,8 @@ export {
   type ProgramInMemory,
 } from './execution/patch-memory.js';
 
-// A task whose output is its first input changed: the patch that makes it, and
-// how a host whose work ran elsewhere looks for an execution's output
-export { outputPatchOf, touchOutput, type OutputOf } from './execution/output-patch.js';
+// How a host whose work ran elsewhere looks for an execution's output
+export { touchOutput, type OutputOf } from './execution/output-patch.js';
 
 // Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
 export {
@@ -459,7 +454,6 @@ export {
   mergeSummaryManifests,
   reconcileSummaryMerged,
   splitFlatManifestBySource,
-  type SummaryMergeOptions,
   type SummaryMergeOutcome,
   type SummaryReconciled,
   type SummaryTotals,

@@ -152,8 +152,7 @@ function place(files: readonly UnitObject[], stage: UnitStage): Promise<void> {
  * directory; and what comes after it, the next of them or the program, is given
  * that Dict ahead of the inputs. The program's step writes the task's output;
  * of a task whose output is its first input changed, the operations that change
- * it, and its host puts the patch that applies them after it
- * (`outputPatchOf`).
+ * it, and its host puts the patch that applies them after it (`patchAfter`).
  *
  * @param task - The task object: an East body
  * @param loads - What the unit loads, and how it reads its inputs

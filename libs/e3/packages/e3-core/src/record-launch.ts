@@ -39,7 +39,7 @@
  * Every runner that applies a delta in its program's launch says so the same
  * way too: what its launch is given and tells ({@link launchMutation}), and how
  * the delta and what the patch wrote are stored together
- * ({@link storedBeside}).
+ * (`execution/program-patch.ts`).
  *
  * Portable: where the launch keeps its files is its host's: a directory on this
  * machine for a local runner (`execution/staged-patch.ts`), and memory for
@@ -582,29 +582,6 @@ export async function executeWhole(
   const execution = await runner.execute(storage, taskHash, inputHashes, options);
   if (!execution.cached || execution.outputHash === undefined || await touchReachable(storage, repo, [execution.outputHash], { held })) return execution;
   return runner.execute(storage, taskHash, inputHashes, { ...options, force: true });
-}
-
-/**
- * Waits for an execution's output to be stored and, where it is a delta its
- * launch applied, for what the patch wrote to be stored beside it.
- *
- * @remarks
- * A failure of either is raised once both have settled, so neither is still at
- * work on the launch's files after.
- *
- * @param storing - The output, being stored
- * @param launched - What its launch came to, or `null` for an execution that
- *   is no mutation's
- * @returns The output's hash, and how the delta was applied
- * @throws Whatever storing either throws: the output's first.
- */
-export async function storedBeside(
-  storing: Promise<string>,
-  launched: { readonly store: () => Promise<MutationApply> } | null,
-): Promise<{ outputHash: string; applied: MutationApply | undefined }> {
-  const applying = launched?.store();
-  await Promise.allSettled([storing, applying]);
-  return { outputHash: await storing, applied: await applying };
 }
 
 /** The manifests a delta left of the targets it was applied to. */

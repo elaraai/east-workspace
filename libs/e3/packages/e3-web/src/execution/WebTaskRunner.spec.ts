@@ -9,7 +9,8 @@
  * Chromium over Web Workers, IndexedDB, OPFS and Web Locks; and what the
  * in-process host does in place of terminating a thread, which it shares with
  * the test: a unit whose run is aborted stops at its next platform call. The
- * default runner's contract suite, which every runner runs, runs here too.
+ * contract suites every runner runs run here too: the default runner's, and that
+ * of a task whose output is its first input changed.
  *
  * The thread cases (`threadCases`) run in Chromium only: a unit that never
  * yields its thread is ended by terminating the thread, and in process it is
@@ -20,7 +21,7 @@ import { before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ArrayType, StringType } from '@elaraai/east';
 import { datasetWrite, packageRead } from '@elaraai/e3-core/portable';
-import { defaultRunnerTests } from '@elaraai/e3-core/test';
+import { defaultRunnerTests, outputPatchTests, type RunnerSetup as ContractSetup } from '@elaraai/e3-core/test';
 import { MemoryBlobs, MemoryFiles, MemoryLockSpace, MemoryRecordStore, openMemoryRecords } from '../storage/memory.js';
 import { WebStorage } from '../storage/WebStorage.js';
 import { runAdapterCase, type AdapterCase } from '../testing/adapter-contract.js';
@@ -101,15 +102,17 @@ describe('WebTaskRunner over in-process unit workers and the adapters in memory'
     fixtures = await buildRunnerFixtures();
   });
 
-  // What every runner does with a program that names no runner
-  defaultRunnerTests(async (t) => {
+  /** A runner and its repository, as the suites every runner runs are given them. */
+  const setup: ContractSetup = async (t) => {
     const undone: (() => Promise<void> | void)[] = [];
     t.after(async () => {
       for (const undo of undone.reverse()) await undo();
     });
     const { storage, repo, runner, pool } = await runnerSetup(environment(fixtures))((undo) => undone.push(undo));
     return { runner: runner(pool()), storage, repo };
-  });
+  };
+  defaultRunnerTests(setup);
+  outputPatchTests(setup);
 
   for (const runnerCase of [...runnerCases, inProcessCase]) {
     it(runnerCase.name, () => runAdapterCase(runnerCase, runnerSetup(environment(fixtures))));

@@ -353,14 +353,7 @@ export {
 
 // A mutation's delta, applied in the launch that ran its program: what every
 // runner that does it shares
-export {
-  launchMutation,
-  planLaunch,
-  storedBeside,
-  type LaunchJob,
-  type LaunchPlan,
-  type MutationLaunch,
-} from './record-launch.js';
+export { launchMutation, type MutationLaunch } from './record-launch.js';
 
 // Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
 export {
@@ -368,7 +361,6 @@ export {
   mergeSummaryManifests,
   reconcileSummaryMerged,
   splitFlatManifestBySource,
-  type SummaryMergeOptions,
   type SummaryMergeOutcome,
   type SummaryReconciled,
   type SummaryTotals,

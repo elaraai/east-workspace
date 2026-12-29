@@ -16,7 +16,7 @@ import { encodeRebuilt, isDirectory, transpile, transpileDir } from './transpile
 import { exportFunctionsFromModule } from './export-functions.js';
 import { serve as serveLsp } from './lsp.js';
 import { checkModule, formatFinding } from './check.js';
-import { East, FunctionExportBatchType, UNIT_REFUSED_EXIT_CODE, UnitResultType, decodeBeast2For, encodeBeast2For, unitOutcomeReport, variant, type FunctionExportBatchEntry, type UnitDecode, type UnitResult } from '@elaraai/east';
+import { East, FunctionExportBatchType, UnitResultType, decodeBeast2For, encodeBeast2For, unitExitCode, unitOutcomeReport, variant, type FunctionExportBatchEntry, type UnitDecode, type UnitResult } from '@elaraai/east';
 
 const require = createRequire(import.meta.url);
 const pkg = require('../package.json') as { version: string; name: string };
@@ -197,7 +197,7 @@ async function cmdRun(irFile: string | undefined, options: RunOptions): Promise<
  * `east-node exec <unit>`: the runner protocol. The unit's work is done, its
  * output written and its result recorded where it says; the exit status is 0
  * for an `ok` outcome, 1 for a failure and 4 for a patch that was refused
- * (`UNIT_REFUSED_EXIT_CODE`), whose message and locations also go to stderr — a
+ * (`unitExitCode`), whose message and locations also go to stderr — a
  * failure's after `Error: `, a conflict's after `Conflict: job <n>: `, the job
  * whose ops its base refused, and a refusal's after `Refused: <case>: `, the
  * case of the delta that refuses the write. A unit that cannot be read, or a
@@ -215,7 +215,7 @@ async function cmdExec(unitPath: string, options: { verbose?: boolean; exitWithP
     }
     if (options.verbose) printResult(result.steps.map((step) => step.timings), result.peakBytes);
     const report = unitOutcomeReport(result.outcome);
-    if (report !== null) return fail(report, result.outcome.type === 'failed' ? 1 : UNIT_REFUSED_EXIT_CODE);
+    if (report !== null) return fail(report, unitExitCode(result.outcome));
 }
 
 /**

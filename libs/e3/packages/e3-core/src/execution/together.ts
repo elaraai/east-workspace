@@ -18,6 +18,36 @@ import type { TaskExecuteOptions } from './interfaces.js';
 /** The part of an execution's options its parts share, each its own share of. */
 export type SharedOptions = Pick<TaskExecuteOptions, 'signal' | 'onWaiting'>;
 
+/** What work that succeeded cost: an execution's, or several's together. */
+export interface WorkRan {
+  /** Whether the cache served all of it. */
+  readonly cached: boolean;
+  /** The most memory any of it used, where its runner says. */
+  readonly peakBytes?: number;
+}
+
+/**
+ * What the parts of a piece of work cost together.
+ *
+ * @param parts - The parts, each of which succeeded; none for work that ran
+ *   nothing
+ * @returns Whether the cache served them all, and the most memory any used
+ *
+ * @example
+ * ```ts
+ * return { kind: 'built', manifests, ...ranTogether(executions) };
+ * ```
+ */
+export function ranTogether(parts: Iterable<WorkRan>): WorkRan {
+  let cached = true;
+  let most: number | undefined;
+  for (const { cached: served, peakBytes } of parts) {
+    cached &&= served;
+    if (peakBytes !== undefined) most = Math.max(most ?? 0, peakBytes);
+  }
+  return { cached, ...(most !== undefined && { peakBytes: most }) };
+}
+
 /**
  * Runs `run` for every item, at most `width` at once, until one of them ends
  * the work: the others are then aborted, and what it answered is returned once

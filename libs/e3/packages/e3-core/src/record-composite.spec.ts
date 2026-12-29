@@ -511,7 +511,7 @@ describe('composite records core', () => {
       },
     };
     const reconcile = (made: SummaryTotals, of: { sources: ReadonlyMap<string, string>; merged: string }) =>
-      reconcileSummaryMerged(storage, counted, repo, 'totals_by_status', idxObj, made, of, 'erp');
+      reconcileSummaryMerged(storage, counted, repo, idxObj, made, of, 'erp');
     const summed = await reconcile({ kind: 'summed', merged: baseMerged.merged, sources: new Map([['erp', m1], ['own', m2]]) }, latest);
     assert.ok('merged' in summed);
     assert.equal(summed.merged, wanted.merged);
@@ -849,7 +849,7 @@ describe('composite records core', () => {
     const totalsMerged = afterRestoreSt.indexes.get('totals')!.merged;
     assert.equal(totalsMerged.type, 'some');
     const fallbackReconciled = await reconcileSummaryMerged(
-      storage, runner, repo, 'totals', totalsIdxObj,
+      storage, runner, repo, totalsIdxObj,
       // Another source set than the record's
       { kind: 'summed', merged: totalsMerged.value, sources: new Map([['own', totalsSources.get('own')!]]) },
       { sources: totalsSources, merged: totalsMerged.value },

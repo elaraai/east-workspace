@@ -26,9 +26,9 @@
  *      are the ones held, changed by what its rows changed of them, and a
  *      summary's totals of every source beside its own (`record-diff.ts`): so it
  *      costs what it changes too, but for its rows. Where that would run an
- *      index's program over as many rows as there are, or a change does not fit,
- *      and for a `source.load`, an index is built over `[newSourcePrimary]`. No
- *      sibling source's is read.
+ *      index's program over as many rows as there are, or a change does not fit
+ *      or cannot be worked out, and for a `source.load`, an index is built over
+ *      `[newSourcePrimary]`. No sibling source's is read.
  *   3. Stage 3 (summary merges): merges per-source summaries via
  *      {@link mergeSummaryManifests} for each summary whose own part was built.
  *
@@ -106,13 +106,13 @@ import {
   checkName,
 } from './errors.js';
 import type { SplitScope, TaskExecuteOptions, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
-import { runTogether, type SharedOptions } from './execution/together.js';
+import { ranTogether, runTogether, type SharedOptions, type WorkRan } from './execution/together.js';
 import { inputsHash, resolveLoadExecutionById } from './executions.js';
 import { touchReachable } from './gc-graph.js';
 import { computeHash, isObjectHash } from './objects.js';
-import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult } from './record-apply.js';
+import { ExternalSourceWriteError } from './record-apply.js';
 import { deltaMerge, emittedTypeOf } from './record-delta-programs.js';
-import { indexMoved, rowsMoved, type StepEnded } from './record-diff.js';
+import { indexMoved, rowsMoved } from './record-diff.js';
 import {
   LOAD_PENDING_SLOT,
   deliveryDue,
@@ -136,7 +136,7 @@ import {
 } from './record-composite.js';
 import { indexBuildTask } from './record-indexes.js';
 import { executeWhole } from './record-launch.js';
-import { patchSource } from './record-patch.js';
+import { patchSource, type LaunchEnded } from './record-patch.js';
 import { assertStateDeclared, readRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
 import { keptObject } from './memo.js';
 import {
@@ -534,12 +534,6 @@ async function readFailureStderr(
   return stderr === '' ? (fallbackError ?? '') : stderr;
 }
 
-function combinePeak(a: number | undefined, b: number | undefined): number | undefined {
-  if (a === undefined) return b;
-  if (b === undefined) return a;
-  return Math.max(a, b);
-}
-
 /** Builds a bounded AbortSignal clamped to `hardDeadline` if set, paired with
  *  the caller's `signal`. Returns a cleanup function to clear timers/listeners. */
 function makeBoundedSignal(
@@ -932,8 +926,8 @@ export async function recordLoad(
 
       /** The execution of the load's own program, which the load is known by. */
       let program: { taskHash: string; inputsHash: string; executionId: string } | undefined;
-      let allCached = true;
-      let peakBytes: number | undefined;
+      /** What each step of the load that succeeded cost. */
+      const ran: WorkRan[] = [];
 
       /** What every execution of the load is given of its caller's. */
       const common = {
@@ -971,14 +965,9 @@ export async function recordLoad(
         const stderr = await readFailureStderr(storage, repo, taskHash, inHash, result.executionId, result.error, maxLogBytes);
         return { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `${doing}${stderr}`, ...execution };
       };
-      /** How the load ends with a summary merge that gave no manifest; `null`
-       *  with one that did, whose cost is counted. */
-      const mergeEnd = (merged: SummaryMergeOutcome, timedOut: () => boolean): RecordLoadOutcome | null => {
+      /** How the load ends with a summary merge that gave no manifest. */
+      const mergeEnd = (merged: Exclude<SummaryMergeOutcome, { merged: string }>, timedOut: () => boolean): RecordLoadOutcome => {
         if ('handedBack' in merged) return { kind: 'handed_back', reason: merged.handedBack };
-        if ('merged' in merged) {
-          peakBytes = combinePeak(peakBytes, merged.peakBytes);
-          return null;
-        }
         if (timedOut()) return { kind: 'conflict', attempts: attempts.count };
         if ('failure' in merged) return merged.failure;
         const { taskHash, inputsHash, executionId } = merged;
@@ -1000,8 +989,7 @@ export async function recordLoad(
         const end = await endOf(result, taskHash, inHash, timedOut);
         if (end !== null) return { end };
         program = execution;
-        allCached = result.cached;
-        peakBytes = combinePeak(peakBytes, result.peakBytes);
+        ran.push(result);
         return { output: result.outputHash! };
       });
 
@@ -1018,11 +1006,6 @@ export async function recordLoad(
           ...(held.merged.type === 'some' && { totals: { kind: 'changed', merged: merged ?? held.merged.value, over: held.merged.value } }),
         });
       };
-      /** Counts what a step of the load that succeeded cost, and whether it ran. */
-      const ran = ({ cached, peakBytes: peak }: { readonly cached: boolean; readonly peakBytes?: number }): void => {
-        allCached &&= cached;
-        peakBytes = combinePeak(peakBytes, peak);
-      };
       let deltaHash: string | undefined;
 
       // ── By its delta ────────────────────────────────────────────────────
@@ -1033,33 +1016,32 @@ export async function recordLoad(
         }
         const emitted = await runProgram(deltaTask.taskHash, [deliveryHash, baseSourcePrimary]);
         if ('end' in emitted) return emitted.end;
-        let applied: CompositeDeltaResult | null = null;
         try {
           const patched = await bounded(async (shared, timedOut) => {
             const answer = await patchSource(storage, runner, repo, { state: baseState, source: sourceName, delta: emitted.output }, {
               ...common, ...shared, ...(effectiveForce !== undefined && { force: effectiveForce }),
             });
-            if (answer.kind === 'patched') return answer;
+            if (answer.kind !== 'ended') return answer;
             const { target, taskHash, inputsHash: inHash, execution } = answer;
             // It did not succeed, so the load ends with it
             return { end: (await endOf(execution, taskHash, inHash, timedOut, `applying the changes to '${target}' of '${recordName}.${sourceName}': `))! };
           });
           if ('end' in patched) return patched.end;
-          applied = patched.result;
-          ran(patched);
+          // Refused, the source is written anew instead, where a summary's merge adds
+          // each source's totals exactly, in whatever order they pass an Integer's range
+          if (patched.kind === 'patched') {
+            ran.push(patched);
+            deltaHash = emitted.output;
+            const { sources, indexes } = patched.result;
+            newSourcePrimary = sources.get(sourceName) ?? baseSourcePrimary;
+            for (const idxName of indexNames) {
+              const changed = indexes.get(idxName);
+              changedTo(idxName, changed?.sources.get(sourceName), changed?.merged);
+            }
+          }
         } catch (err) {
           if (err instanceof ExternalSourceWriteError) return { kind: 'invalid', message: err.message, ...program! };
-          // Written anew instead, where a summary's merge adds each source's
-          // totals exactly, in whatever order they pass an Integer's range
-          if (!(err instanceof IndexIntegrityError || err instanceof DeltaConflictError)) throw err;
-        }
-        if (applied !== null) {
-          deltaHash = emitted.output;
-          newSourcePrimary = applied.sources.get(sourceName) ?? baseSourcePrimary;
-          for (const idxName of indexNames) {
-            const changed = applied.indexes.get(idxName);
-            changedTo(idxName, changed?.sources.get(sourceName), changed?.merged);
-          }
+          throw err;
         }
       }
 
@@ -1098,8 +1080,7 @@ export async function recordLoad(
           taskHash: primaryTaskHash,
           inputsHash: primaryInputsHash,
           executionId: primaryExecutionId,
-          cached: allCached,
-          ...(peakBytes !== undefined && { peakBytes }),
+          ...ranTogether(ran),
         };
       }
 
@@ -1110,32 +1091,32 @@ export async function recordLoad(
           return { kind: 'conflict', attempts: attempts.count };
         }
         const stage2End = await bounded(async (all, timedOut) => {
-          const stepEnd = async ({ doing, taskHash, inputsHash: inHash, execution }: StepEnded): Promise<RecordLoadOutcome> =>
-            (await endOf(execution, taskHash, inHash, timedOut, `${doing} of '${recordName}.${sourceName}': `))!;
+          const stopped = async ({ taskHash, inputsHash: inHash, execution }: LaunchEnded): Promise<RecordLoadOutcome> =>
+            (await endOf(execution, taskHash, inHash, timedOut))!;
           // A `source.loadDiff` whose rows are mostly as they were changes the indexes held
           const rows = mode === 'patch' ? null
             : await rowsMoved(storage, runner, repo, { held: baseSourcePrimary, written: newSourcePrimary! }, stageOptions(all));
-          if (rows?.kind === 'ended') return stepEnd(rows);
-          if (rows !== null) ran(rows);
+          if (rows?.kind === 'ended') return stopped(rows);
+          if (rows !== null) ran.push(rows);
           return runTogether(indexNames, OBJECT_CONCURRENCY, all, async (idxName, shared) => {
             const indexObj = indexObjs.get(idxName)!;
             if (rows !== null) {
               const { sources, merged } = baseState.indexes.get(idxName)!;
               const held = { own: sources.get(sourceName)!, ...(merged.type === 'some' && { merged: merged.value }) };
               const changed = await indexMoved(storage, runner, repo, idxName, indexObj, held, rows, stageOptions(shared));
-              if (changed?.kind === 'ended') return stepEnd(changed);
+              if (changed?.kind === 'ended') return stopped(changed);
               if (changed !== null) {
-                ran(changed);
+                ran.push(changed);
                 changedTo(idxName, changed.own, changed.merged);
                 return undefined;
               }
             }
             const indexTaskHash = await storage.objects.write(repo, encodeTaskObject(indexBuildTask(indexObj)));
             const inputs = [newSourcePrimary!];
-            const res = await runner.execute(storage, indexTaskHash, inputs, stageOptions(shared));
+            const res = await executeWhole(storage, runner, repo, indexTaskHash, inputs, [], stageOptions(shared));
             const end = await endOf(res, indexTaskHash, inputsHash(inputs), timedOut, `building index '${idxName}' for '${recordName}.${sourceName}': `);
             if (end !== null) return end;
-            ran(res);
+            ran.push(res);
             made.set(idxName, { own: res.outputHash! });
             return undefined;
           });
@@ -1155,9 +1136,8 @@ export async function recordLoad(
           const sources = new Map(baseState.indexes.get(idxName)!.sources).set(sourceName, index.own);
           const mergedEnd = await bounded(async (shared, timedOut) => {
             const merged = await mergeSummaryManifests(storage, runner, repo, indexObj, sources, stageOptions(shared));
-            const end = mergeEnd(merged, timedOut);
-            if (end !== null || !('merged' in merged)) return end;
-            allCached = allCached && (merged.cached ?? false);
+            if (!('merged' in merged)) return mergeEnd(merged, timedOut);
+            ran.push(merged);
             index.totals = { kind: 'summed', merged: merged.merged, sources };
             return null;
           });
@@ -1196,40 +1176,31 @@ export async function recordLoad(
         nextSources.set(sourceName, newSourcePrimary!);
         const nextPrimary = await splicePrimaryManifest(storage, repo, nextSources, resolved.type);
 
-        const nextIndexes = new Map<string, RecordIndexRefs>();
-        const newlyReconciledMerged: string[] = [];
-        for (const idxName of indexNames) {
-          const latestIdx = latestState.indexes.get(idxName)!;
+        // What another writer moved of each summary's totals meanwhile is taken in side
+        // by side: whoever lands first has this load do it again, so the time it
+        // takes is the time others have to land in
+        const latestTotals = new Map(indexNames.flatMap((idxName) => {
+          const { merged } = latestState.indexes.get(idxName)!;
+          return merged.type === 'none' ? [] : [[idxName, merged.value] as const];
+        }));
+        const partsOf = (idxName: string): Map<string, string> => new Map(latestState.indexes.get(idxName)!.sources).set(sourceName, made.get(idxName)!.own);
+        const reconcileEnd = await bounded((all, timedOut) => runTogether([...latestTotals], OBJECT_CONCURRENCY, all, async ([idxName, merged], shared) => {
           const index = made.get(idxName)!;
-          const updatedSources = new Map(latestIdx.sources).set(sourceName, index.own);
-          const { merged } = latestIdx;
-          if (merged.type === 'none') {
-            nextIndexes.set(idxName, { index: latestIdx.index, sources: updatedSources, merged: none });
-          } else {
-            const reconciledEnd = await bounded(async (shared, timedOut) => {
-              const reconciled = await reconcileSummaryMerged(
-                storage,
-                runner,
-                repo,
-                idxName,
-                indexObjs.get(idxName)!,
-                index.totals!,
-                { sources: updatedSources, merged: merged.value },
-                sourceName,
-                stageOptions(shared),
-              );
-              const end = mergeEnd(reconciled, timedOut);
-              if (end !== null || !('merged' in reconciled)) return end;
-              if (reconciled.cached !== undefined) allCached = allCached && reconciled.cached;
-              // The next try, where another writer lands first, goes on from these
-              index.totals = reconciled.totals;
-              newlyReconciledMerged.push(reconciled.merged);
-              nextIndexes.set(idxName, { index: latestIdx.index, sources: updatedSources, merged: some(reconciled.merged) });
-              return null;
-            });
-            if (reconciledEnd !== null) return reconciledEnd;
-          }
-        }
+          const reconciled = await reconcileSummaryMerged(
+            storage, runner, repo, indexObjs.get(idxName)!, index.totals!, { sources: partsOf(idxName), merged }, sourceName, stageOptions(shared),
+          );
+          if (!('merged' in reconciled)) return mergeEnd(reconciled, timedOut);
+          ran.push(reconciled);
+          // The next try, where another writer lands first, goes on from these
+          index.totals = reconciled.totals;
+          return undefined;
+        }));
+        if (reconcileEnd !== undefined) return reconcileEnd;
+        const nextIndexes = new Map(indexNames.map((idxName): [string, RecordIndexRefs] => [idxName, {
+          index: latestState.indexes.get(idxName)!.index,
+          sources: partsOf(idxName),
+          merged: latestTotals.has(idxName) ? some(made.get(idxName)!.totals!.merged) : none,
+        }]));
 
         const nextState: RecordStateRefs = { kind: latestState.kind, primary: nextPrimary, sources: nextSources, indexes: nextIndexes };
         const now = new Date();
@@ -1256,9 +1227,8 @@ export async function recordLoad(
         // is `commitHash` a root here, whose walk is the record's whole history.
         const newRoots = [
           newSourcePrimary!,
-          ...[...made.values()].map(({ own }) => own),
+          ...[...made.values()].flatMap(({ own, totals }) => (totals === undefined ? [own] : [own, totals.merged])),
           nextPrimary,
-          ...newlyReconciledMerged,
           ...(deltaHash !== undefined ? [deltaHash] : []),
         ];
         const intact = await touchReachable(storage, repo, newRoots, { held: [latest.ref.value.hash] });
@@ -1308,8 +1278,7 @@ export async function recordLoad(
             taskHash: primaryTaskHash,
             inputsHash: primaryInputsHash,
             executionId: primaryExecutionId,
-            cached: allCached,
-            ...(peakBytes !== undefined && { peakBytes }),
+            ...ranTogether(ran),
           };
         } catch (err) {
           if (!(err instanceof DatasetRefConflictError)) throw err;

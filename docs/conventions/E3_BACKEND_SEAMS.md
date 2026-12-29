@@ -241,13 +241,14 @@ applies one: e3-core plans the launch and stores what it left, and decodes no
 row of either. So every `TaskRunner` implements `executeMutation`. It runs one
 unit, the program and then a `patch` over what the program emitted, and shares
 everything but the running: the portable entry's
-`launchMutation` is what its launch is given and tells, and its `applyInMemory`,
-given how the runner runs a unit, stages the patch and reads the answer back for
-a runner whose units hold their files in memory, as e3-web's `WebTaskRunner`
-does. The local runner does the same over files, in the one process it spawns
-(`execution/staged-patch.ts`), and a backend whose container runs
-`LocalTaskRunner` has it there. A patch that fails fails the execution, naming
-the job and the collection. Only a program served from the execution cache, which
+`launchMutation` is what its launch is given and tells, `patchAfter` what
+follows its program, `storeExecution` stores what the two leave, and
+`applyInMemory`, given how the runner runs a unit, stages the patch and reads
+the answer back for a runner whose units hold their files in memory, as e3-web's
+`WebTaskRunner` does. The local runner does the same over files, in the one
+process it spawns (`execution/staged-patch.ts`), and a backend whose container
+runs `LocalTaskRunner` has it there. A patch that fails fails the execution,
+naming the job and the collection. Only a program served from the execution cache, which
 starts no launch, says `left` and why: e3-core then applies the delta the cache
 holds by a launch of its own (`executeLaunch`, `record-launch.ts`), whose program
 emits each change as it is, so a backend implements nothing for it. Where the
@@ -275,21 +276,22 @@ it with nothing of its own. A `TaskRunner`'s `execute` does three things for it,
 each shared:
 
 - Its unit is the program and then a `patch` of the file it emitted, as a
-  mutation's is (`outputPatchOf`), run over files by the local runner and through
-  `applyInMemory` in memory. A patch that changes nothing leaves the input itself
-  as the output.
+  mutation's is, and by the same three (`patchAfter`, `applyInMemory`,
+  `storeExecution`). A patch that changes nothing leaves the input itself as the
+  output.
 - An operation the collection does not take fails the execution with an exit
   code of 4 (`UNIT_REFUSED_EXIT_CODE`), which its record keeps. A load then
   writes its source anew. Any other end says nothing of the kind, so a host must
-  not give that code to an execution it stopped, or whose runner it lost.
+  not give that code to an execution it stopped, or whose runner it lost. It
+  gives it by the outcome the unit's result holds (`unitExitCode`): an exit of 4
+  with no such outcome recorded is an error.
 - A host that looks for what an output names before it records a success asks
   `touchOutput`, given the task and its inputs. It passes over what the first
   input names, so a change of one row to a collection of a million looks for the
   few objects it wrote. It asks while the execution is recorded running, which
   keeps the input from gc.
 
-A runner's behaviour is e3-core's `execution/output-patch.spec.ts` and e3-web's
-runner cases.
+`outputPatchTests` holds every runner to it.
 
 **What a poll reads lives in a store, never in a process.** A request may
 reach any instance of a server, so a job's status is its `TransferBackend`
@@ -595,8 +597,9 @@ processes share a directory. What a closed tab leaves:
 `src/contract/` and are exported from `@elaraai/e3-core/test`: one for each
 store, one for the execution state store, and one for each mechanism built
 over them — the repository open, gc, the execution cache's probe, the
-workspace status, the dataflow loop. One holds a `TaskRunner`, to what it runs a
-program on by default (`defaultRunnerTests`).
+workspace status, the dataflow loop. Two hold a `TaskRunner`: to what it runs a
+program on by default (`defaultRunnerTests`), and to a task whose output is its
+first input changed (`outputPatchTests`).
 Each takes a setup that makes a fresh backend for one test and registers its
 cleanup with `t.after`; most take a `BackendSetup`, which gives a backend and
 a repository created in it. gc's suite holds a backend to gc beside running

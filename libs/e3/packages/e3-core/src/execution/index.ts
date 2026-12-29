@@ -81,13 +81,15 @@ export { LOCAL_DEFAULT_RUNNER, localRunnerOf } from './units.js';
 // A program's IR bundle, read
 export { decodeProgramIR, emittedCollectionType } from './programs.js';
 
-// What a program emitted applied in its execution, for a runner whose units'
-// files are in memory
+// The patch that follows a program in its execution, a mutation's or that of a
+// task whose output is its first input changed, and what the two leave stored:
+// what every runner shares; and the patch run where the units' files are in
+// memory
+export { patchAfter, storeExecution, type ExecutionStored, type ProgramPatch, type ProgramPatched } from './program-patch.js';
 export { applyInMemory, type MemoryPatchHost, type MemoryPatchRun, type MemoryPatched, type ProgramInMemory } from './patch-memory.js';
 
-// A task whose output is its first input changed: the patch that makes it, and
-// how a host whose work ran elsewhere looks for an execution's output
-export { outputPatchOf, touchOutput, type OutputOf } from './output-patch.js';
+// How a host whose work ran elsewhere looks for an execution's output
+export { touchOutput, type OutputOf } from './output-patch.js';
 
 // The engine: a task split into pieces, as the stages its units run in, and
 // the driver that runs a task on its own — whose judgement of what still runs
