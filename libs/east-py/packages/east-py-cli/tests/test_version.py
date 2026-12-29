@@ -15,7 +15,7 @@ import sys
 
 def _version(*args: str) -> list[str]:
     result = subprocess.run([sys.executable, "-m", "east_py_cli", "version", *args],
-                            capture_output=True, text=True, check=False)
+                            capture_output=True, encoding="utf-8", check=False)
     assert result.returncode == 0, result.stderr
     return result.stdout.splitlines()
 

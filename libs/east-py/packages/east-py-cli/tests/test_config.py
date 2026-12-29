@@ -116,7 +116,7 @@ def test_east_py_check_on_the_command_line_never_consults_the_setting(tmp_path):
     # Running it is consent in itself.
     root = project(tmp_path, '[project]\nname = "demo"\n', {"mod.py": WRONG_OUT})
     result = subprocess.run([sys.executable, "-m", "east_py_cli", "check", str(root / "mod.py")],
-                            capture_output=True, text=True, check=False)
+                            capture_output=True, encoding="utf-8", check=False)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "[build]" in result.stdout
 
@@ -124,7 +124,7 @@ def test_east_py_check_on_the_command_line_never_consults_the_setting(tmp_path):
 def test_east_py_lint_applies_the_project_disable(tmp_path):
     root = project(tmp_path, '[tool.east-py]\ndisable = ["no-operator-fork"]\n', {"mod.py": BAD})
     result = subprocess.run([sys.executable, "-m", "east_py_cli", "lint", str(root)],
-                            capture_output=True, text=True, check=False)
+                            capture_output=True, encoding="utf-8", check=False)
     assert result.returncode == 0, result.stdout
     assert "All clear." in result.stdout
 
@@ -140,7 +140,7 @@ def test_an_exclude_with_a_slash_is_one_directory_from_the_pyproject(tmp_path):
 
     def linted(*args: str) -> list[str]:
         result = subprocess.run([sys.executable, "-m", "east_py_cli", "lint", "--format", "json", *args],
-                                capture_output=True, text=True, check=False)
+                                capture_output=True, encoding="utf-8", check=False)
         assert result.returncode == 1, result.stdout + result.stderr
         return [record["path"] for record in json.loads(result.stdout)]
 

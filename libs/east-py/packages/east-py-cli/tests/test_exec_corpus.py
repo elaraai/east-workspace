@@ -87,7 +87,7 @@ def test_a_unit_comes_to_typescripts_outputs_and_outcome(name, tmp_path):
     shutil.copytree(CORPUS_DIR / name, unit_dir)
     proc = subprocess.run(
         [sys.executable, "-m", "east_py_cli", "exec", str(unit_dir / "unit.beast2")],
-        capture_output=True, text=True,
+        capture_output=True, encoding="utf-8",
     )
     ok = case["outcome"].type == "ok"
     # A failure exits 1, and a patch's conflict or refusal 4.
@@ -241,7 +241,7 @@ def test_a_unit_that_cannot_be_read_leaves_no_result_and_exits_2(tmp_path):
     garbage = tmp_path / "garbage.beast2"
     garbage.write_bytes(b"not a unit")
     proc = subprocess.run(
-        [sys.executable, "-m", "east_py_cli", "exec", str(garbage)], capture_output=True, text=True,
+        [sys.executable, "-m", "east_py_cli", "exec", str(garbage)], capture_output=True, encoding="utf-8",
     )
     assert proc.returncode == 2
     assert proc.stderr.startswith(f"Error: exec {garbage}: ")
@@ -256,7 +256,7 @@ def test_a_unit_given_no_platform_fails_a_program_calling_one_naming_it(tmp_path
         shutil.copy(FIXTURES / name, tmp_path / name)
     proc = subprocess.run(
         [sys.executable, "-m", "east_py_cli", "exec", str(tmp_path / "platform_call_unit.beast2")],
-        capture_output=True, text=True,
+        capture_output=True, encoding="utf-8",
     )
     assert proc.returncode == 1, proc.stderr
     _, result = _decode(tmp_path / "platform_call_result.beast2")

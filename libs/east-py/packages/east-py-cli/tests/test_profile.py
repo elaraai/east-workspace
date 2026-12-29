@@ -27,7 +27,7 @@ def _runner(*args: str, env: dict[str, str] | None = None,
     base = {k: v for k, v in os.environ.items() if not k.startswith("EAST_PROFILE")}
     return subprocess.run(
         [sys.executable, "-m", "east_py_cli", *args],
-        capture_output=True, text=True, env={**base, **(env or {})}, cwd=cwd,
+        capture_output=True, encoding="utf-8", env={**base, **(env or {})}, cwd=cwd,
     )
 
 

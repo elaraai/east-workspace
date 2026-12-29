@@ -54,7 +54,7 @@ def _run(*args: str, pythonpath: Path | None = None,
         env["PYTHONPATH"] = str(pythonpath) + os.pathsep + env.get("PYTHONPATH", "")
     env.update(env_extra or {})
     return subprocess.run([sys.executable, "-m", "east_py_cli", *args],
-                          capture_output=True, text=True, check=False, env=env)
+                          capture_output=True, encoding="utf-8", check=False, env=env)
 
 
 def _batch(path: Path, *entries: tuple[str, list[str], list[str]]) -> Path:
