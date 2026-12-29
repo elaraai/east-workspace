@@ -15,6 +15,10 @@ from east.runtime.errors import EastError
 from east_py_cli.loader import get_platform_version, installed_version, load_platform
 from east_py_cli.runner import execute_unit, print_result, run_program
 
+#: What ``exec`` exits with when a patch was refused, an outcome of ``conflict``
+#: or ``refused``: the runner protocol's, which every runner gives.
+UNIT_REFUSED_EXIT_CODE = 4
+
 _EXIT_WITH_PARENT_HELP = (
     "Exit with status 1 once stdin reaches end of file — for a parent that holds a stdin "
     "pipe it never writes to, and takes the runner down with it"
@@ -147,8 +151,8 @@ def create_parser() -> argparse.ArgumentParser:
         help="Execute a unit, the runner protocol: run a program, merge the parts of an "
         "output, take a delivery in or patch collections, or several of these in order, as the "
         "unit file says, write the output by its kind and record the result; exit 0 when it is "
-        "ok and 1 when it failed, a patch's ops do not apply to its base, or its delta refuses "
-        "the write. A run's inputs are read as its `decode` says",
+        "ok, 1 when it failed and 4 when a patch's ops do not apply to its base, or its delta "
+        "refuses the write. A run's inputs are read as its `decode` says",
     )
     exec_parser.add_argument(
         "unit", type=Path,
@@ -320,13 +324,13 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_exec(args: argparse.Namespace) -> int:
     """``east-py exec <unit>``: the runner protocol. The unit's work is done,
     its output written and its result recorded where it says; the exit status
-    is 0 for an ok outcome and 1 for any other — a failure, or a patch's conflict
-    or refusal — whose message and locations also go to stderr, a conflict's
-    naming its job and a refusal's the delta's case that says why. A
-    unit that cannot be read, or a result that cannot be written, leaves no
-    result: exit 2. The profile (``--profile``, ``EAST_PROFILE``) follows the
-    outcome, and the verbose account of where the time went comes last, in
-    east-c's order."""
+    is 0 for an ok outcome, 1 for a failure and 4 for a patch's conflict or
+    refusal (``UNIT_REFUSED_EXIT_CODE``), whose message and locations also go to
+    stderr, a conflict's naming its job and a refusal's the delta's case that
+    says why. A unit that cannot be read, or a result that cannot be written,
+    leaves no result: exit 2. The profile (``--profile``, ``EAST_PROFILE``)
+    follows the outcome, and the verbose account of where the time went comes
+    last, in east-c's order."""
     from east.runtime._compiler_eastc import profile_finish
 
     _start_lifeline(args)
@@ -345,7 +349,9 @@ def cmd_exec(args: argparse.Namespace) -> int:
     profile_finish()
     if args.verbose:
         print_result([step["timings"] for step in result["steps"]], result["peak_bytes"])
-    return 0 if ok else 1
+    if ok:
+        return 0
+    return 1 if result["status"] == "failed" else UNIT_REFUSED_EXIT_CODE
 
 
 def cmd_convert(args: argparse.Namespace) -> int:

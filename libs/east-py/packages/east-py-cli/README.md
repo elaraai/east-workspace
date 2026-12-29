@@ -46,15 +46,18 @@ collections to patch — with the platforms, the threads the runner
 may use, the output's kind (a value the program returns, or an array, set,
 dict or fold it emits into), and where to write the output and a typed
 result: the outcome (`ok`, `failed` with the message and its source
-locations, or `conflict` for a patch whose operations its base refuses), the
+locations, `conflict` for a patch whose operations its base refuses, or
+`refused` for one whose delta says why its write is not to be made), the
 peak memory, and the time spent loading, compiling, executing
 and writing. Paths in a unit may be relative to its file, so a unit and the
 files it names replay wherever they are moved together. A run unit's `decode`
 says how its inputs are read, as `run --decode` does (below). It exits 0 when
-the outcome is `ok` and 1 when the result records a failure or a conflict,
-which it also writes to stderr: `Error: <message>`, or
-`Conflict: job <n>: <message>` naming the patch job, then a line
-`  at <file>:<line>:<column>` for each source location. `-v` prints how
+the outcome is `ok`, 1 when it is `failed`, and 4 when it is `conflict` or
+`refused`, and writes any but `ok` to stderr too: `Error: <message>`,
+`Conflict: job <n>: <message>` naming the patch job, or
+`Refused: <case>: <message>` naming the delta's case, then a line
+`  at <file>:<line>:<column>` for each source location. A unit it cannot read,
+or a result it cannot write, leaves no result, and exits 2. `-v` prints how
 each input was read, where the time went and the peak memory.
 
 A **patch** unit changes stored Sets and Dicts, a job each: a job names the

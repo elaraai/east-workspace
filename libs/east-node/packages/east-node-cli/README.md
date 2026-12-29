@@ -62,11 +62,12 @@ peak memory, and for each step the time spent loading, compiling, executing
 and writing. Paths in a unit may be relative to its file, so a unit and the
 files it names replay wherever they are moved together. A run unit says how its
 inputs are read (`decode`, see [How Inputs Are Read](#how-inputs-are-read)). It
-exits 0 when the outcome is `ok` and 1 when the result records any other, which
-it also writes to stderr: `Error: <message>`,
-`Conflict: job <n>: <message>` naming the patch job, or
+exits 0 when the outcome is `ok`, 1 when it is `failed`, and 4 when it is
+`conflict` or `refused`, and writes any but `ok` to stderr too:
+`Error: <message>`, `Conflict: job <n>: <message>` naming the patch job, or
 `Refused: <case>: <message>` naming the delta's case, then a line
-`  at <file>:<line>:<column>` for each source location. `-v`
+`  at <file>:<line>:<column>` for each source location. A unit it cannot read,
+or a result it cannot write, leaves no result, and exits 2. `-v`
 prints where the time went and the peak memory.
 
 A unit may name several of these, its **steps**, done in order in the one

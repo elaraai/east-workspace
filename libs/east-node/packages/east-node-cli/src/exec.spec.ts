@@ -145,8 +145,9 @@ describe('exec: the runner protocol corpus', () => {
             const dir = join(scratch, name);
             cpSync(join(corpus, name), dir, { recursive: true });
             const run = spawnSync(process.execPath, [bin, 'exec', join(dir, 'unit.beast2')], { encoding: 'utf8' });
-            const ok = expected.outcome.type === 'ok';
-            assert.equal(run.status, ok ? 0 : 1, `${name}: exit ${run.status}\n${run.stderr.slice(-2_000)}`);
+            // A failure exits 1, and a patch's conflict or refusal 4.
+            const exits = { ok: 0, failed: 1, conflict: 4, refused: 4 }[expected.outcome.type];
+            assert.equal(run.status, exits, `${name}: exit ${run.status}\n${run.stderr.slice(-2_000)}`);
             const result = decodeBeast2For(UnitResultType)(readFileSync(join(dir, 'result.beast2')));
             assert.ok(equalOutcome(result.outcome, expected.outcome), `${name}: the outcome ${printOutcome(result.outcome)}`);
             assert.deepEqual(result.steps.map((step) => [...step.unchanged]), expected.unchanged.map((jobs) => [...jobs]), `${name}: the steps begun, and the jobs of each that had nothing to apply`);
@@ -601,7 +602,7 @@ describe('exec: a unit whose host places segments as they are read', () => {
             assert.ok(!existsSync(join(dir, 'patched.beast2')), 'no manifest is written');
         });
 
-        it('exits 1 on ops its base refuses, with the conflict on stderr and in its result, leaving no manifest', async () => {
+        it('exits 4 on ops its base refuses, with the conflict on stderr and in its result, leaving no manifest', async () => {
             // An insert of a key the table holds.
             const ops = new SortedMap<bigint, unknown>([[10_000n, variant('insert', 'held already')]], integerOrder);
             let conflict: string | undefined;
@@ -613,7 +614,7 @@ describe('exec: a unit whose host places segments as they are read', () => {
             }
             assert.ok(conflict !== undefined, 'the ops conflict');
             const run = await execHosted(writePatch(ops, true));
-            assert.equal(run.status, 1, run.stderr);
+            assert.equal(run.status, 4, run.stderr);
             assert.equal(run.asked.length, 1, 'the one segment the op lands in');
             assert.equal(run.stderr, `Conflict: job 0: ${conflict}\n`);
             const refused = outcome();

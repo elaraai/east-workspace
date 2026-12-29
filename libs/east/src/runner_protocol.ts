@@ -383,6 +383,18 @@ export type UnitOutcomeType = typeof UnitOutcomeType;
 export type UnitOutcome = ValueTypeOf<typeof UnitOutcomeType>;
 
 /**
+ * The status a runner's `exec` exits with when a patch was refused: an outcome
+ * of `conflict` or `refused`.
+ *
+ * @remarks
+ * A host that keeps only a process's exit status can so tell a change that does
+ * not fit the collection it was made for from a unit that failed. 1 is a unit
+ * that failed, 2 one that could not be read or whose result could not be
+ * written, and 3 is what Windows gives a program that aborts.
+ */
+export const UNIT_REFUSED_EXIT_CODE = 4;
+
+/**
  * Formats what a host writes to a unit's stderr for how the unit ended.
  *
  * @param outcome - How the unit ended
@@ -451,10 +463,13 @@ export type UnitStepResult = ValueTypeOf<typeof UnitStepResultType>;
  * What a runner reports for a unit, written where the unit's `result` says.
  *
  * @remarks
- * The runner exits 0 when the outcome is `ok` and 1 when it records any other;
- * any other exit, or no result, is a crash. Two runners agree on a unit when
- * their outcomes are equal, they began as many steps, and each step's
- * `unchanged` are equal: `peakBytes` and `timings` are measurements.
+ * The runner exits 0 when the outcome is `ok`, 1 when it is `failed`, and
+ * {@link UNIT_REFUSED_EXIT_CODE} when it is `conflict` or `refused`. It exits 2,
+ * leaving no result, when the unit cannot be read or its result cannot be
+ * written. Any other exit, or an exit of 0, 1 or
+ * {@link UNIT_REFUSED_EXIT_CODE} with no result, is a crash. Two runners agree
+ * on a unit when their outcomes are equal, they began as many steps, and each
+ * step's `unchanged` are equal: `peakBytes` and `timings` are measurements.
  */
 export const UnitResultType = StructType({
   /** How the unit ended: as the last step it began did. */

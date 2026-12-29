@@ -77,6 +77,9 @@ static void format_file_size(const char *path, char *buf, size_t buflen)
 #endif
 #define MAX_PACKAGES 16
 #define MAX_INPUTS 64
+/* What `exec` exits with when a patch was refused, an outcome of conflict or
+ * refused: the runner protocol's, which every runner gives. */
+#define UNIT_REFUSED_EXIT_CODE 4
 
 /* ------------------------------------------------------------------ */
 /*  Format detection                                                   */
@@ -1728,11 +1731,12 @@ static void report_outcome(const EastUnitResult *result)
 }
 
 /* `exec <unit>`: the unit's work done, its output written and its result
- * recorded where it says. Exits 0 for an ok outcome and 1 for any other, whose
- * message and locations also go to stderr; a unit that cannot be read, or a
- * result that cannot be written, leaves no result and exits 2. With `profile`,
- * or EAST_PROFILE set, the work is profiled and its report printed on stderr
- * after the outcome. */
+ * recorded where it says. Exits 0 for an ok outcome, 1 for a failure and
+ * UNIT_REFUSED_EXIT_CODE for a patch's conflict or refusal, whose message and
+ * locations also go to stderr; a unit that cannot be read, or a result that
+ * cannot be written, leaves no result and exits 2. With `profile`, or
+ * EAST_PROFILE set, the work is profiled and its report printed on stderr after
+ * the outcome. */
 static int cmd_exec(const char *unit_path, bool verbose, bool profile)
 {
     east_type_of_type_init();
@@ -1798,7 +1802,7 @@ static int cmd_exec(const char *unit_path, bool verbose, bool profile)
         .steps = exec.steps,
         .num_steps = exec.begun,
     };
-    int code = ok ? 0 : 1;
+    int code = ok ? 0 : result.outcome == EAST_UNIT_FAILED ? 1 : UNIT_REFUSED_EXIT_CODE;
     if (!east_unit_write_result(unit->result, &result)) {
         char *err = east_builtin_get_error();
         fprintf(stderr, "Error: exec %s: %s\n", unit_path,
@@ -2160,8 +2164,8 @@ static void print_usage(const char *prog)
             "  exec     Execute a unit, the runner protocol: run a program, merge the parts\n"
             "           of an output, take a delivered collection in, or patch stored\n"
             "           collections, or several of these in order, as the unit file says,\n"
-            "           write the output and record the result; exit 0 when it is ok and 1\n"
-            "           when it failed, or a patch met a conflict or a refusal. Relative\n"
+            "           write the output and record the result; exit 0 when it is ok, 1 when\n"
+            "           it failed and 4 when a patch met a conflict or a refusal. Relative\n"
             "           paths in the unit are relative to its directory.\n"
             "  convert  Decode a value file and re-encode in another format.\n"
             "           Output format is determined by -o's extension; omit -o to\n"

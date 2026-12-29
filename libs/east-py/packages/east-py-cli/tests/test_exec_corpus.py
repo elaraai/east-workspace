@@ -90,7 +90,9 @@ def test_a_unit_comes_to_typescripts_outputs_and_outcome(name, tmp_path):
         capture_output=True, text=True,
     )
     ok = case["outcome"].type == "ok"
-    assert proc.returncode == (0 if ok else 1), proc.stderr
+    # A failure exits 1, and a patch's conflict or refusal 4.
+    exits = {"ok": 0, "failed": 1, "conflict": 4, "refused": 4}
+    assert proc.returncode == exits[case["outcome"].type], proc.stderr
 
     _, result = _decode(unit_dir / "result.beast2")
     outcome_type = next(f["type"] for f in case_type.value if f["name"] == "outcome")
