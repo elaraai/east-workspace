@@ -239,7 +239,7 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD));
     });
 
-    it('stops where another writer has made a workspace of the target\'s name meanwhile, which stays as it was made, and copying again finishes', async (t) => {
+    it('stops where another writer has made a workspace of the target\'s name meanwhile, whose record stays as it was made, and copying again finishes', async (t) => {
       const ws = await production(t);
       const { storage, repo } = ws;
       const write = storage.refs.workspaceWrite.bind(storage.refs);
@@ -253,7 +253,7 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       };
       t.after(() => { storage.refs.workspaceWrite = write; });
       await assert.rejects(workspaceCopy(storage, repo, PROD, STAGING), (err: unknown) => err instanceof WorkspaceConflictError &&
-        err.message === `the copy of '${PROD}' to '${STAGING}' stopped part way: another writer has made a workspace '${STAGING}', which was not written over. Copy again.`);
+        err.message === `the copy of '${PROD}' to '${STAGING}' stopped part way: another writer has made a workspace '${STAGING}' meanwhile. Copy again.`);
       assert.equal(await workspaceGetState(storage, repo, STAGING), null, 'the other\'s, which nothing is deployed to');
 
       await workspaceCopy(storage, repo, PROD, STAGING);

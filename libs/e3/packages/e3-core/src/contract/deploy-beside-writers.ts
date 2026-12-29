@@ -6,13 +6,14 @@
 /**
  * A deploy's contract beside another writer, over any backend. A lock is a
  * lease on a hosted backend, which its holder can outlive, so another writer
- * may land between a deploy's reads and its writes: a mutation, a record's
- * first state, a value someone sets, another deploy. Each is landed before
- * each of the deploy's writes in turn, and:
+ * may land between any two things a deploy reads or writes: a mutation, a
+ * record's first state, a value someone sets, another deploy. Each is landed
+ * before each of the deploy's reads and writes in turn, and:
  *
  * - what the other writer was told it had written is there afterwards;
  * - the deploy finishes, or says that it stopped part way, and deploying again
- *   finishes it;
+ *   finishes it; or it began after another that it would drop a record of, and
+ *   is refused, having written nothing;
  * - no program runs over rows of another package's making: 2.0.0 keeps a job's
  *   time in minutes, where 1.0.0 kept hours, at one type.
  */
@@ -27,7 +28,7 @@ import {
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import { DatasetRefType, type DatasetRef, type TreePath } from '@elaraai/e3-types';
-import { WorkspaceConflictError } from '../errors.js';
+import { RecordDeployRefusedError, WorkspaceConflictError } from '../errors.js';
 import { packageImport } from '../package-files.js';
 import { verifyRecord } from '../record-verify.js';
 import { appliedMigrations, recordHistory, recordMutate, recordSystemCommit } from '../records.js';
@@ -37,9 +38,8 @@ import { workspaceGetDataset, workspaceSetDataset } from '../trees.js';
 import { InProcessUnitRunner } from '../verify/sim-runner.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { workspaceCreate, workspaceGetPackage } from '../workspaces.js';
-import { leaseLapsed, writingRefs } from './other-writers.js';
+import { besideEachCall, leaseLapsed, writingRefs } from './other-writers.js';
 import type { BackendSetup } from './setup.js';
-import { stopsAfter } from './stopping-writes.js';
 
 const PKG = 'raced-pkg';
 const Job = StructType({ time: IntegerType });
@@ -190,34 +190,37 @@ export function deployBesideWritersTests(setup: BackendSetup): void {
     };
 
     /**
-     * Deploys 2.0.0 over 1.0.0 with another writer landing before the first of
-     * the deploy's writes, then in another workspace before the second, and so
-     * on, and once after its last; and deploys `again` after each.
+     * Deploys 2.0.0 over 1.0.0 with another writer landing before the first
+     * thing the deploy reads or writes, then in another workspace before the
+     * second, and so on, and once after its last; and deploys `again` after
+     * each.
      *
-     * @returns How many of the deploys stopped and how many finished, and how
-     *   many of the writers were refused
+     * @returns How many of the deploys stopped, how many finished and how many
+     *   were declined, for a record they would drop; and how many of the
+     *   writers were refused
      */
-    const besideEachWrite = async (
+    const besideEach = async (
       t: TestContext, writer: Writer, holds: Holds, again: '2.0.0' | '3.0.0' = '2.0.0',
-    ): Promise<{ stopped: number; finished: number; refused: number }> => {
+    ): Promise<{ stopped: number; finished: number; declined: number; refused: number }> => {
       const { storage, repo, runner } = await backend(t);
-      const ended = { stopped: 0, finished: 0, refused: 0 };
+      const ended = { stopped: 0, finished: 0, declined: 0, refused: 0 };
       for (let nth = 0, more = true; more; nth++) {
         const raced = { storage, repo, runner, ws: `raced-${nth}` };
         await workspaceCreate(storage, repo, raced.ws);
         await workspaceDeploy(storage, repo, raced.ws, PKG, '1.0.0', { runner });
         const land = await writer(raced);
         const other: { landed: boolean | null } = { landed: null };
-        let writes = 0;
-        const deploying = workspaceDeploy(stopsAfter(storage, Infinity, async () => {
-          if (writes++ === nth) other.landed = await land();
+        let calls = 0;
+        const deploying = workspaceDeploy(besideEachCall(storage, async () => {
+          if (calls++ === nth) other.landed = await land();
         }), repo, raced.ws, PKG, '2.0.0', { runner });
         const failure = await deploying.then(() => null, (err: unknown) => err);
         more = other.landed !== null;
         const landed = other.landed ?? await land();
-        const when = more ? `landing before write ${nth}` : 'landing after the deploy';
+        const when = more ? `landing before read or write ${nth}` : 'landing after the deploy';
         if (!landed) ended.refused++;
         if (failure === null) ended.finished++;
+        else if (failure instanceof RecordDeployRefusedError) ended.declined++;
         else {
           ended.stopped++;
           assert.ok(failure instanceof WorkspaceConflictError, `${when}, the deploy failed otherwise: ${String(failure)}`);
@@ -231,18 +234,17 @@ export function deployBesideWritersTests(setup: BackendSetup): void {
         await holds(raced, landed, `${when}, and deployed again`);
         const { issues } = await verifyRecord(storage, repo, raced.ws, 'jobs', { tier: 'equivalence' });
         assert.deepEqual(issues.map(({ message }) => message), [], when);
-        assert.ok(nth < 40, 'the deploy gets through its writes');
       }
       return ended;
     };
 
     it('keeps a mutation that took the workspace when the deploy\'s lease ran out, and runs it over no rows of another package\'s', async (t) => {
-      const ended = await besideEachWrite(t, async (raced) => () => logs(raced, leaseLapsed(raced.storage)), holdsLogged);
-      assert.ok(ended.stopped > 0 && ended.finished > 0 && ended.refused > 0, JSON.stringify(ended));
+      const ended = await besideEach(t, async (raced) => () => logs(raced, leaseLapsed(raced.storage)), holdsLogged);
+      assert.ok(ended.stopped > 0 && ended.finished > 0 && ended.declined === 0 && ended.refused > 0, JSON.stringify(ended));
     });
 
     it('keeps a mutation that began before the deploy and lands beside it, its own lease having run out', async (t) => {
-      const ended = await besideEachWrite(t, async (raced) => {
+      const ended = await besideEach(t, async (raced) => {
         let reached = (): void => {};
         const computed = new Promise<void>((resolve) => { reached = resolve; });
         let release = (): void => {};
@@ -258,29 +260,29 @@ export function deployBesideWritersTests(setup: BackendSetup): void {
           return answered;
         };
       }, holdsLogged);
-      assert.ok(ended.stopped > 0 && ended.finished > 0 && ended.refused > 0, JSON.stringify(ended));
+      assert.ok(ended.stopped > 0 && ended.finished > 0 && ended.declined === 0 && ended.refused > 0, JSON.stringify(ended));
     });
 
     it('keeps the first state of a record that had none', async (t) => {
-      const ended = await besideEachWrite(t, async ({ storage, repo, ws, runner }) => async () => {
+      const ended = await besideEach(t, async ({ storage, repo, ws, runner }) => async () => {
         const outcome = await recordSystemCommit(leaseLapsed(storage), runner, repo, ws, 'backlog', {
           name: '$init', target: { state: await storeDatasetBytes(storage, repo, encodeInteger(4n)), applied: [] }, actor: 'other',
         });
         assert.equal(outcome.kind, 'committed', JSON.stringify(outcome));
         return true;
       }, holdsValue(at('records', 'backlog'), 4n));
-      assert.ok(ended.stopped > 0 && ended.finished > 0, JSON.stringify(ended));
+      assert.ok(ended.stopped > 0 && ended.finished > 0 && ended.declined === 0, JSON.stringify(ended));
     });
 
     it('keeps what someone set an input to', async (t) => {
-      const ended = await besideEachWrite(t, async ({ storage, repo, ws }) => async () => {
+      const ended = await besideEach(t, async ({ storage, repo, ws }) => async () => {
         await workspaceSetDataset(leaseLapsed(storage), repo, ws, at('inputs', 'note'), 'mine', StringType);
         return true;
       }, holdsValue(at('inputs', 'note'), 'mine'));
-      assert.ok(ended.stopped > 0 && ended.finished > 0, JSON.stringify(ended));
+      assert.ok(ended.stopped > 0 && ended.finished > 0 && ended.declined === 0, JSON.stringify(ended));
     });
 
-    it('leaves a workspace another deploy finished in as that deploy left it, its package and every record it added', async (t) => {
+    it('leaves a workspace another deploy finished in as that deploy left it, its package and every record it added, and what was set there since', async (t) => {
       /** What each workspace held as the other deploy ended: its record, and
        *  every ref. */
       const left = new Map<string, { record: number[]; refs: SortedMap<string, DatasetRef> }>();
@@ -288,14 +290,16 @@ export function deployBesideWritersTests(setup: BackendSetup): void {
         record: [...(await storage.refs.workspaceRead(repo, ws))!],
         refs: new SortedMap([...await storage.datasets.readAll(repo, ws)], byName),
       });
-      const ended = await besideEachWrite(t, async (raced) => async () => {
+      const ended = await besideEach(t, async (raced) => async () => {
         const { storage, repo, ws, runner } = raced;
         await workspaceDeploy(leaseLapsed(storage), repo, ws, PKG, '3.0.0', { runner });
+        await workspaceSetDataset(leaseLapsed(storage), repo, ws, at('inputs', 'fresh'), 42n, IntegerType);
         left.set(ws, await held(raced));
         return true;
       }, async (raced, _landed, when) => {
         assert.equal((await workspaceGetPackage(raced.storage, raced.repo, raced.ws)).version, '3.0.0', `${when}: it names the other's package`);
         assert.equal(await workspaceGetDataset(raced.storage, raced.repo, raced.ws, at('records', 'theirs')), 5n, when);
+        assert.equal(await workspaceGetDataset(raced.storage, raced.repo, raced.ws, at('inputs', 'fresh')), 42n, `${when}: an input it added, set since`);
         const theirs = left.get(raced.ws);
         if (theirs === undefined) return;
         left.delete(raced.ws);
@@ -303,7 +307,8 @@ export function deployBesideWritersTests(setup: BackendSetup): void {
         assert.deepEqual(now.record, theirs.record, `${when}: the workspace's record is the other's`);
         assert.ok(sameRefs(now.refs, theirs.refs), `${when}: ${printRefs(now.refs)}, where ${printRefs(theirs.refs)} was left`);
       }, '3.0.0');
-      assert.ok(ended.stopped > 0 && ended.finished > 0, JSON.stringify(ended));
+      // One that began once the other had finished would drop the record it added
+      assert.ok(ended.stopped > 0 && ended.finished > 0 && ended.declined > 0, JSON.stringify(ended));
     });
 
     it('leaves a record it was to remove that a mutation landed on, which the next deploy removes, or gives its first state where it declares it', async (t) => {

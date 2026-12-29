@@ -89,7 +89,7 @@ export async function createWorkspace(
  *   `workspace_locked` for a target a dataflow runs in or something else holds
  *   (or a source held exclusively), or `invalid_name` for a name no workspace
  *   can have, or a target that is the source; or 409 `workspace_conflict` for
- *   a target another writer made meanwhile, which was not written over
+ *   a target another writer made meanwhile, where the copy stopped part way
  */
 export async function copyWorkspace(
   storage: StorageBackend,

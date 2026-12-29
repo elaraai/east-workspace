@@ -73,6 +73,23 @@ describe('the refs of a deploy', () => {
     storage.datasets.remove = () => Promise.reject(failure);
     await assert.rejects(refs.write(PATH, ref('b')), failure);
     await assert.rejects(refs.remove(PATH), failure);
+
+    // A file that could not be replaced, which the local store calls a
+    // conflict, for the callers that read again and retry
+    const fault = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    const conflict = Object.assign(new DatasetRefConflictError(WS, PATH, '1', '1'), { cause: fault });
+    storage.datasets.writeIf = () => Promise.reject(conflict);
+    storage.datasets.remove = () => Promise.reject(conflict);
+    await assert.rejects(refs.write(PATH, ref('b')), fault);
+    await assert.rejects(refs.remove(PATH), fault);
+  });
+
+  it('are not read where one does not read, which the failure names', async () => {
+    const { storage } = await reading(ref('a'));
+    storage.datasets.readVersioned = () => Promise.reject(new Error('Data too short for Beast2 format: 3 bytes'));
+    await assert.rejects(DeployRefs.read(storage, REPO, WS, [PATH]), {
+      message: `the deploy of '${WS}' cannot read what '${PATH}' holds: Data too short for Beast2 format: 3 bytes`,
+    });
   });
 
   it('are none it has not read: such a one is neither told, written nor removed', async () => {

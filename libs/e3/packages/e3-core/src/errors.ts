@@ -449,6 +449,11 @@ export class RecordHistoryDepthError extends E3Error {
  * Callers performing a compare-and-swap (read revision, compute, conditional
  * write) catch this to re-read and retry. This is the primitive that closes the
  * lost-update window in the blind `e3 set` / `Data.write` path.
+ *
+ * One with a `cause` is no other writer's: the local store could not replace
+ * the ref's file, which another process may hold open, and says so as a
+ * conflict for the callers that read again and retry. One that does not retry
+ * raises the cause.
  */
 export class DatasetRefConflictError extends E3Error {
   constructor(
@@ -790,6 +795,17 @@ export function checkId(kind: IdKind, id: string): void {
 }
 
 /**
+ * Whether a workspace's record is still the one a caller read, byte for byte.
+ *
+ * @param stored - The record the store holds, or null for none
+ * @param held - The record as the caller read it, or null for none
+ * @returns Whether the two are the same
+ */
+export function isWorkspaceHeld(stored: Uint8Array | null, held: Uint8Array | null): boolean {
+  return stored === null || held === null ? stored === held : sameBytes(stored, held);
+}
+
+/**
  * Refuses a write of a workspace's record over another record than the one its
  * caller read: what every store's `workspaceWrite` asks, in the step it writes
  * in.
@@ -800,8 +816,7 @@ export function checkId(kind: IdKind, id: string): void {
  * @throws {WorkspaceConflictError} When the two are not the same
  */
 export function checkWorkspaceHeld(workspace: string, stored: Uint8Array | null, held: Uint8Array | null): void {
-  const same = stored === null || held === null ? stored === held : sameBytes(stored, held);
-  if (!same) throw new WorkspaceConflictError(workspace);
+  if (!isWorkspaceHeld(stored, held)) throw new WorkspaceConflictError(workspace);
 }
 
 /**

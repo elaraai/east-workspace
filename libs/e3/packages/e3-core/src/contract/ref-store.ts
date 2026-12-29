@@ -270,6 +270,29 @@ export function refStoreTests(setup: BackendSetup): void {
       await race(made, [new Uint8Array([3]), new Uint8Array([4])]);
     });
 
+    it('never refuses a write of a workspace\'s record by itself: one sent again, its answer lost, is answered as the one write it is, or fails with no conflict', async (t) => {
+      const { storage, repo, loseAnswer } = await setup(t);
+      if (loseAnswer === undefined) return t.skip('the setup cannot lose an answer: the backend sends no write twice');
+      const [first, sent, theirs] = [1, 2, 3].map((byte) => new Uint8Array([byte])) as [Uint8Array, Uint8Array, Uint8Array];
+      const read = async (ws: string): Promise<Uint8Array> => new Uint8Array((await storage.refs.workspaceRead(repo, ws))!);
+
+      for (const [ws, held, another] of [
+        ['made', null, false], ['made-and-followed', null, true], ['written', first, false], ['written-and-followed', first, true],
+      ] as const) {
+        if (held !== null) await storage.refs.workspaceWrite(repo, ws, held, null);
+        let landed = false;
+        loseAnswer(async () => {
+          assert.deepEqual(await read(ws), sent, 'the first sending landed');
+          landed = true;
+          if (another) await storage.refs.workspaceWrite(repo, ws, theirs, sent);
+        });
+        const failure = await storage.refs.workspaceWrite(repo, ws, sent, held).then(() => null, (err: unknown) => err);
+        assert.ok(landed, 'its answer was lost');
+        assert.ok(!(failure instanceof WorkspaceConflictError), `${ws}: refused by itself`);
+        assert.deepEqual(await read(ws), another ? theirs : sent, `${ws}: written once, and over nothing written since`);
+      }
+    });
+
     it('moves a workspace\'s revision with every write of its record, its dataset refs and the repository\'s runs, a unit\'s write leaving it, and answers none for no workspace', async (t) => {
       const { storage, repo } = await setup(t);
       assert.equal(await storage.refs.workspaceRevision(repo, 'ws'), null, 'no workspace, no revision');

@@ -19,12 +19,31 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { setTimeout } from 'node:timers/promises';
 import { NullType, StringType, decodeBeast2For, encodeBeast2For, variant, some, none } from '@elaraai/east';
 import { ExecutionOwnerType, type ExecutionOwner, type ExecutionStatus, type DataflowRun } from '@elaraai/e3-types';
+import { inWriteTurn } from './LocalLockService.js';
 import { LocalRefStore } from './LocalRefStore.js';
 import { runsPath } from './localHelpers.js';
 import { InvalidNameError } from '../../errors.js';
 import { createTestRepo, removeTestRepo } from '../../test-helpers.js';
+
+/** A process that adds one to the number a workspace's record holds, so many
+ *  times, reading it again wherever another has written it since. */
+const RECORD_WRITER = `
+const { LocalRefStore } = await import(process.env.STORE_URL);
+const store = new LocalRefStore();
+for (let left = Number(process.env.WRITES); left > 0;) {
+  const held = await store.workspaceRead(process.env.REPO, 'main');
+  try {
+    await store.workspaceWrite(process.env.REPO, 'main', new Uint8Array([held[0] + 1]), held);
+    left--;
+  } catch (err) {
+    if (err.name !== 'WorkspaceConflictError') throw err;
+  }
+}
+`;
 
 describe('LocalRefStore execution status (concurrent read/write)', () => {
   let repo: string;
@@ -381,6 +400,37 @@ describe('LocalRefStore records and names', () => {
     assert.deepStrictEqual(await store.workspaceList(repo), []);
     await assert.rejects(fs.access(join(repo, 'workspaces', 'main')), { code: 'ENOENT' });
     await assert.rejects(fs.access(join(repo, 'dataflows', 'main')), { code: 'ENOENT' });
+  });
+
+  it('removes a workspace\'s record in the record\'s turn, never between another writer\'s comparison and its write', async () => {
+    const store = new LocalRefStore();
+    const record = new Uint8Array([1]);
+    await store.workspaceWrite(repo, 'main', record, null);
+    const removed = await inWriteTurn(repo, 'main~record', async () => {
+      const removal = store.workspaceRemove(repo, 'main');
+      // Long enough for a removal that takes no turn to have taken the record
+      await Promise.race([removal, setTimeout(50)]);
+      assert.deepStrictEqual(new Uint8Array((await store.workspaceRead(repo, 'main'))!), record, 'it waits for the turn');
+      return { removal };
+    });
+    await removed.removal;
+    assert.strictEqual(await store.workspaceRead(repo, 'main'), null);
+  });
+
+  it('lets no process write a workspace\'s record over another\'s', async () => {
+    const store = new LocalRefStore();
+    await store.workspaceWrite(repo, 'main', new Uint8Array([0]), null);
+    const writes = 15;
+    const run = (): Promise<{ code: number | null; stderr: string }> => new Promise((resolve) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', RECORD_WRITER], {
+        env: { ...process.env, REPO: repo, WRITES: String(writes), STORE_URL: new URL('./LocalRefStore.js', import.meta.url).href },
+      });
+      let stderr = '';
+      child.stderr.on('data', (data) => { stderr += String(data); });
+      child.on('close', (code) => resolve({ code, stderr }));
+    });
+    for (const { code, stderr } of await Promise.all([run(), run()])) assert.strictEqual(code, 0, stderr);
+    assert.deepStrictEqual(new Uint8Array((await store.workspaceRead(repo, 'main'))!), new Uint8Array([2 * writes]), 'every write of both is counted');
   });
 });
 

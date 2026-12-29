@@ -10,6 +10,7 @@ import {
   assertModelHolds,
   canonicalStateKey,
   compositeRecordCommitGcModel,
+  deployBesideDeployModel,
   deployBesideMutationsModel,
   fedLoadDataflowModel,
   fnv1a128Hex,
@@ -472,6 +473,26 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
         }
       });
     }
+
+    it('proves two deploys that add a dataset, either killed at any step, beside two Saves of it, with no lock between any of them', () => {
+      const res = assertModelHolds(deployBesideDeployModel());
+      assert.ok(res.exploredStates > 1_000, `expected every interleaving of the steps, got ${res.exploredStates} states`);
+    });
+
+    it('catches a deploy giving a dataset another deploy added its first state again, where it reads the workspace\'s record once (negative control)', () => {
+      const res = modelCheck(deployBesideDeployModel({ recordReadOnce: true, maxCrashes: 0 }));
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'answered-is-kept');
+        assert.match(res.violation.trace.at(-1)?.action ?? '', /deploy:write-ref\(its first state\)$/);
+      }
+    });
+
+    it('catches a deploy naming its package over another\'s, where it does not say which record it read (negative control)', () => {
+      const res = modelCheck(deployBesideDeployModel({ namesUnchecked: true }));
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') assert.equal(res.violation.property, 'names-one-deploy-after-another');
+    });
 
     it('proves fed-load diamond convergence (including content-identical no-op) and forward-only alignBarrier liveness under continuous edits', () => {
       const bounded = assertModelHolds(fedLoadDataflowModel({ maxUserEdits: 2 }));

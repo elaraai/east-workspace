@@ -49,6 +49,7 @@ import {
   RecordDeployRefusedError,
   InvalidNameError,
   checkName,
+  isWorkspaceHeld,
   lockStateToHolderInfo,
 } from './errors.js';
 import type { BatchResult, StorageBackend, LockHandle } from './storage/interfaces.js';
@@ -394,7 +395,8 @@ export async function workspaceSweep(storage: StorageBackend, repo: string, curs
  *   runs in it, or a write, a deploy, a removal or an export holds it — or
  *   holds the source exclusively
  * @throws {WorkspaceConflictError} When another writer has made a workspace of
- *   the target's name since the copy removed what was there
+ *   the target's name since the copy removed what was there: the copy stopped
+ *   part way, its refs written, and copying again finishes it
  * @throws {Error} When a garbage collection or an upgrade holds the repository
  */
 export async function workspaceCopy(
@@ -528,7 +530,7 @@ export async function workspaceCopy(
     } catch (err) {
       if (!(err instanceof WorkspaceConflictError)) throw err;
       throw new WorkspaceConflictError(
-        to, `the copy of '${from}' to '${to}' stopped part way: another writer has made a workspace '${to}', which was not written over. Copy again.`, err,
+        to, `the copy of '${from}' to '${to}' stopped part way: another writer has made a workspace '${to}' meanwhile. Copy again.`, err,
       );
     }
   } finally {
@@ -969,12 +971,12 @@ const NO_FILES: DeployFiles = {
  * already the new one's, and a record the deploy had migrated takes no write
  * ({@link assertMigrationsDeclared}).
  *
- * It decides what each record and input is to hold from what it reads of them
- * as it starts, and writes each only while it is as it was read. So a write
- * that lands on one while the deploy is at work, as one can where a lock is a
- * lease its holder outlives, is never written over: the deploy stops there
- * ({@link WorkspaceConflictError}), and deploying again finishes it over what
- * the other writer wrote.
+ * It decides what each record and input is to hold from what the workspace
+ * held at one moment as it starts, the package it named with it, and writes
+ * each only while it is as it was read. So a write that lands on one while the
+ * deploy is at work, as one can where a lock is a lease its holder outlives, is
+ * never written over: the deploy stops there ({@link WorkspaceConflictError}),
+ * and deploying again finishes it over what the other writer wrote.
  *
  * It keeps each task output the execution cache serves for the task's code
  * and inputs as they are after the deploy: the output a run would take from
@@ -1073,17 +1075,9 @@ export async function workspaceDeployWith(
       const pkg = await packageRead(storage, repo, pkgName, pkgVersion);
       await checkPackageReads(storage, repo, pkg);
 
-      // What the workspace holds of everything this deploy decides: its
-      // record first, and then each ref, with the revision it is at. Each is
-      // written over what was read here, and over nothing else.
-      const { record, deployment } = await readDeployment(storage, repo, name);
-      const declared = new Set(leafRefPaths(pkg.data.structure));
-      const undeclared = (await storage.datasets.list(repo, name)).filter((path) => !declared.has(path));
-      const refs = await DeployRefs.read(storage, repo, name, [
-        ...await decidedRefPaths(storage, repo, pkg),
-        ...deployment === null ? [] : await decidedRefPaths(storage, repo, deployment.package),
-        ...undeclared,
-      ]);
+      // What the workspace holds of everything this deploy decides, at one
+      // moment. Each is written over what was read here, and over nothing else.
+      const { record, deployment, refs, undeclared } = await readDeployedOver(storage, repo, name, pkg);
 
       // Decide what happens to each record BEFORE any ref is written, so a
       // refused redeploy leaves the workspace as it was.
@@ -1519,14 +1513,63 @@ async function checkPackageReads(storage: StorageBackend, repo: string, pkg: Pac
  * inputs, which people set, and its records, which mutations and loads write.
  * The rest of a package's datasets are its tasks' outputs.
  *
- * @param storage - Storage backend
- * @param repo - Repository identifier
  * @param pkg - The package
+ * @param records - Its records' declarations
  * @returns The refs' paths
  */
-async function decidedRefPaths(storage: StorageBackend, repo: string, pkg: PackageObject): Promise<string[]> {
-  const records = await Promise.all([...pkg.records.values()].map((hash) => keptObject(storage, repo, hash, decodeRecordObject)));
+function decidedRefPaths(pkg: PackageObject, records: readonly RecordObject[]): string[] {
   return [...structureInputs(pkg.data.structure).keys(), ...pkg.sources.keys(), ...records.map(({ path }) => path)];
+}
+
+/** What a workspace holds, as a deploy over it decides from it. */
+interface DeployedOver {
+  /** The workspace's own record, or null for no workspace. */
+  readonly record: Uint8Array | null;
+  /** The package it names, or null where it names none. */
+  readonly deployment: Deployment | null;
+  /** The refs of the inputs and records of that package and of the one being
+   *  deployed, and of what the one being deployed does not declare. */
+  readonly refs: DeployRefs;
+  /** The refs the package being deployed does not declare. */
+  readonly undeclared: readonly string[];
+}
+
+/**
+ * Reads what a workspace holds, all of it as it stood at one moment.
+ *
+ * @remarks
+ * A deploy decides from both: the refs say what each dataset holds, and the
+ * workspace's record which package declared it. Were another deploy to finish
+ * between the two reads, the record would name the package before beside the
+ * other's refs, at the revisions they have come to since, and one that deploy
+ * added would be given its first state again, over whatever has been saved in
+ * it. So the record is read again once the refs have been, and where it has
+ * moved, both are read once more.
+ *
+ * From that moment on, a writer that changes a ref moves its revision, and one
+ * that changes the record its bytes, and the deploy writes over neither.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param ws - Workspace name
+ * @param pkg - The package being deployed
+ * @returns What the workspace holds
+ * @throws {Error} When the workspace's deployment does not read
+ *   ({@link readDeployment})
+ */
+async function readDeployedOver(storage: StorageBackend, repo: string, ws: string, pkg: PackageObject): Promise<DeployedOver> {
+  const records = await Promise.all([...pkg.records.values()].map((hash) => keptObject(storage, repo, hash, decodeRecordObject)));
+  const declared = new Set(leafRefPaths(pkg.data.structure));
+  for (;;) {
+    const { record, deployment } = await readDeployment(storage, repo, ws);
+    const undeclared = (await storage.datasets.list(repo, ws)).filter((path) => !declared.has(path));
+    const refs = await DeployRefs.read(storage, repo, ws, [
+      ...decidedRefPaths(pkg, records),
+      ...deployment === null ? [] : decidedRefPaths(deployment.package, deployment.records),
+      ...undeclared,
+    ]);
+    if (isWorkspaceHeld(await storage.refs.workspaceRead(repo, ws), record)) return { record, deployment, refs, undeclared };
+  }
 }
 
 /** The package a workspace has deployed. */

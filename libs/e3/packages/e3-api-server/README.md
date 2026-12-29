@@ -611,8 +611,9 @@ refs and its runs. The copy holds the workspace copied shared, so a run in it
 goes on, and the target exclusively, as a deploy does: a copy onto a workspace a
 dataflow runs in, or that something else holds, is refused `workspace_locked`,
 and a copy onto itself `invalid_name`. One whose hold ran out while another
-writer made the target is refused 409 `workspace_conflict`, and leaves the
-target as that writer made it.
+writer made the target stops part way, answered 409 `workspace_conflict`: the
+target names what that writer gave it, and may hold refs the copy wrote, until
+the copy is made again.
 
 A deploy writes a record, an input and the workspace's own record only over what
 it read of them. Its hold can run out while it works, on a host whose locks are

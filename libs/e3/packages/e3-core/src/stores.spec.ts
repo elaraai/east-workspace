@@ -9,8 +9,8 @@
  * local repositories and over the in-memory backend. The log store's suite
  * runs over a store that holds appends until they are flushed too, as a store
  * that gathers appends into fewer writes does: it reads only what it flushed.
- * The dataset ref store's runs over one whose writes are requests too, as a
- * hosted store's are: an answer can be lost, and the write sent again.
+ * The two ref stores' run over stores whose writes are requests too, as a
+ * hosted backend's are: an answer can be lost, and the write sent again.
  */
 
 import { describe } from 'node:test';
@@ -19,7 +19,7 @@ import {
   datasetRefStoreTests, functionCallStoreTests, lockServiceTests, logStoreTests, manualLoadTests, objectStoreTests, recordLoadStoreTests, refStoreTests, repoStoreTests,
   type BackendContext, type BackendSetup, type RepositoriesSetup,
 } from './contract/index.js';
-import { DatasetRefConflictError } from './errors.js';
+import { DatasetRefConflictError, WorkspaceConflictError } from './errors.js';
 import { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
 import { LocalStorage } from './storage/local/LocalBackend.js';
 import {
@@ -70,30 +70,33 @@ describe('over a log store that holds appends until they are flushed', () => {
 });
 
 /**
- * The in-memory backend with its dataset refs' conditional writes sent as
- * requests are, over a connection a test can lose an answer of: the store then
- * sends the write again, and knows its own by the revision it made.
+ * The in-memory backend with its conditional writes sent as requests are, over
+ * a connection a test can lose an answer of: the store then sends the write
+ * again, and answers the refusal of that as the first sending's success.
  */
 async function requestedBackend(): Promise<BackendContext> {
   const storage = new InMemoryStorage();
   await storage.repos.create('created');
   let losing: (() => Promise<void>) | null = null;
-  const send = storage.datasets.writeIf.bind(storage.datasets);
-  storage.datasets.writeIf = async (...write) => {
-    const made = await send(...write);
-    const landed = losing;
-    if (landed === null) return made;
-    losing = null;
-    await landed();
-    return send(...write).catch((err: unknown) => {
-      if (err instanceof DatasetRefConflictError) return made;
-      throw err;
-    });
-  };
+  const requested = <A extends unknown[], R>(send: (...write: A) => Promise<R>, Refusal: abstract new (...args: never[]) => Error) =>
+    async (...write: A): Promise<R> => {
+      const made = await send(...write);
+      const landed = losing;
+      if (landed === null) return made;
+      losing = null;
+      await landed();
+      return send(...write).catch((err: unknown) => {
+        if (err instanceof Refusal) return made;
+        throw err;
+      });
+    };
+  storage.datasets.writeIf = requested(storage.datasets.writeIf.bind(storage.datasets), DatasetRefConflictError);
+  storage.refs.workspaceWrite = requested(storage.refs.workspaceWrite.bind(storage.refs), WorkspaceConflictError);
   return { storage, repo: 'created', loseAnswer: (landed) => { losing = landed; } };
 }
 
-describe('over a store whose writes are requests, an answer of which can be lost', () => {
+describe('over stores whose writes are requests, an answer of which can be lost', () => {
+  refStoreTests(requestedBackend);
   datasetRefStoreTests(requestedBackend);
 });
 

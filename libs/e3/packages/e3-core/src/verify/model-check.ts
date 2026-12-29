@@ -9,8 +9,8 @@
  * models of e3's core concurrency protocols (global 4-level lock hierarchy,
  * record CAS + `$compact` + `$restore` + two-sweep retention GC, a Save applied
  * by its program's launch beside that GC, a deploy beside mutations whose locks
- * run out, and forward-only reactive diamond dataflow with durable `wake` &
- * `alignBarrier`).
+ * run out, a deploy beside another, and forward-only reactive diamond dataflow
+ * with durable `wake` & `alignBarrier`).
  *
  * @remarks
  * Every verification run explores the full reachable state graph up to
@@ -2861,6 +2861,200 @@ export function deployBesideMutationsModel(
         name: 'the-deploy-finishes-and-every-mutation-lands',
         goal: allDone,
         fairLabels: [...labels, 'deploy'],
+      },
+    ],
+  };
+}
+
+/** Options for {@link deployBesideDeployModel}. */
+export interface DeployBesideDeployModelOptions {
+  /**
+   * Negative control: a deploy reads the workspace's record before the refs,
+   * and not again after them (-> `answered-is-kept`).
+   */
+  readonly recordReadOnce?: boolean;
+  /**
+   * Negative control: a deploy names its package whatever the workspace's
+   * record has come to name since it read it (-> `names-one-deploy-after-another`).
+   */
+  readonly namesUnchecked?: boolean;
+  /** How many times a deploy may be killed, each at any step (default 1). */
+  readonly maxCrashes?: number;
+  /** Maximum states allowed (default 100,000). */
+  readonly maxStates?: number;
+}
+
+/**
+ * How far a deploy has got: the workspace's record read; the dataset's ref
+ * read; the record found as it was; the ref written; and its package named.
+ */
+type AddingDeployPhase = 'resting' | 'record' | 'ref' | 'settled' | 'written' | 'done';
+
+interface AddingDeploy {
+  readonly phase: AddingDeployPhase;
+  /** The workspace's record as it read it, by its writes. */
+  readonly named: number;
+  /** The ref it read: its revision, and the Saves its state holds. */
+  readonly baseRev: number;
+  readonly base: readonly (0 | 1)[];
+}
+
+interface SaveBesideDeploys {
+  readonly phase: 'resting' | 'read' | 'committed';
+  readonly baseRev: number;
+  readonly base: readonly (0 | 1)[];
+}
+
+interface DeployBesideDeployModelState {
+  /**
+   * The workspace's record, by how many deploys have written it: while none
+   * has, it names a package that does not declare the dataset, and after that
+   * one that does.
+   */
+  readonly named: number;
+  /** The dataset's ref: its revision, 0 for no ref, and the Saves its state holds. */
+  readonly rev: number;
+  readonly head: readonly (0 | 1)[];
+  readonly deploys: readonly [AddingDeploy, AddingDeploy];
+  readonly saves: readonly [SaveBesideDeploys, SaveBesideDeploys];
+  /** A deploy named its package over a record it had not read. */
+  readonly namedUnread: boolean;
+  readonly crashesLeft: number;
+}
+
+/**
+ * Exhaustive formal model of two deploys of packages that add a dataset to a
+ * workspace, a record or an input, beside two Saves of it.
+ *
+ * What the workspace's record names says what a deploy does with the ref: it
+ * gives a dataset the package before did not declare its first state, and
+ * carries one it did. So a deploy that has read the record from before another
+ * deploy, and the ref from after it, would give a dataset people have saved to
+ * its first state, at a revision that stands. It reads the record again once it
+ * has read the ref, and begins again where that has moved.
+ *
+ * No lock is in the model: every step of each may come between any two of
+ * another's, as where every lock has run out. A deploy may be killed at any
+ * step, and one that stopped is deployed again. What a deploy does to rows a
+ * mutation is at work on is {@link deployBesideMutationsModel}'s.
+ *
+ * @param options - How often a deploy may be killed, and the negative controls
+ * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
+ *
+ * @example
+ * ```ts
+ * assertModelHolds(deployBesideDeployModel());
+ * ```
+ */
+export function deployBesideDeployModel(
+  options: DeployBesideDeployModelOptions = {},
+): ModelSpec<DeployBesideDeployModelState, string> {
+  const recordReadOnce = options.recordReadOnce ?? false;
+  const namesUnchecked = options.namesUnchecked ?? false;
+
+  const sides = [0, 1] as const;
+  const deployLabels = ['deploy', 'other-deploy'] as const;
+  const saveLabels = ['save', 'other-save'] as const;
+  const withSide = <T>(pair: readonly [T, T], side: 0 | 1, value: T): readonly [T, T] => side === 0 ? [value, pair[1]] : [pair[0], value];
+
+  const deployResting: AddingDeploy = { phase: 'resting', named: -1, baseRev: -1, base: [] };
+  const saveResting: SaveBesideDeploys = { phase: 'resting', baseRev: -1, base: [] };
+  const initial: DeployBesideDeployModelState = {
+    named: 0,
+    rev: 0,
+    head: [],
+    deploys: [deployResting, deployResting],
+    saves: [saveResting, saveResting],
+    namedUnread: false,
+    crashesLeft: options.maxCrashes ?? 1,
+  };
+
+  return {
+    name: `deploy-beside-deploy(recordReadOnce=${String(recordReadOnce)},namesUnchecked=${String(namesUnchecked)})`,
+    initial: [initial],
+    maxStates: options.maxStates ?? 100_000,
+    stateKey: (s) => [
+      s.named, s.rev, s.head.join('.'), s.namedUnread ? 1 : 0, s.crashesLeft,
+      ...s.deploys.map(({ phase, named, baseRev, base }) => `${phase}/${named}/${baseRev}/${base.join('.')}`),
+      ...s.saves.map(({ phase, baseRev, base }) => `${phase}/${baseRev}/${base.join('.')}`),
+    ].join('|'),
+    actions: (s) => {
+      const steps: ModelStep<DeployBesideDeployModelState, string>[] = [];
+
+      for (const side of sides) {
+        const deploy = s.deploys[side];
+        const id = deployLabels[side];
+        const step = (action: string, to: DeployBesideDeployModelState, next: AddingDeploy): void => {
+          steps.push({ action: `${id}:${action}`, next: { ...to, deploys: withSide(to.deploys, side, next) }, fairness: [id] });
+        };
+
+        if (deploy.phase === 'resting') {
+          step(`read-record(${s.named})`, s, { ...deployResting, phase: 'record', named: s.named });
+        } else if (deploy.phase === 'record') {
+          step(`read-ref(${s.rev})`, s, { ...deploy, phase: recordReadOnce ? 'settled' : 'ref', baseRev: s.rev, base: s.head });
+        } else if (deploy.phase === 'ref') {
+          if (s.named === deploy.named) step('read-record-again', s, { ...deploy, phase: 'settled' });
+          else step('read-again(the record moved)', s, deployResting);
+        } else if (deploy.phase === 'settled') {
+          const adds = deploy.named === 0;
+          if (s.rev === deploy.baseRev) {
+            step(adds ? 'write-ref(its first state)' : 'write-ref(carried)', { ...s, rev: s.rev + 1, head: adds ? [] : deploy.base }, { ...deploy, phase: 'written', baseRev: -1, base: [] });
+          } else {
+            step('stopped(the ref moved)', s, deployResting);
+          }
+        } else if (deploy.phase === 'written') {
+          const read = s.named === deploy.named;
+          if (read || namesUnchecked) step('name-package', { ...s, named: s.named + 1, namedUnread: s.namedUnread || !read }, { ...deployResting, phase: 'done' });
+          else step('stopped(the record moved)', s, deployResting);
+        }
+
+        if (s.crashesLeft > 0 && deploy.phase !== 'resting' && deploy.phase !== 'done') {
+          steps.push({
+            action: `${id}:killed(${deploy.phase})`,
+            next: { ...s, crashesLeft: s.crashesLeft - 1, deploys: withSide(s.deploys, side, deployResting) },
+          });
+        }
+      }
+
+      for (const side of sides) {
+        const save = s.saves[side];
+        const id = saveLabels[side];
+        const step = (action: string, to: DeployBesideDeployModelState, next: SaveBesideDeploys): void => {
+          steps.push({ action: `${id}:${action}`, next: { ...to, saves: withSide(to.saves, side, next) }, fairness: [id] });
+        };
+        // There is no such dataset until the workspace names a package that
+        // declares it. The two are alike, so the one sent first is the first
+        if (save.phase === 'resting' && s.named > 0 && (side === 0 || s.saves[0].phase !== 'resting')) {
+          step(`read(${s.rev})`, s, { phase: 'read', baseRev: s.rev, base: s.head });
+        } else if (save.phase === 'read') {
+          if (s.rev === save.baseRev) step('commit', { ...s, rev: s.rev + 1, head: [...save.base, side] }, { ...saveResting, phase: 'committed' });
+          else step('commit-refused(the ref moved)', s, saveResting);
+        }
+      }
+      return steps;
+    },
+    invariants: [
+      {
+        name: 'answered-is-kept',
+        check: (s) => {
+          const lost = sides.filter((side) => s.saves[side].phase === 'committed' && !s.head.includes(side));
+          return lost.length === 0 ? true : `the ${saveLabels[lost[0]!]} was answered committed, and the dataset does not hold it`;
+        },
+      },
+      {
+        name: 'names-one-deploy-after-another',
+        check: (s) => !s.namedUnread || 'a deploy named its package over another deploy\'s, which it had not read',
+      },
+      {
+        name: 'names-a-package-whose-datasets-are-there',
+        check: (s) => s.named === 0 || s.rev > 0 || 'the workspace names a package whose dataset has no ref',
+      },
+    ],
+    liveness: [
+      {
+        name: 'both-deploys-finish-and-both-saves-land',
+        goal: (s) => s.deploys.every(({ phase }) => phase === 'done') && s.saves.every(({ phase }) => phase === 'committed'),
+        fairLabels: [...deployLabels, ...saveLabels],
       },
     ],
   };

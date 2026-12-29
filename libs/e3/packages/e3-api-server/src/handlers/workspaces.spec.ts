@@ -349,7 +349,7 @@ describe('workspace routes', () => {
     assert.deepEqual([all.calls, each.calls], [1, 0]);
   });
 
-  it('refuse a copy whose target another writer made meanwhile, 409 workspace_conflict, saying what to do, and leave the target as it was made', async () => {
+  it('refuse a copy whose target another writer made meanwhile, 409 workspace_conflict, saying what to do, and leave the target\'s record as it was made', async () => {
     const refs = storage.refs;
     const write = refs.workspaceWrite.bind(refs);
     const made = encodeBeast2For(WorkspaceRecordType)(none);
@@ -367,7 +367,7 @@ describe('workspace routes', () => {
     assert.deepEqual(await response.json(), {
       error: {
         type: 'workspace_conflict',
-        message: `the copy of '${WS}' to 'copied' stopped part way: another writer has made a workspace 'copied', which was not written over. Copy again.`,
+        message: `the copy of '${WS}' to 'copied' stopped part way: another writer has made a workspace 'copied' meanwhile. Copy again.`,
       },
     });
     assert.deepEqual(await refs.workspaceRead(REPO, 'copied'), made);

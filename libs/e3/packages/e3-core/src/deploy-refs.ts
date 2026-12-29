@@ -19,7 +19,7 @@
 
 import type { DatasetRef } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
-import { DatasetRefConflictError, WorkspaceConflictError } from './errors.js';
+import { DatasetRefConflictError, WorkspaceConflictError, wrapError } from './errors.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
 /** A ref, and the revision it was read or written at. */
@@ -40,6 +40,18 @@ export function deployStopped(ws: string, changed: string, cause: Error): Worksp
   return new WorkspaceConflictError(
     ws, `the deploy of '${ws}' stopped part way: ${changed} was changed by another writer, and that change was not written over. Deploy again.`, cause,
   );
+}
+
+/**
+ * Another writer's change to a ref, as the store refused a write or a removal
+ * over it. Whatever else the store failed on is thrown as it is, a file it
+ * could not replace among them, which it calls a conflict and gives a cause
+ * ({@link DatasetRefConflictError}).
+ */
+function changedByAnother(err: unknown): DatasetRefConflictError {
+  if (!(err instanceof DatasetRefConflictError)) throw err;
+  if (err.cause instanceof Error) throw err.cause;
+  return err;
 }
 
 /**
@@ -67,11 +79,16 @@ export class DeployRefs {
    * @param ws - Workspace name
    * @param paths - The refs' paths, each read once
    * @returns The refs as they were read
+   * @throws {E3Error} When one does not read, naming it
    */
   static async read(storage: StorageBackend, repo: string, ws: string, paths: Iterable<string>): Promise<DeployRefs> {
     const held = new Map<string, HeldRef | null>();
     await eachAtMost([...new Set(paths)], OBJECT_CONCURRENCY, async (path) => {
-      held.set(path, await storage.datasets.readVersioned(repo, ws, path));
+      try {
+        held.set(path, await storage.datasets.readVersioned(repo, ws, path));
+      } catch (err) {
+        throw wrapError(err, `the deploy of '${ws}' cannot read what '${path}' holds`);
+      }
     });
     return new DeployRefs(storage, repo, ws, held);
   }
@@ -107,8 +124,7 @@ export class DeployRefs {
       const { revision } = await this.storage.datasets.writeIf(this.repo, this.ws, path, ref, expected);
       this.held.set(path, { ref, revision });
     } catch (err) {
-      if (!(err instanceof DatasetRefConflictError)) throw err;
-      throw deployStopped(this.ws, `'${path}'`, err);
+      throw deployStopped(this.ws, `'${path}'`, changedByAnother(err));
     }
   }
 
@@ -127,7 +143,7 @@ export class DeployRefs {
       await this.storage.datasets.remove(this.repo, this.ws, path, held.revision);
       this.held.set(path, null);
     } catch (err) {
-      if (!(err instanceof DatasetRefConflictError)) throw err;
+      changedByAnother(err);
     }
   }
 

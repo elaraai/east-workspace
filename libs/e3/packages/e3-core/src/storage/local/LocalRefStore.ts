@@ -296,12 +296,17 @@ export class LocalRefStore implements RefStore {
     return this.readWorkspaceRecord(repo, name);
   }
 
-  async workspaceWrite(repo: string, name: string, state: Uint8Array, held: Uint8Array | null): Promise<void> {
+  /** Changes a workspace's record in its turn, which no other write or removal
+   *  of it shares: a lock of its own, beside whichever the caller holds on the
+   *  workspace. A workspace's name holds no `~`, so the resource is no
+   *  workspace's. */
+  private inRecordTurn(repo: string, name: string, change: (file: string) => Promise<void>): Promise<void> {
     const file = this.workspacePath(repo, name);
-    // The record's turn, which no other write of it shares: a lock of its own,
-    // beside whichever the caller holds on the workspace. A workspace's name
-    // holds no `~`, so the resource is no workspace's.
-    await inWriteTurn(repo, `${name}~record`, async () => {
+    return inWriteTurn(repo, `${name}~record`, () => change(file));
+  }
+
+  async workspaceWrite(repo: string, name: string, state: Uint8Array, held: Uint8Array | null): Promise<void> {
+    await this.inRecordTurn(repo, name, async (file) => {
       checkWorkspaceHeld(name, await this.readWorkspaceRecord(repo, name), held);
       // Atomic stage-and-rename: a concurrent reader sees the old or new complete
       // state, never a 0-byte truncation window.
@@ -319,7 +324,7 @@ export class LocalRefStore implements RefStore {
    * left for it to release.
    */
   async workspaceRemove(repo: string, name: string): Promise<void> {
-    await unlinkIfPresent(this.workspacePath(repo, name));
+    await this.inRecordTurn(repo, name, unlinkIfPresent);
     await fs.rm(path.join(repo, 'workspaces', name), { recursive: true, force: true });
     await fs.rm(this.dataflowDir(repo, name), { recursive: true, force: true });
     // A workspace's name holds neither `#` nor `~`, which join the parts of

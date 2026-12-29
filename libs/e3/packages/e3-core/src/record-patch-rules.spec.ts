@@ -525,19 +525,28 @@ describe('a record\'s rules, whatever applies its delta', () => {
     });
   }
 
-  /** The store, each conditional write of a ref made through `through`. */
-  function overSwap(through: (swap: () => Promise<unknown>) => Promise<void>): StorageBackend {
+  /** The store, each conditional write of a ref made through `through`, and
+   *  `beforeRead` called before each read of one that asks for no revision. */
+  function overSwap(through: (swap: () => Promise<unknown>) => Promise<void>, beforeRead: () => void = () => {}): StorageBackend {
     const bound = (target: object, name: string | symbol): unknown => {
       const value: unknown = Reflect.get(target, name, target);
       return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
     };
     const datasets = new Proxy(storage.datasets, {
-      get: (target, name) => name !== 'writeIf' ? bound(target, name)
-        : async (...args: Parameters<typeof target.writeIf>) => {
+      get: (target, name) => {
+        if (name === 'read') {
+          return async (...args: Parameters<typeof target.read>) => {
+            beforeRead();
+            return target.read(...args);
+          };
+        }
+        if (name !== 'writeIf') return bound(target, name);
+        return async (...args: Parameters<typeof target.writeIf>) => {
           let wrote: unknown;
           await through(async () => { wrote = await target.writeIf(...args); });
           return wrote;
-        },
+        };
+      },
     });
     return new Proxy(storage, { get: (target, name) => name === 'datasets' ? datasets : bound(target, name) }) as StorageBackend;
   }
@@ -595,10 +604,16 @@ describe('a record\'s rules, whatever applies its delta', () => {
         const add = (on: StorageBackend): Promise<MutationOutcome> =>
           recordMutate(on, runner, repo, ws, shape.record, 'add_hours', [shape.hoursKey(at.id), encodeBeast2For(IntegerType)(5n)], options({ idempotencyKey: 'add-5' }));
 
+        // The store goes away as the write lands, so it is not found by its key either
+        let away = false;
+        const answers = (): void => {
+          if (away) throw new Error('the store timed out');
+        };
         await assert.rejects(add(overSwap(async (swap) => {
           await swap();
-          throw new Error('the store timed out');
-        })), /the store timed out/);
+          away = true;
+          answers();
+        }, answers)), /the store timed out/);
         const landed = await head(ws, shape.record);
 
         const before = ran;
