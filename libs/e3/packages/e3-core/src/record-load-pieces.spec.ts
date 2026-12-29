@@ -10,8 +10,8 @@
  * reached for outside its piece, and the source is as it was. A delivery that is a small
  * part of its source is loaded by its changes and one that is most of it by
  * writing the source anew: in pieces, either leaves the indexes a build of the
- * rows gives. A `source.loadDiff` given one row's id twice is refused however it
- * is loaded, two pieces that each emit it included.
+ * rows gives. A `source.loadDiff` given one row's id twice is refused whole, and
+ * by two pieces that each emit it.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -337,14 +337,13 @@ describe('a partitioned source.load, whole and in pieces', () => {
       assert.equal(rows.size, 6_000 - 300 + 1_200);
     });
 
-    it(`an id listed twice on ${runtime}: refused, naming it, by what changed, anew and by two pieces that each emit it`, async () => {
+    it(`an id listed twice on ${runtime}: refused, naming it, whole and by two pieces that each emit it`, async () => {
       const ws = `${runtime}_listed`;
       /** Shifts, the last of them under its own id or the first's. */
       const list = (count: number, twice: boolean): ValueTypeOf<typeof ListType> =>
         Array.from({ length: count }, (_, i) => ({ id: idOf('a', twice && i === count - 1 ? 0 : i), hours: BigInt(i) }));
       const ways = [
-        { way: 'by what changed', source: 'snap_plain', count: 1_500, env: {} },
-        { way: 'anew', source: 'snap_plain', count: 6_000, env: {} },
+        { way: 'whole', source: 'snap_plain', count: 1_500, env: {} },
         { way: 'in pieces', source: 'snap', count: 6_000, env: IN_PIECES },
       ];
       for (const { way, source, count, env } of ways) {
@@ -353,7 +352,7 @@ describe('a partitioned source.load, whole and in pieces', () => {
         assert.equal(outcome.kind, 'committed', `${way}: ${outcome.kind === 'failed' ? outcome.stderr : outcome.kind}`);
         assert.equal(pieces > 1, way === 'in pieces', `${way} ran in ${pieces}`);
         const [held] = await recordHistory(storage, repo, ws, 'shifts');
-        assert.equal(held?.commit.delta.type, way === 'by what changed' ? 'some' : 'none', `${way}: a load made by its changes names them on its commit`);
+        assert.equal(held?.commit.delta.type, 'none', `${way}: a source.loadDiff names no changes on its commit`);
         const again = await loadOf(true);
         assert.ok(again.outcome.kind === 'failed', `${way}: ${again.outcome.kind}`);
         assert.match(again.outcome.stderr, /duplicate Dict key emitted: .*"a10000"/, way);

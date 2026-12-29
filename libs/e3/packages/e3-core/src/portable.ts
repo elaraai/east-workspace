@@ -461,11 +461,13 @@ export {
   splitFlatManifestBySource,
   type SummaryMergeOptions,
   type SummaryMergeOutcome,
+  type SummaryReconciled,
+  type SummaryTotals,
 } from './record-composite.js';
 
 export { PLAIN_SOURCE, plainState, readRecordState, writeRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
 
-// Composite record external load engine: by a load's changes, or anew in 3 stages
+// Composite record external load engine: by a load's delta, or by its rows written anew
 export {
   recordLoad,
   recordAdvanceLoadFeed,
@@ -476,7 +478,6 @@ export {
   resolveLoadStage1Task,
   resolveLoadDeltaTask,
   SMALL_DELIVERY_MAX_ROWS,
-  SMALL_DELIVERY_MAX_BYTES,
   DEFAULT_RECORD_LOAD_KEEP,
   resolveManualSourceDeliveryType,
   recordLoadSubmit,

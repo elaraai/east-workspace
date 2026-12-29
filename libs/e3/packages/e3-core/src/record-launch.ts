@@ -64,7 +64,7 @@ import {
 } from '@elaraai/east';
 import {
   DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, decodeRecordIndexObject, indexCollectionType,
-  type CompositeRecordIndexState, type TaskOutputKind,
+  type CompositeRecordIndexState, type TaskInput, type TaskOutputKind,
 } from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
 import type {
@@ -458,19 +458,27 @@ export async function relayDelta(
 ): Promise<LaunchAnswer> {
   const { typeValue } = await DatasetSegments.open(storage, repo, delta);
   const program = storedRelay(typeValue);
-  const [, taskHash] = await storage.objects.writeMany(repo, [program, storedTask(program, 1, variant('dict', { merge: none }))]);
+  const [, taskHash] = await storage.objects.writeMany(repo, [program, storedTask(program, [none], variant('dict', { merge: none }))]);
   const spec = { taskHash: taskHash!, inputHashes: [delta] };
   return { ...spec, ...await runner.executeMutation(storage, { ...spec, targets }, { ...options, force: true }) };
 }
 
-/** The task one of e3's own programs over what is stored runs as: East and
- *  nothing else, on east-c, reading `inputs` inputs. */
-function storedTask(program: Uint8Array, inputs: number, output: TaskOutputKind): Uint8Array {
+/**
+ * The task one of e3's own programs over what is stored runs as: East and
+ * nothing else, on east-c.
+ *
+ * @param program - The program's IR
+ * @param inputs - How each input it reads is cut, where the task may run in
+ *   pieces; none for one every piece is given whole
+ * @param output - What its output is made of
+ * @returns The task object's bytes, whose hash is the task's
+ */
+export function storedTask(program: Uint8Array, inputs: readonly TaskInput['partition'][], output: TaskOutputKind): Uint8Array {
   return encodeTask({
     kind: TASK_OBJECT_KIND,
     body: variant('east', { program: computeHash(program), before: [] }),
     runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
-    inputs: Array.from({ length: inputs }, () => ({ path: [], index: none, source: none, partition: none })),
+    inputs: inputs.map((partition) => ({ path: [], index: none, source: none, partition })),
     output: { path: [], kind: output },
     role: variant('data', null),
     environment: none,
@@ -486,7 +494,7 @@ function storedTask(program: Uint8Array, inputs: number, output: TaskOutputKind)
  * @returns The task object's bytes, whose hash is the task's
  */
 export function patchTask({ ir, inputs, fold }: PatchProgram): Uint8Array {
-  return storedTask(ir, inputs, variant('patch', { fold: fold === null ? none : some(computeHash(fold)) }));
+  return storedTask(ir, Array.from({ length: inputs }, () => none), variant('patch', { fold: fold === null ? none : some(computeHash(fold)) }));
 }
 
 /** What a stored change of a collection came to ({@link executePatch}). */
@@ -511,7 +519,7 @@ export interface PatchAnswer {
  * @remarks
  * The programs are `record-delta-programs.ts`'s, and run on east-c. One that ran
  * before over the same collection and the same change is served from the cache,
- * unless the options force it.
+ * unless the options force it, or what it wrote is gone ({@link executeWhole}).
  *
  * @param storage - Storage backend
  * @param runner - The runner
@@ -536,8 +544,44 @@ export async function executePatch(
     patchTask(program), ...inputs.filter((input) => typeof input !== 'string'), program.ir, ...(program.fold === null ? [] : [program.fold]),
   ]);
   const inputHashes = inputs.map((input) => (typeof input === 'string' ? input : stored.shift()!));
-  const execution = await runner.execute(storage, taskHash!, inputHashes, options);
+  const execution = await executeWhole(storage, runner, repo, taskHash!, inputHashes, inputHashes.slice(0, 1), options);
   return { taskHash: taskHash!, inputHashes, execution, refused: execution.state === 'failed' && execution.exitCode === UNIT_REFUSED_EXIT_CODE };
+}
+
+/**
+ * Runs a task whose output the caller goes on to read: one the cache serves is
+ * looked for first, and made again where something of it is gone.
+ *
+ * @remarks
+ * What the cache serves is kept from gc by a record that gc may have pruned
+ * since. Looked for, it is renewed too, so gc beside running work leaves it
+ * while it is read. What it shares with a collection it is a later version of is
+ * passed over, so the look costs what the execution wrote, and not what the
+ * collection holds (`TouchReachableOptions.held`).
+ *
+ * @param storage - Storage backend
+ * @param runner - The runner
+ * @param repo - Repository identifier
+ * @param taskHash - The task
+ * @param inputHashes - Its inputs
+ * @param held - The collection its output is a later version of, where it is one
+ * @param options - The execution's options
+ * @returns The execution, whose output is whole where it succeeded, but for what
+ *   `held` itself lacks
+ *
+ * @example
+ * ```ts
+ * const execution = await executeWhole(storage, runner, repo, taskHash, [delivery, rows], [rows], { signal });
+ * if (execution.outputHash !== undefined) await DatasetSegments.open(storage, repo, execution.outputHash);
+ * ```
+ */
+export async function executeWhole(
+  storage: StorageBackend, runner: Pick<TaskRunner, 'execute'>, repo: string, taskHash: string, inputHashes: string[], held: readonly string[],
+  options: TaskExecuteOptions = {},
+): Promise<TaskResult> {
+  const execution = await runner.execute(storage, taskHash, inputHashes, options);
+  if (!execution.cached || execution.outputHash === undefined || await touchReachable(storage, repo, [execution.outputHash], { held })) return execution;
+  return runner.execute(storage, taskHash, inputHashes, { ...options, force: true });
 }
 
 /**

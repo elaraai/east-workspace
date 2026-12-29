@@ -77,6 +77,7 @@ import {
   reconcileSummaryMerged,
   splicePrimaryManifest,
   splitFlatManifestBySource,
+  type SummaryTotals,
 } from './record-composite.js';
 import { readDatasetWhole, readManifest } from './dataset-open.js';
 import { verifyRecord } from './record-verify.js';
@@ -466,7 +467,7 @@ describe('composite records core', () => {
     assert.equal(histAfterCompact[0]!.commit.mutation, '$compact');
   });
 
-  it('reconcileSummaryMerged handles fast path, delta-diff, and overflow refusal cleanly', async () => {
+  it('reconcileSummaryMerged brings totals summed, or changed in place, up to the record\'s, and sums them again where they refuse it', async () => {
     const resolved = await resolveRecord(storage, repo, 'ws-main', 'jobs');
     assert.ok(resolved !== null);
     const idxObjHash = resolved.indexes.get('totals_by_status')!;
@@ -494,18 +495,52 @@ describe('composite records core', () => {
     assert.deepEqual(decodedBase.get(tileA), { count: 5n, ms: 300n });
     assert.deepEqual(decodedBase.get(tileB), { count: 1n, ms: 50n });
 
-    // Reconcile when `own` moved from m2 -> m2Updated concurrently while candidate applied erp's change
-    const reconciled = await reconcileSummaryMerged(
-      storage, runner, repo, idxObj,
-      new Map([['erp', m1], ['own', m2]]),
-      baseMerged.merged,
-      new Map([['erp', m1], ['own', m2Updated]]),
-      'erp',
-    );
-    assert.ok('merged' in reconciled);
-    const decodedRec = decodeBeast2For(SummaryType)(await readDatasetWhole(storage, repo, reconciled.merged));
+    // `own` moved from m2 to m2Updated while a load of erp was made. Totals the load
+    // summed follow what the other source's part moved by
+    const latest = { sources: new Map([['erp', m1], ['own', m2Updated]]), merged: 'unread' };
+    const wanted = await mergeSummaryManifests(storage, runner, repo, idxObj, latest.sources);
+    assert.ok('merged' in wanted);
+    const decodedRec = decodeBeast2For(SummaryType)(await readDatasetWhole(storage, repo, wanted.merged));
     assert.deepEqual(decodedRec.get(tileA), { count: 7n, ms: 500n });
     assert.deepEqual(decodedRec.get(tileB), { count: 1n, ms: 50n });
+    const launched: string[] = [];
+    const counted = {
+      execute: (...args: Parameters<LocalTaskRunner['execute']>) => {
+        launched.push(args[1]);
+        return runner.execute(...args);
+      },
+    };
+    const reconcile = (made: SummaryTotals, of: { sources: ReadonlyMap<string, string>; merged: string }) =>
+      reconcileSummaryMerged(storage, counted, repo, 'totals_by_status', idxObj, made, of, 'erp');
+    const summed = await reconcile({ kind: 'summed', merged: baseMerged.merged, sources: new Map([['erp', m1], ['own', m2]]) }, latest);
+    assert.ok('merged' in summed);
+    assert.equal(summed.merged, wanted.merged);
+    assert.equal(launched.length, 1);
+    // A second try of the same write goes on from them: nothing moved since, so nothing runs
+    const again = await reconcile(summed.totals, latest);
+    assert.ok('merged' in again);
+    assert.deepEqual([again.merged, launched.length], [wanted.merged, 1]);
+
+    // Totals the load changed in place follow what the record's own moved by, whatever
+    // moved them: its sources are not looked at, and are not named here
+    const erpChanged = await mergeSummaryManifests(storage, runner, repo, idxObj, new Map([['erp', m2], ['own', m2]]));
+    const ownChanged = await mergeSummaryManifests(storage, runner, repo, idxObj, new Map([['erp', m1], ['own', m2Updated]]));
+    const both = await mergeSummaryManifests(storage, runner, repo, idxObj, new Map([['erp', m2], ['own', m2Updated]]));
+    assert.ok('merged' in erpChanged && 'merged' in ownChanged && 'merged' in both);
+    const changed: SummaryTotals = { kind: 'changed', merged: erpChanged.merged, over: baseMerged.merged };
+    const followed = await reconcile(changed, { sources: new Map(), merged: ownChanged.merged });
+    assert.ok('merged' in followed);
+    assert.deepEqual([followed.merged, followed.totals], [both.merged, { kind: 'changed', merged: both.merged, over: ownChanged.merged }]);
+    // A load that changed no total leaves those the record holds now, and runs nothing
+    launched.length = 0;
+    const still = await reconcile({ kind: 'changed', merged: baseMerged.merged, over: baseMerged.merged }, { sources: new Map(), merged: ownChanged.merged });
+    assert.ok('merged' in still);
+    assert.deepEqual([still.merged, launched.length], [ownChanged.merged, 0]);
+
+    // Totals that refuse the change were wrong: they are summed again from each source's own
+    const refused = await reconcile({ kind: 'changed', merged: mEmpty, over: baseMerged.merged }, { sources: latest.sources, merged: m1 });
+    assert.ok('merged' in refused);
+    assert.deepEqual([refused.merged, refused.totals.kind], [wanted.merged, 'summed']);
 
     // INTEGER_MAX overflow refusal
     const MAX_INT = 9_223_372_036_854_775_807n;
@@ -807,17 +842,17 @@ describe('composite records core', () => {
     assert.equal(afterRestoreSt.kind, 'composite');
     assert.equal(afterRestoreSt.indexes.get('totals')!.merged.type, 'some', '$restore must rebuild summary index missing merged');
 
-    // 7. `reconcileSummaryMerged` falls back cleanly when `changedSource` moved or source set differs.
+    // 7. `reconcileSummaryMerged` sums again when the written source moved or the source set differs.
     const resRec = (await resolveRecord(storage, repo, 'ws-adv', 'trans_jobs'))!;
     const totalsIdxObj = decodeBeast2For(RecordIndexObjectType)(await storage.objects.read(repo, resRec.indexes.get('totals')!));
     const totalsSources = afterRestoreSt.indexes.get('totals')!.sources;
     const totalsMerged = afterRestoreSt.indexes.get('totals')!.merged;
     assert.equal(totalsMerged.type, 'some');
     const fallbackReconciled = await reconcileSummaryMerged(
-      storage, runner, repo, totalsIdxObj,
-      new Map([['own', totalsSources.get('own')!]]), // different source set than latestSources
-      totalsMerged.value,
-      totalsSources,
+      storage, runner, repo, 'totals', totalsIdxObj,
+      // Another source set than the record's
+      { kind: 'summed', merged: totalsMerged.value, sources: new Map([['own', totalsSources.get('own')!]]) },
+      { sources: totalsSources, merged: totalsMerged.value },
       'own',
     );
     assert.ok('merged' in fallbackReconciled);

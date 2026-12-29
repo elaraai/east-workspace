@@ -17,7 +17,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   DictType, East, IntegerType, SetType, SortedMap, SortedSet, StringType, StructType,
-  compareFor, encodeBeast2For, toEastTypeValue, variant, type EastType,
+  compareFor, encodeBeast2For, none, toEastTypeValue, variant, type EastType,
 } from '@elaraai/east';
 import { RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType } from '@elaraai/e3-types';
 import e3 from '@elaraai/e3';
@@ -254,8 +254,9 @@ describe('e3-core record engine P0s', () => {
      *  leaves: what is added is what one source's totals came to from none. */
     async function added(storage: StorageBackend, base: string, changes: SortedMap<string, { count: bigint; ms: bigint }>): Promise<string> {
       const SumT = DictType(StringType, RecordSummaryTotalsType);
-      const { execution } = await executePatch(storage, new InProcessUnitRunner({ repo: REPO }), REPO, totalsMoved(toEastTypeValue(SumT)),
-        [base, await storeBlob(storage, SumT, new SortedMap()), await storeBlob(storage, SumT, changes)]);
+      const program = totalsMoved(toEastTypeValue(SumT));
+      const { execution } = await executePatch(storage, new InProcessUnitRunner({ repo: REPO }), REPO, program,
+        [base, await storeBlob(storage, SumT, new SortedMap()), await storeBlob(storage, SumT, changes), program.encodeBounds({ from: none, to: none })]);
       assert.equal(execution.state, 'success', execution.error ?? '');
       return execution.outputHash!;
     }

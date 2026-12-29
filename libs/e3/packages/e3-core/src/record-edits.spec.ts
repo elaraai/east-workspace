@@ -186,14 +186,18 @@ for (const runtime of runtimes) {
           ['one, in both places', { site: 'y', planned: [1n, 5n], done: [] }],
           ['two again, which hold the same', { site: 'z', planned: [1n, 5n], done: [1n, 5n] }],
         ];
-        for (const [what, sheet] of sheets) {
-          const delivery = new SortedMap([['held', sheet]], compareFor(StringType));
+        // Beside others that stay as they are, so that a source.loadDiff changes the index and does not build it
+        const others: typeof sheets = Array.from({ length: 9 }, (_, i) => [`other ${i}`, { site: 'x', planned: [BigInt(i)], done: [0n] }]);
+        const load = async (what: string, sheet: ValueTypeOf<typeof SheetType>): Promise<string> => {
+          const delivery = new SortedMap([...others, ['held', sheet]], compareFor(StringType));
           const outcome = await recordLoad(storage, runner, repo, WS, 'given', source, await datasetWrite(storage, repo, delivery, SheetsType), { actor: 'test:edits' });
-          assert.ok(outcome.kind === 'committed', `${what}: ${JSON.stringify(outcome)}`);
-          const [last] = await recordHistory(storage, repo, WS, 'given');
-          assert.equal(last?.commit.delta.type, 'some', `${what}: it was made by its changes`);
+          assert.ok(outcome.kind === 'committed' || outcome.kind === 'noop', `${what}: ${JSON.stringify(outcome)}`);
           await assertRebuilt('given', what);
-        }
+          return outcome.kind;
+        };
+        for (const [what, sheet] of sheets) assert.equal(await load(what, sheet), 'committed', what);
+        // The same rows but for how many lists they are, which a source.loadDiff stores as it is given them and a source.load's changes do not say
+        assert.equal(await load('one again, equal to the two', { site: 'z', planned: [1n, 5n], done: [] }), source === 'erp' ? 'noop' : 'committed');
       });
     }
 

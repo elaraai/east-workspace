@@ -25,10 +25,12 @@
  * a digest of every manifest the state names, and one of what the commit says it
  * changed.
  *
- * One answer is worded anew, on purpose: an update by a patch that does not fit
+ * Two answers are worded anew, on purpose. An update by a patch that does not fit
  * what the body had made of its row was the runtime's own refusal, which names
  * no row, and this build's names it before the same words. Each runtime words
- * its own, and the release's are east-c's.
+ * its own, and the release's are east-c's. And the commit of a small
+ * `source.loadDiff` said what it changed, where this build's of any size does not
+ * (#2145): it works that out itself, and runs no program of the package's for it.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -92,8 +94,12 @@ export const NEEDS_EAST_C = 'needs east-c on PATH, which the release ran them on
 /** What this build says of an update that does not fit what the body had made of its row, before the runtime's own words for it. */
 const UNFIT = /^failed update of "[^"]+", whose patch does not fit what this mutation had made of the row: /;
 
-/** The release's answer as this build words it on a runtime, given its own: a patch that does not fit names its row. */
-function reworded(theirs: string, mine: string, runtime: string): string {
+/** What a load of `snap`, the `source.loadDiff`, is answered: its state, and what its commit says it changed. */
+const SNAP_LOADED = /^(committed [0-9a-f]+) [0-9a-f]+$/;
+
+/** The release's answer to a write as this build words it on a runtime, given its own: a patch that does not fit names its row, and a `source.loadDiff`'s commit no changes. */
+function reworded(what: string, theirs: string, mine: string, runtime: string): string {
+  if (what.startsWith('snap, ')) return theirs.replace(SNAP_LOADED, '$1 anew');
   const unfit = UNFIT.exec(mine);
   if (unfit === null || !theirs.startsWith('failed ') || theirs.endsWith('which this mutation already deleted')) return theirs;
   return runtime === 'c' ? `${unfit[0]}${theirs.slice('failed '.length)}` : mine;
@@ -166,7 +172,7 @@ export function sideTests({ of, runtime, records: written, zip }: Side): void {
       void it(`${name}: every write answered as the release answered it`, async () => {
         const answers = await answersOf(name, { east, core, storage, runner, repo, ws: WS });
         const theirs = released.answers[name]!;
-        assert.deepEqual(answers, Object.fromEntries(Object.entries(theirs).map(([what, answer]) => [what, reworded(answer, answers[what] ?? '', runtime)])));
+        assert.deepEqual(answers, Object.fromEntries(Object.entries(theirs).map(([what, answer]) => [what, reworded(what, answer, answers[what] ?? '', runtime)])));
         const report = await verifyRecord(storage, repo, WS, name, { tier: 'equivalence', historyLimit: 1 });
         assert.deepEqual(report.issues.map((issue) => issue.message), [], 'its indexes are what a rebuild gives');
       });

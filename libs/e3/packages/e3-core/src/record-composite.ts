@@ -56,8 +56,7 @@ import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { DatasetSegments, readManifest } from './dataset-open.js';
 import { inputsHash } from './executions.js';
 import { computeHash, isObjectHash } from './objects.js';
-import { totalsMoved } from './record-delta-programs.js';
-import { executePatch } from './record-launch.js';
+import { patchMoved } from './record-patch.js';
 import { storeCollection, type CollectionSource } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import type { SplitScope, TaskExecuteOptions, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
@@ -405,7 +404,7 @@ export async function mergeSummaryManifests(
     ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
     ...(opts.whole !== undefined && { whole: opts.whole }),
   });
-  const ended = await endOf(storage, repo, taskHash, nonEmpty, result);
+  const ended = await endOf(storage, repo, taskHash, inputsHash(nonEmpty), result);
   if (ended !== null) return ended;
   return {
     merged: result.outputHash!,
@@ -432,10 +431,10 @@ const FAILURE_LOG_BYTES = 64 * 1024;
 /** How a launch over a summary's totals ended where it did not succeed: handed
  *  back, cancelled, or failed, with what its log says; `null` where it did. */
 async function endOf(
-  storage: StorageBackend, repo: string, taskHash: string, inputs: readonly string[], result: TaskResult,
+  storage: StorageBackend, repo: string, taskHash: string, inHash: string, result: TaskResult,
 ): Promise<Exclude<SummaryMergeOutcome, { merged: string }> | null> {
   if (result.handedBack !== undefined) return { handedBack: result.handedBack };
-  const at = { taskHash, inputsHash: inputsHash([...inputs]), executionId: result.executionId };
+  const at = { taskHash, inputsHash: inHash, executionId: result.executionId };
   if (result.cancelled) return { cancelled: true, ...at };
   if (result.state === 'failed') {
     let stderr = '';
@@ -458,112 +457,120 @@ async function endOf(
 }
 
 /**
- * The segments of a collection another version of it does not hold, as a
- * collection of its own: what a launch reads to know what changed, and all it
- * need read. None of them is read here.
- *
- * @param stored - The collection's hash
- * @param manifest - Its manifest
- * @param other - The other version's
- * @returns The collection's hash
+ * A summary's totals of every source as a write that changed one source made
+ * them, and what they were made from: which says what has moved them since.
  */
-async function differing(
-  storage: StorageBackend, repo: string, stored: string, manifest: CollectionManifest, other: CollectionManifest,
-): Promise<string> {
-  const held = new Set(other.entries.map(({ hash }) => hash));
-  const runs: { from: number; to: number }[] = [];
-  for (const [i, { hash }] of manifest.entries.entries()) {
-    if (held.has(hash)) continue;
-    const last = runs.at(-1);
-    if (last?.to === i) last.to = i + 1;
-    else runs.push({ from: i, to: i + 1 });
-  }
-  return storeCollection(storage, repo, manifest.type, runs.map((run) => ({ stored, manifest, ...run })));
-}
+export type SummaryTotals =
+  /** Summed from each source's own, which are named: they move as those of the
+   *  other sources do. */
+  | { readonly kind: 'summed'; readonly merged: string; readonly sources: ReadonlyMap<string, string> }
+  /** Those the record held, `over`, changed in place: they move as the record's
+   *  do, whatever moves them, a repair of them among it. */
+  | { readonly kind: 'changed'; readonly merged: string; readonly over: string };
+
+/** What {@link reconcileSummaryMerged} came to: the totals, and what they are now
+ *  made from, for the next try of a write that is beaten to its commit. */
+export type SummaryReconciled =
+  | (Extract<SummaryMergeOutcome, { merged: string }> & { readonly totals: SummaryTotals })
+  | Exclude<SummaryMergeOutcome, { merged: string }>;
 
 /**
- * Brings a summary's totals of every source (`candidateMerged`, made over
- * `baseSources`) up to `latestSources`, as a write that changed one source
- * commits beside others that changed theirs (Design §3.4).
+ * Brings a summary's totals of every source up to what the record holds now, as a
+ * write that changed one source commits beside others that changed theirs.
  *
  * @remarks
- * Where no other source moved, they stand as they are, and nothing is read.
- * Where one did, a task works out what its totals moved by, from the segments
- * its two versions do not share, and adds that to the merged ones
- * ({@link totalsMoved}): so it costs what moved, whatever the record holds, and
- * walks no commit chain, which a `$compact` may have cut.
+ * Where nothing moved them, they stand as they are, and nothing is read. Where
+ * something did, what moved is worked out from the segments its two versions do
+ * not share, and added to them ({@link patchMoved}). So it costs what moved,
+ * whatever the record holds, and walks no commit chain, which a `$compact` may
+ * have cut. A write that is beaten to its commit goes on from the totals this
+ * answers, and pays at each try for what has moved since the last.
  *
- * Totals are added in the order the sources are named, and one may pass the
- * largest Integer, or below nothing, before another brings it back. So a sum a
- * summary refuses is made again whole, by {@link mergeSummaryManifests}.
+ * Changes are added one after another, and a total may pass the largest Integer,
+ * or below nothing, before another brings it back; or the totals changed may be
+ * wrong. So a sum a summary refuses is made again whole, from each source's own,
+ * by {@link mergeSummaryManifests}.
  *
  * @param storage - Storage backend
  * @param runner - Task runner
  * @param repo - Repository identifier
- * @param indexObj - Summary `RecordIndexObject`
- * @param baseSources - Per-source summary manifests that produced `candidateMerged`
- * @param candidateMerged - Pre-computed merged manifest hash
- * @param latestSources - Target per-source summary manifests to materialize
- * @param changedSource - Source already incorporated into `candidateMerged`
+ * @param name - The summary, as a refusal names it
+ * @param indexObj - Its `RecordIndexObject`
+ * @param made - The totals the write made
+ * @param latest - What the record is to hold: each source's own totals, the
+ *   written source's among them; and the totals of every source it holds now
+ * @param written - The source the write changed, whose change `made` holds
  * @param opts - Optional cancellation and verbosity
- * @returns The merged totals, or how a task ended otherwise
+ * @returns The totals, or how a task ended otherwise
+ *
+ * @example
+ * ```ts
+ * const reconciled = await reconcileSummaryMerged(storage, runner, repo, 'by_month', indexObj, made, { sources, merged }, 'erp');
+ * if ('merged' in reconciled) made = reconciled.totals;
+ * ```
  */
 export async function reconcileSummaryMerged(
   storage: StorageBackend,
   runner: Pick<TaskRunner, 'execute'>,
   repo: string,
+  name: string,
   indexObj: RecordIndexObject,
-  baseSources: ReadonlyMap<string, string>,
-  candidateMerged: string,
-  latestSources: ReadonlyMap<string, string>,
-  changedSource: string,
+  made: SummaryTotals,
+  latest: { readonly sources: ReadonlyMap<string, string>; readonly merged: string },
+  written: string,
   opts: SummaryMergeOptions = {},
-): Promise<SummaryMergeOutcome> {
+): Promise<SummaryReconciled> {
   if (indexObj.form.type !== 'summary') {
     return { failure: { kind: 'invalid', message: `reconcileSummaryMerged requires a summary index, got '${indexObj.form.type}'` } };
   }
-  // If the source set changed (added/removed source) or `changedSource` itself
-  // moved relative to `baseSources`, `candidateMerged` is stale — re-merge whole.
-  if (
-    baseSources.size !== latestSources.size
-    || baseSources.get(changedSource) !== latestSources.get(changedSource)
-  ) {
-    return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
-  }
-  for (const source of baseSources.keys()) {
-    if (!latestSources.has(source)) {
-      return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
-    }
-  }
-  const movedSiblings: Array<{ readonly baseHash: string; readonly latestHash: string }> = [];
-  for (const [source, latestHash] of latestSources) {
-    if (source === changedSource) continue;
-    const baseHash = baseSources.get(source);
-    if (baseHash === undefined) {
-      return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
-    }
-    if (baseHash !== latestHash) movedSiblings.push({ baseHash, latestHash });
-  }
+  const { sources } = latest;
+  const summed = async (): Promise<SummaryReconciled> => {
+    const outcome = await mergeSummaryManifests(storage, runner, repo, indexObj, sources, opts);
+    return 'merged' in outcome ? { ...outcome, totals: { kind: 'summed', merged: outcome.merged, sources } } : outcome;
+  };
+  const moves = movesOf(made, latest, written);
+  if (moves === null) return summed();
 
-  let merged = candidateMerged;
+  let { merged } = made;
+  let cached = true;
   let peakBytes: number | undefined;
-  for (const { baseHash, latestHash } of movedSiblings) {
-    const [before, after] = await Promise.all([readManifest(storage, repo, baseHash), readManifest(storage, repo, latestHash)]);
-    if (before === null || after === null || before.level !== 0n || after.level !== 0n) {
-      return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
+  for (const { before, after } of moves) {
+    // Where they are what moved and nothing more, they are what it is now
+    if (merged === before) {
+      merged = after;
+      continue;
     }
-    const moved = await Promise.all([
-      differing(storage, repo, baseHash, before, after),
-      differing(storage, repo, latestHash, after, before),
-    ]);
-    const { taskHash, inputHashes, execution, refused } = await executePatch(storage, runner, repo, totalsMoved(after.type), [merged, ...moved], launchOptions(opts));
-    if (refused) return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
-    const ended = await endOf(storage, repo, taskHash, inputHashes, execution);
-    if (ended !== null) return ended;
-    merged = execution.outputHash!;
-    if (execution.peakBytes !== undefined) peakBytes = Math.max(peakBytes ?? 0, execution.peakBytes);
+    const patched = await patchMoved(storage, runner, repo, { target: name, summary: true, before, after, held: [merged] }, launchOptions(opts));
+    if (patched.kind === 'refused') return summed();
+    if (patched.kind === 'ended') return (await endOf(storage, repo, patched.taskHash, patched.inputsHash, patched.execution))!;
+    merged = patched.manifests[0]!;
+    cached &&= patched.cached;
+    if (patched.peakBytes !== undefined) peakBytes = Math.max(peakBytes ?? 0, patched.peakBytes);
   }
-  return { merged, ...(peakBytes !== undefined && { peakBytes }) };
+  return {
+    merged, cached, ...(peakBytes !== undefined && { peakBytes }),
+    totals: made.kind === 'changed' ? { kind: 'changed', merged, over: latest.merged } : { kind: 'summed', merged, sources },
+  };
+}
+
+/** What has moved a summary's totals since a write made them, a collection's two
+ *  versions each; or `null` where that cannot be told, and they are to be summed
+ *  again: where the sources are others, or the written one's own is not the one
+ *  they were made with. */
+function movesOf(
+  made: SummaryTotals, latest: { readonly sources: ReadonlyMap<string, string>; readonly merged: string }, written: string,
+): { readonly before: string; readonly after: string }[] | null {
+  if (made.kind === 'changed') return made.over === latest.merged ? [] : [{ before: made.over, after: latest.merged }];
+  if (made.sources.size !== latest.sources.size) return null;
+  const moves: { readonly before: string; readonly after: string }[] = [];
+  for (const [source, after] of latest.sources) {
+    const before = made.sources.get(source);
+    if (before === undefined) return null;
+    if (before === after) continue;
+    if (source === written) return null;
+    moves.push({ before, after });
+  }
+  return moves;
 }
 
 /**

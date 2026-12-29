@@ -65,6 +65,7 @@ import {
 } from '@elaraai/east';
 import {
   decodeCollectionManifest,
+  encodeCollectionManifest,
   isCollectionRoot,
   writeCollectionManifest,
   type CollectionManifest,
@@ -415,6 +416,37 @@ export async function storePatchOutput(
     if (!await place(hash)) throw new Error(`${patch} names segment ${hash.slice(0, 8)}, which it did not write and its base does not hold`);
   });
   return storeCollection(storage, repo, base.manifest.type, [{ stored: computeHash(output), manifest }]);
+}
+
+/**
+ * Stores some of a collection's segments as a collection of their own, which a
+ * task reads where the others say nothing to it: one manifest is written, and no
+ * segment is read.
+ *
+ * @remarks
+ * The segments are named as they lie, so where two that were not neighbours meet
+ * they are not cut again as {@link storeCollection} would cut them. That is all a
+ * task's input needs. A dataset, whose equal values have one hash, is stored
+ * through the door.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param manifest - The collection's manifest
+ * @param keeps - Whether a segment is one of them, by its place in the collection
+ * @returns The collection's hash, its manifest, and the manifest's bytes, as
+ *   `DatasetSegments.of` opens it
+ *
+ * @example
+ * ```ts
+ * const { hash } = await storeSegments(storage, repo, manifest, (i) => i >= first && i < last);
+ * ```
+ */
+export async function storeSegments(
+  storage: StorageBackend, repo: string, manifest: CollectionManifest, keeps: (segment: number) => boolean,
+): Promise<{ readonly hash: string; readonly manifest: CollectionManifest; readonly size: number }> {
+  const kept: CollectionManifest = { ...manifest, entries: manifest.entries.filter((_, i) => keeps(i)) };
+  const bytes = encodeCollectionManifest(kept);
+  return { hash: await storage.objects.write(repo, bytes), manifest: kept, size: bytes.byteLength };
 }
 
 /** Whether a source is of a kind the door reads itself: a stored collection,

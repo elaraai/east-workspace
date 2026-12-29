@@ -51,7 +51,7 @@ import {
   type Structure,
 } from '@elaraai/e3-types';
 import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult } from './record-apply.js';
-import { deltaMerge, deltaTypeOf, summaryNet } from './record-delta-programs.js';
+import { deltaMerge, emittedTypeOf, summaryNet } from './record-delta-programs.js';
 import { appliedDelta, executeLaunch, executePatch, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
 import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOptions, type SummaryMergeOutcome } from './record-composite.js';
@@ -884,7 +884,7 @@ function programTask(mutObj: MutationObject, argCount: number, merge: option<str
  * @returns The task object's hash, then each argument's
  */
 async function storeProgram(storage: StorageBackend, repo: string, mutObj: MutationObject, args: Uint8Array[]): Promise<string[]> {
-  const merge = mutObj.before.length === 0 ? null : deltaMerge(await deltaTypeOf(storage, repo, mutObj.programIr));
+  const merge = mutObj.before.length === 0 ? null : deltaMerge(await emittedTypeOf(storage, repo, mutObj.programIr));
   if (merge === null) return storage.objects.writeMany(repo, [programTask(mutObj, args.length, none), ...args]);
   const { bytes, hash } = named(merge);
   const stored = await storage.objects.writeMany(repo, [programTask(mutObj, args.length, some(hash)), ...args, bytes]);

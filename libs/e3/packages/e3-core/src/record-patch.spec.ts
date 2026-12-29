@@ -5,7 +5,8 @@
 
 /**
  * A load's delta applied by launches (`record-patch.ts`), on east-c, held to
- * what the same changes come to on whole values (`verify/delta-model.ts`).
+ * what the same changes come to on whole values (`verify/delta-model.ts`); and
+ * what became of one collection done to others, held to those values stored.
  *
  * One property carries the module: **whatever a delta holds, and however many
  * launches it is spread over, the manifests are the model's**, or the refusal
@@ -20,14 +21,17 @@ import {
   DictType, IntegerType, NullType, SortedMap, StringType, StructType, VariantType, compareFor, diffFor, none, some, toEastTypeValue, variant,
   type EastType, type ValueTypeOf,
 } from '@elaraai/east';
-import { DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType, type DeltaTarget } from '@elaraai/e3-types';
+import {
+  DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryTotalsType, encodeCollectionManifest, encodeDatasetBlob, mutationDeltaType, type DeltaTarget,
+} from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import type { TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 import {
   DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult, type CompositeDeltaState,
 } from './record-apply.js';
-import { patchSource, type SourcePatched } from './record-patch.js';
+import { patchMoved, patchSource, unshared, type CollectionMoved, type MovedPatched, type SourcePatched } from './record-patch.js';
+import type { StorageBackend } from './storage/interfaces.js';
 import { LocalStorage } from './storage/local/index.js';
 import { createTestRepo, removeTestRepo, withEnv } from './test-helpers.js';
 import { datasetWrite } from './trees.js';
@@ -238,7 +242,7 @@ describe("a load's delta, applied by launches", () => {
 
   it('changes nothing, and launches nothing, for a delta that holds nothing', async () => {
     const answer = await patched(state, await deltaOf([]));
-    assert.deepEqual(answer, { kind: 'patched', result: { sources: new Map(), indexes: new Map() } });
+    assert.deepEqual(answer, { kind: 'patched', result: { sources: new Map(), indexes: new Map() }, cached: true });
     assert.equal(launches.length, 0);
   });
 
@@ -291,9 +295,9 @@ describe("a load's delta, applied by launches", () => {
     }
   });
 
-  it('reads no segment of the delta or of a collection in this process', async () => {
-    const delta = await deltaOf(everywhere());
-    const manifests = [delta, ...state.sources.values(), ...[...state.indexes.values()].flatMap(({ sources, merged }) => [...sources.values(), ...(merged.type === 'some' ? [merged.value] : [])])];
+  /** Runs `patch` over a store that says which segments of these collections it
+   *  was asked for by this process, and not by a launch. */
+  async function segmentsRead(manifests: readonly string[], patch: (on: StorageBackend, runner: Pick<TaskRunner, 'execute'>) => Promise<unknown>): Promise<string[]> {
     const segments = new Set((await Promise.all(manifests.map(async (hash) => (await DatasetSegments.open(storage, repo, hash)).manifest.entries.map((entry) => entry.hash)))).flat());
     const read: string[] = [];
     const objects = new Proxy(storage.objects, {
@@ -309,9 +313,142 @@ describe("a load's delta, applied by launches", () => {
     const watched = new Proxy(storage, { get: (target, name) => (name === 'objects' ? objects : Reflect.get(target, name) as unknown) });
     launches = [];
     // The launches read theirs through the store the runner is given
-    const answer = await patchSource(watched, { execute: (_on, ...rest) => counted.execute(storage, ...rest) }, repo, { state, source: 'erp', delta });
-    assert.equal(answer.kind, 'patched');
+    await patch(watched, { execute: (_on, ...rest) => counted.execute(storage, ...rest) });
+    return read;
+  }
+
+  it('reads no segment of the delta or of a collection in this process', async () => {
+    const delta = await deltaOf(everywhere());
+    const manifests = [delta, ...state.sources.values(), ...[...state.indexes.values()].flatMap(({ sources, merged }) => [...sources.values(), ...(merged.type === 'some' ? [merged.value] : [])])];
+    const read = await segmentsRead(manifests, async (on, runner) => {
+      assert.equal((await patchSource(on, runner, repo, { state, source: 'erp', delta })).kind, 'patched');
+    });
     assert.equal(launches.length, 4);
     assert.deepEqual(read, []);
+  });
+
+  describe('what became of one collection, done to others', () => {
+    type EntryOf = [ValueTypeOf<typeof ByPressKey>, bigint];
+    const entry = (source: 'erp' | 'own', i: number, hours = BigInt(i % 9)): EntryOf => [{ ik: { press: pressOf(i % PRESSES) }, k: variant(source, idOf(i)) }, hours];
+    const total = (i: number, count: bigint): [ValueTypeOf<typeof LoadKeyType>, Totals] => [{ ik: { press: pressOf(i) }, k: null }, { count, ms: 0n }];
+    const range = (from: number, to: number): number[] => Array.from({ length: to - from }, (_, i) => from + i);
+    const moved = (of: CollectionMoved, options?: TaskExecuteOptions): Promise<MovedPatched> => {
+      launches = [];
+      return patchMoved(storage, counted, repo, of, options);
+    };
+    /** Asserts the collections come to these, in one launch each and in pieces of
+     *  a segment, and answers how many launches those were. */
+    async function become(of: CollectionMoved, wanted: readonly string[]): Promise<number> {
+      for (const bytes of [undefined, '32768', '64']) {
+        const answer = await withEnv({ E3_TEST_PIECE_BYTES: bytes }, () => moved(of));
+        assert.ok(answer.kind === 'patched', JSON.stringify(answer));
+        assert.deepEqual(answer.manifests, wanted, `pieces of ${bytes ?? 'the usual size'}`);
+        if (bytes === undefined) assert.equal(launches.length, new Set(of.held).size, 'a launch a collection');
+      }
+      return launches.length;
+    }
+
+    it("an index's entries that came, went and changed, at the ends, at one place and all over", async () => {
+      const was = range(0, N).map((i) => entry('erp', i));
+      const before = await store(ByPressType, was);
+      const near = new Set(range(700, 760));
+      const spread: number[] = [];
+      for (const is of [
+        // One entry
+        was.map((of, i) => (i === 4_000 ? entry('erp', i, 77n) : of)),
+        // The first and the last, gone, and new ones past both
+        [[{ ik: { press: 'A' }, k: variant('erp', 'first') }, 1n] as EntryOf, ...was.slice(1, -1), [{ ik: { press: 'Z' }, k: variant('erp', 'last') }, 1n] as EntryOf],
+        was.filter((_, i) => !near.has(i)),
+        was.flatMap((of, i) => (i % 13 === 0 ? [] : i % 11 === 0 ? [entry('erp', i, 60n)] : i % 17 === 0 ? [of, entry('erp', N + i)] : [of])),
+        [],
+      ]) {
+        const after = await store(ByPressType, is);
+        // Another collection holds them among more, and one that is them alone
+        const more = range(0, 3_000).map((i) => entry('own', i));
+        spread.push(await become({ target: 'by_press', summary: false, before, after, held: [before, await store(ByPressType, [...was, ...more])] },
+          [after, await store(ByPressType, [...is, ...more])]));
+      }
+      assert.ok(spread[3]! > 10 && spread[4]! > 10, `launches: ${spread.join(', ')}`);
+      // One entry lies in one segment, which one launch changes however small it is to be
+      const one = await store(ByPressType, was.map((of, i) => (i === 4_000 ? entry('erp', i, 77n) : of)));
+      assert.equal(await become({ target: 'by_press', summary: false, before, after: one, held: [before] }, [one]), 1);
+      // From nothing
+      const empty = await store(ByPressType, []);
+      await become({ target: 'by_press', summary: false, before: empty, after: before, held: [empty] }, [before]);
+    });
+
+    it("a summary's totals, among those of every source", async () => {
+      const before = await store(LoadType, range(0, PRESSES).map((i) => total(i, 3n)));
+      const after = await store(LoadType, range(5, PRESSES + 40).map((i) => total(i, i % 7 === 0 ? 9n : 3n)));
+      const every = await store(LoadType, range(0, PRESSES).map((i) => total(i, 5n)));
+      const wanted = await store(LoadType, range(0, PRESSES + 40).map((i) => total(i, (i < PRESSES ? 2n : 0n) + (i < 5 ? 0n : i % 7 === 0 ? 9n : 3n))));
+      await become({ target: 'run_load', summary: true, before, after, held: [before, every] }, [after, wanted]);
+      // Collections that are one are changed once
+      const twice = await moved({ target: 'run_load', summary: true, before, after, held: [before, before] });
+      assert.ok(twice.kind === 'patched');
+      assert.deepEqual([twice.manifests, launches.length], [[after, after], 1]);
+    });
+
+    it('nothing, by no launch, where nothing did', async () => {
+      const held = await store(ByPressType, [entry('erp', 1)]);
+      const other = await store(ByPressType, [entry('own', 1)]);
+      assert.deepEqual(await moved({ target: 'by_press', summary: false, before: held, after: held, held: [other] }), { kind: 'patched', manifests: [other], cached: true });
+      assert.equal(launches.length, 0);
+    });
+
+    it('is refused by one that does not hold what moved, and by one an older release cut', async () => {
+      const [before, after] = [await store(ByPressType, [entry('erp', 1), entry('erp', 2)]), await store(ByPressType, [entry('erp', 1, 8n)])];
+      const lacks = await moved({ target: 'by_press', summary: false, before, after, held: [await store(ByPressType, [entry('erp', 1)])] });
+      assert.ok(lacks.kind === 'refused');
+      assert.match(lacks.message, /^by_press: [^]*Cannot delete key /);
+      const short = await moved({
+        target: 'run_load', summary: true, before: await store(LoadType, [total(1, 4n)]), after: await store(LoadType, []), held: [await store(LoadType, [total(1, 3n)])],
+      });
+      assert.ok(short.kind === 'refused');
+      assert.match(short.message, /^run_load: [^]*fewer than no rows/);
+
+      const { manifest } = await DatasetSegments.open(storage, repo, before);
+      const older = await storage.objects.write(repo, encodeCollectionManifest({ ...manifest, rule: 'an older rule' }));
+      const cut = await moved({ target: 'by_press', summary: false, before, after, held: [older] });
+      assert.ok(cut.kind === 'refused');
+      assert.match(cut.message, /^by_press: manifest [0-9a-f]{8} was cut under an older rule, not the current /);
+      assert.equal(launches.length, 0);
+    });
+
+    it('answers a launch that was stopped with its execution', async () => {
+      const [before, after] = [await store(ByPressType, [entry('erp', 41)]), await store(ByPressType, [entry('erp', 42)])];
+      const answer = await moved({ target: 'by_press', summary: false, before, after, held: [before] }, { signal: AbortSignal.abort() });
+      assert.ok(answer.kind === 'ended' && answer.execution.cancelled === true);
+      assert.equal(answer.target, 'by_press');
+    });
+
+    it('reads no segment in this process, though the segments that differ lie apart', async () => {
+      const was = range(0, N).map((i) => entry('erp', i));
+      const before = await store(ByPressType, was);
+      const after = await store(ByPressType, was.map((of, i) => (i % 1_500 === 3 ? entry('erp', i, 77n) : of)));
+      const read = await segmentsRead([before, after], async (on, runner) => {
+        const answer = await patchMoved(on, runner, repo, { target: 'by_press', summary: false, before, after, held: [before] });
+        assert.ok(answer.kind === 'patched');
+        assert.deepEqual(answer.manifests, [after]);
+      });
+      assert.deepEqual(read, []);
+    });
+
+    it('is read from the segments that differ alone, each between its own keys and those of the segment after it', async () => {
+      const was = range(0, N).map((i) => entry('erp', i));
+      const [before, after] = await Promise.all([
+        store(ByPressType, was), store(ByPressType, was.map((of, i) => (i === 1_500 || i === 4_500 ? entry('erp', i, 77n) : of))),
+      ].map(async (hash) => DatasetSegments.open(storage, repo, await hash)));
+      const { stored, runs } = await unshared(storage, repo, before!, after!);
+      assert.deepEqual([stored.segmentCount, runs.length], [2, 2]);
+      for (const { segment, count, low, high } of runs) {
+        const { hash } = stored.manifest.entries[segment]!;
+        const i = before!.manifest.entries.findIndex((of) => of.hash === hash);
+        assert.deepEqual([count, low, high], [before!.counts[i], { key: before!.fenceSync(i) }, { key: before!.fenceSync(i + 1) }]);
+      }
+      // Where they share nothing, they are the collection itself
+      const none = await DatasetSegments.open(storage, repo, await store(ByPressType, []));
+      assert.equal((await unshared(storage, repo, before!, none)).stored, before);
+    });
   });
 });

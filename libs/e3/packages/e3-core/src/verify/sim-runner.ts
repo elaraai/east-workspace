@@ -1529,7 +1529,8 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
   const checkLoadPrograms = async (load: RecordSourceLoad, context: string): Promise<void> => {
     await checkHashExists(load.bodyIr, `${context} bodyIr`);
     await checkHashExists(load.primaryIr, `${context} primaryIr`);
-    await checkHashExists(load.deltaIr, `${context} deltaIr`);
+    // A `source.loadDiff` names none
+    if (load.deltaIr !== '') await checkHashExists(load.deltaIr, `${context} deltaIr`);
     for (const hash of beforeObjects(load.primaryBefore)) await checkHashExists(hash, `${context} primaryBefore`);
     for (const hash of beforeObjects(load.deltaBefore)) await checkHashExists(hash, `${context} deltaBefore`);
   };

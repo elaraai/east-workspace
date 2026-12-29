@@ -664,7 +664,8 @@ export interface TouchReachableOptions {
    *
    * @remarks
    * Only for a caller whose own write takes the place of what names them, in
-   * one step (`verify/model-check.ts`, `patchLaunchGcModel`). There are two:
+   * one step (`verify/model-check.ts`, `patchLaunchGcModel`), or that writes
+   * nothing. There are three:
    *
    * - One that replaces the ref, and is refused once the ref has moved since
    *   the caller read it (`DatasetStore.writeIf`). Until the write, the ref
@@ -678,6 +679,9 @@ export interface TouchReachableOptions {
    *   that nothing else names any more. So whoever is to name such an output in
    *   a ref looks for all of it that the ref does not name, as a load does, and
    *   has it made again where something is gone.
+   * - One that goes on to read an output the cache served, which is a later
+   *   version of a collection it was given (`executeWhole`). What it makes of it
+   *   is named in a ref by a caller of the first kind, which looks for it all.
    */
   readonly held?: Iterable<string>;
 }

@@ -35,6 +35,8 @@ import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { hashMemo, keptObject, storageMemoKey } from './memo.js';
 import { packageObjectRead, packageRead } from './packages.js';
 import { buildSummaryMergeTask } from './record-composite.js';
+import { emittedTypeOf } from './record-delta-programs.js';
+import { movedTaskHash, rowsTaskHash } from './record-diff.js';
 import { indexBuildTaskHash } from './record-indexes.js';
 import type { LoadMode } from './record-load-slots.js';
 import {
@@ -253,9 +255,10 @@ export async function workspaceListTaskObjects(
  * A composite record external load task resolved by `<record>.<source>` name.
  * Holds the deterministic Stage 1 (`primaryIr`) task, the optional task that
  * emits the load's changes (`deltaIr`), and `allTaskHashes`: those, the
- * launches that apply its changes, the Stage 2 index builds and the Stage 3
- * summary merges, so workspace-scoped execution/log lookups find whichever ran
- * or failed.
+ * launches that apply its changes, the comparison of its rows with those held,
+ * the Stage 2 index builds and the launches that apply what they moved, and the
+ * Stage 3 summary merges, so workspace-scoped execution/log lookups find
+ * whichever ran or failed.
  */
 export interface WorkspaceLoadTask {
   readonly name: string;
@@ -293,8 +296,10 @@ async function resolveRecordStage23TaskHashes(
   const sourceCount = recObj.sources.size;
   for (const [, idxHash] of indexEntries) {
     const indexObj = await keptObject(storage, repo, idxHash, decodeRecordIndexObject);
+    const summary = indexObj.form.type === 'summary';
     add(indexBuildTaskHash(indexObj));
-    if (indexObj.form.type === 'summary') {
+    add(movedTaskHash(await emittedTypeOf(storage, repo, indexObj.buildIr), summary));
+    if (summary) {
       for (let k = 2; k <= sourceCount; k++) {
         add(buildSummaryMergeTask(indexObj, k).taskHash);
       }
@@ -342,6 +347,7 @@ export async function resolvePackageLoadTask(
       [name, await keptObject(storage, repo, hash, decodeRecordIndexObject)] as const));
     for (const h of patchTaskHashes(delta.deltaType, sourceName, indexes)) allSet.add(h);
   }
+  if (stage1.mode === 'replace') allSet.add(rowsTaskHash(await emittedTypeOf(storage, repo, load.primaryIr)));
   for (const h of stage23) allSet.add(h);
   const resolved: WorkspaceLoadTask = {
     name: taskName,

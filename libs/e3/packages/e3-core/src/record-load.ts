@@ -7,37 +7,40 @@
  * The load engine of a composite record's external sources, on a `TaskRunner`.
  *
  * A load is made one of two ways, and both leave the same manifests:
- * - **By its changes (`deltaIr`)**: the load's program emits what the delivery
- *   changes, of the source's rows and of every index of them, and launches
- *   apply it (`record-patch.ts`). It costs what it changes, whatever the source
- *   holds. A `source.load` (`patch`) is made so over a delivery of any size, a
- *   partitioned one in pieces whose changes come together in one delta. A
- *   `source.loadDiff` (`replace`) is made so only where its delivery and its
- *   source are both small, and it is not partitioned: its program finds the
- *   rows that are gone by reading every row held.
- * - **Anew, in three stages**: a `source.loadDiff` otherwise, and a
- *   `source.load` whose delivery is large beside its source
- *   ({@link rewritesSource}), or whose changes the record refused.
+ * - **By its delta (`deltaIr`)**: a `source.load` (`patch`), whose program emits
+ *   what the delivery changes, of the source's rows and of every index of them,
+ *   and launches apply it (`record-patch.ts`). It costs what it changes, whatever
+ *   the source holds, over a delivery of any size, a partitioned one in pieces
+ *   whose changes come together in one delta.
+ * - **By its rows, written anew**: a `source.loadDiff` (`replace`), which is given
+ *   every row its source is to hold; and a `source.load` whose delivery is large
+ *   beside its source ({@link rewritesSource}), or whose changes the record
+ *   refused.
  *   1. Stage 1 (`primaryIr`): builds the new per-source primary manifest over
  *      `[deliveryHash, oldSourceHash]` (passing a canonical empty manifest and
  *      `partition: none` on input 1 for `replace` mode; `cut_case` on input 1
  *      for partitioned `patch` mode).
  *      If `newSourcePrimary === baseSourcePrimary`, Stages 2 and 3 are skipped
  *      and only the `$load.<source>*` / `$pending` ref slots are updated!
- *   2. Stage 2 (per-source secondary indexes): builds every declared index over
- *      `[newSourcePrimary]` ONLY (never rebuilding sibling sources), in parallel.
+ *   2. Stage 2 (per-source secondary indexes), in parallel. A `source.loadDiff`'s
+ *      are the ones held, changed by what its rows changed of them, and a
+ *      summary's totals of every source beside its own (`record-diff.ts`): so it
+ *      costs what it changes too, but for its rows. Where that would run an
+ *      index's program over as many rows as there are, or a change does not fit,
+ *      and for a `source.load`, an index is built over `[newSourcePrimary]`. No
+ *      sibling source's is read.
  *   3. Stage 3 (summary merges): merges per-source summaries via
- *      {@link mergeSummaryManifests} for summary indexes (`form.type === 'summary'`).
+ *      {@link mergeSummaryManifests} for each summary whose own part was built.
  *
  * Either way a runner reads and writes every row, and the commit is one:
- * it re-reads the latest ref, checks `assertStateDeclared` and
- * `latest.sources.get(source) === baseSourcePrimary`, splices the primary
- * (`splicePrimaryManifest`), reconciles each summary's `merged`
- * (`reconcileSummaryMerged`), stores the `$composite_record` and the
+ * it re-reads the latest ref, checks `assertStateDeclared` and that the source's
+ * rows, and each part of an index the load changed, are those it began from,
+ * splices the primary (`splicePrimaryManifest`), reconciles each summary's
+ * `merged` (`reconcileSummaryMerged`), stores the `$composite_record` and the
  * `$load:<source>` commit, re-references what they add to the state the ref
  * names (`touchReachable`, its `held`), and conditionally swings the ref via
  * `writeIf`, carrying `$load.<source>[.commit|.feed|.asOf|.execution]` and
- * clearing `$pending`. A load made by its changes names them on its commit.
+ * clearing `$pending`. A load made by its delta names it on its commit.
  *
  * Strictly portable (zero Node built-ins).
  *
@@ -71,7 +74,6 @@ import {
   decodeRecordIndexObject,
   decodeRecordObject,
   isCollectionRoot,
-  manifestByteSize,
   manifestElementCount,
   nameProblem,
   type CollectionManifest,
@@ -109,7 +111,8 @@ import { inputsHash, resolveLoadExecutionById } from './executions.js';
 import { touchReachable } from './gc-graph.js';
 import { computeHash, isObjectHash } from './objects.js';
 import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult } from './record-apply.js';
-import { deltaMerge, deltaTypeOf } from './record-delta-programs.js';
+import { deltaMerge, emittedTypeOf } from './record-delta-programs.js';
+import { indexMoved, rowsMoved, type StepEnded } from './record-diff.js';
 import {
   LOAD_PENDING_SLOT,
   deliveryDue,
@@ -129,8 +132,10 @@ import {
   reconcileSummaryMerged,
   splicePrimaryManifest,
   type SummaryMergeOutcome,
+  type SummaryTotals,
 } from './record-composite.js';
 import { indexBuildTask } from './record-indexes.js';
+import { executeWhole } from './record-launch.js';
 import { patchSource } from './record-patch.js';
 import { assertStateDeclared, readRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
 import { keptObject } from './memo.js';
@@ -156,12 +161,9 @@ const encodeTaskObject = encodeBeast2For(TaskObjectType);
 const decodeCommit = decodeBeast2For(RecordCommitType);
 const printTime = printFor(DateTimeType);
 
-/** The largest delivery, and the largest source, a `source.loadDiff` is made by
- *  its changes over: its program reads every row of both, and is never cut. A
- *  `source.load` of so few rows is made by its changes whatever its source
- *  holds. */
+/** The most rows a `source.load` is made by its changes over whatever its source
+ *  holds ({@link rewritesSource}). */
 export const SMALL_DELIVERY_MAX_ROWS = 4_096n;
-export const SMALL_DELIVERY_MAX_BYTES = 4 * 1024 * 1024;
 
 /** A `source.load` delivered more than one row for every this many its source
  *  holds writes the source anew ({@link rewritesSource}): about where the two
@@ -253,7 +255,11 @@ function loadTaskInputs(sourceName: string, partition: RecordSourceLoad['partiti
 
 /**
  * Builds the deterministic task that emits a load's changes (`deltaIr`), or
- * `null` when the source has no such program.
+ * `null` when the source has no such program: a `source.loadDiff` has none.
+ *
+ * @remarks
+ * One of a package an earlier release exported has, which made its small loads.
+ * It is not run, and its task still names the executions those left.
  *
  * @param sourceName - The source
  * @param load - Its load
@@ -316,7 +322,7 @@ export async function resolveLoadDeltaTask(
 ): Promise<LoadDeltaTask | null> {
   if (load.deltaIr === '') return null;
   const mode = await loadSourceMode(storage, repo, load);
-  const deltaType = await deltaTypeOf(storage, repo, load.deltaIr);
+  const deltaType = await emittedTypeOf(storage, repo, load.deltaIr);
   const merge = deltaMerge(deltaType);
   const task = buildLoadDeltaTaskObject(sourceName, load, mode, merge === null ? null : computeHash(merge))!;
   return { taskHash: computeHash(encodeTaskObject(task)), task, deltaType, merge };
@@ -447,7 +453,7 @@ async function readDeliveryMeta(
   storage: StorageBackend,
   repo: string,
   hash: string,
-): Promise<{ readonly type: EastTypeValue; readonly manifest: CollectionManifest | null; readonly small: boolean } | null> {
+): Promise<{ readonly type: EastTypeValue; readonly manifest: CollectionManifest | null } | null> {
   let manifest: CollectionManifest | null;
   try {
     manifest = await readManifest(storage, repo, hash);
@@ -455,11 +461,7 @@ async function readDeliveryMeta(
     if (err instanceof ObjectNotFoundError) return null;
     throw err;
   }
-  if (manifest !== null) {
-    const small = manifestElementCount(manifest) <= SMALL_DELIVERY_MAX_ROWS
-      && manifestByteSize(manifest) <= SMALL_DELIVERY_MAX_BYTES;
-    return { type: manifest.type, manifest, small };
-  }
+  if (manifest !== null) return { type: manifest.type, manifest };
   let size: number;
   try {
     size = (await storage.objects.stat(repo, hash)).size;
@@ -467,7 +469,6 @@ async function readDeliveryMeta(
     if (err instanceof ObjectNotFoundError) return null;
     throw err;
   }
-  const small = size <= SMALL_DELIVERY_MAX_BYTES;
   let lastErr: unknown;
   for (const probe of DELIVERY_HEADER_PROBES) {
     const length = Math.min(size, probe);
@@ -479,8 +480,7 @@ async function readDeliveryMeta(
       throw err;
     }
     try {
-      const type = readBeast2Type(sample, { maxTypeSectionBytes: probe });
-      return { type, manifest: null, small };
+      return { type: readBeast2Type(sample, { maxTypeSectionBytes: probe }), manifest: null };
     } catch (err) {
       if (length >= size) {
         throw new ObjectCorruptError(hash, err instanceof Error ? err.message : String(err));
@@ -489,13 +489,6 @@ async function readDeliveryMeta(
     }
   }
   throw new ObjectCorruptError(hash, lastErr instanceof Error ? lastErr.message : String(lastErr));
-}
-
-async function isSmallManifest(storage: StorageBackend, repo: string, hash: string): Promise<boolean> {
-  const manifest = await readManifest(storage, repo, hash);
-  if (manifest === null) return false;
-  return manifestElementCount(manifest) <= SMALL_DELIVERY_MAX_ROWS
-    && manifestByteSize(manifest) <= SMALL_DELIVERY_MAX_BYTES;
 }
 
 /**
@@ -604,6 +597,17 @@ async function sleepBounded(
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+/** An index of the source, as a load made it. */
+interface MadeIndex {
+  /** The source's part of it. */
+  readonly own: string;
+  /** The part the record held that this one was made of, where it was changed and
+   *  not built: another written in its place meanwhile is not to be written over. */
+  readonly of?: string;
+  /** A summary's totals of every source, once they are made. */
+  totals?: SummaryTotals;
 }
 
 /** The path of a record's ref, whatever package is deployed. */
@@ -759,9 +763,9 @@ async function commitNoopSlots(
 
 /**
  * Loads an external source of a composite record from a stored delivery object
- * (`deliveryHash`): by what the delivery changes, or by writing the source anew
- * in three stages, as this module's description says, and commits it over
- * whatever else the record's writers have made of it meanwhile.
+ * (`deliveryHash`): by the delta its program emits, or by writing the source's
+ * rows anew, as this module's description says, and commits it over whatever else
+ * the record's writers have made of it meanwhile.
  *
  * @remarks
  * A fed source is given each delivery once ({@link deliveryDue}): asked for one
@@ -817,7 +821,7 @@ export async function recordLoad(
     }
 
     // Validate delivery object exists and matches declared deliveryType before running any unit.
-    let deliveryMeta: { readonly type: EastTypeValue; readonly manifest: CollectionManifest | null; readonly small: boolean } | null;
+    let deliveryMeta: Awaited<ReturnType<typeof readDeliveryMeta>>;
     try {
       deliveryMeta = await readDeliveryMeta(storage, repo, deliveryHash);
     } catch (err) {
@@ -986,7 +990,7 @@ export async function recordLoad(
       /** Runs the load's own program: its output, or how the load ends. */
       const runProgram = (taskHash: string, inputs: string[]): Promise<{ output: string } | { end: RecordLoadOutcome }> => bounded(async (shared, timedOut) => {
         const inHash = inputsHash(inputs);
-        const result = await runner.execute(storage, taskHash, inputs, {
+        const result = await executeWhole(storage, runner, repo, taskHash, inputs, [baseSourcePrimary], {
           ...stageOptions(shared),
           ...(opts.onStdout !== undefined && { onStdout: opts.onStdout }),
           ...(opts.onStderr !== undefined && { onStderr: opts.onStderr }),
@@ -1002,16 +1006,27 @@ export async function recordLoad(
       });
 
       let newSourcePrimary: string | undefined;
-      const newSourceIndexes = new Map<string, string>();
-      const baseSummarySources = new Map<string, Map<string, string>>();
-      const candidateSummaryMerged = new Map<string, string>();
+      /** The source's part of each index, once made, and each summary's totals. */
+      const made = new Map<string, MadeIndex>();
+      /** Takes an index as changes left it: what they left of the part held, and of
+       *  a summary's totals held, each as it was where they left none. */
+      const changedTo = (idxName: string, own: string | undefined, merged: string | undefined): void => {
+        const held = baseState.indexes.get(idxName)!;
+        const of = held.sources.get(sourceName)!;
+        made.set(idxName, {
+          own: own ?? of, of,
+          ...(held.merged.type === 'some' && { totals: { kind: 'changed', merged: merged ?? held.merged.value, over: held.merged.value } }),
+        });
+      };
+      /** Counts what a step of the load that succeeded cost, and whether it ran. */
+      const ran = ({ cached, peakBytes: peak }: { readonly cached: boolean; readonly peakBytes?: number }): void => {
+        allCached &&= cached;
+        peakBytes = combinePeak(peakBytes, peak);
+      };
       let deltaHash: string | undefined;
 
-      // ── By its changes ──────────────────────────────────────────────────
-      const byChanges = deltaTask !== null && (mode === 'replace'
-        ? loadSpec.partition.type === 'none' && deliveryMeta.small && await isSmallManifest(storage, repo, baseSourcePrimary)
-        : !await rewritesSource(storage, repo, deliveryMeta.manifest, baseSourcePrimary));
-      if (byChanges) {
+      // ── By its delta ────────────────────────────────────────────────────
+      if (mode === 'patch' && deltaTask !== null && !await rewritesSource(storage, repo, deliveryMeta.manifest, baseSourcePrimary)) {
         if (!deltaTaskStored) {
           await storage.objects.writeMany(repo, [...(deltaTask.merge !== null ? [deltaTask.merge] : []), encodeTaskObject(deltaTask.task)]);
           deltaTaskStored = true;
@@ -1031,7 +1046,7 @@ export async function recordLoad(
           });
           if ('end' in patched) return patched.end;
           applied = patched.result;
-          peakBytes = combinePeak(peakBytes, patched.peakBytes);
+          ran(patched);
         } catch (err) {
           if (err instanceof ExternalSourceWriteError) return { kind: 'invalid', message: err.message, ...program! };
           // Written anew instead, where a summary's merge adds each source's
@@ -1042,14 +1057,8 @@ export async function recordLoad(
           deltaHash = emitted.output;
           newSourcePrimary = applied.sources.get(sourceName) ?? baseSourcePrimary;
           for (const idxName of indexNames) {
-            const baseIdx = baseState.indexes.get(idxName)!;
             const changed = applied.indexes.get(idxName);
-            const own = changed?.sources.get(sourceName) ?? baseIdx.sources.get(sourceName)!;
-            newSourceIndexes.set(idxName, own);
-            if (baseIdx.merged.type === 'some') {
-              baseSummarySources.set(idxName, new Map(baseIdx.sources).set(sourceName, own));
-              candidateSummaryMerged.set(idxName, changed?.merged ?? baseIdx.merged.value);
-            }
+            changedTo(idxName, changed?.sources.get(sourceName), changed?.merged);
           }
         }
       }
@@ -1100,38 +1109,56 @@ export async function recordLoad(
         if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
           return { kind: 'conflict', attempts: attempts.count };
         }
-        const stage2End = await bounded((all, timedOut) => runTogether(indexNames, OBJECT_CONCURRENCY, all, async (idxName, shared) => {
-          const indexTaskHash = await storage.objects.write(repo, encodeTaskObject(indexBuildTask(indexObjs.get(idxName)!)));
-          const inputs = [newSourcePrimary!];
-          const res = await runner.execute(storage, indexTaskHash, inputs, stageOptions(shared));
-          const end = await endOf(res, indexTaskHash, inputsHash(inputs), timedOut, `building index '${idxName}' for '${recordName}.${sourceName}': `);
-          if (end !== null) return end;
-          allCached = allCached && res.cached;
-          peakBytes = combinePeak(peakBytes, res.peakBytes);
-          newSourceIndexes.set(idxName, res.outputHash!);
-          return undefined;
-        }));
+        const stage2End = await bounded(async (all, timedOut) => {
+          const stepEnd = async ({ doing, taskHash, inputsHash: inHash, execution }: StepEnded): Promise<RecordLoadOutcome> =>
+            (await endOf(execution, taskHash, inHash, timedOut, `${doing} of '${recordName}.${sourceName}': `))!;
+          // A `source.loadDiff` whose rows are mostly as they were changes the indexes held
+          const rows = mode === 'patch' ? null
+            : await rowsMoved(storage, runner, repo, { held: baseSourcePrimary, written: newSourcePrimary! }, stageOptions(all));
+          if (rows?.kind === 'ended') return stepEnd(rows);
+          if (rows !== null) ran(rows);
+          return runTogether(indexNames, OBJECT_CONCURRENCY, all, async (idxName, shared) => {
+            const indexObj = indexObjs.get(idxName)!;
+            if (rows !== null) {
+              const { sources, merged } = baseState.indexes.get(idxName)!;
+              const held = { own: sources.get(sourceName)!, ...(merged.type === 'some' && { merged: merged.value }) };
+              const changed = await indexMoved(storage, runner, repo, idxName, indexObj, held, rows, stageOptions(shared));
+              if (changed?.kind === 'ended') return stepEnd(changed);
+              if (changed !== null) {
+                ran(changed);
+                changedTo(idxName, changed.own, changed.merged);
+                return undefined;
+              }
+            }
+            const indexTaskHash = await storage.objects.write(repo, encodeTaskObject(indexBuildTask(indexObj)));
+            const inputs = [newSourcePrimary!];
+            const res = await runner.execute(storage, indexTaskHash, inputs, stageOptions(shared));
+            const end = await endOf(res, indexTaskHash, inputsHash(inputs), timedOut, `building index '${idxName}' for '${recordName}.${sourceName}': `);
+            if (end !== null) return end;
+            ran(res);
+            made.set(idxName, { own: res.outputHash! });
+            return undefined;
+          });
+        });
         if (stage2End !== undefined) return stage2End;
         if (opts.signal?.aborted) return { kind: 'cancelled' };
 
-        // Stage 3: materialize candidate summary `merged` over `baseState` + `newSourceIndexes`
+        // Stage 3: each summary whose own part was built is merged from every source's part, as `baseState` holds the others'
         for (const idxName of indexNames) {
           if (opts.signal?.aborted) return { kind: 'cancelled' };
           if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
             return { kind: 'conflict', attempts: attempts.count };
           }
           const indexObj = indexObjs.get(idxName)!;
-          if (indexObj.form.type !== 'summary') continue;
-          const baseIdx = baseState.indexes.get(idxName)!;
-          const candSources = new Map(baseIdx.sources);
-          candSources.set(sourceName, newSourceIndexes.get(idxName)!);
+          const index = made.get(idxName)!;
+          if (indexObj.form.type !== 'summary' || index.totals !== undefined) continue;
+          const sources = new Map(baseState.indexes.get(idxName)!.sources).set(sourceName, index.own);
           const mergedEnd = await bounded(async (shared, timedOut) => {
-            const merged = await mergeSummaryManifests(storage, runner, repo, indexObj, candSources, stageOptions(shared));
+            const merged = await mergeSummaryManifests(storage, runner, repo, indexObj, sources, stageOptions(shared));
             const end = mergeEnd(merged, timedOut);
             if (end !== null || !('merged' in merged)) return end;
             allCached = allCached && (merged.cached ?? false);
-            baseSummarySources.set(idxName, candSources);
-            candidateSummaryMerged.set(idxName, merged.merged);
+            index.totals = { kind: 'summed', merged: merged.merged, sources };
             return null;
           });
           if (mergedEnd !== null) return mergedEnd;
@@ -1156,8 +1183,11 @@ export async function recordLoad(
 
         // If the SAME source moved concurrently (including ABA delivery/exec changes),
         // re-run from the outer loop so we never overwrite a newer load out of order,
-        // nor give the source again a delivery of this one's that landed.
-        if (latestState.sources.get(sourceName) !== baseSourcePrimary || loadedSince(held.versions, latest.ref.value.versions, sourceName)) {
+        // nor give the source again a delivery of this one's that landed. So too where
+        // its part of an index moved that this load changed: a reindex repaired it,
+        // and what was made of the one before would be written over the repair.
+        if (latestState.sources.get(sourceName) !== baseSourcePrimary || loadedSince(held.versions, latest.ref.value.versions, sourceName)
+          || [...made].some(([idxName, { of }]) => of !== undefined && latestState.indexes.get(idxName)!.sources.get(sourceName) !== of)) {
           retryOuter = true;
           break;
         }
@@ -1170,9 +1200,10 @@ export async function recordLoad(
         const newlyReconciledMerged: string[] = [];
         for (const idxName of indexNames) {
           const latestIdx = latestState.indexes.get(idxName)!;
-          const updatedSources = new Map(latestIdx.sources);
-          updatedSources.set(sourceName, newSourceIndexes.get(idxName)!);
-          if (latestIdx.merged.type === 'none') {
+          const index = made.get(idxName)!;
+          const updatedSources = new Map(latestIdx.sources).set(sourceName, index.own);
+          const { merged } = latestIdx;
+          if (merged.type === 'none') {
             nextIndexes.set(idxName, { index: latestIdx.index, sources: updatedSources, merged: none });
           } else {
             const reconciledEnd = await bounded(async (shared, timedOut) => {
@@ -1180,16 +1211,18 @@ export async function recordLoad(
                 storage,
                 runner,
                 repo,
+                idxName,
                 indexObjs.get(idxName)!,
-                baseSummarySources.get(idxName)!,
-                candidateSummaryMerged.get(idxName)!,
-                updatedSources,
+                index.totals!,
+                { sources: updatedSources, merged: merged.value },
                 sourceName,
                 stageOptions(shared),
               );
               const end = mergeEnd(reconciled, timedOut);
               if (end !== null || !('merged' in reconciled)) return end;
               if (reconciled.cached !== undefined) allCached = allCached && reconciled.cached;
+              // The next try, where another writer lands first, goes on from these
+              index.totals = reconciled.totals;
               newlyReconciledMerged.push(reconciled.merged);
               nextIndexes.set(idxName, { index: latestIdx.index, sources: updatedSources, merged: some(reconciled.merged) });
               return null;
@@ -1223,7 +1256,7 @@ export async function recordLoad(
         // is `commitHash` a root here, whose walk is the record's whole history.
         const newRoots = [
           newSourcePrimary!,
-          ...newSourceIndexes.values(),
+          ...[...made.values()].map(({ own }) => own),
           nextPrimary,
           ...newlyReconciledMerged,
           ...(deltaHash !== undefined ? [deltaHash] : []),

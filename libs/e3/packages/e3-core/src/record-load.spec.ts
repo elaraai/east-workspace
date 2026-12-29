@@ -6,9 +6,9 @@
 /**
  * Tests for the composite record external load engine (`record-load.ts`):
  * - `encodeFeedSlot` / `decodeFeedSlot` canonical round-trip (special chars, keypaths, empty)
- * - `source.loadDiff` (`replace`) and `source.load` (`patch`) by their changes (inserts, updates,
- *   deletes, `current`, entry & summary indexes, Tier 3 `verifyRecord` equivalence), however many
- *   changes a small delivery makes
+ * - `source.loadDiff` (`replace`) and `source.load` (`patch`) of a few rows (inserts, updates,
+ *   deletes, `current`, entry & summary indexes, Tier 3 `verifyRecord` equivalence), and a small
+ *   `source.load` by its changes, however many it makes (a `source.loadDiff`'s: `record-diff.spec.ts`)
  * - A `source.load` of a few rows of a large source: its program and a launch a collection, no index
  *   built, no row read in this process, `partition` or not (in pieces: `record-load-pieces.spec.ts`)
  * - A load by its changes that stopped at any of its launches, taken up again from what they left, or
@@ -558,22 +558,23 @@ describe('recordLoad, the composite load engine', () => {
       assert.equal(last?.commit.delta.type, 'some', 'it is made by its changes');
     }
 
-    // Every launch ran, and its worker lost it before the commit: whatever a
-    // launch had made that is gone when the load is taken up is made again
+    // Every launch ran, and its worker lost it before the commit: whatever an
+    // execution had made that is gone when the load is taken up is made again,
+    // and nothing else is
     const { readObject, readHead } = gcObjectReaders(storage, repo);
     const reached = (hash: string): Promise<Set<string>> => markReachable(readObject, new Set([hash]), { readHead });
-    for (const launch of [1, 2, 3, 4]) {
+    for (const [of, segment] of [0, 1, 2, 3, 4].flatMap((of) => [[of, true], [of, false]] as const)) {
       const rows = next();
       await load('plain', ...rows, { on: heard(), ends: 'fenced', beforeCommit: () => Promise.resolve(false) });
-      const { inputs, kind, result } = ran[launch]!;
-      assert.equal(kind, 'patch');
+      const { asked, inputs, kind, result } = ran[of]!;
+      assert.equal(kind, of === 0 ? 'dict' : 'patch');
       const held = await reached(inputs[0]!);
-      const [gone] = [...await reached(result.outputHash!)].filter((hash) => !held.has(hash) && hash !== result.outputHash);
+      const gone = segment ? [...await reached(result.outputHash!)].find((hash) => !held.has(hash) && hash !== result.outputHash) : result.outputHash;
       rmSync(objectPath(repo, gone!));
 
       await load('plain', ...rows, { on: heard() });
-      assert.deepEqual(ran.map((execution) => execution.result.cached), [true, true, true, true, true, false, false, false, false, false],
-        `a segment of launch ${launch} is gone: the load is served, looks, and runs all of it again`);
+      assert.equal(ran.length, 6, `${segment ? 'a segment' : 'the manifest'} of execution ${of} is gone: the load is served, looks, and runs that one again`);
+      assert.deepEqual(ran.filter((execution) => !execution.result.cached).map((execution) => execution.asked), [asked]);
       const ref = await storage.datasets.read(repo, 'ws-taken-up', 'records/jobs_held');
       assert.ok(ref?.type === 'value');
       const names = [...await reached(ref.value.hash)];
@@ -725,10 +726,10 @@ describe('recordLoad, the composite load engine', () => {
     const onC = { runner: { runtime: 'east-c' as const, platforms: [] } };
     const jobs = e3.recordComposite('jobs_fallback', JobRow, {
       sources: (source) => ({
-        erp: source.loadDiff(IntegerType, IntegerType, ($, count, emit) => {
+        erp: source.load(IntegerType, IntegerType, ($, count, _current, emit) => {
           const i = $.let(0n);
           $.while(i.less(count), ($) => {
-            $(emit(i, {
+            $(emit.set(i, {
               status: 'open',
               hours: 1n,
               start: some(DAY_0),
@@ -925,9 +926,9 @@ describe('recordLoad, the composite load engine', () => {
     const DeliveryArray = ArrayType(ErpRow);
     const jobs = e3.recordComposite('jobs_cancel_stages', JobRow, {
       sources: (source) => ({
-        erp_delta: source.loadDiff(StringType, DeliveryArray, ($, rows, emit) => {
+        erp_delta: source.load(StringType, DeliveryArray, ($, rows, _current, emit) => {
           $.for(rows, ($, row) => {
-            $(emit(row.id, { status: row.status, hours: row.hours, start: some(DAY_0), end: some(DAY_0_END) }));
+            $(emit.set(row.id, { status: row.status, hours: row.hours, start: some(DAY_0), end: some(DAY_0_END) }));
           });
         }),
         erp_part: source.loadDiff(StringType, DeliveryArray, ($, rows, emit) => {

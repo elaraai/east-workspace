@@ -14,8 +14,8 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import {
-  ArrayType, DictType, East, FunctionType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, encodeBeast2For, encodeEastIR,
-  equalFor, none, printFor, some, toEastTypeValue, variant,
+  ArrayType, DictType, East, FloatType, FunctionType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, diffFor,
+  encodeBeast2For, encodeEastIR, equalFor, none, printFor, some, toEastTypeValue, variant,
   type EastType, type ValueTypeOf, type option,
 } from '@elaraai/east';
 import {
@@ -23,7 +23,9 @@ import {
 } from '@elaraai/e3-types';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { computeHash } from './objects.js';
-import { deltaMerge, deltaRoute, storedRelay, summaryNet, totalsMoved, type DeltaArm, type PatchProgram } from './record-delta-programs.js';
+import {
+  deltaMerge, deltaRoute, entriesMoved, rowsNotIn, storedRelay, summaryNet, totalsMoved, type DeltaArm, type PatchProgram, type RangeProgram,
+} from './record-delta-programs.js';
 import { summaryFold } from './record-fold.js';
 import { LocalStorage } from './storage/local/index.js';
 import { createTestRepo, removeTestRepo } from './test-helpers.js';
@@ -159,24 +161,114 @@ describe('the programs of a stored change, as e3 runs them', () => {
     });
   });
 
-  describe("what one source's totals moved by", () => {
-    const totalsOf = async (entries: [ValueTypeOf<typeof TotalKey>, Totals][]): Promise<string> =>
-      datasetWrite(storage, repo, new SortedMap(entries, compareFor(TotalKey)), TotalsType);
-    const TOTALS = toEastTypeValue(TotalsType);
+  describe('what became of a collection between two versions of it', () => {
+    /** What a program gives of two stored versions, between two keys. */
+    const moved = async (
+      type: DictType<EastType, EastType>, program: RangeProgram, versions: string[], from: option<unknown> = none, to: option<unknown> = none,
+    ): ReturnType<typeof run> => emitted(type, program, [...versions, await storage.objects.write(repo, program.encodeBounds({ from, to }))]);
 
-    it('gives each total that differs what it changed by, one that came or went whole, and none that is as it was', async () => {
-      const before = await totalsOf([total('gone', 2n, 20n), total('less', 5n, 50n), total('more', 1n, 10n), total('same', 3n, 30n), total('time', 4n, 40n)]);
-      const after = await totalsOf([total('come', 6n, 60n), total('less', 2n, 50n), total('more', 9n, 11n), total('same', 3n, 30n), total('time', 4n, 0n)]);
-      holds(TotalsType, await emitted(TotalsType, totalsMoved(TOTALS), [before, after]),
-        [total('come', 6n, 60n), total('gone', -2n, -20n), total('less', -3n, 0n), total('more', 8n, 1n), total('time', 0n, -40n)]);
-      holds(TotalsType, await emitted(TotalsType, totalsMoved(TOTALS), [before, before]), []);
-      assert.deepEqual(totalsMoved(TOTALS).fold, summaryFold(toEastTypeValue(TotalKey)));
+    describe("a summary's totals", () => {
+      const totalsOf = async (entries: [ValueTypeOf<typeof TotalKey>, Totals][]): Promise<string> =>
+        datasetWrite(storage, repo, new SortedMap(entries, compareFor(TotalKey)), TotalsType);
+      const program = totalsMoved(toEastTypeValue(TotalsType));
+      const was = [total('gone', 2n, 20n), total('less', 5n, 50n), total('more', 1n, 10n), total('same', 3n, 30n), total('time', 4n, 40n)];
+      const is = [total('come', 6n, 60n), total('less', 2n, 50n), total('more', 9n, 11n), total('same', 3n, 30n), total('time', 4n, 0n)];
+      const changes = [total('come', 6n, 60n), total('gone', -2n, -20n), total('less', -3n, 0n), total('more', 8n, 1n), total('time', 0n, -40n)];
+
+      it('gives each total that differs what it changed by, one that came or went whole, and none that is as it was', async () => {
+        const [before, after] = [await totalsOf(was), await totalsOf(is)];
+        holds(TotalsType, await moved(TotalsType, program, [before, after]), changes);
+        holds(TotalsType, await moved(TotalsType, program, [before, before]), []);
+        assert.deepEqual(program.fold, summaryFold(toEastTypeValue(TotalKey)));
+      });
+
+      it('gives those from one key up to another, the first in and the last out', async () => {
+        const versions = [await totalsOf(was), await totalsOf(is)];
+        const at = (ik: string): option<unknown> => some({ ik, k: null });
+        holds(TotalsType, await moved(TotalsType, program, versions, at('gone'), at('more')), changes.slice(1, 3));
+        holds(TotalsType, await moved(TotalsType, program, versions, none, at('gone')), changes.slice(0, 1));
+        holds(TotalsType, await moved(TotalsType, program, versions, at('lesser')), changes.slice(3));
+      });
+
+      it('is of totals and nothing else', () => {
+        for (const type of [EntriesType, ArrayType(RecordSummaryTotalsType)]) {
+          assert.throws(() => totalsMoved(toEastTypeValue(type)), /a summary's totals are a Dict of what each comes to, not /);
+        }
+      });
     });
 
-    it('is of totals and nothing else', () => {
-      for (const type of [EntriesType, ArrayType(RecordSummaryTotalsType)]) {
-        assert.throws(() => totalsMoved(toEastTypeValue(type)), /a summary's totals are a Dict of what each comes to, not /);
-      }
+    describe("an index's entries", () => {
+      const program = entriesMoved(toEastTypeValue(EntriesType));
+      const OpsType = DictType(EntryKey, patchOpsType(EntriesType));
+      const entry = (ik: string, id: string): ValueTypeOf<typeof EntryKey> => ({ ik, k: variant('erp', id) });
+      const entriesOf = async (entries: [ValueTypeOf<typeof EntryKey>, bigint][]): Promise<string> =>
+        datasetWrite(storage, repo, new SortedMap(entries, compareFor(EntryKey)), EntriesType);
+      const was: [ValueTypeOf<typeof EntryKey>, bigint][] = [[entry('P1', 'gone'), 1n], [entry('P1', 'same'), 2n], [entry('P2', 'moved'), 3n], [entry('P3', 'worth'), 4n]];
+      const is: [ValueTypeOf<typeof EntryKey>, bigint][] = [[entry('P1', 'come'), 9n], [entry('P1', 'same'), 2n], [entry('P3', 'moved'), 3n], [entry('P3', 'worth'), 5n]];
+      const operations = [
+        [entry('P1', 'come'), variant('insert', 9n)], [entry('P1', 'gone'), variant('delete', 1n)], [entry('P2', 'moved'), variant('delete', 3n)],
+        [entry('P3', 'moved'), variant('insert', 3n)], [entry('P3', 'worth'), variant('update', diffFor(IntegerType)(4n, 5n))],
+      ] as const;
+
+      it('gives an operation for each entry that came, went or changed, and none for one that is as it was', async () => {
+        const [before, after] = [await entriesOf(was), await entriesOf(is)];
+        holds(OpsType, await moved(EntriesType, program, [before, after]), operations);
+        holds(OpsType, await moved(EntriesType, program, [after, after]), []);
+        assert.equal(program.fold, null);
+      });
+
+      it('gives those from one key up to another, the first in and the last out, though an entry moved past the edge', async () => {
+        const versions = [await entriesOf(was), await entriesOf(is)];
+        holds(OpsType, await moved(EntriesType, program, versions, none, some(entry('P2', 'moved'))), operations.slice(0, 2));
+        holds(OpsType, await moved(EntriesType, program, versions, some(entry('P2', 'moved')), some(entry('P3', 'worth'))), operations.slice(2, 4));
+        holds(OpsType, await moved(EntriesType, program, versions, some(entry('P3', 'worth'))), operations.slice(4));
+      });
+
+      it('replaces an entry that comes to hold one list in two places, though it is equal: it is stored otherwise', async () => {
+        const PairType = StructType({ planned: ArrayType(IntegerType), done: ArrayType(IntegerType) });
+        const PairsType = DictType(StringType, PairType);
+        const list = [1n, 5n];
+        const [two, one] = [{ planned: [1n, 5n], done: [1n, 5n] }, { planned: list, done: list }];
+        const stored = (pair: ValueTypeOf<typeof PairType>): Promise<string> => datasetWrite(storage, repo, new SortedMap([['a', pair]]), PairsType);
+        const [before, after] = [await stored(two), await stored(one)];
+        assert.notEqual(before, after, 'equal values, stored as other bytes');
+        const answer = await moved(PairsType, entriesMoved(toEastTypeValue(PairsType)), [before, after]);
+        holds(DictType(StringType, patchOpsType(PairsType)), answer, [['a', variant('update', variant('replace', { before: two, after: one }))]]);
+        // So is the row it is made of
+        holds(PairsType, await run(rowsNotIn(toEastTypeValue(PairsType)), [after, before], null), [['a', one]]);
+        holds(PairsType, await run(rowsNotIn(toEastTypeValue(PairsType)), [after, after], null), []);
+      });
+
+      it('is of a Dict and nothing else', () => {
+        assert.throws(() => entriesMoved(toEastTypeValue(ArrayType(IntegerType))), /an index's entries are a Dict, not \.Array/);
+      });
+    });
+  });
+
+  describe('the rows another version of a source does not hold as they are', () => {
+    const program = rowsNotIn(toEastTypeValue(JobsType));
+    const rowsOf = async (rows: [string, bigint][]): Promise<string> =>
+      datasetWrite(storage, repo, new SortedMap(rows.map(([id, hours]) => [variant('erp', id), row('P1', hours)] as const), compareFor(KeyType)), JobsType);
+    const at = (id: string, hours: bigint): [unknown, unknown] => [variant('erp', id), row('P1', hours)];
+
+    it('are the ones that came one way round, and the ones that went the other, each as it is', async () => {
+      const [was, is, empty] = [await rowsOf([['a', 1n], ['b', 2n], ['c', 3n]]), await rowsOf([['b', 2n], ['c', 4n], ['d', 5n]]), await rowsOf([])];
+      holds(JobsType, await run(program, [is, was], null), [at('c', 4n), at('d', 5n)]);
+      holds(JobsType, await run(program, [was, is], null), [at('a', 1n), at('c', 3n)]);
+      holds(JobsType, await run(program, [is, is], null), []);
+      holds(JobsType, await run(program, [is, empty], null), [at('b', 2n), at('c', 4n), at('d', 5n)]);
+      holds(JobsType, await run(program, [empty, is], null), []);
+    });
+
+    it('are those that would be stored as other bytes: a zero of another sign, and not a number that is none', async () => {
+      const Floats = DictType(StringType, FloatType);
+      const floats = (values: [string, number][]): Promise<string> => datasetWrite(storage, repo, new SortedMap(values), Floats);
+      const answer = await run(rowsNotIn(toEastTypeValue(Floats)), [await floats([['nan', NaN], ['zero', -0]]), await floats([['nan', NaN], ['zero', 0]])], null);
+      holds(Floats, answer, [['zero', -0]]);
+    });
+
+    it('are of a Dict and nothing else', () => {
+      assert.throws(() => rowsNotIn(toEastTypeValue(ArrayType(JobType))), /a source's rows are a Dict, not \.Array/);
     });
   });
 
