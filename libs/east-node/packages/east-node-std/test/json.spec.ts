@@ -29,6 +29,7 @@ const SPLIT_UTF8_PATH = join(tmpdir(), "json-split-utf8.json");
 const FEFF_STRING_PATH = join(tmpdir(), "json-feff-string.json");
 const CLOSED_PATH = join(tmpdir(), "json-closed.json");
 const TRAILING_PATH = join(tmpdir(), "json-trailing.json");
+const FOLLOWED_PATH = join(tmpdir(), "json-followed.json");
 const STREAM_PROBE_PATH = join(tmpdir(), "json-stream-probe.json");
 
 /**
@@ -54,12 +55,16 @@ const REFUSALS = {
     closedNext: exactly("json_next: no open JSON reader for this handle"),
     closedClose: exactly("json_close: no open JSON reader for this handle"),
     exhausted: exactly("json_next: the reader is exhausted"),
+    exhaustedInside: exactly("json_next: /data: the reader is exhausted"),
     badValueTextInt: exactly('json_value_text: /meta/v: "not-an-integer" is not a 64-bit integer in East JSON\'s form'),
     badValueTextMissing: exactly('json_value_text: no member "missing"'),
     trailingProse: exactly('json_value_text: expected end of document, got "a" at byte 12'),
     trailingValue: exactly("json_value_text: expected end of document, got an object at byte 9"),
     trailingBracket: exactly('json_value_text: expected end of document, got "}" at byte 9'),
     trailingInFile: exactly("json_value: expected end of document, got a number at byte 10"),
+    emptyArray: exactly('json_next: /0: expected Integer as a quoted decimal string, got "]"'),
+    afterEmptyArrayMore: exactly("json_more: expected end of document, got an array at byte 3"),
+    afterEmptyArrayNext: exactly("json_next: expected end of document, got an array at byte 3"),
     impossibleCase: exactly("json_value_text: /impossible: Never has no values, so no document satisfies it"),
     badSchemaDraft: exactly('json_schema: unsupported draft "draft-04"; expected "2020-12", "draft-07", or "openapi-3.0"'),
 };
@@ -365,6 +370,31 @@ const REJECTED_ON_OPEN: [string, string, string][] = [
  */
 const DEEP_MIXED = "{\"a\":[".repeat(1500) + "1" + "]}".repeat(1500);
 const DEEP_MIXED_DOC = `{"junk":${DEEP_MIXED},"data":[]}`;
+
+const IntEntry = StructType({ key: StringType, value: IntegerType });
+
+/**
+ * Whole documents of one element with something after them, and what a reader
+ * that goes through the document says of it, once the element is read.
+ */
+const FOLLOWED: [string, EastType, string, string][] = [
+    ["a second document after an array", IdStruct, '[{"id":"1"}]\n[{"id":"2"}]',
+        "expected end of document, got an array at byte 13"],
+    ["words after an array", IdStruct, '[{"id":"1"}] and so on',
+        'expected end of document, got "a" at byte 13'],
+    ["a stray bracket after an array", IdStruct, '[{"id":"1"}]]',
+        'expected end of document, got "]" at byte 12'],
+    ["a second document after an object", IntEntry, '{"a":"1"}{"b":"2"}',
+        "expected end of document, got an object at byte 9"],
+    ["words after an object", IntEntry, '{"a":"1"} true and so on',
+        "expected end of document, got a boolean at byte 10"],
+    ["a stray bracket after an object", IntEntry, '{"a":"1"} }',
+        'expected end of document, got "}" at byte 10'],
+];
+
+/** Every order in which `more` (true) and `next` (false) can be asked four times. */
+const FOUR_CALLS: boolean[][] = Array.from({ length: 16 }, (_, order) =>
+    [0, 1, 2, 3].map(call => ((order >> call) & 1) === 0));
 
 /** Every payload the published contract includes, read as element 0 of an array. */
 const ACCEPTED: [EastType, string][] = [
@@ -742,6 +772,89 @@ describeEast("Json platform functions", (test) => {
         $(Assert.equal(Json.valueText(IntStruct, ' {"v":"1"} \n\t\r ', "").v, 1n));
         $(Assert.equal(Json.valueText(IntegerType, '{"v":"1"} and then prose', "/v"), 1n));
         $(Assert.equal(Json.value(IntegerType, path, "/v"), 1n));
+    });
+
+    // The same of a document gone through an element at a time, in whatever
+    // order it is asked: what follows is refused each time, so no program
+    // takes the first of two documents for the whole file.
+    for (const [name, type, doc, message] of FOLLOWED) {
+        const more = exactly(`json_more: ${message}`);
+        const next = exactly(`json_next: ${message}`);
+        test(`refuses ${name}, from text and from a file, on every runtime`, $ => {
+            const orders = $.const(FOUR_CALLS, ArrayType(ArrayType(BooleanType)));
+            $.for(orders, ($, calls) => {
+                const handle = $.let(Json.openText(doc, ""));
+                $(Json.next(type, handle));
+                $.for(calls, ($, asksMore) => {
+                    $.if(asksMore, $ => {
+                        $(Assert.throws(Json.more(handle), more));
+                    }).else($ => {
+                        $(Assert.throws(Json.next(type, handle), next));
+                    });
+                });
+                $(Json.close(handle));
+            });
+            const path = $.let(FOLLOWED_PATH);
+            $(FileSystem.writeFile(path, doc));
+            const file = $.let(Json.open(path, ""));
+            $(Json.next(type, file));
+            $(Assert.throws(Json.more(file), more));
+            $(Json.close(file));
+        });
+    }
+
+    test("a program that leaves out the rows it cannot read is refused a second document, on every runtime", $ => {
+        const handle = $.let(Json.openText('["1","x","3"] ["4"]', ""));
+        const rows = $.let([], ArrayType(IntegerType));
+        const turns = $.let(0n);
+        const refusal = $.let("");
+        $.try($ => {
+            $.while(Json.more(handle), ($, label) => {
+                $.assign(turns, turns.add(1n));
+                // One turn for each row and one more, so a loop that would not end fails instead.
+                $.if(East.greater(turns, 4n), $ => { $.break(label); });
+                $.try($ => {
+                    $(rows.pushLast(Json.next(IntegerType, handle)));
+                }).catch(() => {});
+            });
+        }).catch(($, message) => {
+            $.assign(refusal, message);
+        });
+        $(Json.close(handle));
+        $(Assert.equal(refusal, "json_more: expected end of document, got an array at byte 14"));
+        $(Assert.equal(rows, [1n, 3n]));
+        $(Assert.equal(turns, 3n));
+    });
+
+    test("refuses what follows an empty array, on every runtime", $ => {
+        const asked = $.let(Json.openText('[] ["1"]', ""));
+        $(Assert.throws(Json.more(asked), REFUSALS.afterEmptyArrayMore));
+        $(Assert.throws(Json.next(IntegerType, asked), REFUSALS.afterEmptyArrayNext));
+        $(Json.close(asked));
+        // Asked for an element first, `next` meets the bracket where the element would be.
+        const taken = $.let(Json.openText('[] ["1"]', ""));
+        $(Assert.throws(Json.next(IntegerType, taken), REFUSALS.emptyArray));
+        $(Assert.throws(Json.more(taken), REFUSALS.afterEmptyArrayMore));
+        $(Json.close(taken));
+    });
+
+    test("a container is done where only white space follows it, or where it is not the whole document, on every runtime", $ => {
+        const spaced = $.let(Json.openText('[{"id":"1"}] \n\t\r ', ""));
+        $(Json.next(IdStruct, spaced));
+        $(Assert.equal(Json.more(spaced), false));
+        $(Assert.equal(Json.more(spaced), false));
+        $(Assert.throws(Json.next(IdStruct, spaced), REFUSALS.exhausted));
+        $(Json.close(spaced));
+        // Past a container inside a document nothing is examined.
+        const inside = $.let(Json.openText('{"data":[{"id":"1"}],"meta":1} and so on', "/data"));
+        $(Json.next(IdStruct, inside));
+        $(Assert.equal(Json.more(inside), false));
+        $(Assert.throws(Json.next(IdStruct, inside), REFUSALS.exhaustedInside));
+        $(Json.close(inside));
+        // Nor is it where the reader is closed before its last element.
+        const left = $.let(Json.openText('[{"id":"1"},{"id":"2"}] ["3"]', ""));
+        $(Json.next(IdStruct, left));
+        $(Json.close(left));
     });
 
     test("a Variant with a case that has no values reads as its other cases, on every runtime", $ => {

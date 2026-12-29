@@ -63,6 +63,10 @@ def _read_one(reader: JsonReader, typ: EastType, pointer: str) -> Any:
 def json_open(path: str, pointer: str) -> str:
     """Open a JSON file and position a reader on the container to iterate.
 
+    Opened at ``""``, the container is the whole document, and
+    :func:`json_more` refuses anything but white space after it; opened at a
+    pointer, what follows the container is not examined.
+
     Args:
         path: ``String`` (``str``) - the file to read.
         pointer: ``String`` (``str``) - RFC 6901 pointer to the container,
@@ -86,6 +90,9 @@ def json_open(path: str, pointer: str) -> str:
 @platform_function(name="json_open_text", inputs=[StringType, StringType], output=StringType)
 def json_open_text(text: str, pointer: str) -> str:
     """Open an in-memory JSON payload, as :func:`json_open` opens a file.
+
+    What follows the container is refused at ``""``, and not examined at a
+    pointer.
 
     Args:
         text: ``String`` (``str``) - the document.
@@ -111,6 +118,9 @@ def json_more(handle: str) -> bool:
     A predicate, not an advance: :func:`json_next` moves the cursor, so the two
     need not alternate and asking twice is harmless.
 
+    False says that the container is done, and at ``""`` that the document has
+    ended with it. Of a container at a pointer, what follows is not examined.
+
     Args:
         handle: ``String`` (``str``) - a handle from :func:`json_open`.
 
@@ -118,7 +128,9 @@ def json_more(handle: str) -> bool:
         ``Boolean`` (``bool``) - ``True`` while elements remain.
 
     Raises:
-        RuntimeError: If the handle is not open, or the document is malformed.
+        RuntimeError: If the handle is not open, the document is malformed, or
+            the reader was opened at ``""`` and something other than white space
+            follows the container, naming it and the byte it starts at.
     """
     try:
         return _get(handle, "json_more").more()

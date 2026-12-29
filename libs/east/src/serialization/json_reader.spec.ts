@@ -149,6 +149,147 @@ describe("JsonReader / AsyncJsonReader / decodeJsonElementsFor / decodeJsonValue
     await assert.rejects(async () => decodeJsonValueFor(StringType)(asyncOneByteChunks(doc)), { name: "JsonReadError", message });
   });
 
+  test("what follows a container that is the whole document is refused in whatever order it is asked for, however the bytes arrive", async () => {
+    const EntryType = StructType({ key: StringType, value: IntegerType });
+    const followed: [typeof IntegerType | typeof EntryType, string, string][] = [
+      [IntegerType, '["1"]\n["2"]', "expected end of document, got an array at byte 6"],
+      [IntegerType, '["1"] and so on', 'expected end of document, got "a" at byte 6'],
+      [IntegerType, '["1"]]', 'expected end of document, got "]" at byte 5'],
+      [EntryType, '{"a":"1"}{"b":"2"}', "expected end of document, got an object at byte 9"],
+      [EntryType, '{"a":"1"} }', 'expected end of document, got "}" at byte 10'],
+    ];
+    for (const [type, doc, message] of followed) {
+      const refusal = { name: "JsonReadError", message };
+      // Every order in which `more` and `next` can be asked four times.
+      for (let order = 0; order < 16; order++) {
+        const plain = JsonReader.open(oneByteChunks(enc.encode(doc)));
+        const waiting = await AsyncJsonReader.open(asyncOneByteChunks(enc.encode(doc)));
+        plain.next(type);
+        await waiting.next(type);
+        for (let call = 0; call < 4; call++) {
+          if ((order >> call) & 1) {
+            assert.throws(() => plain.next(type), refusal);
+            await assert.rejects(async () => waiting.next(type), refusal);
+          } else {
+            assert.throws(() => plain.more(), refusal);
+            await assert.rejects(async () => waiting.more(), refusal);
+          }
+        }
+        plain.close();
+        await waiting.close();
+      }
+    }
+  });
+
+  test("a container is done where only white space follows it, or where it is not the whole document", async () => {
+    for (const [doc, pointer, message] of [
+      ['["1"] \n\t\r ', "", "the reader is exhausted"],
+      ['{"data":["1"],"meta":2} and so on', "/data", "/data: the reader is exhausted"],
+    ] as const) {
+      const exhausted = { name: "JsonReadError", message };
+      const plain = JsonReader.open(oneByteChunks(enc.encode(doc)), pointer);
+      const waiting = await AsyncJsonReader.open(asyncOneByteChunks(enc.encode(doc)), pointer);
+      assert.equal(plain.next(IntegerType), 1n);
+      assert.equal(await waiting.next(IntegerType), 1n);
+      assert.throws(() => plain.next(IntegerType), exhausted);
+      await assert.rejects(async () => waiting.next(IntegerType), exhausted);
+      for (let call = 0; call < 2; call++) {
+        assert.equal(plain.more(), false);
+        assert.equal(await waiting.more(), false);
+      }
+      plain.close();
+      await waiting.close();
+    }
+  });
+
+  test("a look for the end of the document that white space past the limit cuts short is taken up again", async () => {
+    const doc = enc.encode(`["1"]${" ".repeat(100)}["2"]`);
+    const limit = { name: "JsonReadError", message: "value exceeds maximum size of 60 bytes" };
+    const refusal = { name: "JsonReadError", message: "expected end of document, got an array at byte 105" };
+    const plain = JsonReader.open(oneByteChunks(doc), "", { maxSkipBytes: 60 });
+    const waiting = await AsyncJsonReader.open(asyncOneByteChunks(doc), "", { maxSkipBytes: 60 });
+    assert.equal(plain.next(IntegerType), 1n);
+    assert.equal(await waiting.next(IntegerType), 1n);
+    assert.throws(() => plain.more(), limit);
+    await assert.rejects(async () => waiting.more(), limit);
+    // Neither says that the document has ended: the rest of it is looked at.
+    assert.throws(() => plain.more(), refusal);
+    await assert.rejects(async () => waiting.next(IntegerType), refusal);
+    plain.close();
+    await waiting.close();
+  });
+
+  test("a look for the end of the document that a failed read cuts short is taken up again", async () => {
+    // A source whose second read fails once and can be made again.
+    const reads = (...texts: string[]): () => IteratorResult<Uint8Array, undefined> => {
+      let read = 0;
+      let failed = false;
+      return () => {
+        if (read === 1 && !failed) {
+          failed = true;
+          throw new Error("the read failed");
+        }
+        const text = texts[read++];
+        return text === undefined ? { value: undefined, done: true } : { value: enc.encode(text), done: false };
+      };
+    };
+    const refusal = { name: "JsonReadError", message: "expected end of document, got an array at byte 6" };
+
+    const plain = JsonReader.open({ [Symbol.iterator]: () => ({ next: reads('["1"]', " ", '["2"]') }) });
+    assert.equal(plain.next(IntegerType), 1n);
+    assert.throws(() => plain.more(), /the read failed/);
+    assert.throws(() => plain.more(), refusal);
+    plain.close();
+
+    const next = reads('["1"]', " ", '["2"]');
+    const waiting = await AsyncJsonReader.open({ [Symbol.asyncIterator]: () => ({ next: async () => next() }) });
+    assert.equal(await waiting.next(IntegerType), 1n);
+    await assert.rejects(async () => waiting.more(), /the read failed/);
+    await assert.rejects(async () => waiting.next(IntegerType), refusal);
+    await waiting.close();
+
+    const ended = JsonReader.open({ [Symbol.iterator]: () => ({ next: reads('["1"]', " ") }) });
+    assert.equal(ended.next(IntegerType), 1n);
+    assert.throws(() => ended.more(), /the read failed/);
+    assert.equal(ended.more(), false);
+    ended.close();
+  });
+
+  test("the last more of a whole document waits for its source to end", async () => {
+    let end = (): void => {};
+    const open = new Promise<void>((resolve) => { end = resolve; });
+    async function* source(): AsyncGenerator<Uint8Array> {
+      yield enc.encode('["1"]');
+      await open;
+    }
+    const reader = await AsyncJsonReader.open(source());
+    assert.equal(await reader.next(IntegerType), 1n);
+    let answered = false;
+    const more = reader.more().then((answer) => {
+      answered = true;
+      return answer;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(answered, false);
+    end();
+    assert.equal(await more, false);
+    await reader.close();
+  });
+
+  test("a reader in front of a value reads several in turn, a document a line", async () => {
+    const lines = enc.encode('"1"\n"2"\n"3"\n');
+    const plain = JsonReader.openValue(oneByteChunks(lines));
+    const waiting = await AsyncJsonReader.openValue(asyncOneByteChunks(lines));
+    for (const value of [1n, 2n, 3n]) {
+      assert.equal(plain.readValue(IntegerType), value);
+      assert.equal(await waiting.readValue(IntegerType), value);
+    }
+    plain.expectEnd();
+    await waiting.expectEnd();
+    plain.close();
+    await waiting.close();
+  });
+
   test("rejects split invalid UTF-8 sequence 0xC2 'a' 0x80 (value, object key, and skipped string)", async () => {
     // ["\xc2a\x80"]
     const badVal = new Uint8Array([0x5b, 0x22, 0xc2, 0x61, 0x80, 0x22, 0x5d]);

@@ -3256,7 +3256,9 @@ struct EastJsonReader {
     char *failed_at; /* the pointer of the last failure; NULL when none is held */
     size_t index;    /* index within the array being iterated */
     bool started;    /* iteration has begun, so a separator is due */
-    char container;  /* '[', '{', or 0 once exhausted */
+    char container;  /* '[', '{', or 0 once closed */
+    bool whole;      /* opened at "", so the document ends with its container */
+    bool ending;     /* that container has closed: what follows is looked at */
 };
 
 /* How many code points of an offending value a message quotes before an
@@ -4736,6 +4738,7 @@ EastJsonReader *east_json_reader_open_ex(const char *data, size_t len, const cha
     }
     r->p.pos++;
     r->container = c;
+    r->whole = pt[0] == '\0';
     return r;
 }
 
@@ -4745,16 +4748,31 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
     return east_json_reader_open_ex(data, len, pointer, enter, NULL, error_out);
 }
 
-bool east_json_reader_more(EastJsonReader *r)
+/* Closes the container being iterated where its closing bracket is at the
+ * cursor, and says whether it did: the one place a container closes. The
+ * container of a reader opened at "" is the document, which has yet to end. */
+static bool jr_close_container(EastJsonReader *r)
 {
-    if (!r || r->container == 0) return false;
-    char close = r->container == '[' ? ']' : '}';
-    if (jp_peek(&r->p) == close) {
-        r->p.pos++;
-        r->container = 0;
-        return false;
-    }
+    if (jp_peek(&r->p) != (r->container == '[' ? ']' : '}')) return false;
+    r->p.pos++;
+    r->container = 0;
+    r->ending = r->whole;
     return true;
+}
+
+bool east_json_reader_more(EastJsonReader *r, char **error_out)
+{
+    if (error_out) *error_out = NULL;
+    if (!r) return false;
+    if (r->container != 0 && !jr_close_container(r)) return true;
+    return r->ending && !east_json_reader_expect_end(r, error_out);
+}
+
+/* Refuses a read once the container has closed. */
+static EastValue *jr_fail_closed(EastJsonReader *r, char **error_out)
+{
+    if (r->ending && !east_json_reader_expect_end(r, error_out)) return NULL;
+    return jr_fail(r, error_out, "the reader is exhausted");
 }
 
 EastValue *east_json_reader_next(EastJsonReader *r, EastType *type, char **error_out)
@@ -4768,7 +4786,7 @@ EastValue *east_json_reader_next(EastJsonReader *r, EastType *type, char **error
         return NULL;
     }
     jr_begin(r);
-    if (r->container == 0) return jr_fail(r, error_out, "the reader is exhausted");
+    if (r->container == 0) return jr_fail_closed(r, error_out);
 
     /* An object's members arrive as {key, value} structs, which is what a
      * Dict output needs. The two fields may be declared in either order — the
@@ -4800,14 +4818,10 @@ EastValue *east_json_reader_next(EastJsonReader *r, EastType *type, char **error
     /* The separator belongs to the advance, not to the predicate, so reading
      * two elements in a row needs no `more` between them. */
     if (r->started) {
-        char close = r->container == '[' ? ']' : '}';
-        if (jp_peek(&r->p) == close) {
-            r->p.pos++;
-            r->container = 0;
-            return jr_fail(r, error_out, "the reader is exhausted");
-        }
+        if (jr_close_container(r)) return jr_fail_closed(r, error_out);
         if (!jp_match(&r->p, ',')) {
-            return jr_fail(r, error_out, "expected \",\" or \"%c\"", close);
+            return jr_fail(r, error_out, "expected \",\" or \"%c\"",
+                           r->container == '[' ? ']' : '}');
         }
     }
     r->started = true;

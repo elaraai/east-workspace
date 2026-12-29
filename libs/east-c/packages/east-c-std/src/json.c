@@ -306,7 +306,15 @@ static EvalResult json_more(EastValue **args, size_t num_args, EastType **input_
     (void)output_type;
     JsonHandle *h = json_get(args[0]);
     if (!h) return json_error("json_more", "no open JSON reader for this handle");
-    return east_std_ok(east_boolean(east_json_reader_more(h->reader)));
+
+    char *err = NULL;
+    bool more = east_json_reader_more(h->reader, &err);
+    if (err) {
+        EvalResult r = json_error("json_more", err);
+        free(err);
+        return r;
+    }
+    return east_std_ok(east_boolean(more));
 }
 
 static EvalResult json_next(EastValue **args, size_t num_args, EastType **input_types,
