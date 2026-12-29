@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { East, IntegerType, StringType, encodeBeast2For, none, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import { WorkspaceRecordType, type TreePath } from '@elaraai/e3-types';
-import { InvalidNameError, WorkspaceLockError, WorkspaceNotFoundError } from '../errors.js';
+import { InvalidNameError, WorkspaceConflictError, WorkspaceLockError, WorkspaceNotFoundError } from '../errors.js';
 import { packageImport } from '../package-files.js';
 import { workspaceGetDataset, workspaceSetDataset } from '../trees.js';
 import { workspaceCopy, workspaceCreate, workspaceGetPackage, workspaceGetState, workspaceList, workspaceRemove } from '../workspaces.js';
@@ -92,7 +92,8 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       await storage.datasets.write(repo, PROD, 'tasks/echo/output', variant('value', { hash: output, versions: new Map() }));
       const deployed = await workspaceGetState(storage, repo, PROD);
       assert.ok(deployed !== null);
-      await storage.refs.workspaceWrite(repo, PROD, encodeBeast2For(WorkspaceRecordType)(some({ ...deployed, currentRunId: some(uuidv7()) })));
+      await storage.refs.workspaceWrite(repo, PROD, encodeBeast2For(WorkspaceRecordType)(some({ ...deployed, currentRunId: some(uuidv7()) })),
+        await storage.refs.workspaceRead(repo, PROD));
       return { storage, repo };
     };
 
@@ -236,6 +237,28 @@ export function workspaceCopyTests(setup: BackendSetup): void {
 
       await workspaceCopy(ws.storage, ws.repo, PROD, STAGING);
       assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD));
+    });
+
+    it('stops where another writer has made a workspace of the target\'s name meanwhile, whose record stays as it was made, and copying again finishes', async (t) => {
+      const ws = await production(t);
+      const { storage, repo } = ws;
+      const write = storage.refs.workspaceWrite.bind(storage.refs);
+      let copying = true;
+      storage.refs.workspaceWrite = async (...record) => {
+        if (copying) {
+          copying = false;
+          await workspaceCreate(storage, repo, STAGING);
+        }
+        return write(...record);
+      };
+      t.after(() => { storage.refs.workspaceWrite = write; });
+      await assert.rejects(workspaceCopy(storage, repo, PROD, STAGING), (err: unknown) => err instanceof WorkspaceConflictError &&
+        err.message === `the copy of '${PROD}' to '${STAGING}' stopped part way: another writer has made a workspace '${STAGING}' meanwhile. Copy again.`);
+      assert.equal(await workspaceGetState(storage, repo, STAGING), null, 'the other\'s, which nothing is deployed to');
+
+      await workspaceCopy(storage, repo, PROD, STAGING);
+      assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD));
+      assert.equal((await workspaceGetPackage(storage, repo, STAGING)).version, '1.0.0');
     });
 
     it('refuses a source that does not exist, a copy onto itself, and a name no workspace can have', async (t) => {

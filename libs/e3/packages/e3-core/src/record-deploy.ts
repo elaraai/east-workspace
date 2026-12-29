@@ -40,9 +40,11 @@ import { splicePrimaryManifest } from './record-composite.js';
 import { loadSourceMode } from './record-load.js';
 import { importedLoadSlots, type DeployedLoads } from './record-load-slots.js';
 import {
-  appliedMigrations, namedSteps, recordLeafType, type DeployRecordCommit, type RecordRef,
+  appliedMigrations, recordLeafType, type DeployRecordCommit, type RecordRef,
 } from './records.js';
-import { PLAIN_SOURCE, heldUnder, plainState, readRecordState, rowsUnder, sourceNames, writeRecordState, type RecordRows } from './record-state.js';
+import {
+  PLAIN_SOURCE, heldUnder, namedSteps, plainState, readRecordState, rowsUnder, sourceNames, writeRecordState, type RecordRows,
+} from './record-state.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import type { TaskRunner } from './execution/interfaces.js';
 

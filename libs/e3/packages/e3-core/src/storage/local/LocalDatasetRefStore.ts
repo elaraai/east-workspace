@@ -22,12 +22,12 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { encodeBeast2For, decodeBeast2For, variant, StructType, StringType } from '@elaraai/east';
+import { encodeBeast2For, decodeBeast2For, StructType, StringType } from '@elaraai/east';
 import { DatasetRefType, type DatasetRef } from '@elaraai/e3-types';
 import { DatasetRefConflictError, checkName, isNotFoundError } from '../../errors.js';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../../concurrency.js';
-import { acquireWorkspaceLock } from './LocalLockService.js';
-import { atomicWriteFile, isTransientFsError, moveRevision, workspaceRevisionPath } from './localHelpers.js';
+import { inWriteTurn } from './LocalLockService.js';
+import { atomicWriteFile, isTransientFsError, moveRevision, unlinkWithRetry, workspaceRevisionPath } from './localHelpers.js';
 import { withKeyedLock } from '../../keyed-mutex.js';
 import type { DatasetRefStore } from '../interfaces.js';
 
@@ -41,12 +41,6 @@ function encodeStored(ref: DatasetRef): { data: Uint8Array; revision: string } {
   const revision = randomUUID();
   return { data: encodeRevisioned({ revision, ref }), revision };
 }
-
-// Upper bound on how long writeIf waits for the per-path lock. The critical
-// section (read + compare + atomic rename) is microseconds, so contention
-// clears almost immediately; the bound only matters if a holder crashed
-// mid-write, in which case the lock's own process-liveness check reclaims it.
-const CAS_LOCK_TIMEOUT_MS = 30_000;
 
 export class LocalDatasetRefStore implements DatasetRefStore {
   /**
@@ -96,29 +90,23 @@ export class LocalDatasetRefStore implements DatasetRefStore {
   }
 
   /**
-   * In-process keys for a single ref file, both derived from the SAME
-   * {@link casResource} the cross-process lock uses (so they can never drift) plus
-   * the repo, since one process may hold several repos open. Two keys, two scopes:
+   * The in-process key of a single ref file, derived from the SAME
+   * {@link casResource} the cross-process turn uses (so they can never drift) plus
+   * the repo, since one process may hold several repos open.
    *
-   * - {@link critKey} guards only the read-compare-rename **critical section**
-   *   (microseconds). Reads and the rename take it, so a writer's atomic rename
-   *   never overlaps a same-process reader's open handle — the Windows
-   *   sharing-violation that no rename-retry budget can fully absorb — eliminated
-   *   by construction, without serializing a read against the cross-process wait.
-   * - {@link writeSerializeKey} serializes same-process *writers* across the whole
-   *   {@link writeIf} (including its cross-process file-lock wait), so K concurrent
-   *   writers never stampede the exclusive lock; reads never take it, so a read
-   *   is never blocked behind a writer's up-to-30s file-lock wait.
+   * It guards only the read-compare-rename **critical section**
+   * (microseconds). Reads and the rename take it, so a writer's atomic rename
+   * never overlaps a same-process reader's open handle — the Windows
+   * sharing-violation that no rename-retry budget can fully absorb — eliminated
+   * by construction, without serializing a read against a writer's wait for its
+   * turn ({@link inWriteTurn}).
    *
-   * The filesystem lock in {@link writeIf} stays the load-bearing CROSS-process
-   * serializer — these mutexes are same-process optimizations with NO cross-process
-   * meaning and MUST NOT be relied on for correctness between processes.
+   * The turn stays the load-bearing CROSS-process serializer — this key has no
+   * cross-process meaning and MUST NOT be relied on for correctness between
+   * processes.
    */
   private critKey(repo: string, ws: string, datasetPath: string): string {
     return `c\0${repo}\0${this.casResource(ws, datasetPath)}`;
-  }
-  private writeSerializeKey(repo: string, ws: string, datasetPath: string): string {
-    return `w\0${repo}\0${this.casResource(ws, datasetPath)}`;
   }
 
   /** The ref at a path, or `null` when there is none: what `read`, `readAll`
@@ -163,66 +151,60 @@ export class LocalDatasetRefStore implements DatasetRefStore {
     ref: DatasetRef,
     expectedRevision: string | null
   ): Promise<{ revision: string }> {
+    // A freshly-minted revision per write: two byte-identical refs still get
+    // distinct revisions, so a later writeIf can't false-match (no ABA).
+    const { data, revision } = encodeStored(ref);
+    await this.changeIf(repo, ws, datasetPath, expectedRevision, (filePath) => this.writeBytes(filePath, data));
+    return { revision };
+  }
+
+  /**
+   * Changes a ref's file only if the ref is still at a revision, and moves the
+   * workspace's revision: what a conditional write and a removal are made of.
+   *
+   * @param expectedRevision - The revision; null for no ref
+   * @param change - Makes the change, given the file
+   * @throws {DatasetRefConflictError} When the ref is at another
+   */
+  private async changeIf(
+    repo: string, ws: string, datasetPath: string, expectedRevision: string | null, change: (filePath: string) => Promise<void>,
+  ): Promise<void> {
     const filePath = this.refPath(repo, ws, datasetPath);
-    // Outer key: serialize same-process WRITERS across the whole call so only one
-    // reaches the exclusive lock — K concurrent writers never stampede it. Held
-    // across the cross-process file-lock wait below, but READS do not take this
-    // key, so a read is never blocked behind a writer's up-to-30s wait.
-    return withKeyedLock(this.writeSerializeKey(repo, ws, datasetPath), async () => {
-      // acquireWorkspaceLock's O_EXCL/hardlink create + process-liveness stale
-      // detection is reused verbatim; the flat resource keeps this lock
-      // independent of the workspace-level lock the caller may hold in shared mode.
-      // In a single process it is uncontended (granted first try); cross-process it
-      // is the load-bearing serializer.
-      const lock = await acquireWorkspaceLock(
-        repo,
-        this.casResource(ws, datasetPath),
-        variant('dataset_write', null),
-        { mode: 'exclusive', wait: true, timeout: CAS_LOCK_TIMEOUT_MS }
-      );
-      try {
-        // Inner key: the read-compare-rename critical section only (microseconds).
-        // Reads take this same key, so the atomic rename never overlaps a
-        // same-process reader's open handle — the Windows sharing violation — yet a
-        // read only ever waits this microsecond window, never the file-lock wait.
-        // readBytes/writeBytes are the raw (non-keyed) helpers, so no re-entrancy.
-        return await withKeyedLock(this.critKey(repo, ws, datasetPath), async () => {
-          const current = await this.readBytes(filePath);
-          const currentRevision = current && current.length > 0 ? decodeRevisioned(current).revision : null;
-          if (currentRevision !== expectedRevision) {
-            throw new DatasetRefConflictError(ws, datasetPath, expectedRevision, currentRevision);
+    // The turn holds every other conditional writer off, this process's and
+    // others': its resource is none of the workspace's own locks', one of
+    // which the caller may hold.
+    await inWriteTurn(repo, this.casResource(ws, datasetPath), () =>
+      // Inner key: the read-compare-rename critical section only (microseconds).
+      // Reads take this same key, so the atomic rename never overlaps a
+      // same-process reader's open handle — the Windows sharing violation — yet a
+      // read only ever waits this microsecond window, never the turn's wait.
+      // readBytes/writeBytes are the raw (non-keyed) helpers, so no re-entrancy.
+      withKeyedLock(this.critKey(repo, ws, datasetPath), async () => {
+        const current = await this.readBytes(filePath);
+        const currentRevision = current && current.length > 0 ? decodeRevisioned(current).revision : null;
+        if (currentRevision !== expectedRevision) {
+          throw new DatasetRefConflictError(ws, datasetPath, expectedRevision, currentRevision);
+        }
+        try {
+          await change(filePath);
+        } catch (err) {
+          // A cross-process reader can hold the ref open across the change long
+          // enough to exhaust its retry budget on Windows. The file is left
+          // intact, so nothing committed — surface it as a conflict so
+          // the caller's CAS loop re-polls and retries instead of hard-failing on
+          // a raw EPERM. Same-process readers cannot trigger this (the crit key
+          // serializes them); a genuine error (ENOSPC, …) still propagates. The
+          // original fault is kept as `cause` so a persistent transient-coded
+          // fault (e.g. a read-only data dir) stays diagnosable in logs.
+          if (isTransientFsError(err)) {
+            const conflict = new DatasetRefConflictError(ws, datasetPath, expectedRevision, currentRevision);
+            (conflict as Error).cause = err;
+            throw conflict;
           }
-          // A freshly-minted revision per write: two byte-identical refs still get
-          // distinct revisions, so a later writeIf can't false-match (no ABA).
-          const { data, revision } = encodeStored(ref);
-          try {
-            await this.writeBytes(filePath, data);
-          } catch (err) {
-            // A cross-process reader can hold the ref open across the rename long
-            // enough to exhaust atomicWriteFile's retry budget on Windows. The
-            // destination is left intact (atomicWriteFile re-throws after cleaning
-            // its staging file), so nothing committed — surface it as a conflict so
-            // the caller's CAS loop re-polls and retries instead of hard-failing on
-            // a raw EPERM. Same-process readers cannot trigger this (the crit key
-            // serializes them); a genuine error (ENOSPC, …) still propagates. The
-            // original fault is kept as `cause` so a persistent transient-coded
-            // fault (e.g. a read-only data dir) stays diagnosable in logs.
-            if (isTransientFsError(err)) {
-              const conflict = new DatasetRefConflictError(ws, datasetPath, expectedRevision, currentRevision);
-              (conflict as Error).cause = err;
-              throw conflict;
-            }
-            throw err;
-          }
-          return { revision };
-        });
-      } finally {
-        await lock.release();
-      }
-    }).then(async (written) => {
-      await moveRevision(workspaceRevisionPath(repo, ws));
-      return written;
-    });
+          throw err;
+        }
+      }));
+    await moveRevision(workspaceRevisionPath(repo, ws));
   }
 
   async list(repo: string, ws: string): Promise<string[]> {
@@ -293,15 +275,8 @@ export class LocalDatasetRefStore implements DatasetRefStore {
     }
   }
 
-  async remove(repo: string, ws: string, datasetPath: string): Promise<void> {
-    const filePath = this.refPath(repo, ws, datasetPath);
-    try {
-      await fs.unlink(filePath);
-    } catch (err) {
-      if (isNotFoundError(err)) return; // Already removed
-      throw err;
-    }
-    await moveRevision(workspaceRevisionPath(repo, ws));
+  async remove(repo: string, ws: string, datasetPath: string, revision: string): Promise<void> {
+    await this.changeIf(repo, ws, datasetPath, revision, (filePath) => unlinkWithRetry(filePath));
   }
 
   async removeAll(repo: string, ws: string): Promise<void> {

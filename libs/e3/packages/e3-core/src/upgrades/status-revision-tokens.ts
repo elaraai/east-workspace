@@ -49,6 +49,6 @@ export const statusRevisionTokens: RepositoryUpgrade = {
   async apply(storage, repo, at, until) {
     const { refs } = storage;
     const units = [...await refs.workspaceReadAll(repo)].map(([name, record]) => ({ key: name, unit: { name, record } }));
-    return workInParts(units, at, until, OBJECT_CONCURRENCY, ({ name, record }) => refs.workspaceWrite(repo, name, record));
+    return workInParts(units, at, until, OBJECT_CONCURRENCY, ({ name, record }) => refs.workspaceWrite(repo, name, record, record));
   },
 };

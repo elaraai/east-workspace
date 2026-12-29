@@ -228,7 +228,7 @@ async function seedComposite(
     packageHash: pkgHash,
     deployedAt: new Date(0),
     currentRunId: none,
-  })));
+  })), null);
   await storage.datasets.write(REPO, WS, 'records/jobs', variant('value', { hash: stateHash, versions: new Map() }));
   await storage.datasets.write(REPO, WS, 'records/plain', variant('value', { hash: plainHash, versions: new Map() }));
 

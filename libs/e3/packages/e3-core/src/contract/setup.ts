@@ -33,6 +33,18 @@ export interface BackendContext {
    * the current form. One that cannot omits it, and they are skipped.
    */
   readonly damage?: BackendDamage;
+  /**
+   * Loses the answer to the next conditional write, of a dataset ref
+   * (`writeIf`) or of a workspace's record (`workspaceWrite`): the write
+   * lands, its answer does not come back, and the store sends it again. A
+   * backend whose writes are requests gives it, since the cases that lose an
+   * answer are what hold it to never refusing a write by itself. One that
+   * sends nothing twice omits it, and they are skipped.
+   *
+   * @param landed - Called once the first sending has landed, before the
+   *   second is sent
+   */
+  readonly loseAnswer?: (landed: () => Promise<void>) => void;
 }
 
 /**

@@ -24,6 +24,7 @@ import type { DatasetRef, Structure, TreePath } from '@elaraai/e3-types';
 import * as root from './index.js';
 import * as portable from './portable.js';
 import { DatasetSegments, readDatasetWhole } from './dataset-open.js';
+import { DeployRefs } from './deploy-refs.js';
 import { PLAIN_SOURCE, readRecordState, type RecordStateRefs } from './record-state.js';
 import {
   commitDeployIndexes, recordMutate, recordHistory, recordCompact, recordDescribe, recordIndexNames, recordReindex, recordSystemCommit,
@@ -1003,11 +1004,12 @@ describe('records', () => {
     // A `$` slot is bookkeeping whose owner is whichever writer set it — the
     // applied-schema frontier, say. Every commit path builds its version vector
     // fresh, so a path that forgets to carry one erases it, and the writer that
-    // set it reads the record afterwards as one that never had it.
+    // set it reads the record afterwards as one that never had it. This one is
+    // no writer's here: a mutation reads `$schema` for itself.
     const ref = await storage.datasets.read(repo, ws, 'records/counter');
     assert.ok(ref && ref.type === 'value');
     const versions = new Map(ref.value.versions);
-    versions.set('$schema', 'frontier-hash');
+    versions.set('$frontier', 'frontier-hash');
     await storage.datasets.write(repo, ws, 'records/counter',
       variant('value', { hash: ref.value.hash, versions }));
 
@@ -1016,7 +1018,7 @@ describe('records', () => {
     assert.strictEqual(mutated.kind, 'committed');
     const afterMutate = await storage.datasets.read(repo, ws, 'records/counter');
     assert.ok(afterMutate && afterMutate.type === 'value');
-    assert.strictEqual(afterMutate.value.versions.get('$schema'), 'frontier-hash');
+    assert.strictEqual(afterMutate.value.versions.get('$frontier'), 'frontier-hash');
     assert.strictEqual(afterMutate.value.versions.get('$idem'), 'k1', 'the writer that owns $idem still writes it');
     assert.strictEqual(afterMutate.value.versions.get('$idem.commit'), (mutated as { commitHash: string }).commitHash,
       'and names the commit the key answers');
@@ -1025,7 +1027,7 @@ describe('records', () => {
     assert.strictEqual(compacted.kind, 'committed');
     const afterCompact = await storage.datasets.read(repo, ws, 'records/counter');
     assert.ok(afterCompact && afterCompact.type === 'value');
-    assert.strictEqual(afterCompact.value.versions.get('$schema'), 'frontier-hash');
+    assert.strictEqual(afterCompact.value.versions.get('$frontier'), 'frontier-hash');
     assert.strictEqual(afterCompact.value.versions.get('$idem'), 'k1',
       'a compaction cuts the keyed commit out of the chain, but its state holds the keyed write');
     assert.strictEqual(afterCompact.value.versions.get('$idem.commit'), (compacted as { commitHash: string }).commitHash,
@@ -2240,7 +2242,7 @@ describe('the mutation delta', () => {
     const held = await readRecordState(storage, repo, ref.value.hash);
     if (held.kind === 'composite') throw new Error('expected plain record state');
     const watched = watchedStore(storage);
-    await commitDeployIndexes(watched.storage, repo, ws,
+    await commitDeployIndexes(watched.storage, repo, await DeployRefs.read(watched.storage, repo, ws, ['records/plans']),
       [{ path: 'records/plans', state: ref.value.hash, refs: held }]);
 
     const writes = await assertSafelyStored(storage, repo, watched.log);

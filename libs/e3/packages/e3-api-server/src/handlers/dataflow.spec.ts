@@ -99,7 +99,7 @@ async function storageWithWorkspace(): Promise<InMemoryStorage> {
   }));
   await storage.refs.workspaceWrite('test-repo', 'main', encodeBeast2For(WorkspaceRecordType)(some({
     packageName: 'one', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(0), currentRunId: none,
-  })));
+  })), null);
   await storage.datasets.write('test-repo', 'main', 'inputs/x', variant('value', { hash: x, versions: new Map() }));
   return storage;
 }

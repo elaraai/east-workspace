@@ -130,6 +130,26 @@ status: the prune takes it for a record that keeps no output, and prunes it as
 it does any other; any other failure stops the prune, and gc with it. The
 ref-store suite pins both.
 
+**A write that rests on a read says what it read, and a lock does not stand in
+for that.** A host whose locks are leases can have a holder outlive its own: it
+is frozen, or cannot renew, and another takes the workspace meanwhile. So a
+write decided from what a ref held is refused once the ref has moved, whatever
+lock its writer believes it holds. A dataset's ref is written and removed at the
+revision it was read at (`DatasetRefStore.writeIf`, `remove`), and a workspace's
+record over the bytes it was read as (`RefStore.workspaceWrite`, whose `held` is
+null where none was there). A deploy decides from the record and the refs
+together, so it reads the record, then the refs, then the record again, and
+begins again where another deploy has finished in between. A ref whose
+writer decided nothing from it, a task's output, is written with `write`. The
+writer that is refused reads again, or stops and says so
+(`WorkspaceConflictError`): a deploy stops, since what it decided no longer
+holds. And a store never refuses a write by the write itself: one whose writes
+are requests, and which sends one again when its answer is lost, answers it as
+the one write it is, or fails with an error that is no conflict. The
+dataset-ref-store and ref-store suites pin what the stores do, the last where
+the setup can lose an answer (`BackendContext.loseAnswer`), and
+`workspaceDeployTests` what a deploy does.
+
 **A store refuses a name, a hash or an id that is not of its form.** A
 repository's, a workspace's and a package's name and version, and a lock's,
 are each one path segment; e3 writes an object's hash and an execution's task

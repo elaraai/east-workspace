@@ -12,6 +12,7 @@
 
 import { variant, printIdentifier, equalFor, StringType } from '@elaraai/east';
 import { type DataRef, type Structure, type VersionVector, type DatasetRef } from '@elaraai/e3-types';
+import type { DeployRefs } from './deploy-refs.js';
 import { treeWrite } from './trees.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
@@ -396,8 +397,13 @@ async function writeRefsFromTreeRecursive(
  * the workspace. Walks the structure and writes refs from the package's
  * refs map, falling back to unassigned for any missing entries. Each ref is
  * written over the one the workspace holds, so a dataset has a ref throughout,
- * and a ref the structure does not declare is left as it is
- * ({@link removeUndeclaredRefs}).
+ * and a ref the structure does not declare is left as it is.
+ *
+ * A ref the deploy decided from, an input's or a record's, is written only
+ * while it is as the deploy read it. A task's output rests on nothing the
+ * deploy read, and one left stale is found by the next status and run, which
+ * compare it with what its code and inputs give: it is written whatever is
+ * there.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -406,6 +412,9 @@ async function writeRefsFromTreeRecursive(
  * @param refs - Map of refPath to DatasetRef from the package
  * @param except - Ref paths to leave as the workspace holds them: the records
  *   a deploy commits, which hold state the package does not
+ * @param read - The refs the deploy read
+ * @throws {WorkspaceConflictError} When another writer has changed one the
+ *   deploy read
  */
 export async function writeRefsFromPackage(
   storage: StorageBackend,
@@ -414,36 +423,18 @@ export async function writeRefsFromPackage(
   structure: Structure,
   refs: Map<string, DatasetRef>,
   except: ReadonlySet<string>,
+  read: DeployRefs,
 ): Promise<void> {
   for (const refPath of leafRefPaths(structure)) {
     if (except.has(refPath)) continue;
-    await storage.datasets.write(repo, ws, refPath, refs.get(refPath) ?? variant('unassigned', null));
-  }
-}
-
-/**
- * Remove each dataset ref a workspace holds that a package's structure does
- * not declare: what the package deployed before declared and this one does not.
- *
- * @param storage - Storage backend
- * @param repo - Repository identifier
- * @param ws - Workspace name
- * @param structure - The package's data structure
- */
-export async function removeUndeclaredRefs(
-  storage: StorageBackend,
-  repo: string,
-  ws: string,
-  structure: Structure,
-): Promise<void> {
-  const declared = new Set(leafRefPaths(structure));
-  for (const refPath of await storage.datasets.list(repo, ws)) {
-    if (!declared.has(refPath)) await storage.datasets.remove(repo, ws, refPath);
+    const ref = refs.get(refPath) ?? variant('unassigned', null);
+    if (read.has(refPath)) await read.write(refPath, ref);
+    else await storage.datasets.write(repo, ws, refPath, ref);
   }
 }
 
 /** The ref path of every dataset a structure declares, in its order. */
-function leafRefPaths(structure: Structure, prefix = ''): string[] {
+export function leafRefPaths(structure: Structure, prefix = ''): string[] {
   if (structure.type !== 'struct') return [prefix];
   return [...structure.value].flatMap(([field, child]) => leafRefPaths(child, prefix === '' ? field : `${prefix}/${field}`));
 }

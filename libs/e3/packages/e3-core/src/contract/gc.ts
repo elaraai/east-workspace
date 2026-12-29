@@ -163,7 +163,7 @@ export function gcTests(setup: BackendSetup): void {
         const [current, second, third, latest] = [idAt(now - 30 * DAY, 1), idAt(now - 20 * DAY, 2), idAt(now - 10 * DAY, 3), idAt(now - 60_000, 4)];
         await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(some({
           packageName: 'history', packageVersion: '1.0.0', packageHash: pkg, deployedAt: new Date(now), currentRunId: some(current),
-        })));
+        })), null);
         for (const runId of [current, second, third, latest]) {
           await storage.refs.dataflowRunWrite(repo, 'main', {
             runId, workspaceName: 'main', packageRef: 'history@1.0.0', startedAt: new Date(now), completedAt: none,
@@ -202,7 +202,7 @@ export function gcTests(setup: BackendSetup): void {
           executionId: running, inputHashes: [], startedAt: new Date(old), pid: 1n, pidStartTime: 1n, bootId: 'boot-id', unit: false,
         }));
         // The kept run, the workspace's latest, used the first; an older one the second.
-        await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none));
+        await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none), null);
         for (const [runId, executionId, inputs] of [[idAt(old, 6), gone, dropped], [idAt(old, 7), ran, kept]] as const) {
           await storage.refs.dataflowRunWrite(repo, 'main', {
             runId, workspaceName: 'main', packageRef: 'history@1.0.0', startedAt: new Date(old), completedAt: none,
@@ -249,7 +249,7 @@ export function gcTests(setup: BackendSetup): void {
           status: variant('completed', {}), inputVersions: new Map(), outputVersions: none, summary,
           taskExecutions: new Map([['split', { executionId: succeeded, taskHash: split, inputsHash: inputs, cached: false, outputVersions: new Map(), executionCount: 1n }]]),
         });
-        await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none));
+        await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none), null);
         // Two executions interrupted mid-task: one recent, one long ago.
         for (const [over, interrupted, plan] of [[resumable, idAt(now - 60_000, 3), resumes], [abandoned, idAt(old, 4), abandons]] as const) {
           await storage.refs.executionWrite(repo, split, over, interrupted, variant('interrupted', {
@@ -783,7 +783,7 @@ export function gcTests(setup: BackendSetup): void {
 
       it('refuses while a dataflow holds a workspace\'s dataflow lock, releasing the locks it took', async (t) => {
         const { storage, repo } = await setup(t);
-        for (const ws of ['first', 'second']) await storage.refs.workspaceWrite(repo, ws, encodeBeast2For(WorkspaceRecordType)(none));
+        for (const ws of ['first', 'second']) await storage.refs.workspaceWrite(repo, ws, encodeBeast2For(WorkspaceRecordType)(none), null);
 
         const run = await storage.locks.acquire(repo, 'second#dataflow', variant('dataflow', null));
         assert.ok(run, 'the run holds its dataflow lock');
@@ -820,7 +820,7 @@ export function gcTests(setup: BackendSetup): void {
           packageHash: pkgHash,
           deployedAt: new Date(),
           currentRunId: none,
-        })));
+        })), null);
         await storage.datasets.write(repo, 'reader', 'big', variant('value', { hash: datasetHash, versions: new Map() }));
 
         const objects = storage.objects;
@@ -852,7 +852,7 @@ export function gcTests(setup: BackendSetup): void {
           deployedAt: new Date(),
           currentRunId: none,
         };
-        await storage.refs.workspaceWrite(repo, 'myworkspace', encodeBeast2For(WorkspaceRecordType)(some(state)));
+        await storage.refs.workspaceWrite(repo, 'myworkspace', encodeBeast2For(WorkspaceRecordType)(some(state)), null);
         await storage.datasets.write(repo, 'myworkspace', 'some-dataset', variant('value', { hash: valueHash, versions: new Map() }));
 
         const result = await repoGc(storage, repo, { minAge: 0 });
@@ -875,7 +875,7 @@ export function gcTests(setup: BackendSetup): void {
           packageHash: junk,
           deployedAt: new Date(),
           currentRunId: none,
-        })));
+        })), null);
         const orphan = await storage.objects.write(repo, new Uint8Array([1, 2, 3]));
 
         await assert.rejects(repoGc(storage, repo, { minAge: 0 }),
@@ -886,7 +886,7 @@ export function gcTests(setup: BackendSetup): void {
       it('passes over a workspace nothing is deployed to', async (t) => {
         const { storage, repo } = await setup(t);
         await storage.objects.write(repo, new Uint8Array([11, 22, 33]));
-        await storage.refs.workspaceWrite(repo, 'undeployed', encodeBeast2For(WorkspaceRecordType)(none));
+        await storage.refs.workspaceWrite(repo, 'undeployed', encodeBeast2For(WorkspaceRecordType)(none), null);
 
         const result = await repoGc(storage, repo, { minAge: 0 });
 
@@ -1206,7 +1206,7 @@ export function gcTests(setup: BackendSetup): void {
 
       it('runs beside a dataflow that holds its lock, holding nothing itself', async (t) => {
         const { storage, repo } = await setup(t);
-        await storage.refs.workspaceWrite(repo, 'busy', encodeBeast2For(WorkspaceRecordType)(none));
+        await storage.refs.workspaceWrite(repo, 'busy', encodeBeast2For(WorkspaceRecordType)(none), null);
         const lock = await storage.locks.acquire(repo, 'busy#dataflow', variant('dataflow', null));
         assert.ok(lock);
         try {
@@ -1275,7 +1275,7 @@ export function gcTests(setup: BackendSetup): void {
         const [loose, looseInputs] = ['c'.repeat(64), '5'.repeat(64)];
         await storage.refs.executionWrite(repo, loose, looseInputs, idAt(old, 20), success(idAt(old, 20), null, false));
         // The kept run, the workspace's latest, and two before it, which go
-        await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none));
+        await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none), null);
         for (const [runId, taskExecutions] of [[idAt(old, 28), new Map()], [idAt(old, 29), new Map()], [idAt(old, 30), used]] as const) {
           await storage.refs.dataflowRunWrite(repo, 'main', {
             runId, workspaceName: 'main', packageRef: 'history@1.0.0', startedAt: new Date(old), completedAt: none,

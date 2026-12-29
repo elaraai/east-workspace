@@ -500,14 +500,27 @@ export interface RefStore {
   workspaceRead(repo: string, name: string): Promise<Uint8Array | null>;
 
   /**
-   * Write a workspace's record. It moves the workspace's revision
-   * ({@link workspaceRevision}).
+   * Write a workspace's record over the one the caller read, and over no
+   * other: the comparison and the write are one step to every other writer. It
+   * moves the workspace's revision ({@link workspaceRevision}).
+   *
+   * @remarks
+   * A writer holds the workspace's lock, which on a hosted backend is a lease:
+   * one that is frozen outlives it, and another writer lands meanwhile. So the
+   * lock does not say that the record is as it was read, and this does.
+   *
+   * As {@link DatasetRefStore.writeIf}'s, a write is never refused by itself.
+   *
    * @param repo - Repository identifier
    * @param name - Workspace name
    * @param state - The encoded `WorkspaceRecordType`: `none` until a package
    *   is deployed, then its state
+   * @param held - The record as the caller read it ({@link workspaceRead}):
+   *   the write lands only if the store still holds it, and, for null, only if
+   *   there is no workspace of this name
+   * @throws {WorkspaceConflictError} When the store holds another
    */
-  workspaceWrite(repo: string, name: string, state: Uint8Array): Promise<void>;
+  workspaceWrite(repo: string, name: string, state: Uint8Array, held: Uint8Array | null): Promise<void>;
 
   /**
    * Remove a workspace: its record goes at once, so no read or listing finds
@@ -1857,9 +1870,11 @@ export interface DatasetRefStore {
   /**
    * Write a dataset ref atomically.
    *
-   * Unconditional, last-writer-wins. Used by callers that already serialize
-   * writes under a workspace lock (deploy, dataflow output writes). For
-   * concurrent writers that must not clobber each other, use {@link writeIf}.
+   * Unconditional, last-writer-wins: for a ref whose value rests on nothing
+   * read of it, such as a task's output, or one of a workspace being made. A
+   * writer that decided from what it read uses {@link writeIf}, whatever lock
+   * it holds: on a hosted backend a lock is a lease, which its holder can
+   * outlive.
    *
    * @param repo - Repository identifier
    * @param ws - Workspace name
@@ -1893,6 +1908,13 @@ export interface DatasetRefStore {
    * and commits it only if no concurrent writer slipped in. Serialized
    * per-path so the read-compare-write is atomic across processes.
    *
+   * A write is never refused by itself. A store whose writes are requests may
+   * send one again when its answer is lost, and the first sending may have
+   * landed: it then answers the write as the one write it is, whatever other
+   * writers have written since, or fails with an error that is no conflict. A
+   * caller takes a conflict for another writer's, and applies its change
+   * again.
+   *
    * @param repo - Repository identifier
    * @param ws - Workspace name
    * @param path - Dataset path
@@ -1900,7 +1922,9 @@ export interface DatasetRefStore {
    * @param expectedRevision - Revision from {@link readVersioned}; null means
    *   "the ref must not currently exist"
    * @returns The new revision on success
-   * @throws {DatasetRefConflictError} If the stored revision no longer matches
+   * @throws {DatasetRefConflictError} If the stored revision no longer
+   *   matches, or another writer is at the ref still, so nothing was written:
+   *   the caller reads it again
    */
   writeIf(
     repo: string,
@@ -1951,12 +1975,17 @@ export interface DatasetRefStore {
   readMany(repo: string, ws: string, paths: readonly string[]): Promise<Map<string, DatasetRef>>;
 
   /**
-   * Remove a single dataset ref.
+   * Remove a single dataset ref, only if it is still at the revision it was
+   * read at: as {@link writeIf} writes one, a ref another writer has written
+   * since stays.
    * @param repo - Repository identifier
    * @param ws - Workspace name
    * @param path - Dataset path
+   * @param revision - Revision from {@link readVersioned}
+   * @throws {DatasetRefConflictError} When the ref is not at that revision, or
+   *   is gone
    */
-  remove(repo: string, ws: string, path: string): Promise<void>;
+  remove(repo: string, ws: string, path: string, revision: string): Promise<void>;
 
   /**
    * Remove all dataset refs for a workspace.

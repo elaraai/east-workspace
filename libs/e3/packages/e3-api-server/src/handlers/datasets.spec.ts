@@ -354,7 +354,7 @@ async function seedDataset(
   }));
   await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
     packageName: 'pages', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
-  })));
+  })), await storage.refs.workspaceRead(REPO, WS));
   await storage.datasets.write(REPO, WS, `inputs/${name}`, variant('value', { hash, versions: new Map() }));
   return hash;
 }
@@ -909,7 +909,7 @@ async function seedIndexedRecord(
   }));
   await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
     packageName: 'plans', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
-  })));
+  })), null);
   await storage.datasets.write(REPO, WS, 'records/plans', variant('value', { hash: state, versions: new Map() }));
   const manifest = decodeCollectionManifest(await storage.objects.read(REPO, primary));
   return {
@@ -1538,7 +1538,7 @@ async function seedPlanNotes(storage: InMemoryStorage, n: number): Promise<Await
   }));
   await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
     packageName: 'plans', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
-  })));
+  })), await storage.refs.workspaceRead(REPO, WS));
   for (const [path, ref] of refs) await storage.datasets.write(REPO, WS, path, ref);
   return { ...seeded, notes, notesHash, noteSegments: await segmentsOf(storage, notesHash) };
 }

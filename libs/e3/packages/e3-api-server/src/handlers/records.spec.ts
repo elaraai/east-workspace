@@ -104,7 +104,7 @@ async function seedDeployedRecord(storage: InMemoryStorage): Promise<void> {
 
   await storage.refs.workspaceWrite(REPO, WS, encodeBeast2For(WorkspaceRecordType)(some({
     packageName: 'counters', packageVersion: '1.0.0', packageHash: pkgHash, deployedAt: new Date(0), currentRunId: none,
-  })));
+  })), null);
   await storage.datasets.write(REPO, WS, 'records/counter',
     variant('value', { hash: stateHash, versions: new Map([['.records.counter', genesisHash]]) }));
 }

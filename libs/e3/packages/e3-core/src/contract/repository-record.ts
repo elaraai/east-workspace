@@ -369,7 +369,7 @@ export function repositoryRecordTests(setup: BackendSetup): void {
 
     it('refuses at once an open that may not wait while a dataflow holds the repository, naming the steps and the run, and applies nothing', async (t) => {
       const { storage, repo } = await setup(t);
-      await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none));
+      await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none), null);
       const ran: string[] = [];
       register(t, 'contract-owed', ran);
       const run = await storage.locks.acquire(repo, 'main#dataflow', variant('dataflow', null));
@@ -569,7 +569,7 @@ export function repositoryRecordTests(setup: BackendSetup): void {
 
     it('refuses at once a part that may not wait while a dataflow holds the repository, naming the steps and the run, and applies nothing', async (t) => {
       const { storage, repo } = await setup(t);
-      await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none));
+      await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none), null);
       const ran: string[] = [];
       register(t, 'contract-owed', ran);
       const run = await storage.locks.acquire(repo, 'main#dataflow', variant('dataflow', null));
@@ -1302,8 +1302,8 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       // A repository an earlier release wrote, which has not had the upgrade.
       const before = { release: '1.0.88', upgrades: record.upgrades.filter(({ name }) => name !== STATUS_REVISION_TOKENS) };
       await storage.refs.repositoryWrite(repo, before);
-      await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none));
-      await storage.refs.workspaceWrite(repo, 'other', encodeBeast2For(WorkspaceRecordType)(none));
+      await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none), null);
+      await storage.refs.workspaceWrite(repo, 'other', encodeBeast2For(WorkspaceRecordType)(none), null);
       const records = async () => new Map([...await storage.refs.workspaceReadAll(repo)].map(([name, bytes]) => [name, [...bytes]]));
       const tokens = async () => [await storage.refs.workspaceRevision(repo, 'main'), await storage.refs.workspaceRevision(repo, 'other')];
       const held = await records();
@@ -1312,9 +1312,9 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       // What the opens write, by workspace.
       const writes: string[] = [];
       const write = storage.refs.workspaceWrite.bind(storage.refs);
-      storage.refs.workspaceWrite = (r, name, state) => {
+      storage.refs.workspaceWrite = (r, name, state, read) => {
         writes.push(name);
-        return write(r, name, state);
+        return write(r, name, state, read);
       };
       try {
         const opened = await repositoryOpen(storage, repo);

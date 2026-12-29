@@ -89,8 +89,10 @@ export async function workspaceCreate(url: string, repo: string, name: string, o
  * @returns The target, as the workspace list gives it
  * @throws {ApiError} `workspace_not_found` for a source that does not exist,
  *   `workspace_locked` for a target a dataflow runs in or something else
- *   holds, or a source held exclusively, and `invalid_name` for a name no
- *   workspace can have, or a target that is the source
+ *   holds, or a source held exclusively, `invalid_name` for a name no
+ *   workspace can have, or a target that is the source, and
+ *   `workspace_conflict` for a target another writer made meanwhile, where the
+ *   copy stopped part way: copy again
  * @throws {AuthError} On 401 Unauthorized
  */
 export async function workspaceCopy(url: string, repo: string, from: string, to: string, options: RequestOptions): Promise<WorkspaceInfo> {
@@ -368,7 +370,9 @@ export interface WorkspaceDeployOptions {
  * @throws {ApiError} When the server does not start the deploy, such as for a
  *   package the repository does not hold
  * @throws {AuthError} On 401 Unauthorized
- * @throws {Error} When the deploy fails, or refuses a record
+ * @throws {Error} When the deploy fails, refuses a record, or stops part way
+ *   since another writer changed what it had read: its message says to deploy
+ *   again
  */
 export async function workspaceDeploy(
   url: string,

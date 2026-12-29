@@ -8,8 +8,9 @@
  * Tarjan SCC weak-fairness liveness model checker, plus reusable state-machine
  * models of e3's core concurrency protocols (global 4-level lock hierarchy,
  * record CAS + `$compact` + `$restore` + two-sweep retention GC, a Save applied
- * by its program's launch beside that GC, and forward-only reactive diamond
- * dataflow with durable `wake` & `alignBarrier`).
+ * by its program's launch beside that GC, a deploy beside mutations whose locks
+ * run out, a deploy beside another, and forward-only reactive diamond dataflow
+ * with durable `wake` & `alignBarrier`).
  *
  * @remarks
  * Every verification run explores the full reachable state graph up to
@@ -2607,6 +2608,457 @@ export function patchLaunchGcModel(options: PatchLaunchGcModelOptions = {}): Mod
         name: 'what-no-state-names-is-collected',
         goal: (s) => allLanded(s) && leftOver(s).length === 0,
         fairLabels: ['left', 'right', 'gc', 'clock'],
+      },
+    ],
+  };
+}
+
+/** Options for {@link deployBesideMutationsModel}. */
+export interface DeployBesideMutationsModelOptions {
+  /**
+   * When `false` (default), the deploy migrates the record's rows. When `true`,
+   * it resets the record to its package's first state, which drops what it held.
+   */
+  readonly resets?: boolean;
+  /**
+   * Negative control: the deploy writes the record's ref whatever it has come
+   * to name since the deploy read it (-> `answered-is-kept`).
+   */
+  readonly deployWritesUnchecked?: boolean;
+  /**
+   * Negative control: a mutation does not ask which migrations the state it is
+   * to run over has had (-> `rows-of-its-own-package`).
+   */
+  readonly migrationsUnasked?: boolean;
+  /** How many times the deploy may be killed, each at any step (default 1). */
+  readonly maxCrashes?: number;
+  /** Maximum states allowed (default 500,000). */
+  readonly maxStates?: number;
+}
+
+/** The commits of the record: a mutation, by its place, and the deploy's own. */
+type DeployedCommit = 0 | 1 | 'deploy';
+
+/**
+ * How far a write of the record has got, a deploy's or a mutation's: at work,
+ * the package it runs read; the ref read; and the state it made of it stored.
+ */
+type DeployWritePhase = 'working' | 'read' | 'stored';
+
+interface DeployedWriter {
+  /** Whether the workspace's lock is still its own. It is not told where it is not. */
+  readonly holds: boolean;
+  /** The ref it read: its revision, and the commits it was made by. */
+  readonly baseRev: number;
+  readonly base: readonly DeployedCommit[];
+}
+
+interface MutationBesideDeploy extends DeployedWriter {
+  /** `resting` until it is sent, and again once it was refused. */
+  readonly phase: 'resting' | DeployWritePhase | 'committed';
+  /** The package it runs, or was last refused as one of. Null before it is sent. */
+  readonly program: 'old' | 'new' | null;
+}
+
+interface DeployBesideMutations extends DeployedWriter {
+  /** `resting` until it begins, and again once it stopped; `written` once the record's ref is. */
+  readonly phase: 'resting' | DeployWritePhase | 'written' | 'done';
+}
+
+interface DeployBesideMutationsModelState extends SweptStoreState {
+  /** The record's ref: its revision, and the commits its state was made by, the latest last. */
+  readonly rev: number;
+  readonly head: readonly DeployedCommit[];
+  /** The package the workspace names. */
+  readonly names: 'old' | 'new';
+  readonly mutations: readonly [MutationBesideDeploy, MutationBesideDeploy];
+  readonly deploy: DeployBesideMutations;
+  /** The mutations a reset read, and dropped. */
+  readonly dropped: readonly DeployedCommit[];
+  /** The mutations whose program ran over rows of the other package. */
+  readonly mixed: readonly DeployedCommit[];
+  readonly crashesLeft: number;
+}
+
+/**
+ * Exhaustive formal model of a deploy that changes a record's rows, beside two
+ * mutations of the record and two-sweep retention gc.
+ *
+ * A deploy takes the workspace's lock and a mutation shares it, and any of them
+ * may lose its hold at any step and go on, not knowing: a lock is a lease, which
+ * a holder that is frozen outlives. The deploy may also be killed at any step,
+ * between the record's ref and the workspace's naming of its package among them.
+ * What is left to hold the record is what each write says of itself:
+ * - a write of the ref, the deploy's too, lands only over the state it was made
+ *   from;
+ * - and a mutation runs its program only over a state that has had the
+ *   migrations of its own package, asked of every state it reads.
+ *
+ * A mutation that was refused is sent again once the workspace names another
+ * package, and a deploy that stopped is deployed again.
+ *
+ * @param options - Whether the deploy migrates or resets, how often it may be killed, and the negative controls
+ * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
+ *
+ * @example
+ * ```ts
+ * assertModelHolds(deployBesideMutationsModel());
+ * assertModelHolds(deployBesideMutationsModel({ resets: true }));
+ * ```
+ */
+export function deployBesideMutationsModel(
+  options: DeployBesideMutationsModelOptions = {},
+): ModelSpec<DeployBesideMutationsModelState, string> {
+  const resets = options.resets ?? false;
+  const deployWritesUnchecked = options.deployWritesUnchecked ?? false;
+  const migrationsUnasked = options.migrationsUnasked ?? false;
+
+  const sides = [0, 1] as const;
+  const labels = ['first', 'second'] as const;
+  const packageOf = (commits: readonly DeployedCommit[]): 'old' | 'new' => (commits.includes('deploy') ? 'new' : 'old');
+  /** The object that is a state, and the commit it was made by: one of its own for each history. */
+  const objectOf = (commits: readonly DeployedCommit[]): number =>
+    commits.reduce<number>((id, commit) => id * 4 + (commit === 'deploy' ? 3 : commit + 1), 0);
+
+  const resting = { holds: false, baseRev: -1, base: [] } as const;
+  const initial: DeployBesideMutationsModelState = {
+    rev: 0,
+    head: [],
+    names: 'old',
+    mutations: [{ ...resting, phase: 'resting', program: null }, { ...resting, phase: 'resting', program: null }],
+    deploy: { ...resting, phase: 'resting' },
+    dropped: [],
+    mixed: [],
+    crashesLeft: options.maxCrashes ?? 1,
+    objects: [objectOf([])],
+    freshInRun: [],
+    notes: {},
+    gcPhase: 'idle',
+    gcMarked: [],
+  };
+
+  const allDone = (s: DeployBesideMutationsModelState): boolean =>
+    s.deploy.phase === 'done' && s.mutations.every(({ phase }) => phase === 'committed');
+  const writerKey = ({ holds, baseRev, base }: DeployedWriter): string => `${holds ? 'H' : ''}/${baseRev}/${objectOf(base)}`;
+
+  return {
+    name: `deploy-beside-mutations(resets=${String(resets)},deployWritesUnchecked=${String(deployWritesUnchecked)},migrationsUnasked=${String(migrationsUnasked)})`,
+    initial: [initial],
+    maxStates: options.maxStates ?? 500_000,
+    stateKey: (s) => [
+      s.rev, objectOf(s.head), s.names, s.dropped.join('.'), s.mixed.join('.'), s.crashesLeft, sweptStoreKey(s),
+      `${s.deploy.phase}/${writerKey(s.deploy)}`,
+      ...s.mutations.map((mutation) => `${mutation.phase}/${mutation.program}/${writerKey(mutation)}`),
+    ].join('|'),
+    actions: (s) => {
+      const steps: ModelStep<DeployBesideMutationsModelState, string>[] = [];
+
+      for (const side of sides) {
+        const mutation = s.mutations[side];
+        const { phase, program, base, baseRev } = mutation;
+        const id = labels[side];
+        const step = (action: string, to: DeployBesideMutationsModelState, changes: Partial<MutationBesideDeploy>, fair = true): void => {
+          const next = { ...mutation, ...changes };
+          steps.push({
+            action: `${id}:${action}`,
+            next: { ...to, mutations: side === 0 ? [next, to.mutations[1]] : [to.mutations[0], next] },
+            ...(fair && { fairness: [id] }),
+          });
+        };
+        // Its holder is not told, so a hold that has run out changes nothing
+        // until another begins: it runs out while one waits to
+        if (mutation.holds && s.deploy.phase === 'resting') step('lease-runs-out', s, { holds: false }, false);
+
+        if (phase === 'resting') {
+          // The two are alike, so the one that is sent first is the first
+          const turn = side === 0 || s.mutations[0].program !== null;
+          if (turn && !s.deploy.holds && program !== s.names) step(`send(${s.names})`, s, { phase: 'working', program: s.names, holds: true });
+        } else if (phase === 'working') {
+          // Asked of the latest state whenever one is read, that of a patch laid
+          // over another's write among them
+          if (packageOf(s.head) === program || migrationsUnasked) step('read', s, { phase: 'read', baseRev: s.rev, base: s.head });
+          else step('refused(other migrations)', s, { ...resting, phase: 'resting' });
+        } else if (phase === 'read') {
+          const made = objectOf([...base, side]);
+          if (s.objects.includes(objectOf(base))) step(`store(${made})`, storing(s, [made]), { phase: 'stored' });
+          else step('program-fails(its base is collected)', s, { phase: 'working', baseRev: -1, base: [] });
+        } else if (phase === 'stored') {
+          if (s.rev === baseRev) {
+            const landed: DeployBesideMutationsModelState = {
+              ...s, rev: s.rev + 1, head: [...base, side], mixed: packageOf(base) === program ? s.mixed : [...s.mixed, side],
+            };
+            step('commit', landed, { ...resting, phase: 'committed' });
+          } else {
+            step('commit-refused(the ref moved)', s, { phase: 'working', baseRev: -1, base: [] });
+          }
+        }
+      }
+
+      const { deploy } = s;
+      const deploying = (action: string, to: DeployBesideMutationsModelState, changes: Partial<DeployBesideMutations>, fair = true): void => {
+        steps.push({ action: `deploy:${action}`, next: { ...to, deploy: { ...deploy, ...changes } }, ...(fair && { fairness: ['deploy'] }) });
+      };
+      const under = deploy.phase !== 'resting' && deploy.phase !== 'done';
+      if (deploy.holds && s.mutations.some(({ phase }) => phase === 'resting')) deploying('lease-runs-out', s, { holds: false }, false);
+      if (under && s.crashesLeft > 0) deploying(`killed(${deploy.phase})`, { ...s, crashesLeft: s.crashesLeft - 1 }, { ...resting, phase: 'resting' }, false);
+
+      if (deploy.phase === 'resting') {
+        if (s.mutations.every(({ holds }) => !holds)) deploying('begin', s, { phase: 'working', holds: true });
+      } else if (deploy.phase === 'working') {
+        // One that stopped has written the record already, and it is carried
+        if (packageOf(s.head) === 'new') deploying('read(carried)', s, { phase: 'written' });
+        else deploying('read', s, { phase: 'read', baseRev: s.rev, base: s.head });
+      } else if (deploy.phase === 'read') {
+        const made = objectOf(resets ? ['deploy'] : [...deploy.base, 'deploy']);
+        if (resets || s.objects.includes(objectOf(deploy.base))) deploying(`store(${made})`, storing(s, [made]), { phase: 'stored' });
+        else deploying('stopped(its base is collected)', s, { ...resting, phase: 'resting' });
+      } else if (deploy.phase === 'stored') {
+        if (s.rev === deploy.baseRev || deployWritesUnchecked) {
+          const landed: DeployBesideMutationsModelState = {
+            ...s, rev: s.rev + 1, head: resets ? ['deploy'] : [...deploy.base, 'deploy'], dropped: resets ? deploy.base : [],
+          };
+          deploying('write-ref', landed, { phase: 'written', baseRev: -1, base: [] });
+        } else {
+          deploying('stopped(the ref moved)', s, { ...resting, phase: 'resting' });
+        }
+      } else if (deploy.phase === 'written') {
+        deploying('name-package', { ...s, names: 'new' }, { ...resting, phase: 'done' });
+      }
+
+      const live = objectOf(s.head);
+      steps.push(...retentionGcSteps(s, {
+        live: [live],
+        // Once everything is done, a run with nothing to note or delete is not
+        // begun, so that the model ends
+        begins: !allDone(s) || s.objects.some((id) => id !== live && s.notes[id] !== 'fresh'),
+        writing: deploy.phase === 'stored' || s.mutations.some(({ phase }) => phase === 'stored'),
+      }));
+      return steps;
+    },
+    invariants: [
+      {
+        name: 'answered-is-kept',
+        check: (s) => {
+          const lost = sides.filter((side) => s.mutations[side].phase === 'committed' && !s.head.includes(side) && !s.dropped.includes(side));
+          return lost.length === 0 ? true : `the ${labels[lost[0]!]} mutation was answered committed, and is neither in the record's history nor in what a reset read`;
+        },
+      },
+      {
+        name: 'rows-of-its-own-package',
+        check: (s) => s.mixed.length === 0 ? true : 'a mutation ran its package\'s program over rows of the other\'s',
+      },
+      {
+        name: 'names-the-package-of-its-rows',
+        check: (s) => s.names === 'old' || packageOf(s.head) === 'new' || 'the workspace names the new package over rows of the old',
+      },
+      {
+        name: 'no-dangling-ref',
+        check: (s) => s.objects.includes(objectOf(s.head)) || `the live state ${objectOf(s.head)} is not in the store`,
+      },
+    ],
+    liveness: [
+      {
+        name: 'the-deploy-finishes-and-every-mutation-lands',
+        goal: allDone,
+        fairLabels: [...labels, 'deploy'],
+      },
+    ],
+  };
+}
+
+/** Options for {@link deployBesideDeployModel}. */
+export interface DeployBesideDeployModelOptions {
+  /**
+   * Negative control: a deploy reads the workspace's record before the refs,
+   * and not again after them (-> `answered-is-kept`).
+   */
+  readonly recordReadOnce?: boolean;
+  /**
+   * Negative control: a deploy names its package whatever the workspace's
+   * record has come to name since it read it (-> `names-one-deploy-after-another`).
+   */
+  readonly namesUnchecked?: boolean;
+  /** How many times a deploy may be killed, each at any step (default 1). */
+  readonly maxCrashes?: number;
+  /** Maximum states allowed (default 100,000). */
+  readonly maxStates?: number;
+}
+
+/**
+ * How far a deploy has got: the workspace's record read; the dataset's ref
+ * read; the record found as it was; the ref written; and its package named.
+ */
+type AddingDeployPhase = 'resting' | 'record' | 'ref' | 'settled' | 'written' | 'done';
+
+interface AddingDeploy {
+  readonly phase: AddingDeployPhase;
+  /** The workspace's record as it read it, by its writes. */
+  readonly named: number;
+  /** The ref it read: its revision, and the Saves its state holds. */
+  readonly baseRev: number;
+  readonly base: readonly (0 | 1)[];
+}
+
+interface SaveBesideDeploys {
+  readonly phase: 'resting' | 'read' | 'committed';
+  readonly baseRev: number;
+  readonly base: readonly (0 | 1)[];
+}
+
+interface DeployBesideDeployModelState {
+  /**
+   * The workspace's record, by how many deploys have written it: while none
+   * has, it names a package that does not declare the dataset, and after that
+   * one that does.
+   */
+  readonly named: number;
+  /** The dataset's ref: its revision, 0 for no ref, and the Saves its state holds. */
+  readonly rev: number;
+  readonly head: readonly (0 | 1)[];
+  readonly deploys: readonly [AddingDeploy, AddingDeploy];
+  readonly saves: readonly [SaveBesideDeploys, SaveBesideDeploys];
+  /** A deploy named its package over a record it had not read. */
+  readonly namedUnread: boolean;
+  readonly crashesLeft: number;
+}
+
+/**
+ * Exhaustive formal model of two deploys of packages that add a dataset to a
+ * workspace, a record or an input, beside two Saves of it.
+ *
+ * What the workspace's record names says what a deploy does with the ref: it
+ * gives a dataset the package before did not declare its first state, and
+ * carries one it did. So a deploy that has read the record from before another
+ * deploy, and the ref from after it, would give a dataset people have saved to
+ * its first state, at a revision that stands. It reads the record again once it
+ * has read the ref, and begins again where that has moved.
+ *
+ * No lock is in the model: every step of each may come between any two of
+ * another's, as where every lock has run out. A deploy may be killed at any
+ * step, and one that stopped is deployed again. What a deploy does to rows a
+ * mutation is at work on is {@link deployBesideMutationsModel}'s.
+ *
+ * It asks whether a Save is kept, of one dataset, and not whose package the
+ * dataset's state was made for: a deploy may name its own over another's
+ * (#2144).
+ *
+ * @param options - How often a deploy may be killed, and the negative controls
+ * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
+ *
+ * @example
+ * ```ts
+ * assertModelHolds(deployBesideDeployModel());
+ * ```
+ */
+export function deployBesideDeployModel(
+  options: DeployBesideDeployModelOptions = {},
+): ModelSpec<DeployBesideDeployModelState, string> {
+  const recordReadOnce = options.recordReadOnce ?? false;
+  const namesUnchecked = options.namesUnchecked ?? false;
+
+  const sides = [0, 1] as const;
+  const deployLabels = ['deploy', 'other-deploy'] as const;
+  const saveLabels = ['save', 'other-save'] as const;
+  const withSide = <T>(pair: readonly [T, T], side: 0 | 1, value: T): readonly [T, T] => side === 0 ? [value, pair[1]] : [pair[0], value];
+
+  const deployResting: AddingDeploy = { phase: 'resting', named: -1, baseRev: -1, base: [] };
+  const saveResting: SaveBesideDeploys = { phase: 'resting', baseRev: -1, base: [] };
+  const initial: DeployBesideDeployModelState = {
+    named: 0,
+    rev: 0,
+    head: [],
+    deploys: [deployResting, deployResting],
+    saves: [saveResting, saveResting],
+    namedUnread: false,
+    crashesLeft: options.maxCrashes ?? 1,
+  };
+
+  return {
+    name: `deploy-beside-deploy(recordReadOnce=${String(recordReadOnce)},namesUnchecked=${String(namesUnchecked)})`,
+    initial: [initial],
+    maxStates: options.maxStates ?? 100_000,
+    stateKey: (s) => [
+      s.named, s.rev, s.head.join('.'), s.namedUnread ? 1 : 0, s.crashesLeft,
+      ...s.deploys.map(({ phase, named, baseRev, base }) => `${phase}/${named}/${baseRev}/${base.join('.')}`),
+      ...s.saves.map(({ phase, baseRev, base }) => `${phase}/${baseRev}/${base.join('.')}`),
+    ].join('|'),
+    actions: (s) => {
+      const steps: ModelStep<DeployBesideDeployModelState, string>[] = [];
+
+      for (const side of sides) {
+        const deploy = s.deploys[side];
+        const id = deployLabels[side];
+        const step = (action: string, to: DeployBesideDeployModelState, next: AddingDeploy): void => {
+          steps.push({ action: `${id}:${action}`, next: { ...to, deploys: withSide(to.deploys, side, next) }, fairness: [id] });
+        };
+
+        if (deploy.phase === 'resting') {
+          step(`read-record(${s.named})`, s, { ...deployResting, phase: 'record', named: s.named });
+        } else if (deploy.phase === 'record') {
+          step(`read-ref(${s.rev})`, s, { ...deploy, phase: recordReadOnce ? 'settled' : 'ref', baseRev: s.rev, base: s.head });
+        } else if (deploy.phase === 'ref') {
+          if (s.named === deploy.named) step('read-record-again', s, { ...deploy, phase: 'settled' });
+          else step('read-again(the record moved)', s, deployResting);
+        } else if (deploy.phase === 'settled') {
+          const adds = deploy.named === 0;
+          if (s.rev === deploy.baseRev) {
+            step(adds ? 'write-ref(its first state)' : 'write-ref(carried)', { ...s, rev: s.rev + 1, head: adds ? [] : deploy.base }, { ...deploy, phase: 'written', baseRev: -1, base: [] });
+          } else {
+            step('stopped(the ref moved)', s, deployResting);
+          }
+        } else if (deploy.phase === 'written') {
+          const read = s.named === deploy.named;
+          if (read || namesUnchecked) step('name-package', { ...s, named: s.named + 1, namedUnread: s.namedUnread || !read }, { ...deployResting, phase: 'done' });
+          else step('stopped(the record moved)', s, deployResting);
+        }
+
+        if (s.crashesLeft > 0 && deploy.phase !== 'resting' && deploy.phase !== 'done') {
+          steps.push({
+            action: `${id}:killed(${deploy.phase})`,
+            next: { ...s, crashesLeft: s.crashesLeft - 1, deploys: withSide(s.deploys, side, deployResting) },
+          });
+        }
+      }
+
+      for (const side of sides) {
+        const save = s.saves[side];
+        const id = saveLabels[side];
+        const step = (action: string, to: DeployBesideDeployModelState, next: SaveBesideDeploys): void => {
+          steps.push({ action: `${id}:${action}`, next: { ...to, saves: withSide(to.saves, side, next) }, fairness: [id] });
+        };
+        // There is no such dataset until the workspace names a package that
+        // declares it. The two are alike, so the one sent first is the first
+        if (save.phase === 'resting' && s.named > 0 && (side === 0 || s.saves[0].phase !== 'resting')) {
+          step(`read(${s.rev})`, s, { phase: 'read', baseRev: s.rev, base: s.head });
+        } else if (save.phase === 'read') {
+          if (s.rev === save.baseRev) step('commit', { ...s, rev: s.rev + 1, head: [...save.base, side] }, { ...saveResting, phase: 'committed' });
+          else step('commit-refused(the ref moved)', s, saveResting);
+        }
+      }
+      return steps;
+    },
+    invariants: [
+      {
+        name: 'answered-is-kept',
+        check: (s) => {
+          const lost = sides.filter((side) => s.saves[side].phase === 'committed' && !s.head.includes(side));
+          return lost.length === 0 ? true : `the ${saveLabels[lost[0]!]} was answered committed, and the dataset does not hold it`;
+        },
+      },
+      {
+        name: 'names-one-deploy-after-another',
+        check: (s) => !s.namedUnread || 'a deploy named its package over another deploy\'s, which it had not read',
+      },
+      {
+        name: 'names-a-package-whose-datasets-are-there',
+        check: (s) => s.named === 0 || s.rev > 0 || 'the workspace names a package whose dataset has no ref',
+      },
+    ],
+    liveness: [
+      {
+        name: 'both-deploys-finish-and-both-saves-land',
+        goal: (s) => s.deploys.every(({ phase }) => phase === 'done') && s.saves.every(({ phase }) => phase === 'committed'),
+        fairLabels: [...deployLabels, ...saveLabels],
       },
     ],
   };

@@ -11,7 +11,9 @@ import {
 } from '@elaraai/e3-types';
 import type { ExecutionOwner, ExecutionStatus, DataflowRun, RepositoryRecord, RepositoryUpgradeProgress } from '@elaraai/e3-types';
 import type { BatchResult, RefStore } from '../interfaces.js';
-import { isNotFoundError, ExecutionCorruptError, checkHash, checkId, checkName, checkPageLimit } from '../../errors.js';
+import {
+  isNotFoundError, ExecutionCorruptError, checkHash, checkId, checkName, checkPageLimit, checkWorkspaceHeld,
+} from '../../errors.js';
 import { isUuidv7 } from '../../uuid.js';
 import { isObjectHash } from '../../objects.js';
 import { compareUnitKeys } from '../../upgrades/parts.js';
@@ -20,7 +22,7 @@ import {
   atomicWriteFile, executionPath, executionRevisionPath, moveRevision, readReplacedFile, readRevision, runOf, runningAttemptOf, runningPath,
   runsPath, workspaceRevisionPath,
 } from './localHelpers.js';
-import { removeStaleLocks } from './LocalLockService.js';
+import { inWriteTurn, removeStaleLocks } from './LocalLockService.js';
 
 /** A record that names an object by its hash. */
 const encodeHash = encodeBeast2For(StringType);
@@ -294,10 +296,22 @@ export class LocalRefStore implements RefStore {
     return this.readWorkspaceRecord(repo, name);
   }
 
-  async workspaceWrite(repo: string, name: string, state: Uint8Array): Promise<void> {
-    // Atomic stage-and-rename: a concurrent reader sees the old or new complete
-    // state, never a 0-byte truncation window.
-    await atomicWriteFile(this.workspacePath(repo, name), state);
+  /** Changes a workspace's record in its turn, which no other write or removal
+   *  of it shares: a lock of its own, beside whichever the caller holds on the
+   *  workspace. A workspace's name holds no `~`, so the resource is no
+   *  workspace's. */
+  private inRecordTurn(repo: string, name: string, change: (file: string) => Promise<void>): Promise<void> {
+    const file = this.workspacePath(repo, name);
+    return inWriteTurn(repo, `${name}~record`, () => change(file));
+  }
+
+  async workspaceWrite(repo: string, name: string, state: Uint8Array, held: Uint8Array | null): Promise<void> {
+    await this.inRecordTurn(repo, name, async (file) => {
+      checkWorkspaceHeld(name, await this.readWorkspaceRecord(repo, name), held);
+      // Atomic stage-and-rename: a concurrent reader sees the old or new complete
+      // state, never a 0-byte truncation window.
+      await atomicWriteFile(file, state);
+    });
     await moveRevision(workspaceRevisionPath(repo, name));
   }
 
@@ -310,7 +324,7 @@ export class LocalRefStore implements RefStore {
    * left for it to release.
    */
   async workspaceRemove(repo: string, name: string): Promise<void> {
-    await unlinkIfPresent(this.workspacePath(repo, name));
+    await this.inRecordTurn(repo, name, unlinkIfPresent);
     await fs.rm(path.join(repo, 'workspaces', name), { recursive: true, force: true });
     await fs.rm(this.dataflowDir(repo, name), { recursive: true, force: true });
     // A workspace's name holds neither `#` nor `~`, which join the parts of

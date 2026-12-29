@@ -610,7 +610,16 @@ and nothing the target holds needs to run again. A target that exists loses its
 refs and its runs. The copy holds the workspace copied shared, so a run in it
 goes on, and the target exclusively, as a deploy does: a copy onto a workspace a
 dataflow runs in, or that something else holds, is refused `workspace_locked`,
-and a copy onto itself `invalid_name`.
+and a copy onto itself `invalid_name`. One whose hold ran out while another
+writer made the target stops part way, answered 409 `workspace_conflict`: the
+target names what that writer gave it, and may hold refs the copy wrote, until
+the copy is made again.
+
+A deploy writes a record, an input and the workspace's own record only over what
+it read of them. Its hold can run out while it works, on a host whose locks are
+leases, and another writer change one meanwhile. The deploy then stops where it
+is, its job failed with a message naming what was changed: each dataset holds
+what it held or what the deploy was to give it, and deploying again finishes.
 
 A bundle is a workspace written out as it is, in one stream of beast2
 (`WorkspaceBundleType`): what a copy makes within a repository, a bundle makes
@@ -899,6 +908,9 @@ Error variants include:
 - `task_not_found` - Task doesn't exist
 - `permission_denied` - The caller's grant does not run the request: a one-shot or split call (path `one-shot`), a function call's runner (path `runner`), a draft the host's `draftAccess` does not let the caller pass (path `draft <record>.<mutation>`), or a kept call the host's `access` does not let the caller read or cancel (path `call`)
 - `internal` - Internal server error
+
+A request refused whole is answered as JSON instead, `{ error: { type, message } }`, with its HTTP status, among them:
+- `workspace_conflict` (409) - Another writer has made or changed the workspace since the request read it, and that change was not written over: send the request again
 
 ## Using with e3-api-client
 

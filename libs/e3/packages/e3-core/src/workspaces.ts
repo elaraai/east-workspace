@@ -22,32 +22,34 @@
  * root entry's.
  */
 
-import { compareFor, decodeBeast2For, encodeBeast2For, variant, none, some, StringType, type EastTypeValue } from '@elaraai/east';
+import { compareFor, decodeBeast2For, encodeBeast2For, variant, none, some, StringType, type EastTypeValue, type option } from '@elaraai/east';
 import {
   E3_RELEASE, ExecutionStatusType, PackageObjectType, WorkspaceRecordType, decodeEnvironmentSpec, decodeFunctionObject,
   decodeMigrationObject, decodeMutationObject, decodePackageObject, decodeRecordIndexObject, decodeRecordObject, isCollectionRoot,
 } from '@elaraai/e3-types';
 import type {
   DatasetRef, DeployProgress, InputPlan, InputPolicy, IntakeFile, IntakeStep, LockStatus, PackageObject, RecordDeployState,
-  RecordDeployStep, RecordIndexPlan, RecordObject, RecordPlan, SchemaPolicy, WorkspaceState, TreePath,
+  RecordDeployStep, RecordIndexPlan, RecordObject, RecordPlan, SchemaPolicy, WorkspaceState,
 } from '@elaraai/e3-types';
 import type { DatasetAdoptProgress, DatasetTaken, ObjectAdoptResult } from './dataset-adopt.js';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { keptObject } from './memo.js';
 import { taskObjectRead } from './tasks.js';
-import { ZIP_RELEASE_ENTRY, addPackageObjects, packageResolve, packageRead, writePackageZip } from './packages.js';
+import { ZIP_RELEASE_ENTRY, addPackageObjects, packageObjectRead, packageResolve, writePackageZip } from './packages.js';
 import { zipSinkOf } from './zip.js';
 import type { PackageZipCheckpoint } from './transfer/types.js';
-import { writeRefsFromPackage, removeUndeclaredRefs, refPathToKeypath } from './dataset-refs.js';
-import { workspaceSetDatasetByHash } from './trees.js';
+import { inputVersionVector, leafRefPaths, refPathToKeypath, writeRefsFromPackage } from './dataset-refs.js';
+import { DeployRefs, deployStopped } from './deploy-refs.js';
 import {
   WorkspaceNotFoundError,
   WorkspaceNotDeployedError,
+  WorkspaceConflictError,
   WorkspaceExistsError,
   WorkspaceLockError,
   RecordDeployRefusedError,
   InvalidNameError,
   checkName,
+  isWorkspaceHeld,
   lockStateToHolderInfo,
 } from './errors.js';
 import type { BatchResult, StorageBackend, LockHandle } from './storage/interfaces.js';
@@ -56,7 +58,7 @@ import { buildDeployIndexes, commitDeployIndexes, commitDeployRecords, recordLea
 import {
   planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment, type RecordLoadPlan,
 } from './record-deploy.js';
-import { planInputDeployments, refsKeepingInputs } from './input-deploy.js';
+import { planInputDeployments, refsKeepingInputs, structureInputs } from './input-deploy.js';
 import { restoreCachedOutputs, type OutputsKept } from './dataflow.js';
 import { TASKS_LOCK, withRunningWork } from './running-work.js';
 
@@ -144,10 +146,23 @@ export async function workspaceListStates(storage: StorageBackend, repo: string)
 }
 
 /**
- * Write a deployed workspace's state via storage backend.
+ * Write the record of a workspace being made: only where there is none of its
+ * name, in one step to every other writer.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param name - Workspace name
+ * @param record - Its record: `none` for one with no package deployed
+ * @throws {WorkspaceExistsError} When there is a workspace of this name
+ * @internal
  */
-async function writeState(storage: StorageBackend, repo: string, name: string, state: WorkspaceState): Promise<void> {
-  await storage.refs.workspaceWrite(repo, name, encodeBeast2For(WorkspaceRecordType)(some(state)));
+export async function writeNewWorkspace(storage: StorageBackend, repo: string, name: string, record: option<WorkspaceState>): Promise<void> {
+  try {
+    await storage.refs.workspaceWrite(repo, name, encodeBeast2For(WorkspaceRecordType)(record), null);
+  } catch (err) {
+    if (err instanceof WorkspaceConflictError) throw new WorkspaceExistsError(name);
+    throw err;
+  }
 }
 
 /**
@@ -218,13 +233,7 @@ export async function workspaceCreate(
   repo: string,
   name: string
 ): Promise<void> {
-  // Check if workspace already exists
-  const existing = await storage.refs.workspaceRead(repo, name);
-  if (existing !== null) {
-    throw new WorkspaceExistsError(name);
-  }
-
-  await storage.refs.workspaceWrite(repo, name, encodeBeast2For(WorkspaceRecordType)(none));
+  await writeNewWorkspace(storage, repo, name, none);
 }
 
 /**
@@ -385,6 +394,9 @@ export async function workspaceSweep(storage: StorageBackend, repo: string, curs
  * @throws {WorkspaceLockError} When something holds the target — a dataflow
  *   runs in it, or a write, a deploy, a removal or an export holds it — or
  *   holds the source exclusively
+ * @throws {WorkspaceConflictError} When another writer has made a workspace of
+ *   the target's name since the copy removed what was there: the copy stopped
+ *   part way, its refs written, and copying again finishes it
  * @throws {Error} When a garbage collection or an upgrade holds the repository
  */
 export async function workspaceCopy(
@@ -510,9 +522,17 @@ export async function workspaceCopy(
     }
     await eachAtMost([...refs], OBJECT_CONCURRENCY, ([path, ref]) => storage.datasets.write(repo, to, path, ref));
     // The record last, as a deploy writes it: a copy cut short leaves no
-    // workspace that reads as whole.
-    await storage.refs.workspaceWrite(repo, to, encodeBeast2For(WorkspaceRecordType)(
-      deployed.type === 'some' ? some({ ...deployed.value, currentRunId: none }) : none));
+    // workspace that reads as whole. There is none of the name by now, unless
+    // another writer has made one.
+    try {
+      await storage.refs.workspaceWrite(repo, to, encodeBeast2For(WorkspaceRecordType)(
+        deployed.type === 'some' ? some({ ...deployed.value, currentRunId: none }) : none), null);
+    } catch (err) {
+      if (!(err instanceof WorkspaceConflictError)) throw err;
+      throw new WorkspaceConflictError(
+        to, `the copy of '${from}' to '${to}' stopped part way: another writer has made a workspace '${to}' meanwhile. Copy again.`, err,
+      );
+    }
   } finally {
     await releaseAll();
   }
@@ -640,7 +660,8 @@ export async function workspaceDeploymentReads(
   name: string,
 ): Promise<void> {
   checkName('workspace', name);
-  await readPriorDeployment(storage, repo, name);
+  const { deployment } = await readDeployment(storage, repo, name);
+  if (deployment !== null) await DeployRefs.read(storage, repo, name, deployment.records.map(({ path }) => path));
 }
 
 /**
@@ -947,7 +968,20 @@ const NO_FILES: DeployFiles = {
  * leaves each record and each input someone set what it held or what the
  * deploy gives it, and deploying the package again finishes it. Until then the
  * workspace still names the package before, over datasets some of which are
- * already the new one's.
+ * already the new one's, and a record the deploy had migrated takes no write
+ * ({@link assertMigrationsDeclared}).
+ *
+ * It decides what each record and input is to hold from what the workspace
+ * holds of it as the deploy starts, and writes each only while it is as it was
+ * read. So a write that lands on one while the deploy is at work, as one can
+ * where a lock is a lease its holder outlives, is never written over: the
+ * deploy stops there ({@link WorkspaceConflictError}), and deploying again
+ * finishes it over what the other writer wrote.
+ *
+ * That holds for each of them, and not for the workspace as a whole. A deploy
+ * changes it a dataset at a time, and nothing says that one is part way
+ * through: two that outlive their locks can each write some of its datasets,
+ * and the one that ends first names its package over both (#2144).
  *
  * It keeps each task output the execution cache serves for the task's code
  * and inputs as they are after the deploy: the output a run would take from
@@ -982,6 +1016,9 @@ const NO_FILES: DeployFiles = {
  * @throws {InvalidNameError} If `name` is no workspace's name, before the lock
  *   is taken
  * @throws {WorkspaceLockError} If workspace is locked by another process
+ * @throws {WorkspaceConflictError} When another writer has changed a record, an
+ *   input or the workspace since the deploy read it: the deploy stopped part
+ *   way, and deploying again finishes it
  * @throws {RecordDeployRefusedError} When a record cannot be carried into the
  *   package: it changed type with no migration, its applied migrations are not
  *   the package's, the policy runs none, the package drops it, it turns a
@@ -1038,14 +1075,20 @@ export async function workspaceDeployWith(
       }
     }
     try {
-      // Resolve package hash and read package object
+      // The package its name and version name now, looked up once: the workspace
+      // names the package whose values it is given, whatever is imported under
+      // the version meanwhile
       const packageHash = await packageResolve(storage, repo, pkgName, pkgVersion);
-      const pkg = await packageRead(storage, repo, pkgName, pkgVersion);
+      const pkg = await packageObjectRead(storage, repo, packageHash);
       await checkPackageReads(storage, repo, pkg);
+
+      // What the workspace holds of everything this deploy decides. Each is
+      // written over what was read here, and over nothing else.
+      const { record, deployment, refs, undeclared } = await readDeployedOver(storage, repo, name, pkg);
 
       // Decide what happens to each record BEFORE any ref is written, so a
       // refused redeploy leaves the workspace as it was.
-      const prior = await readPriorDeployment(storage, repo, name);
+      const prior = deployment === null ? null : priorDeployment(deployment, refs);
       const deployments = await planRecordDeployments(
         storage, repo, pkg, packageHash, prior, options.schema ?? 'migrate', options.allowDropRecords ?? false,
       );
@@ -1053,10 +1096,8 @@ export async function workspaceDeployWith(
         options.onRecordPlan?.(plan);
         for (const load of loadPlans ?? []) options.onRecordLoad?.(load);
       }
-      // Each input someone set is read now, under the lock, before the
-      // package's refs are written over the workspace's.
-      const inputs = await planInputDeployments(
-        storage, repo, name, pkg, prior?.package ?? null, options.inputs ?? 'keep-edited', options.resolveFileSources ?? true,
+      const inputs = planInputDeployments(
+        refs, pkg, prior?.package ?? null, options.inputs ?? 'keep-edited', options.resolveFileSources ?? true,
       );
       for (const input of inputs) options.onInputPlan?.(input.plan);
       const refusals = deployments.flatMap(({ plan }) =>
@@ -1176,7 +1217,7 @@ export async function workspaceDeployWith(
         // package's would put its initial value over the record's state.
         const commits = recordDeployCommits(deployments, migrated);
         await writeRefsFromPackage(
-          storage, repo, name, pkg.data.structure, refsKeepingInputs(pkg.data.refs, inputs), new Set(commits.map(({ path }) => path)),
+          storage, repo, name, pkg.data.structure, refsKeepingInputs(pkg.data.refs, inputs), new Set(commits.map(({ path }) => path)), refs,
         );
 
         // Commit what was decided for each record: a minted one's `$init`, a
@@ -1187,35 +1228,37 @@ export async function workspaceDeployWith(
         // silently reset, and its history says what each deploy did to it. One
         // declared without is unassigned, as the package's ref written above
         // leaves it, until its first state is committed as its `$init`.
-        await commitDeployRecords(storage, repo, name, commits);
-        await commitDeployIndexes(storage, repo, name, indexBuilds);
+        await commitDeployRecords(storage, repo, refs, commits);
+        await commitDeployIndexes(storage, repo, refs, indexBuilds);
 
-        await writeState(storage, repo, name, {
-          packageName: pkgName,
-          packageVersion: pkgVersion,
-          packageHash,
-          deployedAt: new Date(),
-          currentRunId: none,
-        });
+        try {
+          await storage.refs.workspaceWrite(repo, name, encodeBeast2For(WorkspaceRecordType)(some({
+            packageName: pkgName,
+            packageVersion: pkgVersion,
+            packageHash,
+            deployedAt: new Date(),
+            currentRunId: none,
+          })), record);
+        } catch (err) {
+          if (!(err instanceof WorkspaceConflictError)) throw err;
+          throw deployStopped(name, 'the workspace', err);
+        }
 
         // The refs of datasets the package does not declare go once the
         // workspace names the package: until then it names one that does. Any
         // a stop here leaves, the next deploy removes.
-        await removeUndeclaredRefs(storage, repo, name, pkg.data.structure);
+        for (const path of undeclared) await refs.remove(path);
 
         // Point each path-initialised input at the value adopted above — a ref
-        // write per input. The self entry in the version vector names the
-        // value's hash, which is what makes change detection exact for the
-        // input's consumers.
+        // write per input, over the unassigned one written before. The self
+        // entry in the version vector names the value's hash, which is what
+        // makes change detection exact for the input's consumers.
         //
         // The file IS the value, so a new delivery under the same path is a new
         // hash: its consumers re-run, and a task that splits its work over it
         // keeps the pieces that did not move.
         for (const [refPath, hash] of adoptedSources) {
-          await workspaceSetDatasetByHash(
-            storage, repo, name, treePathOfRefPath(refPath), hash,
-            new Map([[refPathToKeypath(refPath), hash]]),
-          );
+          await refs.write(refPath, variant('value', { hash, versions: inputVersionVector(refPathToKeypath(refPath), hash) }));
         }
 
         // Each task output a run would take from the execution cache, now
@@ -1249,11 +1292,6 @@ export async function workspaceDeployWith(
   } else {
     await withRunningWork(storage, repo, runUnderLock, options.tasksLock);
   }
-}
-
-/** `inputs/table` back to the tree path the dataset APIs take. */
-function treePathOfRefPath(refPath: string): TreePath {
-  return refPath.split('/').map(segment => variant('field', segment));
 }
 
 /** How often, at most, a deploy reports how far it has got, between the
@@ -1478,10 +1516,82 @@ async function checkPackageReads(storage: StorageBackend, repo: string, pkg: Pac
 }
 
 /**
- * The workspace's deployment as a deploy over it finds it: the package it has
- * deployed, whose inputs the deploy compares the workspace's with, and each of
- * that package's records with the ref the workspace holds and the type the
- * package declares, or among those it has no ref for.
+ * The refs a deploy decides for a package it deploys, or finds deployed: its
+ * inputs, which people set, and its records, which mutations and loads write.
+ * The rest of a package's datasets are its tasks' outputs.
+ *
+ * @param pkg - The package
+ * @param records - Its records' declarations
+ * @returns The refs' paths
+ */
+function decidedRefPaths(pkg: PackageObject, records: readonly RecordObject[]): string[] {
+  return [...structureInputs(pkg.data.structure).keys(), ...pkg.sources.keys(), ...records.map(({ path }) => path)];
+}
+
+/** What a workspace holds, as a deploy over it decides from it. */
+interface DeployedOver {
+  /** The workspace's own record, or null for no workspace. */
+  readonly record: Uint8Array | null;
+  /** The package it names, or null where it names none. */
+  readonly deployment: Deployment | null;
+  /** The refs of the inputs and records of that package and of the one being
+   *  deployed, and of what the one being deployed does not declare. */
+  readonly refs: DeployRefs;
+  /** The refs the package being deployed does not declare. */
+  readonly undeclared: readonly string[];
+}
+
+/**
+ * Reads what a workspace holds, with no deploy finished between the package it
+ * names and its refs.
+ *
+ * @remarks
+ * A deploy decides from both: the refs say what each dataset holds, and the
+ * workspace's record which package declared it. Were another deploy to finish
+ * between the two reads, the record would name the package before beside the
+ * other's refs, at the revisions they have come to since, and one that deploy
+ * added would be given its first state again, over whatever has been saved in
+ * it. So the record is read again once the refs have been, and where it has
+ * moved, both are read once more.
+ *
+ * After that, a writer that changes a ref moves its revision, and one that
+ * changes the record its bytes, and the deploy writes over neither. A deploy
+ * that is part way through its writes has changed refs and not yet the record,
+ * and is not noticed (#2144).
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param ws - Workspace name
+ * @param pkg - The package being deployed
+ * @returns What the workspace holds
+ * @throws {Error} When the workspace's deployment does not read
+ *   ({@link readDeployment})
+ */
+async function readDeployedOver(storage: StorageBackend, repo: string, ws: string, pkg: PackageObject): Promise<DeployedOver> {
+  const records = await Promise.all([...pkg.records.values()].map((hash) => keptObject(storage, repo, hash, decodeRecordObject)));
+  const declared = new Set(leafRefPaths(pkg.data.structure));
+  for (;;) {
+    const { record, deployment } = await readDeployment(storage, repo, ws);
+    const undeclared = (await storage.datasets.list(repo, ws)).filter((path) => !declared.has(path));
+    const refs = await DeployRefs.read(storage, repo, ws, [
+      ...decidedRefPaths(pkg, records),
+      ...deployment === null ? [] : decidedRefPaths(deployment.package, deployment.records),
+      ...undeclared,
+    ]);
+    if (isWorkspaceHeld(await storage.refs.workspaceRead(repo, ws), record)) return { record, deployment, refs, undeclared };
+  }
+}
+
+/** The package a workspace has deployed. */
+interface Deployment {
+  readonly packageHash: string;
+  readonly package: PackageObject;
+  /** The package's records' declarations. */
+  readonly records: readonly RecordObject[];
+}
+
+/**
+ * Reads the package a workspace has deployed, and its records' declarations.
  *
  * @remarks
  * The deployed package is what the workspace holds, and an SDK older than this
@@ -1491,39 +1601,54 @@ async function checkPackageReads(storage: StorageBackend, repo: string, pkg: Pac
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param ws - Workspace name
- * @returns The deployment, or null when the workspace has none
+ * @returns The workspace's own record as the store holds it, which a deploy
+ *   writes over, or null for no workspace; and the deployment it names, or
+ *   null when it names none
  * @throws {Error} When the deployed package or one of its record objects does
  *   not read, so its records cannot be carried forward. A deploy used to take
  *   such a workspace as never deployed, and reset every record silently.
  */
-async function readPriorDeployment(
+async function readDeployment(
   storage: StorageBackend,
   repo: string,
   ws: string,
-): Promise<PriorDeployment | null> {
-  const stateBytes = await storage.refs.workspaceRead(repo, ws);
-  if (stateBytes === null) return null; // no workspace yet
-  const record = decodeBeast2For(WorkspaceRecordType)(stateBytes);
-  if (record.type === 'none') return null; // not previously deployed
+): Promise<{ readonly record: Uint8Array | null; readonly deployment: Deployment | null }> {
+  const record = await storage.refs.workspaceRead(repo, ws);
+  if (record === null) return { record, deployment: null }; // no workspace yet
+  const state = decodeBeast2For(WorkspaceRecordType)(record);
+  if (state.type === 'none') return { record, deployment: null }; // not previously deployed
 
-  let priorPkg: PackageObject;
-  const recordObjects: RecordObject[] = [];
+  const { packageHash } = state.value;
   try {
-    priorPkg = decodePackageObject(await storage.objects.read(repo, record.value.packageHash));
-    for (const recHash of priorPkg.records.values()) {
-      recordObjects.push(decodeRecordObject(await storage.objects.read(repo, recHash)));
+    const pkg = decodePackageObject(await storage.objects.read(repo, packageHash));
+    const records: RecordObject[] = [];
+    for (const recHash of pkg.records.values()) {
+      records.push(decodeRecordObject(await storage.objects.read(repo, recHash)));
     }
+    return { record, deployment: { packageHash, package: pkg, records } };
   } catch (err) {
     throw new Error(
       `workspace '${ws}' has a deployment that does not read, so its records cannot be carried ` +
       `forward (${err instanceof Error ? err.message : String(err)}) — remove the workspace and deploy again`,
     );
   }
+}
 
+/**
+ * The workspace's deployment as a deploy over it finds it: the package it has
+ * deployed, whose inputs the deploy compares the workspace's with, and each of
+ * that package's records with the ref the workspace holds and the type the
+ * package declares, or among those it has no ref for.
+ *
+ * @param deployment - The package the workspace has deployed
+ * @param refs - The workspace's refs, as the deploy read them
+ * @returns The deployment
+ */
+function priorDeployment({ packageHash, package: priorPkg, records: recordObjects }: Deployment, refs: DeployRefs): PriorDeployment {
   const records: PriorDeployment['records'] = new Map();
   const missing = new Set<string>();
   for (const recObj of recordObjects) {
-    const ref = await storage.datasets.read(repo, ws, recObj.path);
+    const ref = refs.at(recObj.path);
     const type = recordLeafType(priorPkg.data.structure, recObj.path);
     if (type === undefined) continue;
     if (ref === null) {
@@ -1540,7 +1665,7 @@ async function readPriorDeployment(
       });
     }
   }
-  return { packageHash: record.value.packageHash, package: priorPkg, records, missing };
+  return { packageHash, package: priorPkg, records, missing };
 }
 
 /**

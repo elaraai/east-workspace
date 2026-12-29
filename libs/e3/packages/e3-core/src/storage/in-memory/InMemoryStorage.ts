@@ -7,7 +7,10 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { encodeBeast2For, none, some, variant } from '@elaraai/east';
 import { ExecutionStatusType, decodeExecutionStatus } from '@elaraai/e3-types';
 import { computeHash } from '../../objects.js';
-import { ExecutionCorruptError, ObjectNotFoundError, RepoNotFoundError, DatasetRefConflictError, checkHash, checkId, checkName, checkPageLimit } from '../../errors.js';
+import {
+  ExecutionCorruptError, ObjectNotFoundError, RepoNotFoundError, DatasetRefConflictError, checkHash, checkId, checkName, checkPageLimit,
+  checkWorkspaceHeld,
+} from '../../errors.js';
 import { compareUnitKeys } from '../../upgrades/parts.js';
 import type { ExecutionOwner, ExecutionStatus, DataflowRun, DatasetRef, LockHolderVariant, RepositoryRecord, RepositoryUpgradeProgress } from '@elaraai/e3-types';
 import type {
@@ -473,8 +476,11 @@ class InMemoryRefStore implements RefStore, InMemoryRepositoryRecords {
     return this.getWorkspaces(repo).get(name) ?? null;
   }
 
-  async workspaceWrite(repo: string, name: string, state: Uint8Array): Promise<void> {
+  // Single-threaded: the comparison and the set run with no intervening await,
+  // so they are one step to every other write of this store.
+  async workspaceWrite(repo: string, name: string, state: Uint8Array, held: Uint8Array | null): Promise<void> {
     checkName('workspace', name);
+    checkWorkspaceHeld(name, this.getWorkspaces(repo).get(name) ?? null, held);
     this.getWorkspaces(repo).set(name, state);
     this.revisions.moveWorkspace(repo, name);
   }
@@ -1161,15 +1167,23 @@ class InMemoryDatasetRefStore implements DatasetRefStore, InMemoryRepositoryReco
     ref: DatasetRef,
     expectedRevision: string | null
   ): Promise<{ revision: string }> {
+    const key = this.keyAt(repo, ws, path, expectedRevision);
+    const revision = this.nextRevision();
+    this.refs.set(key, { ref, revision });
+    this.revisions.moveWorkspace(repo, ws);
+    return { revision };
+  }
+
+  /** A ref's key, for a change made only while the ref is at a revision, or
+   *  is none for null.
+   *  @throws {DatasetRefConflictError} When it is at another */
+  private keyAt(repo: string, ws: string, path: string, expectedRevision: string | null): string {
     const key = this.makeKey(repo, ws, path);
     const currentRevision = this.refs.get(key)?.revision ?? null;
     if (currentRevision !== expectedRevision) {
       throw new DatasetRefConflictError(ws, path, expectedRevision, currentRevision);
     }
-    const revision = this.nextRevision();
-    this.refs.set(key, { ref, revision });
-    this.revisions.moveWorkspace(repo, ws);
-    return { revision };
+    return key;
   }
 
   async list(repo: string, ws: string): Promise<string[]> {
@@ -1202,8 +1216,8 @@ class InMemoryDatasetRefStore implements DatasetRefStore, InMemoryRepositoryReco
     return refs;
   }
 
-  async remove(repo: string, ws: string, path: string): Promise<void> {
-    this.refs.delete(this.makeKey(repo, ws, path));
+  async remove(repo: string, ws: string, path: string, revision: string): Promise<void> {
+    this.refs.delete(this.keyAt(repo, ws, path, revision));
     this.revisions.moveWorkspace(repo, ws);
   }
 

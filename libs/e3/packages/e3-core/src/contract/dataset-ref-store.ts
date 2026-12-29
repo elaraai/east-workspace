@@ -13,12 +13,28 @@ import assert from 'node:assert/strict';
 import { equalFor, variant } from '@elaraai/east';
 import { DatasetRefType, type DatasetRef } from '@elaraai/e3-types';
 import { DatasetRefConflictError } from '../errors.js';
+import type { StorageBackend } from '../storage/interfaces.js';
 import { MALFORMED_NAMES, nameRefusal } from './malformed.js';
 import type { BackendSetup } from './setup.js';
 
 const HASH = 'c'.repeat(64);
 const OTHER_HASH = 'd'.repeat(64);
 const SALES = 'inputs/sales';
+
+/**
+ * Removes a dataset's ref as it stands, as a writer that has just read it
+ * does.
+ *
+ * @param storage - The backend
+ * @param repo - Repository identifier
+ * @param ws - Workspace name
+ * @param path - The dataset's path, which has a ref
+ */
+export async function removeAsRead(storage: StorageBackend, repo: string, ws: string, path: string): Promise<void> {
+  const read = await storage.datasets.readVersioned(repo, ws, path);
+  assert.ok(read !== null, `${path} has a ref`);
+  await storage.datasets.remove(repo, ws, path, read.revision);
+}
 
 /**
  * Registers the dataset ref store's contract suite over a backend.
@@ -39,7 +55,7 @@ export function datasetRefStoreTests(setup: BackendSetup): void {
       assert.ok(read !== null && equalFor(DatasetRefType)(read, sales));
       assert.deepEqual((await storage.datasets.list(repo, 'ws')).sort(), [SALES, 'tasks/etl/output']);
 
-      await storage.datasets.remove(repo, 'ws', SALES);
+      await removeAsRead(storage, repo, 'ws', SALES);
       assert.equal(await storage.datasets.read(repo, 'ws', SALES), null);
       await storage.datasets.removeAll(repo, 'ws');
       assert.deepEqual(await storage.datasets.list(repo, 'ws'), []);
@@ -62,7 +78,7 @@ export function datasetRefStoreTests(setup: BackendSetup): void {
       const equal = equalFor(DatasetRefType);
       for (const [path, ref] of written) assert.ok(equal(all.get(path)!, ref), `${path} reads as it was written`);
 
-      await storage.datasets.remove(repo, 'ws', SALES);
+      await removeAsRead(storage, repo, 'ws', SALES);
       assert.deepEqual([...(await storage.datasets.readAll(repo, 'ws')).keys()].sort(), ['inputs/nested/deep', 'tasks/etl/output'],
         'a removed ref goes');
     });
@@ -117,6 +133,87 @@ export function datasetRefStoreTests(setup: BackendSetup): void {
       assert.equal(await storage.datasets.readVersioned(repo, 'ws', 'inputs/none'), null);
     });
 
+    it('removes a ref at only the revision it was read at, and refuses for one that has moved or gone', async (t) => {
+      const { storage, repo } = await setup(t);
+      const equal = equalFor(DatasetRefType);
+      const first: DatasetRef = variant('value', { hash: HASH, versions: new Map([[SALES, HASH]]) });
+      const second: DatasetRef = variant('value', { hash: OTHER_HASH, versions: new Map([[SALES, OTHER_HASH]]) });
+      const read = await storage.datasets.writeIf(repo, 'ws', SALES, first, null);
+
+      // Written since, and by a writer that wrote what was there
+      for (const ref of [second, first]) {
+        const { revision } = (await storage.datasets.readVersioned(repo, 'ws', SALES))!;
+        const moved = await storage.datasets.writeIf(repo, 'ws', SALES, ref, revision);
+        await assert.rejects(storage.datasets.remove(repo, 'ws', SALES, read.revision), DatasetRefConflictError);
+        const kept = await storage.datasets.readVersioned(repo, 'ws', SALES);
+        assert.ok(kept !== null && equal(kept.ref, ref), 'a refused removal leaves the ref as it was');
+        assert.equal(kept.revision, moved.revision, 'and at its revision');
+      }
+
+      const { revision } = (await storage.datasets.readVersioned(repo, 'ws', SALES))!;
+      await storage.datasets.remove(repo, 'ws', SALES, revision);
+      assert.equal(await storage.datasets.readVersioned(repo, 'ws', SALES), null);
+      await assert.rejects(storage.datasets.remove(repo, 'ws', SALES, revision), DatasetRefConflictError, 'it has gone');
+      await assert.rejects(storage.datasets.writeIf(repo, 'ws', SALES, second, revision), DatasetRefConflictError);
+
+      // Made again, it is another's
+      await storage.datasets.writeIf(repo, 'ws', SALES, first, null);
+      await assert.rejects(storage.datasets.remove(repo, 'ws', SALES, revision), DatasetRefConflictError);
+      assert.notEqual(await storage.datasets.read(repo, 'ws', SALES), null);
+    });
+
+    it('lets one of a removal and a write at the same revision land, and refuses the other', async (t) => {
+      const { storage, repo } = await setup(t);
+      const equal = equalFor(DatasetRefType);
+      const first: DatasetRef = variant('value', { hash: HASH, versions: new Map() });
+      const second: DatasetRef = variant('value', { hash: OTHER_HASH, versions: new Map() });
+      const { revision } = await storage.datasets.writeIf(repo, 'ws', SALES, first, null);
+
+      const [removed, written] = await Promise.allSettled([
+        storage.datasets.remove(repo, 'ws', SALES, revision),
+        storage.datasets.writeIf(repo, 'ws', SALES, second, revision),
+      ]);
+      assert.notEqual(removed.status, written.status, `one lands: the removal was ${removed.status}, the write ${written.status}`);
+      const refused = removed.status === 'rejected' ? removed : written;
+      assert.ok(refused.status === 'rejected' && refused.reason instanceof DatasetRefConflictError);
+      const left = await storage.datasets.read(repo, 'ws', SALES);
+      if (removed.status === 'fulfilled') assert.equal(left, null, 'the write that was refused put nothing back');
+      else assert.ok(left !== null && equal(left, second), 'the removal that was refused took nothing');
+    });
+
+    it('never refuses a write by itself: one sent again, its answer lost, is answered as the one write it is, or fails with no conflict', async (t) => {
+      const { storage, repo, loseAnswer } = await setup(t);
+      if (loseAnswer === undefined) return t.skip('the setup cannot lose an answer: the backend sends no write twice');
+      const equal = equalFor(DatasetRefType);
+      const first: DatasetRef = variant('value', { hash: HASH, versions: new Map() });
+      const sent: DatasetRef = variant('value', { hash: OTHER_HASH, versions: new Map() });
+      const theirs: DatasetRef = variant('null', { versions: new Map() });
+
+      for (const [path, another] of [['inputs/alone', false], ['inputs/followed', true]] as const) {
+        // One over a ref, and one of a ref there was none of
+        for (const at of [path, `${path}/first`]) {
+          const before: string | null = at === path ? (await storage.datasets.writeIf(repo, 'ws', at, first, null)).revision : null;
+          let landed: string | undefined;
+          loseAnswer(async () => {
+            const made = await storage.datasets.readVersioned(repo, 'ws', at);
+            assert.ok(made !== null && equal(made.ref, sent), 'the first sending landed');
+            landed = made.revision;
+            if (another) await storage.datasets.writeIf(repo, 'ws', at, theirs, made.revision);
+          });
+          let failure: unknown;
+          const answer: { revision: string } | null = await storage.datasets.writeIf(repo, 'ws', at, sent, before).catch((err: unknown) => {
+            failure = err;
+            return null;
+          });
+          assert.ok(landed !== undefined, 'its answer was lost');
+          if (answer === null) assert.ok(!(failure instanceof DatasetRefConflictError), `${at}: refused by itself`);
+          else assert.equal(answer.revision, landed, `${at}: answered with the revision it made`);
+          const now = await storage.datasets.read(repo, 'ws', at);
+          assert.ok(now !== null && equal(now, another ? theirs : sent), `${at}: written once, and over nothing written since`);
+        }
+      }
+    });
+
     it('refuses a workspace\'s name that cannot be one path segment, naming it, before it reads or writes anything', async (t) => {
       const { storage, repo } = await setup(t);
       const ref: DatasetRef = variant('unassigned', null);
@@ -129,7 +226,7 @@ export function datasetRefStoreTests(setup: BackendSetup): void {
         await assert.rejects(storage.datasets.list(repo, ws), refused);
         await assert.rejects(storage.datasets.readAll(repo, ws), refused);
         await assert.rejects(storage.datasets.readMany(repo, ws, [SALES]), refused);
-        await assert.rejects(storage.datasets.remove(repo, ws, SALES), refused);
+        await assert.rejects(storage.datasets.remove(repo, ws, SALES, 'a-revision'), refused);
         await assert.rejects(storage.datasets.removeAll(repo, ws), refused);
       }
     });

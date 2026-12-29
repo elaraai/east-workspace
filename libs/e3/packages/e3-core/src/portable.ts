@@ -555,7 +555,6 @@ export {
   detectInputChanges,
   computeRootHash,
   writeRefsFromTree,
-  writeRefsFromPackage,
 } from './dataset-refs.js';
 
 // =============================================================================
@@ -945,9 +944,11 @@ export {
   checkId,
   checkPageLimit,
   // Workspace
+  checkWorkspaceHeld,
   WorkspaceNotFoundError,
   WorkspaceNotDeployedError,
   WorkspaceExistsError,
+  WorkspaceConflictError,
   WorkspaceLockError,
   RecordDeployRefusedError,
   lockStateToHolderInfo,

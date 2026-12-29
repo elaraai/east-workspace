@@ -249,20 +249,63 @@ export function assertRecordIndexesMatch(
   }
 }
 
+/** A list of migration steps' names as a refusal says it. */
+export function namedSteps(names: readonly string[]): string {
+  return names.length === 0 ? 'none' : names.map((name) => `'${name}'`).join(', ');
+}
+
+/** What a write of a record is made for: the record as the package it was
+ *  resolved in declares it. */
+interface DeclaredRecord {
+  readonly sources: ReadonlyMap<string, unknown>;
+  readonly indexes: ReadonlyMap<string, string>;
+  readonly migrations: readonly { readonly name: string }[];
+}
+
+/**
+ * Verifies that the migrations a record's state has had applied are the ones
+ * the package a write was made for declares, so that no program meets rows of
+ * another package's making: a deploy that stops between two records leaves one
+ * of them migrated in a workspace that names the package before, and one that
+ * finishes while a write is under way leaves it written for a package the
+ * workspace no longer has.
+ *
+ * @remarks
+ * Their types may be the same, 8 hours a row of one and 8 minutes of the
+ * other, so nothing else says so. Every first state, migration and reset
+ * writes the whole chain, so a record at rest always matches.
+ *
+ * @param recordName - The record, as a refusal names it
+ * @param record - Its declarations
+ * @param applied - The migrations its ref names as applied, in order
+ * @throws {Error} When they are not, naming both
+ * @internal
+ */
+export function assertMigrationsDeclared(recordName: string, record: Pick<DeclaredRecord, 'migrations'>, applied: readonly string[]): void {
+  const declared = record.migrations.map(({ name }) => name);
+  if (applied.length === declared.length && applied.every((name, i) => declared[i] === name)) return;
+  throw new Error(
+    `record '${recordName}' has had migrations ${namedSteps(applied)} applied, and the package this write was made for declares ` +
+    `${namedSteps(declared)}. The workspace was deployed since: send it again. If it is refused again, a deploy stopped part way: deploy again.`,
+  );
+}
+
 /**
  * Verifies that a record's stored state is one the deployed package declares,
- * before a write is made over it: by its sources, and by its indexes
+ * before a write is made over it: by the migrations it has had
+ * ({@link assertMigrationsDeclared}), by its sources, and by its indexes
  * ({@link assertRecordIndexesMatch}).
  *
  * @param recordName - The record, as a refusal names it
  * @param record - Its declarations
  * @param state - The state it holds
- * @throws {Error} When it is not, naming the sources or the index
+ * @param applied - The migrations its ref names as applied, in order
+ * @throws {Error} When it is not, naming the migrations, the sources or the
+ *   index
  * @internal
  */
-export function assertStateDeclared(
-  recordName: string, record: { readonly sources: ReadonlyMap<string, unknown>; readonly indexes: ReadonlyMap<string, string> }, state: RecordStateRefs,
-): void {
+export function assertStateDeclared(recordName: string, record: DeclaredRecord, state: RecordStateRefs, applied: readonly string[]): void {
+  assertMigrationsDeclared(recordName, record, applied);
   const names = sourceNames(record);
   if (!heldUnder(state.sources, names)) {
     const say = (of: Iterable<string>): string => [...of].map((name) => (name === PLAIN_SOURCE ? 'no sources' : `'${name}'`)).join(', ');

@@ -13,7 +13,7 @@
 import {
   E3_RELEASE, nameProblem, type DatasetTypeMismatch, type HashKind, type IdKind, type IdentifierKind, type LockState, type NamedKind,
 } from '@elaraai/e3-types';
-import { DateTimeType, printFor } from '@elaraai/east';
+import { BlobType, DateTimeType, equalFor, printFor } from '@elaraai/east';
 import type { TaskExecutionResult } from './dataflow.js';
 import { isObjectHash } from './objects.js';
 import type { PackageZipCheckpoint } from './transfer/types.js';
@@ -21,6 +21,7 @@ import { isUuidv7 } from './uuid.js';
 
 /** A time as East prints it, as an error names it. */
 const printDateTime = printFor(DateTimeType);
+const sameBytes = equalFor(BlobType);
 
 // =============================================================================
 // Base Error
@@ -185,6 +186,28 @@ export class WorkspaceNotDeployedError extends E3Error {
 export class WorkspaceExistsError extends E3Error {
   constructor(public readonly workspace: string) {
     super(`Workspace '${workspace}' already exists`);
+  }
+}
+
+/**
+ * Thrown when a workspace was changed by another writer since the caller read
+ * what it is about to write over: the workspace's own record
+ * ({@link RefStore.workspaceWrite}), or a dataset a deploy writes. What the
+ * other writer wrote stands.
+ *
+ * @remarks
+ * The message says what was refused. What to do about it is said by whoever
+ * was writing, which gives a message of its own: a deploy says that it stopped
+ * part way, and that deploying again finishes it.
+ */
+export class WorkspaceConflictError extends E3Error {
+  constructor(
+    public readonly workspace: string,
+    message = `workspace '${workspace}' was changed by another writer, and that change was not written over`,
+    /** The store's own refusal, where the caller says more than the store */
+    public readonly cause?: Error,
+  ) {
+    super(message);
   }
 }
 
@@ -419,12 +442,18 @@ export class RecordHistoryDepthError extends E3Error {
 }
 
 /**
- * Thrown by {@link DatasetRefStore.writeIf} when the stored revision no longer
- * matches the expected one — another writer committed in between.
+ * Thrown by {@link DatasetRefStore.writeIf} and {@link DatasetRefStore.remove}
+ * when the stored revision no longer matches the expected one — another writer
+ * committed in between.
  *
  * Callers performing a compare-and-swap (read revision, compute, conditional
  * write) catch this to re-read and retry. This is the primitive that closes the
  * lost-update window in the blind `e3 set` / `Data.write` path.
+ *
+ * One with a `cause` is no other writer's: the local store could not replace
+ * the ref's file, which another process may hold open, and says so as a
+ * conflict for the callers that read again and retry. One that does not retry
+ * raises the cause.
  */
 export class DatasetRefConflictError extends E3Error {
   constructor(
@@ -763,6 +792,31 @@ export function checkHash(kind: HashKind, hash: string): void {
  */
 export function checkId(kind: IdKind, id: string): void {
   if (!isUuidv7(id)) throw new InvalidNameError(kind, id, 'is not a UUIDv7');
+}
+
+/**
+ * Whether a workspace's record is still the one a caller read, byte for byte.
+ *
+ * @param stored - The record the store holds, or null for none
+ * @param held - The record as the caller read it, or null for none
+ * @returns Whether the two are the same
+ */
+export function isWorkspaceHeld(stored: Uint8Array | null, held: Uint8Array | null): boolean {
+  return stored === null || held === null ? stored === held : sameBytes(stored, held);
+}
+
+/**
+ * Refuses a write of a workspace's record over another record than the one its
+ * caller read: what every store's `workspaceWrite` asks, in the step it writes
+ * in.
+ *
+ * @param workspace - The workspace
+ * @param stored - The record the store holds, or null for none
+ * @param held - The record as the caller read it, or null for none
+ * @throws {WorkspaceConflictError} When the two are not the same
+ */
+export function checkWorkspaceHeld(workspace: string, stored: Uint8Array | null, held: Uint8Array | null): void {
+  if (!isWorkspaceHeld(stored, held)) throw new WorkspaceConflictError(workspace);
 }
 
 /**

@@ -10,6 +10,8 @@ import {
   assertModelHolds,
   canonicalStateKey,
   compositeRecordCommitGcModel,
+  deployBesideDeployModel,
+  deployBesideMutationsModel,
   fedLoadDataflowModel,
   fnv1a128Hex,
   formatModelViolation,
@@ -438,6 +440,59 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
         }
       });
     }
+
+    for (const resets of [false, true]) {
+      const deploy = resets ? 'a deploy that resets the record' : 'a deploy that migrates the record';
+
+      it(`proves ${deploy}, killed at any step, beside two mutations and two-sweep GC, where any lock may run out at any step`, () => {
+        const res = assertModelHolds(deployBesideMutationsModel({ resets }));
+        assert.ok(res.exploredStates > 10_000, `expected every interleaving of the steps, got ${res.exploredStates} states`);
+      });
+
+      it(`catches ${deploy} writing over a mutation already answered (negative control)`, () => {
+        const res = modelCheck(deployBesideMutationsModel({ resets, deployWritesUnchecked: true }));
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') {
+          assert.equal(res.violation.property, 'answered-is-kept');
+          assert.equal(res.violation.trace.at(-1)?.action, 'deploy:write-ref');
+        }
+      });
+
+      it(`catches a mutation running the old package's program over what ${deploy} left (negative control)`, () => {
+        const unasked = deployBesideMutationsModel({ resets, migrationsUnasked: true });
+        const res = modelCheck(unasked);
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') assert.equal(res.violation.property, 'rows-of-its-own-package');
+
+        // With no deploy killed, it takes a lock that ran out
+        const unkilled = modelCheck({ ...deployBesideMutationsModel({ resets, migrationsUnasked: true, maxCrashes: 0 }) });
+        assert.equal(unkilled.violation?.kind, 'invariant');
+        if (unkilled.violation?.kind === 'invariant') {
+          assert.equal(unkilled.violation.property, 'rows-of-its-own-package');
+          assert.ok(unkilled.violation.trace.some(({ action }) => action.endsWith(':lease-runs-out')));
+        }
+      });
+    }
+
+    it('proves two deploys that add a dataset, either killed at any step, beside two Saves of it, with no lock between any of them', () => {
+      const res = assertModelHolds(deployBesideDeployModel());
+      assert.ok(res.exploredStates > 1_000, `expected every interleaving of the steps, got ${res.exploredStates} states`);
+    });
+
+    it('catches a deploy giving a dataset another deploy added its first state again, where it reads the workspace\'s record once (negative control)', () => {
+      const res = modelCheck(deployBesideDeployModel({ recordReadOnce: true, maxCrashes: 0 }));
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') {
+        assert.equal(res.violation.property, 'answered-is-kept');
+        assert.match(res.violation.trace.at(-1)?.action ?? '', /deploy:write-ref\(its first state\)$/);
+      }
+    });
+
+    it('catches a deploy naming its package over another\'s, where it does not say which record it read (negative control)', () => {
+      const res = modelCheck(deployBesideDeployModel({ namesUnchecked: true }));
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') assert.equal(res.violation.property, 'names-one-deploy-after-another');
+    });
 
     it('proves fed-load diamond convergence (including content-identical no-op) and forward-only alignBarrier liveness under continuous edits', () => {
       const bounded = assertModelHolds(fedLoadDataflowModel({ maxUserEdits: 2 }));

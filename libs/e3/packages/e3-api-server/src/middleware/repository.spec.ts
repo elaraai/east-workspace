@@ -23,7 +23,7 @@ describe('the repository gate', () => {
     const storage = new InMemoryStorage();
     const repo = 'gated';
     await storage.repos.create(repo);
-    await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none));
+    await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none), null);
     // A dataflow runs in `main`, holding its workspace's dataflow lock, as the
     // orchestrator does for the whole run.
     const run = await storage.locks.acquire(repo, 'main#dataflow', variant('dataflow', null));
@@ -82,7 +82,7 @@ describe('the repository gate', () => {
     const storage = new InMemoryStorage();
     const repo = 'gated';
     await storage.repos.create(repo);
-    await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none));
+    await storage.refs.workspaceWrite(repo, 'main', encodeBeast2For(WorkspaceRecordType)(none), null);
     const applied: string[] = [];
     storage.upgrades.push({ name: 'host-layout-2', apply: async () => { applied.push('host-layout-2'); return null; } });
 

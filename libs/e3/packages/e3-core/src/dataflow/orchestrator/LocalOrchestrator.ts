@@ -34,7 +34,7 @@ import type {
 } from '../../execution/interfaces.js';
 import type { ExecutionResult } from '../../execution/cache.js';
 import { SplitTask, isSplitTask, type ThrownUnit } from '../../execution/engine.js';
-import { WorkspaceLockError, DataflowAbortedError, DataflowError, DataflowSupersededError, checkName } from '../../errors.js';
+import { WorkspaceConflictError, WorkspaceLockError, DataflowAbortedError, DataflowError, DataflowSupersededError, checkName } from '../../errors.js';
 import { findAffectedTasks, type TaskExecutionResult } from '../../dataflow.js';
 import { inputVersionVector, mergeVersionVectors } from '../../dataset-refs.js';
 import {
@@ -1696,17 +1696,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
 
         await storage.refs.dataflowRunWrite(repo, state.workspace, this.endedRun(state, wsState, execution, finalStatus));
 
-        // Update workspace state with currentRunId on success
-        if (result.success) {
-          const currentWsData = await storage.refs.workspaceRead(repo, state.workspace);
-          const currentRecord = currentWsData === null ? null : decodeBeast2For(WorkspaceRecordType)(currentWsData);
-          if (currentRecord?.type === 'some') {
-            await storage.refs.workspaceWrite(repo, state.workspace, encodeBeast2For(WorkspaceRecordType)(some({
-              ...currentRecord.value,
-              currentRunId: some(state.id),
-            })));
-          }
-        }
+        if (result.success) await this.nameCurrentRun(storage, repo, state.workspace, state.id);
       }
 
       // Defer resolution to the finally (after lock release) — see the
@@ -1780,6 +1770,29 @@ export class LocalOrchestrator implements DataflowOrchestrator {
         execution.resolveCompletion(execution.yieldResult);
       } else if (completionResult) {
         execution.resolveCompletion(completionResult);
+      }
+    }
+  }
+
+  /**
+   * Names a run that succeeded as the workspace's current one, in the record
+   * as it stands: where another writer changes the record between the read and
+   * the write, a deploy that names another package say, the run is written into
+   * what that writer left. A workspace that is gone, or that nothing is
+   * deployed to, names none.
+   */
+  private async nameCurrentRun(storage: StorageBackend, repo: string, workspace: string, runId: string): Promise<void> {
+    for (;;) {
+      const held = await storage.refs.workspaceRead(repo, workspace);
+      const record = held === null ? none : decodeBeast2For(WorkspaceRecordType)(held);
+      if (record.type === 'none') return;
+      const named = encodeBeast2For(WorkspaceRecordType)(some({ ...record.value, currentRunId: some(runId) }));
+      try {
+        await storage.refs.workspaceWrite(repo, workspace, named, held);
+        return;
+      } catch (err) {
+        // Refused only where another writer's change landed: read what it left
+        if (!(err instanceof WorkspaceConflictError)) throw err;
       }
     }
   }
