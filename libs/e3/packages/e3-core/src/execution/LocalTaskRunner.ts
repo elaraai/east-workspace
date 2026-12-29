@@ -33,7 +33,7 @@ import { getBootId, getPidStartTime, isProcessAlive, processOwner } from './proc
 import { checkProcessSettings, giveDirectory, marshalInputsToDir, spawnAndCapture, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
 import { runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
 import { SegmentFetcher } from './segment-fetch.js';
-import { launchMutation, storedBeside, type MutationLaunch } from '../record-launch.js';
+import { launchMutation, planLaunch, storedBeside, type MutationLaunch } from '../record-launch.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import { materializeEnvironment } from './environment.js';
 import { runDetached } from './runDetached.js';
@@ -43,8 +43,9 @@ import { unitCap, unitCgroups } from './cgroups.js';
 import {
   LOCAL_DEFAULT_RUNNER, clearUnitOutput, readUnitResult, stageMergeUnit, stageRunUnit, storeUnitOutput, unitArgv, type TaskUnit,
 } from './units.js';
-import { stepsSaid } from './unit-forms.js';
-import { MutationPatch } from './mutation-launch.js';
+import { UNIT_EMITTED_FILE, stepsSaid, type PatchPlan } from './unit-forms.js';
+import { outputPatchOf } from './output-patch.js';
+import { StagedPatch } from './staged-patch.js';
 import { executeSplitTask as runSplitTask, isSplitTask, type SplitTaskDriver as SharedSplitTaskDriver, type UnitExecutor } from './engine.js';
 import { executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, type StepTaskExecutor } from './loop.js';
 import { readTestPieceBytesFrom } from './pieces.js';
@@ -806,10 +807,13 @@ interface Requeue {
  *  its error and the last line of its log say `Error: ` and why, with what to
  *  install. No other runner is tried.
  *
- *  Given a `mutation` (#1990), the unit's output is a delta, and a `patch` after
- *  the program applies it to the record, in the same process
- *  (`mutation-launch.ts`). The execution is recorded a success once there is an
- *  answer, applied or refused, and its option is then told it.
+ *  A `patch` follows the program in its process (`staged-patch.ts`) where what
+ *  it emits is applied to something stored. Given a `mutation` (#1990), the
+ *  unit's output is a delta, and the patch applies it to the record: the
+ *  execution is recorded a success once there is an answer, applied or refused,
+ *  and its option is then told it. Of a task whose output is its first input
+ *  changed (#2141), the patch makes the output: the execution fails where that
+ *  input refuses the operations, with the exit code that says so.
  *  @internal */
 export async function taskExecuteBody(
   storage: StorageBackend,
@@ -829,8 +833,9 @@ export async function taskExecuteBody(
   // of its own; otherwise the author's own command.
   const stock = task.runner.type !== 'custom' && (task.body.type === 'east' || (merge !== null && task.body.type === 'collect'));
   // What the delta it emits is applied to in this launch: a mutation's program
-  // is a whole task, never a unit of one, and runs on a stock runner.
-  const mutation = stock && kind === 'task' && merge === null ? options.mutation : undefined;
+  // is a whole task, never a unit of one, runs on a stock runner, and its output
+  // is what it emits.
+  const mutation = stock && kind === 'task' && merge === null && task.output.kind.type !== 'patch' ? options.mutation : undefined;
   // The attempt's records, as every runner writes them.
   const attempt = new ExecutionAttempt(storage, repo, taskHash, inputHashes, ids, isUnit);
 
@@ -850,7 +855,7 @@ export async function taskExecuteBody(
   // staged without their segments: it asks for each as it reads it, and the
   // fetcher places it, so the unit downloads what it reads.
   const fetcher = stock && storage.objects.placement === 'download' ? new SegmentFetcher(storage, repo, true) : null;
-  let patching: MutationPatch | null = null;
+  let patching: StagedPatch<unknown> | null = null;
   try {
     // The runner writes its output here, as the user it runs as.
     await giveDirectory(scratchDir, options);
@@ -862,16 +867,25 @@ export async function taskExecuteBody(
     // a hard link would rewrite the object itself — so it gets copies, and a
     // collection spliced into one file.
     const staged = merge === null ? inputHashes : [...(merge.range === null ? [] : [merge.range]), ...merge.parts];
-    // The collections a mutation may change are staged beside them. Neither runs
-    // on past the other's failure, into a directory being removed.
+    // The collections a patch may change are staged beside them: a mutation's,
+    // or the one input the output is made of. Neither runs on past the other's
+    // failure, into a directory being removed.
+    const change = stock && merge === null ? await outputPatchOf(storage, repo, task, inputHashes) : null;
     const marshalling = marshalInputsToDir(storage, repo, scratchDir, staged, {
       link: stock,
       manifests: stock,
       ...(fetcher !== null && { fetcher, owner: options }),
+      ...(change !== null && { except: new Set(change.jobs.map(({ job }) => job.base)) }),
     });
-    const patchStaging = mutation === undefined ? Promise.resolve(null) : MutationPatch.stage(storage, repo, scratchDir, mutation.targets, options);
-    await Promise.allSettled([marshalling, patchStaging]);
-    const patch = patching = await patchStaging;
+    const stagePatch = <T>(plan: PatchPlan<T>): Promise<StagedPatch<T>> => StagedPatch.stage(storage, repo, scratchDir, plan, options);
+    const changing = change === null ? null : stagePatch(change);
+    const launching = mutation === undefined ? null : planLaunch(storage, repo, mutation.targets, UNIT_EMITTED_FILE).then(stagePatch);
+    await Promise.allSettled([marshalling, changing, launching]);
+    /** The patch that makes the output, of its first input. */
+    const changed = patching = await changing;
+    /** The patch that applies a mutation's delta. */
+    const launched = await launching;
+    const patch = patching = launched ?? changed;
     const inputPaths = await marshalling;
     const fetching = fetcher !== null && fetcher.size > 0;
     if (fetching) fetcher.start();
@@ -957,10 +971,12 @@ export async function taskExecuteBody(
       args = unitArgv(unit.runner, unit, options.verbose, program);
     }
 
-    /** A mutation's answer, once its launch has one: what stores the
-     *  collections it changed, or why the record refuses it. */
-    let apply: (() => Promise<MutationApply>) | null = null;
-    /** What a mutation's log says of its launch: where its time went. */
+    /** What the patch came to, once it has: a mutation's answer, which stores
+     *  the collections it changed, or says why the record refuses it; or what
+     *  stores the output it made. */
+    const patched: { apply: (() => Promise<MutationApply>) | null; make: (() => Promise<string>) | null } = { apply: null, make: null };
+    /** What the log says of an execution whose program a patch follows: where its
+     *  time went. */
     let launchSaid: string | null = null;
 
     /** Records an execution e3 stopped (`cancelled`, or an `error` naming
@@ -1054,20 +1070,21 @@ export async function taskExecuteBody(
         return await errorResult('the runner exited 0 without recording an ok result for its unit', 0);
       }
       if (result.exitCode === 0 || (done && result.signal !== null)) {
-        if (patch !== null && done) apply = () => patch.store(recorded.steps);
+        if (launched !== null && done) patched.apply = () => launched.store(recorded.steps);
+        if (changed !== null && done) patched.make = () => changed.store(recorded.steps);
         return null;
       }
-      const refused = recorded === null ? null : patch?.refused(recorded.outcome) ?? null;
+      const refused = recorded === null ? null : launched?.refused(recorded.outcome) ?? null;
       if (refused !== null) {
-        apply = () => Promise.resolve(refused);
+        patched.apply = () => Promise.resolve(refused);
         return null;
       }
       const unstarted = unit === null || recorded !== null || result.stoppedByE3 ? null : startFailure(program, result);
       if (unstarted !== null) return await unrunnable(unstarted);
-      // What a mutation's launch ran over, where its patch was what failed or
-      // nothing says what did: its objects are in the store, so its log has all
-      // it takes to run it again. A program that failed says why itself, to
-      // whoever made the write, and nothing follows its words
+      // What it ran over, where the patch was what failed or nothing says what
+      // did: its objects are in the store, so its log has all it takes to run it
+      // again. A program that failed says why itself, to whoever made the write,
+      // and nothing follows its words
       if (patch !== null && unit !== null && (recorded === null || recorded.steps.length === unitSteps(unit.unit.work).length)) {
         await attempt.note(`${launchSaid === null ? '' : `${launchSaid}; `}it ran task ${taskHash} over ${inputHashes.join(', ')}; ${patch.said()}`);
       }
@@ -1172,11 +1189,13 @@ export async function taskExecuteBody(
     // Its log is flushed while the output is stored: its runners have exited,
     // and a store that holds appends is waited on once for both (#1573). What
     // a mutation's patch wrote is stored beside its delta, and neither runs on
-    // past the other's failure, into a directory being removed.
+    // past the other's failure, into a directory being removed. Where a patch
+    // made the output, what the program emitted is not kept.
     const flushed = launchSaid === null ? attempt.flushLog() : attempt.note(launchSaid).then(() => attempt.flushLog());
-    const storing = unit !== null
-      ? storeUnitOutput(storage, repo, unit)
-      : storeDatasetFile(storage, repo, outputPath, { canonical: stock });
+    const { apply, make } = patched;
+    const storing = make !== null ? make()
+      : unit !== null ? storeUnitOutput(storage, repo, unit)
+        : storeDatasetFile(storage, repo, outputPath, { canonical: stock });
     let stored: Awaited<ReturnType<typeof storedBeside>>;
     try {
       stored = await storedBeside(storing, apply === null ? null : { store: apply });

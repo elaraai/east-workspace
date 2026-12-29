@@ -17,7 +17,7 @@
 
 import { variant } from '@elaraai/east';
 import {
-  ExecutionAttempt, isSplitTask, processOwner, touchReachable, uuidv7,
+  ExecutionAttempt, isSplitTask, processOwner, touchOutput, uuidv7,
   type ExecutionIds, type ExecutionResult, type ReplicaRun, type ReplicaRunAnswer, type TaskBodyExecutor, type TaskBodyRequest,
 } from '@elaraai/e3-core';
 import type { RackPlacementEvent } from '../protocol/placement.js';
@@ -176,7 +176,7 @@ async function fromTheRack(
     case 'done': {
       const durationMs = answer.durationMs;
       if (answer.state === 'success') {
-        if (answer.outputHash === undefined || !await touchReachable(storage, repo, [answer.outputHash])) {
+        if (answer.outputHash === undefined || !await touchOutput(storage, repo, request, answer.outputHash)) {
           return runHere('rack.incomplete_output', 'its output from the rack is not whole here');
         }
         await logs.stderr.push(`e3: on its rack: ran ${durationMs} ms\n`);

@@ -781,7 +781,7 @@ async function commitNoopSlots(
  */
 export async function recordLoad(
   storage: StorageBackend,
-  runner: Pick<TaskRunner, 'execute' | 'executeMutation'>,
+  runner: Pick<TaskRunner, 'execute'>,
   repo: string,
   ws: string,
   recordName: string,
@@ -1021,7 +1021,9 @@ export async function recordLoad(
         let applied: CompositeDeltaResult | null = null;
         try {
           const patched = await bounded(async (shared, timedOut) => {
-            const answer = await patchSource(storage, runner, repo, { state: baseState, source: sourceName, delta: emitted.output }, { ...common, ...shared });
+            const answer = await patchSource(storage, runner, repo, { state: baseState, source: sourceName, delta: emitted.output }, {
+              ...common, ...shared, ...(effectiveForce !== undefined && { force: effectiveForce }),
+            });
             if (answer.kind === 'patched') return answer;
             const { target, taskHash, inputsHash: inHash, execution } = answer;
             // It did not succeed, so the load ends with it
@@ -1178,7 +1180,6 @@ export async function recordLoad(
                 storage,
                 runner,
                 repo,
-                idxName,
                 indexObjs.get(idxName)!,
                 baseSummarySources.get(idxName)!,
                 candidateSummaryMerged.get(idxName)!,

@@ -4,7 +4,7 @@
  */
 
 import { variant } from '@elaraai/east';
-import { ExecutionAttempt, touchReachable, type StorageBackend } from '@elaraai/e3-core';
+import { ExecutionAttempt, taskObjectRead, touchOutput, type StorageBackend } from '@elaraai/e3-core';
 import type { ExecutionOwner } from '@elaraai/e3-types';
 import type { RackLeaseRecord } from '../lease/lease-store.js';
 import { closureHashes } from '../lease/closure.js';
@@ -31,6 +31,11 @@ export function sessionAttempts(storage: StorageBackend, repo: string, owner: ()
     }, leaseRecordsUnit(lease.event));
   };
   const statusOf = (lease: RackLeaseRecord) => storage.refs.executionGet(repo, lease.taskHash, lease.inputsHash, lease.attempt!.executionId);
+  /** Whether the repository holds everything a lease's output names. */
+  const isWhole = async (lease: RackLeaseRecord, outputHash: string): Promise<boolean> => {
+    if (!isLeaseEventV2(lease.event)) throw new Error('Rack lease has no current attempt');
+    return touchOutput(storage, repo, { task: await taskObjectRead(storage, repo, lease.taskHash), inputHashes: leaseInputs(lease.event) }, outputHash);
+  };
   /** Records an attempt stopped by its host, not failed, why in its log. */
   const interrupted = async (lease: RackLeaseRecord, attempt: ExecutionAttempt, code: string, cause: string): Promise<void> => {
     await storage.logs.append(repo, lease.taskHash, lease.inputsHash, attempt.ids.executionId, 'stderr', `e3: ${cause}\n`);
@@ -73,7 +78,7 @@ export function sessionAttempts(storage: StorageBackend, repo: string, owner: ()
     if (result.cancelled) await attempt.recordStopped('cancelled', result.error ?? 'Rack work was cancelled');
     else if (result.state === 'error') await attempt.recordError(result.error ?? 'Rack execution failed', result.exitCode);
     else if (result.status === 'success') {
-      if (result.outputHash === undefined || !await touchReachable(storage, repo, [result.outputHash])) throw new Error('Rack output is incomplete');
+      if (result.outputHash === undefined || !await isWhole(lease, result.outputHash)) throw new Error('Rack output is incomplete');
       await attempt.recordSuccess(result.outputHash, result.peakBytes);
     } else await attempt.recordFailed(result.exitCode ?? null, result.error ?? null, result.peakBytes);
   };
@@ -121,7 +126,7 @@ export function sessionAttempts(storage: StorageBackend, repo: string, owner: ()
         // The line is the run's account of the attempt, not its record
       }
     },
-    verifyOutput: (_lease, hash) => touchReachable(storage, repo, [hash]),
+    verifyOutput: isWhole,
     logs: {
       append: (_alias, task, inputs, id, stream, data) => storage.logs.append(repo, task, inputs, id, stream, data),
       flush: (_alias, task, inputs, id) => storage.logs.flush(repo, task, inputs, id),

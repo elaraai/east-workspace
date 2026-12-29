@@ -4,16 +4,17 @@
  */
 
 /**
- * A mutation's patch, staged beside its program on this machine: what a local
- * launch applies the program's delta with, in the program's own process
- * (#1990, #2100).
+ * The patch after a program, staged beside it on this machine: what a local
+ * execution applies what its program emitted with, in the program's own process
+ * (#1990, #2100). A mutation's applies its delta to its record
+ * (`record-launch.ts`), and that of a task whose output is its first input
+ * changed makes the output (`output-patch.ts`).
  *
- * Every collection the write may change is staged before the program runs, as
- * its manifest, unread (`record-launch.ts` names them). Which of them it
- * changes only the delta says, and the runner reads that: it asks for the
- * segments the changes land in, and a fetcher of the patch's own places each,
- * whatever the store. So a Save opens and links what it changes, not what the
- * record holds.
+ * Every collection the patch may change is staged before the program runs, as
+ * its manifest, unread. Which of them it changes only the operations say, and
+ * the runner reads those: it asks for the segments the changes land in, and a
+ * fetcher of the patch's own places each, whatever the store. So a Save opens
+ * and links what it changes, not what the record holds.
  *
  * Once the unit has run, only the jobs that changed something are stored.
  *
@@ -24,32 +25,32 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { UnitStepResult } from '@elaraai/east';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
-import { planLaunch, type LaunchPlan } from '../record-launch.js';
 import { storePatchOutputFile } from '../store-collection-file.js';
 import type { StorageBackend } from '../storage/interfaces.js';
-import type { LaunchTargets, MutationApply } from './interfaces.js';
 import { giveDirectory, type ProcessSettings } from './processExec.js';
 import { SegmentFetcher } from './segment-fetch.js';
-import { UNIT_EMITTED_FILE, type PatchJob } from './unit-forms.js';
+import type { PatchJob, PatchPlan } from './unit-forms.js';
 
 /**
- * The patch of one launch, staged in the launch's directory.
+ * The patch of one execution, staged in the execution's directory.
+ *
+ * @typeParam T - What is answered for what it comes to
  *
  * @example
  * ```ts
- * const patch = await MutationPatch.stage(storage, repo, dir, targets, {});
+ * const patch = await StagedPatch.stage(storage, repo, dir, plan, {});
  * const unit = await stageRunUnit(storage, repo, dir, task, inputs, threads, true, patch.jobs);
  * // … the unit runs, and its runner records `result` …
- * const apply = patch.refused(result.outcome) ?? await patch.store(result.steps);
+ * const answer = patch.refused(result.outcome) ?? await patch.store(result.steps);
  * await patch.stop();
  * ```
  */
-export class MutationPatch {
+export class StagedPatch<T> {
   private constructor(
     private readonly storage: StorageBackend,
     private readonly repo: string,
     private readonly dir: string,
-    private readonly plan: LaunchPlan,
+    private readonly plan: PatchPlan<T>,
     private readonly fetcher: SegmentFetcher,
   ) {}
 
@@ -59,17 +60,15 @@ export class MutationPatch {
    *
    * @param storage - Storage backend
    * @param repo - Repository identifier
-   * @param dir - The launch's directory
-   * @param targets - What the program's output is applied to
+   * @param dir - The execution's directory
+   * @param plan - What the patch is given
    * @param owner - The user and group the runner runs as
    * @returns The patch
-   * @throws {Error} When a collection's manifest, or an index's object, cannot be
-   *   read.
+   * @throws {Error} When a collection's manifest cannot be placed.
    */
-  static async stage(
-    storage: StorageBackend, repo: string, dir: string, targets: LaunchTargets, owner: Pick<ProcessSettings, 'uid' | 'gid'>,
-  ): Promise<MutationPatch> {
-    const plan = await planLaunch(storage, repo, targets, UNIT_EMITTED_FILE);
+  static async stage<T>(
+    storage: StorageBackend, repo: string, dir: string, plan: PatchPlan<T>, owner: Pick<ProcessSettings, 'uid' | 'gid'>,
+  ): Promise<StagedPatch<T>> {
     const fetcher = new SegmentFetcher(storage, repo, true, 'patch');
     await eachAtMost(plan.jobs, OBJECT_CONCURRENCY, async ({ base, job }) => {
       const file = path.join(dir, job.base);
@@ -82,7 +81,7 @@ export class MutationPatch {
     });
     for (const [name, ir] of plan.folds) await fs.writeFile(path.join(dir, name), ir);
     fetcher.start();
-    return new MutationPatch(storage, repo, dir, plan, fetcher);
+    return new StagedPatch(storage, repo, dir, plan, fetcher);
   }
 
   /** The jobs of the unit's patch, in the order a refusal is answered in. */
@@ -90,9 +89,9 @@ export class MutationPatch {
     return this.plan.jobs.map(({ job }) => job);
   }
 
-  /** Why the record refuses the write, or `null` where its unit ended
-   *  otherwise. */
-  get refused(): LaunchPlan['refused'] {
+  /** The answer where the operations are refused, or `null` where the execution
+   *  fails with its unit. */
+  get refused(): PatchPlan<T>['refused'] {
     return this.plan.refused;
   }
 
@@ -101,12 +100,12 @@ export class MutationPatch {
    *
    * @param steps - What the unit's runner recorded of its steps, the patch the
    *   last
-   * @returns The record's manifests
+   * @returns The answer
    * @throws {Error} When a job that changed something wrote no manifest, or one
    *   the store refuses. One that cannot be stored is thrown once every other
-   *   has settled, so nothing reads the launch's directory after.
+   *   has settled, so nothing reads the execution's directory after.
    */
-  async store(steps: readonly UnitStepResult[]): Promise<MutationApply> {
+  async store(steps: readonly UnitStepResult[]): Promise<T> {
     const unchanged = new Set(steps.at(-1)?.unchanged.map(Number));
     const manifests = new Map<number, string>();
     await eachAtMost([...this.plan.jobs.keys()].filter((at) => !unchanged.has(at)), OBJECT_CONCURRENCY, async (at) => {
@@ -117,8 +116,9 @@ export class MutationPatch {
     return this.plan.stored(manifests);
   }
 
-  /** What the patch was applied to, as the log of a launch that failed says it. */
-  get said(): LaunchPlan['said'] {
+  /** What the patch was applied to, as the log of an execution that failed says
+   *  it. */
+  get said(): PatchPlan<T>['said'] {
     return this.plan.said;
   }
 

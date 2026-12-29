@@ -13,10 +13,10 @@
  * What e3-core's execution reads over a staged store:
  * - a task or a unit: its task object; its program, with the functions that run
  *   before it, or its command IR (a merge of what a loop's steps added has
- *   neither); what
- *   its output kind folds with (a dict's merge, a fold's zero and combine);
- *   its environment's spec and the files that names; and each object it
- *   stages (a task's inputs, a piece's inputs, a merge's range and parts);
+ *   neither); what its output kind folds with (a dict's merge, a fold's zero
+ *   and combine, a patch's fold); its environment's spec and the files that
+ *   names; and each object it stages (a task's inputs, a piece's inputs, a
+ *   merge's range and parts);
  * - a mutation's launch: its program's, as a task's; and each collection of the
  *   record the delta it emits may change, as a staged dataset, with the object
  *   of each index;
@@ -35,12 +35,12 @@ import {
   eachAtMost,
   openDatasetObject,
   type DetachedArg,
-  type LaunchTargets,
   type MutationSpec,
+  type MutationTargets,
   type SplitUnit,
   type StorageBackend,
 } from '@elaraai/e3-core';
-import { beforeObjects, decodeEnvironmentSpec, environmentSpecObjectHashes, type TaskObject } from '@elaraai/e3-types';
+import { beforeObjects, decodeEnvironmentSpec, environmentSpecObjectHashes, outputObjects, type TaskObject } from '@elaraai/e3-types';
 import type { RackLeaseClosure } from '../protocol/task-envelope.js';
 
 /** The most hashes a lease's event carries inline: past it, the closure is an object. */
@@ -106,17 +106,12 @@ export async function taskClosure(
   parts?: Set<string>,
 ): Promise<string[]> {
   const into = new Set<string>([taskHash]);
-  const kind = task.output.kind;
   // A loop, and what collects its steps, run no program of their own: a lease
   // of one is a merge of the parts it stages
   if (task.body.type === 'east') {
     for (const hash of [task.body.value.program, ...beforeObjects(task.body.value.before)]) into.add(hash);
   } else if (task.body.type === 'command') into.add(task.body.value.commandIr);
-  if (kind.type === 'dict' && kind.value.merge.type === 'some') into.add(kind.value.merge.value);
-  if (kind.type === 'fold') {
-    into.add(kind.value.zero);
-    into.add(kind.value.combine);
-  }
+  for (const hash of outputObjects(task.output.kind)) into.add(hash);
   if (task.environment.type === 'some') await addEnvironment(storage, repo, task.environment.value, into);
   for (const hash of new Set(staged)) await addValue(storage, repo, hash, into, parts);
   return [...into].sort();
@@ -132,9 +127,7 @@ export async function taskClosure(
  * nothing, and the launch downloads those its patch asks for. Of a composite
  * record only the sources the write may change are admitted, with each summary's
  * `merged`: a change to any other is refused unread. Each index's object is
- * admitted, which says how the launch changes the index. A launch of
- * one collection is given the run of its segments it changes, as a manifest of
- * their own, and no other is admitted.
+ * admitted, which says how the launch changes the index.
  *
  * @param storage - The repository's storage
  * @param repo - Repository identifier
@@ -159,16 +152,14 @@ export async function mutationClosure(
 }
 
 /** The objects of the indexes a launch may change. */
-function indexObjects(targets: LaunchTargets): string[] {
+function indexObjects(targets: MutationTargets): string[] {
   if (targets.kind === 'plain') return [...targets.indexes.values()];
-  if (targets.kind === 'collection') return [];
   return [...targets.state.indexes.values()].map(({ index }) => index);
 }
 
 /** The manifests of the collections a launch may change. */
-function changeable(targets: LaunchTargets): string[] {
+function changeable(targets: MutationTargets): string[] {
   if (targets.kind === 'plain') return [...targets.targets.values()];
-  if (targets.kind === 'collection') return [targets.base];
   const { state, allowed } = targets;
   const ofAllowed = (sources: ReadonlyMap<string, string>): string[] => [...sources].flatMap(([source, hash]) => allowed.has(source) ? [hash] : []);
   return [

@@ -29,10 +29,12 @@ import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
 import { plainState, readRecordState, writeRecordState } from './record-state.js';
 import { recordLayDraft, recordMutate, recordSystemCommit } from './records.js';
-import type { CollectionTarget, MutationTargets } from './execution/interfaces.js';
+import type { MutationTargets } from './execution/interfaces.js';
 import { DeltaConflictError } from './record-apply.js';
-import { appliedDelta } from './record-launch.js';
+import { totalsMoved } from './record-delta-programs.js';
+import { appliedDelta, executePatch } from './record-launch.js';
 import { launchedDelta } from './verify/delta-model.js';
+import { InProcessUnitRunner } from './verify/sim-runner.js';
 import { createTestRepo, removeTestRepo } from './test-helpers.js';
 
 const REPO = 'engine-p0s';
@@ -240,17 +242,22 @@ describe('e3-core record engine P0s', () => {
 
     /** Applies changes to a stored collection by a launch, and answers the
      *  manifest it leaves. */
-    async function applied(storage: StorageBackend, collectionType: DictType<StringType, EastType> | SetType<StringType>, base: string, ops: readonly Op[], summary = false): Promise<string> {
-      const type = mutationDeltaType([{ name: 'primary', keyType: StringType, collectionType, summary }]);
+    async function applied(storage: StorageBackend, collectionType: DictType<StringType, EastType> | SetType<StringType>, base: string, ops: readonly Op[]): Promise<string> {
+      const type = mutationDeltaType([{ name: 'primary', keyType: StringType, collectionType }]);
       const compare = compareFor(toEastTypeValue(type.key)) as (a: unknown, b: unknown) => -1 | 0 | 1;
-      const targets: CollectionTarget | Extract<MutationTargets, { kind: 'plain' }> = summary
-        ? { kind: 'collection', target: 'by_day', base, summary }
-        : { kind: 'plain', targets: new Map([['primary', base]]), indexes: new Map() };
-      const change = summary
-        ? await storeBlob(storage, collectionType, new SortedMap(ops.map(([key, op]) => [key, op.value]), compareFor(StringType) as (a: unknown, b: unknown) => -1 | 0 | 1))
-        : await storeBlob(storage, type, new SortedMap<unknown, unknown>(ops.map(([key, op]) => [variant('primary', key), variant('primary', op)]), compare));
-      const written = appliedDelta(targets, await launchedDelta(storage, REPO, targets, change));
-      return written.kind === 'collection' ? written.manifest : written.targets.get('primary')!;
+      const targets: Extract<MutationTargets, { kind: 'plain' }> = { kind: 'plain', targets: new Map([['primary', base]]), indexes: new Map() };
+      const change = await storeBlob(storage, type, new SortedMap<unknown, unknown>(ops.map(([key, op]) => [variant('primary', key), variant('primary', op)]), compare));
+      return appliedDelta(targets, await launchedDelta(storage, REPO, targets, change)).targets.get('primary')!;
+    }
+
+    /** Adds to a stored summary's totals by a task, and answers the manifest it
+     *  leaves: what is added is what one source's totals came to from none. */
+    async function added(storage: StorageBackend, base: string, changes: SortedMap<string, { count: bigint; ms: bigint }>): Promise<string> {
+      const SumT = DictType(StringType, RecordSummaryTotalsType);
+      const { execution } = await executePatch(storage, new InProcessUnitRunner({ repo: REPO }), REPO, totalsMoved(toEastTypeValue(SumT)),
+        [base, await storeBlob(storage, SumT, new SortedMap()), await storeBlob(storage, SumT, changes)]);
+      assert.equal(execution.state, 'success', execution.error ?? '');
+      return execution.outputHash!;
     }
 
     it('bulk-inserts 10,000 rows into an empty Dict target matching canonical encodeDatasetBlob hash', async () => {
@@ -336,21 +343,21 @@ describe('e3-core record engine P0s', () => {
       ]);
       const initialSumHash = await storeBlob(storage, SumT, initialSum);
       const expectedSum = new SortedMap(initialSum);
-      const sumOps: Op[] = [];
+      const changes = new SortedMap<string, { count: bigint; ms: bigint }>();
       for (let i = 0; i < 9_000; i++) {
         const k = `t-${String(i).padStart(5, '0')}`;
         if (i === 0) {
           expectedSum.set(k, { count: 3n, ms: 35n });
-          sumOps.push([k, variant('add', { count: 1n, ms: 15n })]);
+          changes.set(k, { count: 1n, ms: 15n });
         } else if (i === 5000) {
           expectedSum.delete(k);
-          sumOps.push([k, variant('add', { count: -1n, ms: -10n })]);
+          changes.set(k, { count: -1n, ms: -10n });
         } else {
           expectedSum.set(k, { count: 1n, ms: 5n });
-          sumOps.push([k, variant('add', { count: 1n, ms: 5n })]);
+          changes.set(k, { count: 1n, ms: 5n });
         }
       }
-      assert.equal(await applied(storage, SumT, initialSumHash, sumOps, true), await storeBlob(storage, SumT, expectedSum));
+      assert.equal(await added(storage, initialSumHash, changes), await storeBlob(storage, SumT, expectedSum));
     });
 
     it('applies inserts ahead of a large existing segment tail cleanly', async () => {

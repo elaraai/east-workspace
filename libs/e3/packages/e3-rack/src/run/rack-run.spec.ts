@@ -20,7 +20,7 @@ import e3 from '@elaraai/e3';
 import type { SyncDescription } from '@elaraai/e3-types';
 import {
   Budget, InMemoryStateStore, LocalOrchestrator, LocalStorage, LocalTaskRunner, dataflowExecute, dataflowGetGraph, dataflowResolveInputHashes,
-  inputsHash, originObjects, packageImport, packageRead, repoInit, replicaRunOpen, uuidv7, workspaceCreate, workspaceDeploy, workspaceSetDataset,
+  inputsHash, originObjects, packageImport, packageRead, repoInit, replicaRunOpen, taskObjectRead, uuidv7, workspaceCreate, workspaceDeploy, workspaceSetDataset,
   type ExecutionIds, type ExecutionResult, type ReplicaRun, type StorageBackend, type TaskBodyRequest, type TaskExecuteOptions, type TaskResult,
 } from '@elaraai/e3-core';
 import { DEFAULT_RACK_POLICY, setMode, type RackPolicy } from '../routing/policy.js';
@@ -466,6 +466,7 @@ describe('a run a rack\'s run runs part of', { concurrency: false }, () => {
   it('emits rack placement before ask resolves, updates with again=true if the run lease moves to another rack, and emits nothing when pre-aborted', async () => {
     const r = await rig(chain());
     const taskHash = r.tasks.get('first')!;
+    const task = await taskObjectRead(r.storage, r.origin, taskHash);
     const outHash = await r.storage.objects.write(r.origin, new Uint8Array([1, 2, 3]));
     const { inputsHash: inHash } = await r.identity('first');
     const events: RackPlacementEvent[] = [];
@@ -490,7 +491,7 @@ describe('a run a rack\'s run runs part of', { concurrency: false }, () => {
       onPlacement: (event) => { events.push(event); tally.add(event); },
     });
     const result = await body({
-      storage: r.storage, repo: r.origin, taskHash, task: {} as never, inputHashes: [], role: 'task',
+      storage: r.storage, repo: r.origin, taskHash, task, inputHashes: [], role: 'task',
       ids: { inHash, executionId: uuidv7(), startTime: Date.now() }, options: { taskName: 'first' },
     }, () => { throw new Error('should not run locally'); });
     assert.equal(result.state, 'success');
@@ -503,7 +504,7 @@ describe('a run a rack\'s run runs part of', { concurrency: false }, () => {
     // Pre-aborted signal emits no rack placement event
     events.length = 0;
     const aborted = await body({
-      storage: r.storage, repo: r.origin, taskHash, task: {} as never, inputHashes: [], role: 'task',
+      storage: r.storage, repo: r.origin, taskHash, task, inputHashes: [], role: 'task',
       ids: { inHash, executionId: uuidv7(), startTime: Date.now() }, options: { taskName: 'first', signal: AbortSignal.abort() },
     }, () => { throw new Error('should not run locally'); });
     assert.equal(aborted.cancelled, true);

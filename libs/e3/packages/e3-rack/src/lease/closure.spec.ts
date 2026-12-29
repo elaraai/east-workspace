@@ -48,6 +48,24 @@ it('admits every function that runs before a program, with its merge', async () 
   assert.deepEqual(await taskClosure(storage, repo, taskHash, task, []), [taskHash, program, first, merge, second, folds].sort());
 });
 
+it('admits what a task that changes its first input folds with, and every object that input is', async () => {
+  const repo = await mkdtemp(join(tmpdir(), 'e3-closure-')); homes.push(repo);
+  assert(repoInit(repo).success);
+  const storage = new LocalStorage();
+  const base = await datasetWrite(storage, repo, [1n, 2n], ArrayType(IntegerType));
+  const { manifest } = await openDatasetObject(storage, repo, base); assert(manifest);
+  const [program, folds] = ['1', '2'].map((digit) => digit.repeat(64)) as [string, string];
+  for (const fold of [none, some(folds)]) {
+    const task: TaskObject = {
+      kind: TASK_OBJECT_KIND, body: variant('east', { program, before: [] }), runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+      inputs: [], output: { path: [], kind: variant('patch', { fold }) }, role: variant('data', null), environment: none,
+    };
+    const taskHash = await storage.objects.write(repo, encodeBeast2For(TaskObjectType)(task));
+    assert.deepEqual(await taskClosure(storage, repo, taskHash, task, [base]),
+      [taskHash, program, base, manifest.header, ...manifest.entries.map((entry) => entry.hash), ...(fold.type === 'some' ? [folds] : [])].sort());
+  }
+});
+
 it('admits of a mutation\'s launch its program\'s objects and, whole, the collections its delta may change, and no other source\'s', async () => {
   const repo = await mkdtemp(join(tmpdir(), 'e3-closure-')); homes.push(repo);
   assert(repoInit(repo).success);
@@ -104,7 +122,4 @@ it('admits of a mutation\'s launch its program\'s objects and, whole, the collec
     },
     allowed: new Set(['own']),
   }, [primary, index, merged], ['a'.repeat(64), 'b'.repeat(64)]);
-
-  // A launch of one collection reads it alone
-  await admits({ kind: 'collection', target: 'by_press', base: index.hash, summary: false }, [index]);
 });

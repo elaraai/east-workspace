@@ -136,11 +136,7 @@ export type {
   IntakeOptions,
   IntakeResult,
   MutationTargets,
-  CollectionTarget,
-  LaunchTargets,
   MutationWritten,
-  CollectionWritten,
-  LaunchWritten,
   MutationApply,
   MutationSpec,
   MutationResult,
@@ -432,21 +428,30 @@ export {
   type DeltaArmSummary,
 } from './record-apply.js';
 
-// What a record's program emits, applied in the launch that ran it — a
-// mutation's delta, or a load's changes to one collection: what every runner
-// that does it shares, and the apply of one whose units' files are in memory
+// A mutation's delta, applied in the launch that ran its program: what every
+// runner that does it shares
 export {
   launchMutation,
+  planLaunch,
   storedBeside,
-  type LaunchedPatch,
+  type LaunchJob,
+  type LaunchPlan,
   type MutationLaunch,
 } from './record-launch.js';
+
+// What a program emitted applied in its execution, for a runner whose units'
+// files are in memory
 export {
   applyInMemory,
   type MemoryPatchHost,
   type MemoryPatchRun,
+  type MemoryPatched,
   type ProgramInMemory,
-} from './execution/mutation-memory.js';
+} from './execution/patch-memory.js';
+
+// A task whose output is its first input changed: the patch that makes it, and
+// how a host whose work ran elsewhere looks for an execution's output
+export { outputPatchOf, touchOutput, type OutputOf } from './execution/output-patch.js';
 
 // Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
 export {
@@ -620,15 +625,20 @@ export {
   UNIT_FILE,
   UNIT_RESULT_FILE,
   UNIT_OUTPUT_DIR,
+  UNIT_EMITTED_FILE,
   INTAKE_TYPE_FILE,
   INTAKE_OUTPUT_FILE,
   runUnitOf,
   mergeUnitOf,
   callUnitOf,
   intakeUnitOf,
+  unitInputFile,
   unitLoadsOf,
   unitOutputOf,
   unitWritesOf,
+  type PatchJob,
+  type PatchPlan,
+  type PatchedCollection,
   type StockRunner,
   type UnitLoads,
   type UnitStage,

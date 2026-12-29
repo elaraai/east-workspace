@@ -5,7 +5,7 @@
 
 import { pythonInstalls } from '@elaraai/e3';
 import { decodeEnvironmentFile, type DetachedCallRequest, type StorageBackend, type TaskBodyRequest } from '@elaraai/e3-core';
-import { beforeObjects, decodeEnvironmentSpec, decodeTaskObject, type EnvironmentSpec, type ProgramRunnerValue, type TaskObject } from '@elaraai/e3-types';
+import { beforeObjects, decodeEnvironmentSpec, decodeTaskObject, outputPrograms, type EnvironmentSpec, type ProgramRunnerValue, type TaskObject } from '@elaraai/e3-types';
 import { selectTask, type RackComputeSize, type RackPolicy, type TaskSelection } from './policy.js';
 import { rackTierFor, type IneligibleReason, type RackTier } from './tiers.js';
 import { collectPlatformNames, hostCoupledPlatforms, scanProgram } from './host-coupling.js';
@@ -236,11 +236,8 @@ export class EligibilityEvaluator {
       // loop has no runner, and is refused above with a command's.
       if (task.body.type !== 'east' && task.body.type !== 'collect') return { eligible: false, reason: 'custom-runner' };
       if (!selection.allowHostCoupled) {
-        const output = task.output.kind;
-        const programs: string[] = [];
+        const programs = outputPrograms(task.output.kind);
         if (task.body.type === 'east') programs.push(...beforeObjects(task.body.value.before), task.body.value.program);
-        if (output.type === 'dict' && output.value.merge.type === 'some') programs.push(output.value.merge.value);
-        if (output.type === 'fold') programs.push(output.value.combine);
         const blocked: string[] = [];
         for (const hash of programs) blocked.push(...await scanProgram(hash, () => storage.objects.read(repo, hash)));
         const coupled = hostCoupling(blocked);

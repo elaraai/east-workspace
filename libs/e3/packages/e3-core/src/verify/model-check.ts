@@ -8,7 +8,8 @@
  * Tarjan SCC weak-fairness liveness model checker, plus reusable state-machine
  * models of e3's core concurrency protocols (global 4-level lock hierarchy,
  * record CAS + `$compact` + `$restore` + two-sweep retention GC, a Save applied
- * by its program's launch beside that GC, a deploy beside mutations whose locks
+ * by its program's launch and a load's change applied by a task beside that GC,
+ * a deploy beside mutations whose locks
  * run out, a deploy beside another, and forward-only reactive diamond dataflow
  * with durable `wake` & `alignBarrier`).
  *
@@ -2415,6 +2416,21 @@ export interface PatchLaunchGcModelOptions {
    */
   readonly composite?: boolean;
   /**
+   * When `false` (default), a launch is a mutation's, of which nothing is
+   * recorded that names its base or what it left. When `true`, it is an
+   * execution of a task whose output is its first input changed, as a load's
+   * change to a collection is, and the record of it keeps what it names from gc
+   * until gc prunes it: the base while it runs, and then the output. The same
+   * change to the same base is served from that record, and what it left is
+   * looked for before the ref is swapped. Not with `composite`.
+   */
+  readonly recorded?: boolean;
+  /**
+   * Negative control, of recorded launches: the ref is swapped to what the
+   * cache served, and nobody looks for it (-> `no-dangling-ref`).
+   */
+  readonly servedUnlooked?: boolean;
+  /**
    * Negative control: storing a segment the store holds already leaves it as
    * it was, gc's note of it standing (-> `no-dangling-ref`).
    */
@@ -2430,6 +2446,9 @@ export interface PatchLaunchGcModelOptions {
    * is stored (-> `no-dangling-ref`).
    */
   readonly swapBeforeStored?: boolean;
+  /** How many Saves the left segment's writer lands, the second putting back
+   *  what the first changed (default 2). */
+  readonly leftSaves?: 1 | 2;
   /** How many launches may be killed, each at any step before its swap (default 1). */
   readonly maxCrashes?: number;
   /** Maximum states allowed (default 200,000). */
@@ -2440,8 +2459,11 @@ export interface PatchLaunchGcModelOptions {
  * How far a Save has got: the ref read; its program run and its patch unit at
  * work on the base, in one launch; the segment the unit made stored; and the
  * manifest naming it, beside the segment carried from the base, stored.
+ *
+ * A recorded launch goes on: its success recorded (`made`), or an earlier one's
+ * answered in its place (`served`); and what it left looked for and renewed.
  */
-type LaunchPhase = 'idle' | 'read' | 'launched' | 'stored' | 'named';
+type LaunchPhase = 'idle' | 'read' | 'launched' | 'stored' | 'named' | 'made' | 'served' | 'looked';
 
 /** The record as a state of it stands: what its left segment holds, and its right. */
 type TwoSegments = readonly [left: number, right: number];
@@ -2453,6 +2475,16 @@ interface LaunchingWriter {
   /** The ref it read: its revision, and the state it names. */
   readonly baseRev: number;
   readonly base: TwoSegments;
+  /** Whether what the cache answers is passed over, some of it having been gone. */
+  readonly forced: boolean;
+}
+
+/** The record of a launch: the change, a segment of the base, and how it stands. */
+interface RecordedLaunch {
+  readonly side: 0 | 1;
+  readonly base: TwoSegments;
+  readonly puts: number;
+  readonly status: 'running' | 'success';
 }
 
 interface PatchLaunchGcModelState extends SweptStoreState {
@@ -2464,11 +2496,15 @@ interface PatchLaunchGcModelState extends SweptStoreState {
   /** What each writer's last Save to land put in its segment. */
   readonly landed: TwoSegments;
   readonly crashesLeft: number;
+  /** The launches recorded, where they are: at most one of each. */
+  readonly recorded: readonly RecordedLaunch[];
 }
 
 /**
  * Exhaustive formal model of a Save whose delta its program's launch applies
- * (`TaskRunner.executeMutation`), beside another and two-sweep retention gc.
+ * (`TaskRunner.executeMutation`), beside another and two-sweep retention gc; and
+ * of a load's change to a collection, whose launch is a task's execution
+ * ({@link PatchLaunchGcModelOptions.recorded}).
  *
  * What the launch adds to {@link recordCommitGcModel}, which stores a state in
  * one step, is when each object of it is there:
@@ -2482,15 +2518,27 @@ interface PatchLaunchGcModelState extends SweptStoreState {
  * - and the launch may be killed at any step, leaving what it stored, which gc
  *   collects.
  *
+ * What a recorded launch adds is what is not looked for (`touchReachable`'s
+ * `held`), and what that comes to:
+ * - as its success is recorded, the segment it carries is passed over. The
+ *   record that it runs keeps its base, but from the gc runs that begin after
+ *   it: one that had begun may take the segment, where the ref has moved on, and
+ *   the success then names what is gone;
+ * - as the ref is swapped, only what the ref names is passed over. So what such
+ *   a success lacks, or one served from a record that gc has pruned since, is
+ *   found gone, and launched again.
+ *
  * A retry of a Save that landed is {@link recordCommitGcModel}'s.
  *
- * @param options - The record's shape, how many launches may be killed, and the negative controls
+ * @param options - The record's shape, whose launch it is, how many launches may be killed, and the negative controls
  * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
+ * @throws {RangeError} When the launches of a `composite` record are `recorded`.
  *
  * @example
  * ```ts
  * assertModelHolds(patchLaunchGcModel());
  * assertModelHolds(patchLaunchGcModel({ composite: true }));
+ * assertModelHolds(patchLaunchGcModel({ recorded: true }));
  * ```
  */
 export function patchLaunchGcModel(options: PatchLaunchGcModelOptions = {}): ModelSpec<PatchLaunchGcModelState, string> {
@@ -2498,21 +2546,25 @@ export function patchLaunchGcModel(options: PatchLaunchGcModelOptions = {}): Mod
   const storeSkipsHeld = options.storeSkipsHeld ?? false;
   const swapUnchecked = options.swapUnchecked ?? false;
   const swapBeforeStored = options.swapBeforeStored ?? false;
+  const recorded = options.recorded ?? false;
+  const servedUnlooked = options.servedUnlooked ?? false;
+  if (recorded && composite) throw new RangeError('patchLaunchGcModel: recorded launches are of one collection, and not of a composite record');
 
   /** What each writer's Saves put in its segment, in order. */
-  const saves: readonly [readonly number[], readonly number[]] = [[1, 0], [1]];
+  const saves: readonly [readonly number[], readonly number[]] = [[1, 0].slice(0, options.leftSaves ?? 2), [1]];
   const segment = (side: 0 | 1, holds: number): number => 10 * (side + 1) + holds;
   const manifest = ([left, right]: TwoSegments): number => 30 + left * 2 + right;
   const objectsOf = (state: TwoSegments): readonly number[] => [manifest(state), segment(0, state[0]), segment(1, state[1])];
   const withSide = <T>(pair: readonly [T, T], side: 0 | 1, value: T): readonly [T, T] => side === 0 ? [value, pair[1]] : [pair[0], value];
 
-  const resting = (savesLeft: number): LaunchingWriter => ({ savesLeft, phase: 'idle', baseRev: -1, base: [-1, -1] });
+  const resting = (savesLeft: number): LaunchingWriter => ({ savesLeft, phase: 'idle', baseRev: -1, base: [-1, -1], forced: false });
   const initial: PatchLaunchGcModelState = {
     ref: [0, 0],
     rev: 0,
     writers: [resting(saves[0].length), resting(saves[1].length)],
     landed: [0, 0],
     crashesLeft: options.maxCrashes ?? 1,
+    recorded: [],
     objects: sortedUnique(objectsOf([0, 0])),
     freshInRun: [],
     notes: {},
@@ -2523,35 +2575,63 @@ export function patchLaunchGcModel(options: PatchLaunchGcModelOptions = {}): Mod
   const allLanded = (s: PatchLaunchGcModelState): boolean => s.writers.every(({ savesLeft }) => savesLeft === 0);
   const leftOver = (s: PatchLaunchGcModelState): readonly number[] => s.objects.filter((id) => !objectsOf(s.ref).includes(id));
 
+  const launchKey = ({ side, base, puts }: Omit<RecordedLaunch, 'status'>): string => `${side}/${base.join('.')}/${puts}`;
+  const outputOf = ({ side, base, puts }: Omit<RecordedLaunch, 'status'>): TwoSegments => withSide(base, side, puts);
+  /** The records once one says how its launch stands, or none does. */
+  const recording = (s: PatchLaunchGcModelState, launch: Omit<RecordedLaunch, 'status'>, status: RecordedLaunch['status'] | null): PatchLaunchGcModelState => ({
+    ...s,
+    recorded: [...s.recorded.filter((held) => launchKey(held) !== launchKey(launch)), ...(status === null ? [] : [{ ...launch, status }])]
+      .sort((a, b) => compareStrings(launchKey(a), launchKey(b))),
+  });
+  /** What the ref keeps from gc, and the records (`executionStatusRoots`). */
+  const kept = (s: PatchLaunchGcModelState): readonly number[] => sortedUnique([
+    ...objectsOf(s.ref),
+    ...s.recorded.flatMap((launch) => objectsOf(launch.status === 'success' ? outputOf(launch) : launch.base)),
+  ]);
+
   return {
-    name: `patch-launch-gc(composite=${String(composite)},storeSkipsHeld=${String(storeSkipsHeld)},swapUnchecked=${String(swapUnchecked)},swapBeforeStored=${String(swapBeforeStored)})`,
+    name: `patch-launch-gc(composite=${String(composite)},recorded=${String(recorded)},servedUnlooked=${String(servedUnlooked)},storeSkipsHeld=${String(storeSkipsHeld)},swapUnchecked=${String(swapUnchecked)},swapBeforeStored=${String(swapBeforeStored)})`,
     initial: [initial],
     maxStates: options.maxStates ?? 200_000,
     stateKey: (s) => [
       s.ref.join('.'), s.rev, s.landed.join('.'), s.crashesLeft, sweptStoreKey(s),
-      ...s.writers.map(({ savesLeft, phase, baseRev, base }) => `${savesLeft}/${phase}/${baseRev}/${base.join('.')}`),
+      ...s.writers.map(({ savesLeft, phase, baseRev, base, forced }) => `${savesLeft}/${phase}/${baseRev}/${base.join('.')}/${forced ? 'F' : ''}`),
+      ...s.recorded.map((launch) => `${launchKey(launch)}/${launch.status}`),
     ].join('|'),
     actions: (s) => {
       const steps: ModelStep<PatchLaunchGcModelState, string>[] = [];
 
       for (const side of [0, 1] as const) {
         const writer = s.writers[side];
-        const { savesLeft, phase, baseRev, base } = writer;
+        const { savesLeft, phase, baseRev, base, forced } = writer;
         if (savesLeft === 0) continue;
         const id = side === 0 ? 'left' : 'right';
         const puts = saves[side][saves[side].length - savesLeft]!;
         const next = withSide(base, side, puts);
+        const launch = { side, base, puts };
         const step = (action: string, to: PatchLaunchGcModelState, changes: Partial<LaunchingWriter>): void => {
           steps.push({ action: `${id}:${action}`, next: { ...to, writers: withSide(to.writers, side, { ...writer, ...changes }) }, fairness: [id] });
         };
 
         if (phase === 'idle') {
           step('read', s, { phase: 'read', baseRev: s.rev, base: s.ref });
+        } else if (phase === 'read' && !forced && s.recorded.some((held) => held.status === 'success' && launchKey(held) === launchKey(launch))) {
+          step('served', s, { phase: 'served' });
         } else if (phase === 'read') {
           // The unit reads the base's manifest and the segment its operations
           // land in, and not the segment it carries
-          if ([manifest(base), segment(side, base[side])].every((read) => s.objects.includes(read))) step('launch', s, { phase: 'launched' });
+          if ([manifest(base), segment(side, base[side])].every((read) => s.objects.includes(read))) step('launch', recorded ? recording(s, launch, 'running') : s, { phase: 'launched' });
           else step('launch-fails(its base is collected)', s, resting(savesLeft));
+        } else if (recorded && phase === 'named') {
+          // What it made is looked for, and is there, as it was just stored;
+          // what it carries is not
+          step('record-success', recording(s, launch, 'success'), { phase: 'made' });
+        } else if (phase === 'made' || (phase === 'served' && !servedUnlooked)) {
+          // What the ref names is not looked for: the swap is refused once it
+          // names another state
+          const adds = objectsOf(next).filter((made) => !objectsOf(base).includes(made));
+          if (adds.every((made) => s.objects.includes(made))) step(`look(${adds.join(',')})`, storing(s, adds), { phase: 'looked' });
+          else step('look-finds-one-gone', s, { phase: 'read', forced: true });
         } else if (phase === 'launched' && !swapBeforeStored) {
           const made = segment(side, puts);
           step(`store-segment(${made})`, storeSkipsHeld && s.objects.includes(made) ? s : storing(s, [made]), { phase: 'stored' });
@@ -2566,7 +2646,7 @@ export function patchLaunchGcModel(options: PatchLaunchGcModelOptions = {}): Mod
           step('swap-lost-launch-again', s, resting(savesLeft));
         }
 
-        if (s.crashesLeft > 0 && (phase === 'launched' || phase === 'stored' || phase === 'named')) {
+        if (s.crashesLeft > 0 && phase !== 'idle' && phase !== 'read') {
           steps.push({
             action: `${id}:killed(${phase})`,
             next: { ...s, crashesLeft: s.crashesLeft - 1, writers: withSide(s.writers, side, resting(savesLeft)) },
@@ -2574,16 +2654,38 @@ export function patchLaunchGcModel(options: PatchLaunchGcModelOptions = {}): Mod
         }
       }
 
+      // A gc run begins with its prune of the history, whatever the records are
+      // of but a launch at work: one left running by a launch that was killed is
+      // pruned as any that ended
+      if (s.gcPhase === 'idle') {
+        for (const launch of s.recorded) {
+          const { phase, base } = s.writers[launch.side];
+          const atWork = launch.status === 'running' && (phase === 'launched' || phase === 'stored' || phase === 'named') && launch.base.join() === base.join();
+          if (!atWork) steps.push({ action: `gc:prune(${launchKey(launch)})`, next: recording(s, launch, null), fairness: ['prune'] });
+        }
+      }
+      const live = kept(s);
       steps.push(...retentionGcSteps(s, {
-        live: objectsOf(s.ref),
+        live,
         // Once every Save has landed, a run with nothing to note or delete is
         // not begun, so that the model ends
-        begins: !allLanded(s) || leftOver(s).some((id) => s.notes[id] !== 'fresh'),
-        writing: s.writers.some(({ phase }) => phase === 'stored' || phase === 'named'),
+        begins: !allLanded(s) || s.objects.some((id) => !live.includes(id) && s.notes[id] !== 'fresh'),
+        writing: s.writers.some(({ phase }) => phase === 'stored' || phase === 'named' || phase === 'made' || phase === 'looked'),
       }));
       return steps;
     },
     invariants: [
+      {
+        name: 'a-success-lacks-nothing-it-made',
+        check: (s) => {
+          for (const launch of s.recorded) {
+            if (launch.status !== 'success') continue;
+            const missing = objectsOf(outputOf(launch)).filter((id) => !objectsOf(launch.base).includes(id) && !s.objects.includes(id));
+            if (missing.length > 0) return `the success of ${launchKey(launch)} made ${missing.join(', ')}, which the store does not hold`;
+          }
+          return true;
+        },
+      },
       {
         name: 'no-dangling-ref',
         check: (s) => {
@@ -2607,7 +2709,7 @@ export function patchLaunchGcModel(options: PatchLaunchGcModelOptions = {}): Mod
       {
         name: 'what-no-state-names-is-collected',
         goal: (s) => allLanded(s) && leftOver(s).length === 0,
-        fairLabels: ['left', 'right', 'gc', 'clock'],
+        fairLabels: ['left', 'right', 'gc', 'clock', 'prune'],
       },
     ],
   };

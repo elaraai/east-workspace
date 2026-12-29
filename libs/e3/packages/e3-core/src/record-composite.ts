@@ -57,10 +57,10 @@ import { DatasetSegments, readManifest } from './dataset-open.js';
 import { inputsHash } from './executions.js';
 import { computeHash, isObjectHash } from './objects.js';
 import { totalsMoved } from './record-delta-programs.js';
-import { appliedDelta, launchOver } from './record-launch.js';
+import { executePatch } from './record-launch.js';
 import { storeCollection, type CollectionSource } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
-import type { CollectionTarget, SplitScope, TaskExecuteOptions, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
+import type { SplitScope, TaskExecuteOptions, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
 import type { PartitionProgress } from '@elaraai/e3-types';
 
 const compareString = compareFor(StringType);
@@ -488,7 +488,7 @@ async function differing(
  *
  * @remarks
  * Where no other source moved, they stand as they are, and nothing is read.
- * Where one did, a launch works out what its totals moved by, from the segments
+ * Where one did, a task works out what its totals moved by, from the segments
  * its two versions do not share, and adds that to the merged ones
  * ({@link totalsMoved}): so it costs what moved, whatever the record holds, and
  * walks no commit chain, which a `$compact` may have cut.
@@ -500,20 +500,18 @@ async function differing(
  * @param storage - Storage backend
  * @param runner - Task runner
  * @param repo - Repository identifier
- * @param indexName - The summary's name, as a refusal names it
  * @param indexObj - Summary `RecordIndexObject`
  * @param baseSources - Per-source summary manifests that produced `candidateMerged`
  * @param candidateMerged - Pre-computed merged manifest hash
  * @param latestSources - Target per-source summary manifests to materialize
  * @param changedSource - Source already incorporated into `candidateMerged`
  * @param opts - Optional cancellation and verbosity
- * @returns The merged totals, or how a launch ended otherwise
+ * @returns The merged totals, or how a task ended otherwise
  */
 export async function reconcileSummaryMerged(
   storage: StorageBackend,
-  runner: Pick<TaskRunner, 'execute' | 'executeMutation'>,
+  runner: Pick<TaskRunner, 'execute'>,
   repo: string,
-  indexName: string,
   indexObj: RecordIndexObject,
   baseSources: ReadonlyMap<string, string>,
   candidateMerged: string,
@@ -558,12 +556,11 @@ export async function reconcileSummaryMerged(
       differing(storage, repo, baseHash, before, after),
       differing(storage, repo, latestHash, after, before),
     ]);
-    const targets: CollectionTarget = { kind: 'collection', target: indexName, base: merged, summary: true };
-    const { taskHash, inputHashes, execution, apply } = await launchOver(storage, runner, repo, totalsMoved(after.type), moved, targets, launchOptions(opts));
+    const { taskHash, inputHashes, execution, refused } = await executePatch(storage, runner, repo, totalsMoved(after.type), [merged, ...moved], launchOptions(opts));
+    if (refused) return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
     const ended = await endOf(storage, repo, taskHash, inputHashes, execution);
     if (ended !== null) return ended;
-    if (apply.kind === 'refused') return mergeSummaryManifests(storage, runner, repo, indexObj, latestSources, opts);
-    merged = appliedDelta(targets, apply).manifest;
+    merged = execution.outputHash!;
     if (execution.peakBytes !== undefined) peakBytes = Math.max(peakBytes ?? 0, execution.peakBytes);
   }
   return { merged, ...(peakBytes !== undefined && { peakBytes }) };

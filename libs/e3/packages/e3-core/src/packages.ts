@@ -33,6 +33,7 @@ import {
   decodeRecordObject,
   decodeTaskObject,
   isCompositeRecordStateType,
+  outputObjects,
 } from '@elaraai/e3-types';
 import type { Before, PackageObject } from '@elaraai/e3-types';
 import { ExportStoppedError, PackageInvalidError, PackageNotFoundError } from './errors.js';
@@ -1120,12 +1121,7 @@ export async function walkPackageObjects(
         await addTask(body.value.loop);
         break;
     }
-    const kind = task.output.kind;
-    if (kind.type === 'dict' && kind.value.merge.type === 'some') await add(kind.value.merge.value);
-    if (kind.type === 'fold') {
-      await add(kind.value.zero);
-      await add(kind.value.combine);
-    }
+    for (const hash of outputObjects(task.output.kind)) await add(hash);
     if (task.environment.type === 'some') await addEnvironment(task.environment.value);
   };
 

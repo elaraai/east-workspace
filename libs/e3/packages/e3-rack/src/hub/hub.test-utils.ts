@@ -14,7 +14,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IntegerType, encodeBeast2For, none, some, variant, type ValueTypeOf } from '@elaraai/east';
-import { LocalStorage, processOwner, repoInit, tierManifestDigest, uuidv7 } from '@elaraai/e3-core';
+import { LocalStorage, computeHash, processOwner, repoInit, tierManifestDigest, uuidv7 } from '@elaraai/e3-core';
 import { RackHub, type RackHubOptions } from './hub.js';
 import { defaultHubConfig, loadHubCertificate, saveHubConfig, type HubConfig } from './config.js';
 import { socketRequest } from '../client/local-http.js';
@@ -23,11 +23,15 @@ import { hubSocketPath } from '../paths.js';
 import { E3_RACK_VERSION, HUB_PROTOCOL } from '../version.js';
 import { AttachLeaseResultType, CancelLeaseResultType, CreateLeaseType, CreateLeaseResultType, EmptyType, HubEnrollResultType, HubEnrollType, HubStatusType,
   OpenSessionType, OpenSessionResultType, SessionPollType, SessionPollResultType } from '../protocol/control.js';
+import { leasedTask } from '../testing/leased-task.js';
 import { TestRackAgent, type TestRackAgentOptions } from '../testing/test-rack-agent.js';
 import { SlowLink, type SlowLinkOptions } from '../testing/slow-link.js';
 import { certificateSha256, pinnedFetch } from '../tls/tls.js';
 import { type RackLeaseEvent, type RackLeaseResources } from '../protocol/task-envelope.js';
 import { detachedSpecToWire } from '../runner-event.js';
+
+/** The task a test's leases name, which every session's repository holds. */
+export const LEASED_TASK_HASH: string = computeHash(leasedTask());
 
 /** What each test leaves to close, the last first: closed after it. */
 export const cleanup: Array<() => Promise<void>> = [];
@@ -114,6 +118,7 @@ export async function fixture(options: RackHubOptions = {}, port = 0, overrides:
   const session = async (repoPath = repo, version = E3_RACK_VERSION): Promise<HubSession> => {
     const dataToken = randomUUID();
     const logs: string[] = [];
+    await storage.objects.write(repoPath, leasedTask());
     const data = await startSessionDataServer({ storage, repoPath, home, dataToken, onLog: (_id, _stream, text) => { logs.push(text); } });
     const opened = await socketRequest(socket, 'POST', '/v1/sessions', { requestType: OpenSessionType, responseType: OpenSessionResultType, body: {
       protocol: BigInt(HUB_PROTOCOL), e3Version: version, owner: await processOwner(), repoPath: await realpath(repoPath),
@@ -175,7 +180,7 @@ export function tierImage(python = '3.11.2', distributions: Array<{ name: string
 /** A task's lease event, of the inputs given, asking what is given of a rack. */
 export function event(input: string[] = [], resources?: RackLeaseResources): RackLeaseEvent {
   return { version: 2, taskName: 'task', workspace: 'dev', closure: { hashes: input }, ...(resources !== undefined && { resources }),
-    runnerEvent: { mode: 'task', repo: 'replaced-by-hub', taskHash: 'a'.repeat(64), inputHashes: input, launchId: uuidv7(), timeoutMs: 30000 } };
+    runnerEvent: { mode: 'task', repo: 'replaced-by-hub', taskHash: LEASED_TASK_HASH, inputHashes: input, launchId: uuidv7(), timeoutMs: 30000 } };
 }
 
 /** A call of a program, by its hash, with one integer argument: its lease's event. */

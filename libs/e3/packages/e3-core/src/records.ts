@@ -52,7 +52,7 @@ import {
 } from '@elaraai/e3-types';
 import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult } from './record-apply.js';
 import { deltaMerge, deltaTypeOf, summaryNet } from './record-delta-programs.js';
-import { appliedDelta, executeLaunch, launchOver, type WrittenOf } from './record-launch.js';
+import { appliedDelta, executeLaunch, executePatch, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
 import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOptions, type SummaryMergeOutcome } from './record-composite.js';
 import { buildRecordIndexes, owedIndexes, reconciledIndexes } from './record-indexes.js';
@@ -74,7 +74,7 @@ import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, c
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
-import type { CollectionTarget, MutationTargets, MutationWritten, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
+import type { MutationTargets, MutationWritten, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 
 /** Maximum UTF-8 byte length accepted for a commit's `actor` string so a
  *  caller cannot mint a {@link RecordCommit} exceeding {@link MAX_COMMIT_BYTES}. */
@@ -1408,7 +1408,7 @@ async function tryRebasePatch(
 
   // Lay the patch's manifests over `latestState`. A summary whose `merged` moved
   // concurrently (e.g. external load landed) takes what our delta adds to it onto
-  // `latestState`'s `merged`, by a launch (falling back to Stage 3 merge on
+  // `latestState`'s `merged`, by a task (falling back to Stage 3 merge on
   // overflow/underflow); one no sibling source touched takes the `merged` the
   // patch left.
   const movedSummaries = new Map<string, string>();
@@ -1425,7 +1425,7 @@ async function tryRebasePatch(
 
   if (movedSummaries.size > 0) {
     if (run.signal?.aborted) return { failure: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
-    // The launches end once the call's own time does, whichever of them is running
+    // The tasks end once the call's own time does, whichever of them is running
     const deadlineCtrl = new AbortController();
     const remaining = hardDeadline === undefined ? undefined : hardDeadline - Date.now();
     if (remaining !== undefined && remaining <= 0) return null;
@@ -1439,16 +1439,23 @@ async function tryRebasePatch(
       const rebuilt = new Map<string, SummaryMergeOutcome>();
       await eachAtMost([...movedSummaries], OBJECT_CONCURRENCY, async ([idxName, latest]) => {
         const entry = rebasedIndexes.get(idxName)!;
-        const targets: CollectionTarget = { kind: 'collection', target: idxName, base: latest, summary: true };
-        const { execution, apply } = await launchOver(storage, runner, repo, summaryNet(typeValue, idxName), [deltaHash], targets, options);
-        if (execution.state === 'success' && apply.kind === 'applied') {
-          rebuilt.set(idxName, { merged: appliedDelta(targets, apply).manifest });
-          return;
-        }
-        // A sum the summary refuses as it stands, or a launch that did not end:
-        // made again whole, which says why where it cannot be either
-        const indexObj = await keptObject(storage, repo, entry.index, decodeRecordIndexObject);
-        rebuilt.set(idxName, await mergeSummaryManifests(storage, runner, repo, indexObj, entry.sources, options));
+        const totals = async (force: boolean): Promise<SummaryMergeOutcome> => {
+          const launched = { ...options, force };
+          const { execution } = await executePatch(storage, runner, repo, summaryNet(typeValue, idxName), [latest, deltaHash], launched);
+          if (execution.state === 'success' && execution.outputHash !== undefined) return { merged: execution.outputHash, cached: execution.cached };
+          // A sum the summary refuses as it stands, or a task that did not end:
+          // made again whole, which says why where it cannot be either
+          const indexObj = await keptObject(storage, repo, entry.index, decodeRecordIndexObject);
+          return mergeSummaryManifests(storage, runner, repo, indexObj, entry.sources, launched);
+        };
+        const answered = await totals(false);
+        // What the cache served is kept from gc by a record that gc may have
+        // pruned since: it is looked for, and renewed, before the commit names
+        // it. What `latest` and the sources hold is not: the ref names it, or
+        // this patch has just written it
+        const whole = !('merged' in answered) || answered.cached !== true
+          || await touchReachable(storage, repo, [answered.merged], { held: [latest, ...entry.sources.values()] });
+        rebuilt.set(idxName, whole ? answered : await totals(true));
       });
       for (const idxName of movedSummaries.keys()) {
         const merged = rebuilt.get(idxName)!;

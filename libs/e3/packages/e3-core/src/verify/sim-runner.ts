@@ -13,7 +13,8 @@
  *   and hard AWS DynamoDB (400 KiB) + Step Functions (256 KiB Base64-JSON envelope) limits
  * - {@link InProcessUnitRunner}: portable, subprocess-free `TaskRunner` backed by
  *   `@elaraai/east`'s `executeUnit` + `InMemoryUnitIO`, a mutation's delta applied in its
- *   program's launch as every runner applies one, with shared cluster session liveness,
+ *   program's launch, and an output that is an input changed made in its own, as every
+ *   runner does, with shared cluster session liveness,
  *   simulated clock timestamps, full post-running error cleanup, cancellation/timeout enforcement,
  *   and strict platform resolution
  * - {@link assertReferentialIntegrity}: exhaustive reachability & graph integrity verifier
@@ -97,6 +98,7 @@ import type {
   IntakeResult,
   IntakeSpec,
   MergeParts,
+  MutationApply,
   MutationResult,
   MutationSpec,
   RunningExecution,
@@ -105,22 +107,26 @@ import type {
   TaskResult,
   TaskRunner,
 } from '../execution/interfaces.js';
-import { applyInMemory } from '../execution/mutation-memory.js';
+import { outputPatchOf } from '../execution/output-patch.js';
+import { applyInMemory, type MemoryPatched } from '../execution/patch-memory.js';
 import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
+  UNIT_EMITTED_FILE,
   callUnitOf,
   intakeUnitOf,
   mergeUnitOf,
   runUnitOf,
+  unitInputFile,
   unitLoadsOf,
   unitOutputOf,
+  type PatchPlan,
   type UnitStage,
 } from '../execution/unit-forms.js';
 import { inputsHash } from '../executions.js';
 import { collectAllRoots, gcObjectReaders, markReachable } from '../gc.js';
 import { isObjectHash } from '../objects.js';
-import { launchMutation, storedBeside, type LaunchedPatch, type MutationLaunch } from '../record-launch.js';
+import { launchMutation, planLaunch, storedBeside, type MutationLaunch } from '../record-launch.js';
 import { storeCollection, storeDatasetBytes } from '../store-collection.js';
 import type {
   DatasetRefStore,
@@ -1372,10 +1378,13 @@ export class InProcessUnitRunner implements TaskRunner {
     };
 
     const loads = unitLoadsOf(task.runner, this.defaultRunner);
+    /** What makes the output of the first input, where the task's is that input changed. */
+    const change = merge === null ? await outputPatchOf(storage, this.repo, task, inputHashes) : null;
     let unit: Unit;
     if (merge === null) {
-      const inputs = await this.stageDatasets(storage, inputHashes, files);
-      unit = await runUnitOf(task, loads, inputs, 1, false, stage);
+      const inputs = await this.stageDatasets(storage, inputHashes, files, new Set(change?.jobs.map(({ job }) => job.base)));
+      // The input a patch changes is staged without its segments, and opens only where they may be asked for
+      unit = await runUnitOf(task, loads, inputs, 1, change !== null, stage);
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
       unit = merge.range === null
@@ -1390,14 +1399,15 @@ export class InProcessUnitRunner implements TaskRunner {
     const startedAt = new Date(this.now());
     await attempt.recordOwner(this.owner, startedAt);
 
-    /** A unit failed: its message is the end of the execution's stderr, as a runner's is. */
-    const recordFailed = async (msg: string): Promise<ExecutionResult> => {
+    /** A unit failed: its message is the end of the execution's stderr, as a runner's is, and its
+     *  exit code the one a runner's process ends with. */
+    const recordFailed = async (msg: string, exitCode = 1): Promise<ExecutionResult> => {
       const stderrLine = `Error: ${msg}\n`;
       options.onStderr?.(stderrLine);
       const stderrLog = attempt.log('stderr');
       void stderrLog.push(stderrLine);
       await stderrLog.idle();
-      return attempt.recordFailed(1, `Exit code: 1\nstderr:\nError: ${msg}`);
+      return attempt.recordFailed(exitCode, `Exit code: ${exitCode}\nstderr:\nError: ${msg}`);
     };
 
     // Every failure from `recordRunning` on MUST settle the execution record (never leaving a zombie 'running' entry!):
@@ -1413,22 +1423,34 @@ export class InProcessUnitRunner implements TaskRunner {
 
       if (unitResult.outcome.type === 'failed') return await recordFailed(unitResult.outcome.value.message);
 
-      let launched: Extract<LaunchedPatch<'aborted'>, { store: unknown }> | null = null;
-      if (mutation !== null) {
-        const patched = await applyInMemory<'aborted'>(storage, this.repo, { unit, files: io.files }, mutation.targets, {
-          run: async (patch, patchFiles) => {
-            const patchIo = new InMemoryUnitIO(patchFiles);
-            const { outcome } = await executeUnit(patch, patchIo, { platforms: (name) => this.resolvePlatforms(name) });
-            return options.signal?.aborted ? { ended: 'aborted' } : { outcome, files: patchIo.files };
-          },
-          note: (line) => attempt.note(line),
-        });
-        if ('ended' in patched) return await attempt.recordStopped('cancelled', 'cancelled: aborted during the patch unit');
-        if ('failed' in patched) return await (patched.ran ? recordFailed(patched.failed) : attempt.recordError(patched.failed));
+      /** Applies what the program emitted, in a unit of its own. */
+      const patch = <T>(plan: () => Promise<PatchPlan<T>>): Promise<MemoryPatched<T, 'aborted'>> => applyInMemory<T, 'aborted'>(storage, this.repo, { unit, files: io.files }, plan, {
+        run: async (patchUnit, patchFiles) => {
+          const patchIo = new InMemoryUnitIO(patchFiles);
+          const { outcome } = await executeUnit(patchUnit, patchIo, { platforms: (name) => this.resolvePlatforms(name) });
+          return options.signal?.aborted ? { ended: 'aborted' } : { outcome, files: patchIo.files };
+        },
+        note: (line) => attempt.note(line),
+      });
+      /** The execution's end, where its patch came to nothing it can store. */
+      const unpatched = (patched: Exclude<MemoryPatched<never, 'aborted'>, { store: unknown }>): Promise<ExecutionResult> => {
+        if ('ended' in patched) return attempt.recordStopped('cancelled', 'cancelled: aborted during the patch unit');
+        return 'failed' in patched ? recordFailed(patched.failed, patched.exitCode) : attempt.recordError(patched.unrun);
+      };
+
+      let storeOutput = (): Promise<string> => storeUnitWritten(storage, this.repo, io.files, unitOutputOf(unit));
+      let launched: { readonly store: () => Promise<MutationApply> } | null = null;
+      if (change !== null) {
+        const patched = await patch(() => Promise.resolve(change));
+        if (!('store' in patched)) return await unpatched(patched);
+        storeOutput = patched.store;
+      } else if (mutation !== null) {
+        const patched = await patch(() => planLaunch(storage, this.repo, mutation.targets, UNIT_EMITTED_FILE));
+        if (!('store' in patched)) return await unpatched(patched);
         launched = patched;
       }
 
-      const { outputHash, applied } = await storedBeside(storeUnitWritten(storage, this.repo, io.files, unitOutputOf(unit)), launched);
+      const { outputHash, applied } = await storedBeside(storeOutput(), launched);
       const succeeded = await attempt.recordSuccess(outputHash);
       if (applied !== undefined) mutation!.answered(ids.executionId, applied);
       return succeeded;
@@ -1440,11 +1462,16 @@ export class InProcessUnitRunner implements TaskRunner {
     }
   }
 
-  private async stageDatasets(storage: StorageBackend, hashes: readonly string[], files: Map<string, Uint8Array>): Promise<string[]> {
+  /** Stages datasets as a unit's inputs, each whole but those a patch changes, whose segments the
+   *  patch's own unit is given. */
+  private async stageDatasets(
+    storage: StorageBackend, hashes: readonly string[], files: Map<string, Uint8Array>, patched: ReadonlySet<string> = new Set(),
+  ): Promise<string[]> {
     const names: string[] = [];
     for (const [i, hash] of hashes.entries()) {
-      const at = `input-${i}.beast2`;
-      await this.stageDataset(storage, hash, at, files);
+      const at = unitInputFile(i);
+      if (patched.has(at)) files.set(at, await storage.objects.read(this.repo, hash));
+      else await this.stageDataset(storage, hash, at, files);
       names.push(at);
     }
     return names;

@@ -11,10 +11,11 @@
  * (`record-launch.ts`). A load's is of any size, and may have been emitted by
  * many units, so it is applied once it is stored, by launches of its own: one a
  * collection it changes, and, of a collection it changes much of, one a range
- * of its keys. Each runs the delta's route to that collection
- * (`record-delta-programs.ts`), whose output a `patch` unit beside it takes as
- * its operations. This process reads manifests: it picks the ranges by their
- * fences, and names what the launches wrote.
+ * of its keys. Each is a task whose output is its first input changed
+ * (`executePatch`): the collection, or the range of it, changed as the delta's
+ * route to that collection says (`record-delta-programs.ts`). So a load taken
+ * up again finds what its launches left. This process reads manifests: it picks
+ * the ranges by their fences, and names what the launches wrote.
  *
  * Portable: it reaches nothing of Node.
  *
@@ -32,12 +33,14 @@ import {
 import type { RecordIndexObject } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
-import type { CollectionTarget, TaskExecuteOptions, TaskResult } from './execution/interfaces.js';
+import type { TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 import { pieceSizes } from './execution/pieces.js';
 import { runTogether } from './execution/together.js';
 import { inputsHash } from './executions.js';
 import { computeHash } from './objects.js';
 import {
+  DeltaConflictError,
+  IndexIntegrityError,
   checkLeadingRefusals,
   compositeWritten,
   deltaEntries,
@@ -45,7 +48,7 @@ import {
   type CompositeDeltaState,
 } from './record-apply.js';
 import { deltaRoute, type DeltaArm } from './record-delta-programs.js';
-import { appliedDelta, launchOver, launchTask, type LaunchRunner } from './record-launch.js';
+import { executePatch, patchTask } from './record-launch.js';
 import { storeCollection } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
@@ -243,14 +246,13 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
  * @param runner - Task runner
  * @param repo - Repository identifier
  * @param load - The delta, the source it is of, and the record's collections
- * @param options - Each launch's options: its cancellation, and whom to tell
- *   what
+ * @param options - Each launch's options: its cancellation, whether it is run
+ *   again where the cache would serve it, and whom to tell what
  * @returns The manifests it left, or the launch that did not succeed
  * @throws {DeltaConflictError} When a change disagrees with the row it lands on
  * @throws {ExternalSourceWriteError} When the delta's program refused its write
  * @throws {IndexIntegrityError} When a change leaves a total no summary holds
- * @throws {Error} When the delta names a collection the record does not hold, or
- *   a launch did not apply what it emitted
+ * @throws {Error} When the delta names a collection the record does not hold
  *
  * @example
  * ```ts
@@ -260,7 +262,7 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
  */
 export async function patchSource(
   storage: StorageBackend,
-  runner: LaunchRunner,
+  runner: Pick<TaskRunner, 'execute'>,
   repo: string,
   { state, source, delta: deltaHash }: SourceDelta,
   options: TaskExecuteOptions = {},
@@ -374,15 +376,17 @@ function deltaRuns(storage: StorageBackend, repo: string, delta: DatasetSegments
 }
 
 /**
- * Runs one launch: the delta's route to a collection, and a patch of the range
- * of it the launch is of.
+ * Runs one launch: the range of a collection it is of, changed as the delta's
+ * route to the collection says.
  *
  * @returns The range's manifest once changed, or the execution that did not
  *   succeed
+ * @throws {DeltaConflictError} When a change disagrees with the row it lands on
+ * @throws {IndexIntegrityError} When a change leaves a total no summary holds
  */
 async function runLaunch(
   storage: StorageBackend,
-  runner: LaunchRunner,
+  runner: Pick<TaskRunner, 'execute'>,
   repo: string,
   { collection, held, from, to }: Launch,
   deltaType: EastTypeValue,
@@ -395,17 +399,15 @@ async function runLaunch(
     : await storeCollection(storage, repo, held.typeValue, [{ stored: held.hash, manifest: held.manifest, from, to }]);
   const route = deltaRoute(deltaType, arm);
   const bounds = route.encodeBounds({
-    base,
     from: from === 0 ? none : some(held.fenceSync(from)),
     to: to === held.segmentCount ? none : some(held.fenceSync(to)),
   });
-  const targets: CollectionTarget = { kind: 'collection', target, base, summary: arm.holds === 'totals' };
-  const { taskHash, inputHashes, execution, apply } = await launchOver(storage, runner, repo, route.ir, [changes, bounds], targets, options);
+  const { taskHash, inputHashes, execution, refused } = await executePatch(storage, runner, repo, route, [base, changes, bounds], options);
+  if (refused) throw new (route.fold === null ? DeltaConflictError : IndexIntegrityError)(`${target}: ${execution.error}`);
   if (execution.state !== 'success' || execution.outputHash === undefined) {
-    return { kind: 'ended', target, taskHash, inputsHash: inputsHash([...inputHashes]), execution };
+    return { kind: 'ended', target, taskHash, inputsHash: inputsHash(inputHashes), execution };
   }
-  const { manifest } = appliedDelta(targets, apply);
-  return { kind: 'written', manifest, ...(execution.peakBytes !== undefined && { peakBytes: execution.peakBytes }) };
+  return { kind: 'written', manifest: execution.outputHash, ...(execution.peakBytes !== undefined && { peakBytes: execution.peakBytes }) };
 }
 
 /**
@@ -422,8 +424,5 @@ export function patchTaskHashes(deltaType: EastTypeValue, source: string, indexe
     { name: PRIMARY, holds: 'rows', source },
     ...[...indexes].map(([name, { form }]): DeltaArm => ({ name, holds: form.type === 'summary' ? 'totals' : 'entries', source })),
   ];
-  return arms.map((arm) => computeHash(launchTask(deltaRoute(deltaType, arm).ir, ROUTE_INPUTS)));
+  return arms.map((arm) => computeHash(patchTask(deltaRoute(deltaType, arm))));
 }
-
-/** What a route reads: the delta, and the bounds it gives operations of. */
-const ROUTE_INPUTS = 2;

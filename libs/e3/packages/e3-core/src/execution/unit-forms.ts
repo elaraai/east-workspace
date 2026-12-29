@@ -14,9 +14,10 @@
  * with staged beside them, and each function that runs before the program a step
  * of its own — the `merge` units that assemble what a split
  * task's pieces wrote, a function call's `run` unit, an `intake` unit, and the
- * `patch` a mutation's delta is applied by, a step after its program or a unit
- * of its own. It says, too, which file holds what a unit wrote once it has run,
- * and where its time went.
+ * `patch` that applies what a program emitted — a mutation's delta, or the
+ * operations of a task whose output is its first input changed — a step after
+ * the program or a unit of its own. It says, too, which file holds what a unit
+ * wrote once it has run, and where its time went.
  *
  * Where a unit's files are is its host's: the local runner stages them in a
  * directory on this machine and runs `exec` over it (`units.ts`), and a
@@ -26,7 +27,7 @@
  * @packageDocumentation
  */
 
-import { none, some, unitSteps, variant, type Unit, type UnitOutput, type UnitStep, type UnitStepResult } from '@elaraai/east';
+import { none, some, unitSteps, variant, type Unit, type UnitOutcome, type UnitOutput, type UnitStep, type UnitStepResult } from '@elaraai/east';
 import type { Before, ProgramRunnerValue, RunnerValue, TaskObject, TaskOutputKind } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
 import type { DefaultRunner } from './interfaces.js';
@@ -82,6 +83,16 @@ export const INTAKE_TYPE_FILE = 'type.beast2';
 export const INTAKE_OUTPUT_FILE = 'output.beast2';
 
 /**
+ * The file an input of a task is staged at, relative to its unit's directory.
+ *
+ * @param at - The input's place among those its execution stages
+ * @returns The file
+ */
+export function unitInputFile(at: number): string {
+  return `input-${at}.beast2`;
+}
+
+/**
  * Places an object a unit reads in the unit's directory, under the name the
  * unit names it by: what a host stages a unit's files with.
  *
@@ -93,8 +104,10 @@ export type UnitStage = (name: string, hash: string) => Promise<void>;
 /** A file a unit names, by its name and the object it holds. */
 type UnitObject = readonly [name: string, hash: string];
 
-/** Where a unit writes an output of a kind, and the files the kind folds
- *  with: a dict's `merge` function, a fold's `zero` and `combine`. */
+/** Where a program's unit writes what it makes for an output of a kind, and the
+ *  files the kind folds with: a dict's `merge` function, a fold's `zero` and
+ *  `combine`. For a patch it is the operations, which the patch after it takes
+ *  with its own files ({@link PatchPlan}). */
 function outputOf(kind: TaskOutputKind): { output: UnitOutput; files: UnitObject[] } {
   switch (kind.type) {
     case 'value': return { output: variant('value', OUTPUT_FILE), files: [] };
@@ -106,6 +119,7 @@ function outputOf(kind: TaskOutputKind): { output: UnitOutput; files: UnitObject
         output: variant('fold', { path: OUTPUT_FILE, zero: 'zero.beast2', combine: 'combine.beast2' }),
         files: [['zero.beast2', kind.value.zero], ['combine.beast2', kind.value.combine]],
       };
+    case 'patch': return dictInto(UNIT_OUTPUT_DIR, 'merge.beast2', none);
   }
 }
 
@@ -136,7 +150,10 @@ function place(files: readonly UnitObject[], stage: UnitStage): Promise<void> {
  * Each function that runs before the program (`BeforeType`) is a `run` step of
  * the one unit, over the inputs, whose Dict the runner sorts in the unit's own
  * directory; and what comes after it, the next of them or the program, is given
- * that Dict ahead of the inputs. The program's step writes the task's output.
+ * that Dict ahead of the inputs. The program's step writes the task's output;
+ * of a task whose output is its first input changed, the operations that change
+ * it, and its host puts the patch that applies them after it
+ * (`outputPatchOf`).
  *
  * @param task - The task object: an East body
  * @param loads - What the unit loads, and how it reads its inputs
@@ -200,8 +217,8 @@ export async function runUnitOf(
  *   places each as the runner asks for it
  * @param stage - Places each object the unit names
  * @returns The unit
- * @throws {Error} When the task's output is a value or an array, whose parts no
- *   unit merges.
+ * @throws {Error} When the task's output is a value, an array or a patch, whose
+ *   parts no unit merges.
  */
 export async function mergeUnitOf(
   task: TaskObject,
@@ -213,7 +230,7 @@ export async function mergeUnitOf(
   stage: UnitStage,
 ): Promise<Unit> {
   const kind = task.output.kind;
-  if (kind.type === 'value' || kind.type === 'array') {
+  if (kind.type === 'value' || kind.type === 'array' || kind.type === 'patch') {
     throw new Error(`a merge unit assembles a set, dict or fold output, and this task's output is ${kind.type}, whose parts no unit merges`);
   }
   const { output, files } = outputOf(kind);
@@ -301,10 +318,55 @@ export function intakeUnitOf(input: string, segments: { readonly from: number; r
  *  unit's directory. */
 export type PatchJob = Extract<Unit['work'], { type: 'patch' }>['value']['jobs'][number];
 
+/** One collection a patch may change. */
+export interface PatchedCollection {
+  /** The manifest it holds, which the patch's host places at
+   *  {@link PatchJob.base}, unread. */
+  readonly base: string;
+  /** What the patch does to it, naming its files relative to the unit's
+   *  directory. */
+  readonly job: PatchJob;
+}
+
+/**
+ * What the patch after a program is given, and what is answered for what it
+ * comes to: a mutation's answer is its record's (`LaunchPlan`), and a task's
+ * whose output is its first input changed is that output (`outputPatchOf`).
+ */
+export interface PatchPlan<T> {
+  /** The collections, in the order the first refusal is answered in. */
+  readonly jobs: readonly PatchedCollection[];
+  /** The functions its operations are folded with, by the files the jobs name
+   *  them by: each an IR this process keeps, to be read and not changed. */
+  readonly folds: ReadonlyMap<string, Uint8Array>;
+  /**
+   * The answer where the operations are refused.
+   *
+   * @param outcome - How the patch's unit ended
+   * @returns The answer, or `null` where the execution fails with the unit
+   */
+  refused(outcome: UnitOutcome): T | null;
+  /**
+   * The answer once the output of every job that changed is stored.
+   *
+   * @param manifests - The new manifest of each, by its place among the jobs
+   * @returns The answer
+   */
+  stored(manifests: ReadonlyMap<number, string>): T;
+  /**
+   * What the patch was applied to, as the log of an execution that failed says
+   * it: each job by the place a runner's refusal names it by, and its
+   * collection.
+   *
+   * @returns The jobs, in one line
+   */
+  said(): string;
+}
+
 /**
  * A program's unit with a `patch` after it, which applies what the program
- * emitted ({@link UNIT_EMITTED_FILE}): a mutation's launch, one process for
- * both.
+ * emitted ({@link UNIT_EMITTED_FILE}) in the same process: a mutation's launch,
+ * or a task's whose output is its first input changed.
  *
  * @remarks
  * Its segments are left to the host, which places each as the runner asks for
@@ -364,7 +426,8 @@ function outputFileOf(output: UnitOutput): string {
  * A `patch` step has no one output: each of its jobs wrote its own, at the path
  * the job names, a manifest directory holding only the segments the job made.
  * So a unit of several steps answers what its last step but a patch wrote: of a
- * mutation's, the changes its patch applied.
+ * mutation's, the changes its patch applied. What a patch left is its plan's to
+ * answer ({@link PatchPlan.stored}).
  *
  * @param unit - The unit, which has run
  * @returns The file

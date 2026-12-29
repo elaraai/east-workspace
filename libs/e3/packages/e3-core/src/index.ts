@@ -351,13 +351,14 @@ export {
   type DeltaArmSummary,
 } from './record-apply.js';
 
-// What a record's program emits, applied in the launch that ran it — a
-// mutation's delta, or a load's changes to one collection: what every runner
-// that does it shares
+// A mutation's delta, applied in the launch that ran its program: what every
+// runner that does it shares
 export {
   launchMutation,
+  planLaunch,
   storedBeside,
-  type LaunchedPatch,
+  type LaunchJob,
+  type LaunchPlan,
   type MutationLaunch,
 } from './record-launch.js';
 

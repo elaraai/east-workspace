@@ -839,13 +839,16 @@ export async function planTaskPieces(
 /**
  * Whether a task's work is split over its inputs, and so runs on the engine: an
  * East body on a stock runner, emitting its output, with an input marked with
- * `e3.partition` or `e3.forEach`.
+ * `e3.partition` or `e3.forEach`. One whose output is a collection its
+ * operations are applied to (`patch`) runs as one unit: a piece of it would
+ * leave a whole collection, not a part of one.
  *
  * @param task - The task object
  * @returns Whether the task runs on the engine
  */
 export function isSplitTask(task: TaskObject): boolean {
-  return task.body.type === 'east' && task.runner.type !== 'custom' && task.output.kind.type !== 'value'
+  const output = task.output.kind.type;
+  return task.body.type === 'east' && task.runner.type !== 'custom' && output !== 'value' && output !== 'patch'
     && task.inputs.some((input) => input.partition.type === 'some');
 }
 
@@ -1291,13 +1294,13 @@ export class SplitTask {
 
   /** The output of a task with nothing to assemble: a fold's `zero`, or the
    *  empty collection of the type its program emits into — or, for a task that
-   *  runs no program, the type its body names. A task whose output is
-   *  returned has none, and its execution is recorded `error`. */
+   *  runs no program, the type its body names. A task that runs as one unit
+   *  has none, and its execution is recorded `error`. */
   private async emptyOutput(): Promise<string | ExecutionResult> {
     const { storage, repo, task } = this;
     const kind = task.output.kind;
     if (kind.type === 'fold') return storeDatasetBytes(storage, repo, await storage.objects.read(repo, kind.value.zero));
-    if (kind.type === 'value') return this.errorResult('a task whose output is returned runs as one unit, and is never split');
+    if (kind.type === 'value' || kind.type === 'patch') return this.errorResult(`a task whose output kind is '${kind.type}' runs as one unit, and is never split`);
     if (task.body.type === 'collect') return storeCollection(storage, repo, task.body.value.type, []);
     if (task.body.type !== 'east') return this.errorResult('a split task runs an East program');
     return storeCollection(storage, repo, emittedCollectionType(await storage.objects.read(repo, task.body.value.program), kind.type), []);
@@ -1472,7 +1475,7 @@ export class SplitTask {
         return this.errorResult(`Failed to group the ${whose} outputs by key range: ${messageOf(err)}`);
       }
     } else {
-      return this.errorResult('a task whose output is returned runs as one unit, and is never split into pieces');
+      return this.errorResult(`a task whose output kind is '${kind}' runs as one unit, and is never split into pieces`);
     }
     const levels = mergeTreeLevels(groups.map((group) => group.entries.length));
     if (levels === 0) return this.assembled(groups, outputs[0]!);

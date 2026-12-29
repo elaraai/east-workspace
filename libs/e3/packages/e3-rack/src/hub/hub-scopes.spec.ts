@@ -25,7 +25,7 @@ import { splitUnitToWire } from '../runner-event.js';
 import { socketRequest } from '../client/local-http.js';
 import { SCOPE_AFFINITY_MS } from './hub.js';
 import { RackLinkMeter } from './link-meter.js';
-import { call, closeAll, fixture, type HubFixture, type HubSession } from './hub.test-utils.js';
+import { LEASED_TASK_HASH, call, closeAll, fixture, type HubFixture, type HubSession } from './hub.test-utils.js';
 import type { TestRackAgent } from '../testing/test-rack-agent.js';
 
 afterEach(closeAll);
@@ -38,7 +38,7 @@ const failed = { taskName: 'task', status: 'failed' as const };
 function unit(name: string, scope?: RackLeaseScope): RackLeaseEvent {
   return { version: 2, taskName: 'task', workspace: 'dev', closure: { hashes: [] },
     resources: { kind: 'unit', cores: 1, memoryBytes: GiB, gpu: false }, ...(scope !== undefined && { scope }),
-    runnerEvent: { mode: 'unit', repo: 'replaced-by-hub', taskHash: 'a'.repeat(64), launchId: uuidv7(), timeoutMs: 30000,
+    runnerEvent: { mode: 'unit', repo: 'replaced-by-hub', taskHash: LEASED_TASK_HASH, launchId: uuidv7(), timeoutMs: 30000,
       unit: splitUnitToWire({ inputs: [name.repeat(64)], merge: null, own: false }) } };
 }
 
@@ -46,14 +46,14 @@ function unit(name: string, scope?: RackLeaseScope): RackLeaseEvent {
 function task(inputs: string[], scope?: RackLeaseScope): RackLeaseEvent {
   return { version: 2, taskName: 'task', workspace: 'dev', closure: { hashes: inputs },
     resources: { kind: 'task', cores: 1, memoryBytes: GiB, gpu: false }, ...(scope !== undefined && { scope }),
-    runnerEvent: { mode: 'task', repo: 'replaced-by-hub', taskHash: 'a'.repeat(64), inputHashes: inputs, launchId: uuidv7(), timeoutMs: 30000 } };
+    runnerEvent: { mode: 'task', repo: 'replaced-by-hub', taskHash: LEASED_TASK_HASH, inputHashes: inputs, launchId: uuidv7(), timeoutMs: 30000 } };
 }
 
 /** A merge unit's lease event, merging the parts given, in the scope given. */
 function merge(parts: string[], scope: RackLeaseScope): RackLeaseEvent {
   return { version: 2, taskName: 'task', workspace: 'dev', closure: { hashes: parts }, scope,
     resources: { kind: 'unit', cores: 1, memoryBytes: GiB, gpu: false },
-    runnerEvent: { mode: 'unit', repo: 'replaced-by-hub', taskHash: 'a'.repeat(64), launchId: uuidv7(), timeoutMs: 30000,
+    runnerEvent: { mode: 'unit', repo: 'replaced-by-hub', taskHash: LEASED_TASK_HASH, launchId: uuidv7(), timeoutMs: 30000,
       unit: splitUnitToWire({ inputs: ['merge', ...parts], merge: { parts, range: null }, own: false }) } };
 }
 

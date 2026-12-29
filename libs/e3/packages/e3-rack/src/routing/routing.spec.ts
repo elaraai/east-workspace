@@ -269,6 +269,25 @@ it('checks reducers even when the first request is a merge with cached maps', as
   assert.deepEqual(await new EligibilityEvaluator(policy).evaluate({ ...request, task: badTask }), { eligible: false, reason: 'unscannable' });
 });
 
+it('sends a task that changes its first input where its rule sends it, and scans what it folds with', async () => {
+  const storage = new InMemoryStorage();
+  await storage.repos.create('repo');
+  const pure = await storage.objects.write('repo', encodeEastIR(East.function([IntegerType], IntegerType, ($, value) => value.add(1n)).toIR()));
+  const coupled = await storage.objects.write('repo', encodeEastIR(sync.toIR()));
+  const verdict = async (fold: string | null) => {
+    const task: TaskObject = {
+      kind: TASK_OBJECT_KIND, body: variant('east', { program: pure, before: [] }), runner: variant('east_c', { platforms: ['east-c-std'], decode: variant('lazy', null) }),
+      inputs: [], output: { path: [], kind: variant('patch', { fold: fold === null ? none : some(fold) }) }, role: variant('data', null), environment: none,
+    };
+    const hash = await storage.objects.write('repo', encodeBeast2For(TaskObjectType)(task));
+    return new EligibilityEvaluator(setRule(DEFAULT_RACK_POLICY, 'jobs.erp', 'rack')).evaluateTask(storage, 'repo', hash, 'jobs.erp');
+  };
+  const onRack = { eligible: true, tier: 'c', size: 'large', timeoutMinutes: 1440, memoryLimit: null, gpu: false, environment: null };
+  assert.deepEqual(await verdict(null), onRack);
+  assert.deepEqual(await verdict(pure), onRack);
+  assert.deepEqual(await verdict(coupled), { eligible: false, reason: 'host-coupled:env_get' });
+});
+
 it('scans each function that runs before a program, and what makes one of a key it emits again', async () => {
   const storage = new InMemoryStorage();
   await storage.repos.create('repo');

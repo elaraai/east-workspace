@@ -11,6 +11,8 @@
  *   changes a small delivery makes
  * - A `source.load` of a few rows of a large source: its program and a launch a collection, no index
  *   built, no row read in this process, `partition` or not (in pieces: `record-load-pieces.spec.ts`)
+ * - A load by its changes that stopped at any of its launches, taken up again from what they left, or
+ *   from what is left of that
  * - What a load re-references: what it adds to the record, and no more
  * - The 3-stage pipeline (`partition: { by: [] }`, `none` on `replace`'s old rows)
  * - Content-identical no-op load (zero new commit, `$load.<src>*` & `$pending` updated)
@@ -21,6 +23,7 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   ArrayType,
@@ -32,6 +35,7 @@ import {
   SortedMap,
   StringType,
   StructType,
+  UNIT_REFUSED_EXIT_CODE,
   compareFor,
   diffFor,
   encodeBeast2For,
@@ -42,8 +46,10 @@ import {
   type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
+import { decodeTaskObject } from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
 import { LocalStorage } from './storage/local/index.js';
+import { objectPath } from './storage/local/localHelpers.js';
 import type { TaskResult, TaskRunner } from './execution/interfaces.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
@@ -51,7 +57,7 @@ import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
 import { readRecordState } from './record-state.js';
 import { recordHistory, recordMutate } from './records.js';
-import { recordAdvanceLoadFeed, recordLoad, recordLoadOutcomeToState, recordLoadSubmit } from './record-load.js';
+import { recordAdvanceLoadFeed, recordLoad, recordLoadOutcomeToState, recordLoadSubmit, type RecordLoadOutcome } from './record-load.js';
 import {
   LOAD_PENDING_SLOT,
   decodeFeedSlot,
@@ -406,9 +412,12 @@ describe('recordLoad, the composite load engine', () => {
    * writes, `plain` and, with a `partition`, `pieces`, beside an index of its
    * rows and a summary, all on east-c.
    *
-   * @returns Loads `count` rows of a source from `first` on, on a runner
+   * @returns Loads `count` rows of a source from `first` on, on a runner, and
+   *   checks how that ends: committed, unless told otherwise
    */
-  async function deployLoads(ws: string): Promise<(source: string, first: number, count: number, hours: bigint, on?: Parameters<typeof recordLoad>[1]) => Promise<void>> {
+  async function deployLoads(ws: string): Promise<(source: string, first: number, count: number, hours: bigint, how?: {
+    on?: Parameters<typeof recordLoad>[1]; ends?: RecordLoadOutcome['kind']; beforeCommit?: () => Promise<boolean>;
+  }) => Promise<void>> {
     const Delivery = DictType(IntegerType, IntegerType);
     const onC = { runner: { runtime: 'east-c' as const, platforms: [] } };
     const jobs = e3.recordComposite('jobs_held', JobRow, {
@@ -438,10 +447,12 @@ describe('recordLoad, the composite load engine', () => {
     await workspaceCreate(storage, repo, ws);
     await workspaceDeploy(storage, repo, ws, ws, '1.0.0', { runner });
 
-    return async (source, first, count, hours, on = runner) => {
+    return async (source, first, count, hours, { on = runner, ends = 'committed', beforeCommit } = {}) => {
       const rows = new SortedMap(Array.from({ length: count }, (_, i) => [BigInt(first + i), hours] as const), compareFor(IntegerType));
-      const out = await recordLoad(storage, on, repo, ws, 'jobs_held', source, await datasetWrite(storage, repo, rows, Delivery), { actor: 'test:held' });
-      assert.equal(out.kind, 'committed', out.kind === 'failed' ? out.stderr : out.kind);
+      const out = await recordLoad(storage, on, repo, ws, 'jobs_held', source, await datasetWrite(storage, repo, rows, Delivery), {
+        actor: 'test:held', ...(beforeCommit !== undefined && { beforeCommit }),
+      });
+      assert.equal(out.kind, ends, out.kind === 'failed' ? out.stderr : out.kind);
     };
   }
 
@@ -463,16 +474,20 @@ describe('recordLoad, the composite load engine', () => {
         ...sources.values(), ...(merged.type === 'some' ? [merged.value] : []),
       ])].map(segmentsOf))).flat());
 
+      /** The collections a load of the source may change, by the manifests the record holds. */
+      const collections = new Map([
+        [before.sources.get(source)!, `primary:${source}`],
+        ...[...before.indexes].flatMap(([name, { sources, merged }]): [string, string][] => [
+          [sources.get(source)!, name], ...(merged.type === 'some' ? [[merged.value, `${name}, merged`] as [string, string]] : []),
+        ]),
+      ]);
       const ran: string[] = [];
       const watched = {
-        execute: (...args: Parameters<LocalTaskRunner['execute']>) => {
-          ran.push('program');
+        execute: async (...args: Parameters<LocalTaskRunner['execute']>) => {
+          const [, taskHash, inputHashes] = args;
+          const { kind } = decodeTaskObject(await storage.objects.read(repo, taskHash)).output;
+          ran.push(kind.type !== 'patch' ? 'program' : `${collections.get(inputHashes[0]!)}${kind.value.fold.type === 'some' ? ' (summed)' : ''}`);
           return runner.execute(...args);
-        },
-        executeMutation: (...args: Parameters<LocalTaskRunner['executeMutation']>) => {
-          const { targets } = args[1];
-          ran.push(targets.kind === 'collection' ? `${targets.target}${targets.summary ? ' (summed)' : ''}` : targets.kind);
-          return runner.executeMutation(...args);
         },
       };
       // A runner reads the store's files itself, so what is read through the store is read in this process
@@ -482,12 +497,12 @@ describe('recordLoad, the composite load engine', () => {
       objects.read = (of, hash) => { readHere.push(hash); return read(of, hash); };
       objects.readRange = (of, hash, offset, length) => { readHere.push(hash); return readRange(of, hash, offset, length); };
       try {
-        await load(source, 19_998, 4, 2n, watched);
+        await load(source, 19_998, 4, 2n, { on: watched });
       } finally {
         Object.assign(objects, { read, readRange });
       }
 
-      assert.deepEqual(ran.sort(), ['by_status', `primary:${source}`, 'program', 'totals (summed)', 'totals (summed)']);
+      assert.deepEqual(ran.sort(), ['by_status', `primary:${source}`, 'program', 'totals (summed)', 'totals, merged (summed)']);
       assert.deepEqual(readHere.filter((hash) => held.has(hash)), [], `${source}: this process read rows the record held`);
       const [byChanges] = await recordHistory(storage, repo, 'ws-changes', 'jobs_held');
       assert.equal(byChanges?.commit.delta.type, 'some', `${source}: its commit names what it changed`);
@@ -497,6 +512,113 @@ describe('recordLoad, the composite load engine', () => {
     }
 
     const rep = await verifyRecord(storage, repo, 'ws-changes', 'jobs_held', { tier: 'equivalence' });
+    assert.deepEqual(rep.issues.map((issue) => issue.message), []);
+  });
+
+  it('takes up a load that stopped at a launch from what its launches had left, and makes again what has gone since', async () => {
+    const load = await deployLoads('ws-taken-up');
+    await load('plain', 0, 20_000, 1n);
+
+    /** What each execution of a load came to, in the order it was asked for. */
+    let ran: { asked: string; inputs: readonly string[]; kind: string; result: TaskResult }[] = [];
+    /** A runner whose `stopAt`th execution is one it was stopped in. */
+    const heard = (stopAt?: number): Pick<TaskRunner, 'execute'> => {
+      let calls = 0;
+      ran = [];
+      return {
+        execute: async (...args) => {
+          const stopped = ++calls === stopAt;
+          const [, taskHash, inputs] = args;
+          const { kind } = decodeTaskObject(await storage.objects.read(repo, taskHash)).output;
+          const result: TaskResult = stopped ? { state: 'error', cancelled: true, cached: false, executionId: uuidv7() } : await runner.execute(...args);
+          ran.push({ asked: [taskHash, ...inputs].join(' '), inputs, kind: kind.type, result });
+          return result;
+        },
+      };
+    };
+
+    /** Two rows the source holds and two it does not, another two each time, so
+     *  that a load of them changes every collection. */
+    let end = 20_000;
+    const next = (): readonly [first: number, count: number, hours: bigint] => [(end += 2) - 4, 4, BigInt(end)];
+
+    // Its program, and a launch for its rows, for its index, and for the totals
+    // of its source and the merged ones
+    for (const stopAt of [1, 2, 3, 4, 5]) {
+      const rows = next();
+      await load('plain', ...rows, { on: heard(stopAt), ends: 'cancelled' });
+      const left = new Set(ran.filter(({ result }) => result.state === 'success').map(({ asked }) => asked));
+
+      await load('plain', ...rows, { on: heard() });
+      assert.equal(ran.length, 5, `stopped at ${stopAt}, it runs its program and its launches once`);
+      for (const { asked, kind, result } of ran) {
+        assert.equal(result.cached, left.has(asked), `stopped at ${stopAt}: a ${kind} it had${left.has(asked) ? '' : ' not'} run`);
+      }
+      const [last] = await recordHistory(storage, repo, 'ws-taken-up', 'jobs_held');
+      assert.equal(last?.commit.delta.type, 'some', 'it is made by its changes');
+    }
+
+    // Every launch ran, and its worker lost it before the commit: whatever a
+    // launch had made that is gone when the load is taken up is made again
+    const { readObject, readHead } = gcObjectReaders(storage, repo);
+    const reached = (hash: string): Promise<Set<string>> => markReachable(readObject, new Set([hash]), { readHead });
+    for (const launch of [1, 2, 3, 4]) {
+      const rows = next();
+      await load('plain', ...rows, { on: heard(), ends: 'fenced', beforeCommit: () => Promise.resolve(false) });
+      const { inputs, kind, result } = ran[launch]!;
+      assert.equal(kind, 'patch');
+      const held = await reached(inputs[0]!);
+      const [gone] = [...await reached(result.outputHash!)].filter((hash) => !held.has(hash) && hash !== result.outputHash);
+      rmSync(objectPath(repo, gone!));
+
+      await load('plain', ...rows, { on: heard() });
+      assert.deepEqual(ran.map((execution) => execution.result.cached), [true, true, true, true, true, false, false, false, false, false],
+        `a segment of launch ${launch} is gone: the load is served, looks, and runs all of it again`);
+      const ref = await storage.datasets.read(repo, 'ws-taken-up', 'records/jobs_held');
+      assert.ok(ref?.type === 'value');
+      const names = [...await reached(ref.value.hash)];
+      const stored = await storage.objects.touch(repo, names);
+      assert.deepEqual(names.filter((_, i) => !stored[i]), [], 'the record names nothing that is gone');
+    }
+
+    const rep = await verifyRecord(storage, repo, 'ws-taken-up', 'jobs_held', { tier: 'equivalence' });
+    assert.deepEqual(rep.issues.map((issue) => issue.message), []);
+  });
+
+  it('ends as a launch of it did, but writes its source anew where the collection refused the change, which a runner says by its exit code alone', async () => {
+    const load = await deployLoads('ws-launch-ends');
+    await load('plain', 0, 20_000, 1n);
+    const refOf = async (): Promise<string> => {
+      const ref = await storage.datasets.read(repo, 'ws-launch-ends', 'records/jobs_held');
+      assert.ok(ref?.type === 'value');
+      return ref.value.hash;
+    };
+    /** A runner whose launches of a change to a collection all end so. */
+    const ending = (end: Partial<TaskResult>): Pick<TaskRunner, 'execute'> => ({
+      execute: async (...args) => {
+        const { kind } = decodeTaskObject(await storage.objects.read(repo, args[1])).output;
+        return kind.type === 'patch' ? { state: 'failed', cached: false, executionId: uuidv7(), ...end } : runner.execute(...args);
+      },
+    });
+
+    const before = await refOf();
+    for (const [how, end, ends] of [
+      ['raised', { exitCode: 1 }, 'failed'],
+      ['aborted, on Windows', { exitCode: 3 }, 'failed'],
+      ['aborted, as a shell says it', { exitCode: 134 }, 'failed'],
+      ['was killed for its memory', { exitCode: 137 }, 'failed'],
+      ['ended with no exit code', { state: 'error', error: 'its runner is gone' }, 'failed'],
+      ['was handed back', { handedBack: 'no-capacity' }, 'handed_back'],
+      ['was stopped', { state: 'error', cancelled: true }, 'cancelled'],
+    ] as const) {
+      await load('plain', 19_998, 4, 2n, { on: ending(end), ends });
+      assert.equal(await refOf(), before, `a launch ${how}: the record is as it was`);
+    }
+
+    await load('plain', 19_998, 4, 2n, { on: ending({ exitCode: UNIT_REFUSED_EXIT_CODE }) });
+    const [anew] = await recordHistory(storage, repo, 'ws-launch-ends', 'jobs_held');
+    assert.equal(anew?.commit.delta.type, 'none', 'it is not made by its changes');
+    const rep = await verifyRecord(storage, repo, 'ws-launch-ends', 'jobs_held', { tier: 'equivalence' });
     assert.deepEqual(rep.issues.map((issue) => issue.message), []);
   });
 
@@ -591,7 +713,6 @@ describe('recordLoad, the composite load engine', () => {
         executionId: '01950000-0000-7000-8000-000000000001',
         handedBack: 'no-capacity',
       }),
-      executeMutation: () => Promise.reject(new Error('its program never ran, so nothing is applied')),
     };
     const handed = await recordLoad(storage, handingBackRunner, repo, 'ws-guard', 'jobs_guard', 'erp', validHash, {
       actor: 'test:guard',
@@ -832,17 +953,11 @@ describe('recordLoad, the composite load engine', () => {
 
     const d1 = await datasetWrite(storage, repo, [{ id: 'e1', status: 'open', hours: 2n, remove: 0n }], DeliveryArray);
 
-    /** A runner that answers its `cancelAt`th call, of either kind, as one it
-     *  was stopped in. */
-    const cancelOnCall = (cancelAt: number): Pick<TaskRunner, 'execute' | 'executeMutation'> => {
+    /** A runner that answers its `cancelAt`th call as one it was stopped in. */
+    const cancelOnCall = (cancelAt: number): Pick<TaskRunner, 'execute'> => {
       let calls = 0;
       const stopped = (): TaskResult => ({ state: 'error', cancelled: true, cached: false, executionId: uuidv7() });
-      return {
-        execute: async (...args) => (++calls === cancelAt ? stopped() : runner.execute(...args)),
-        executeMutation: async (...args) => (++calls === cancelAt
-          ? { execution: stopped(), apply: { kind: 'left', why: 'it was stopped' } }
-          : runner.executeMutation(...args)),
-      };
+      return { execute: async (...args) => (++calls === cancelAt ? stopped() : runner.execute(...args)) };
     };
 
     // A load by its changes cancelled by runner handover (without opts.signal aborted): its program, call #1, or the

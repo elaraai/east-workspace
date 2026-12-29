@@ -7,17 +7,20 @@
  * The East programs a stored change of a record is applied with.
  *
  * A write's delta is applied by the launch that ran its program, as that emits
- * it. One that is stored already is applied by a launch of its own, whose
- * program reads it and emits what the launch's patch takes. So a change is
- * read, told apart and written by a runner, and this process reads none. They
- * are built here, from the types of what they read alone, so a package carries
- * none of them:
+ * it. One that is stored already is applied by a runner too: a program reads it
+ * and emits what the patch after it takes. So a change is read, told apart and
+ * written by a runner, and this process reads none. They are built here, from
+ * the types of what they read alone, so a package carries none of them:
  *
  * - the **relay** of a delta its program's launch did not apply: each change as
  *   it is;
  * - a load's **merge**: its program gives a summary's changes some rows at a
  *   time, and may run in pieces, so one total is added to more than once, and
  *   the delta holds a key once;
+ *
+ * and those of a task whose output is one collection changed
+ * ({@link PatchProgram}):
+ *
  * - a load's **route** to one collection: the delta's changes to that
  *   collection;
  * - what a summary's totals of every source are to change by, where they moved
@@ -49,6 +52,7 @@ import {
   none,
   printType,
   some,
+  toEastTypeValue,
   variant,
   withLocationCapture,
   with_source_map,
@@ -61,6 +65,7 @@ import { RecordSummaryOpType, RecordSummaryTotalsType } from '@elaraai/e3-types'
 import { emittedCollectionType } from './execution/programs.js';
 import { hashMemo, keptObject } from './memo.js';
 import { computeHash } from './objects.js';
+import { summaryFold } from './record-fold.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
 /** The largest and the smallest Integer: East's addition wraps past either. */
@@ -82,23 +87,35 @@ export interface DeltaArm {
   readonly source: string;
 }
 
-/** The keys a route gives operations of, and what they are for. */
+/**
+ * A program whose output is a change to a collection it is given: what a task
+ * runs whose output is its first input changed (`TaskOutputKindType`'s
+ * `patch`).
+ */
+export interface PatchProgram {
+  /** `(held, …, emit) → Null`: it is given the collection first, as a task is
+   *  its inputs, and does not read it. What it emits is the operations on it,
+   *  by key, or, with a fold, what each key's value is folded with. */
+  readonly ir: Uint8Array;
+  /** How many inputs it is given, the collection the first. */
+  readonly inputs: number;
+  /** The fold of a summary's totals, or `null` for a collection whose
+   *  operations are its own. */
+  readonly fold: Uint8Array | null;
+}
+
+/** The keys a route gives operations of. */
 export interface DeltaBounds {
-  /** The manifest the operations are applied to, which tells two launches of
-   *  one route apart. */
-  readonly base: string;
   /** The first key; none for every key before `to`. */
   readonly from: option<unknown>;
   /** The key after the last; none for every key from `from`. */
   readonly to: option<unknown>;
 }
 
-/** A route to one collection. */
-export interface DeltaRoute {
-  /** `(delta, bounds, emit) → Null`, as a task runs it. */
-  readonly ir: Uint8Array;
+/** A route to one collection: `(held, delta, bounds, emit) → Null`. */
+export interface DeltaRoute extends PatchProgram {
   /**
-   * Encodes the program's second input.
+   * Encodes the program's bounds.
    *
    * @param bounds - The keys it gives operations of
    * @returns The value's bytes
@@ -145,10 +162,11 @@ function irOf<I extends EastType[], O extends EastType>(build: () => FunctionExp
   return encodeEastIR(with_source_map(new SourceMap(), () => withLocationCapture(false, () => build().toIR())));
 }
 
-/** What a route gives of an arm: the collection's own key and operation, and
- *  how a change of the arm becomes them. */
+/** What a route gives of an arm: the collection's own key, value and operation,
+ *  and how a change of the arm becomes them. */
 interface Giving {
   readonly keyType: EastType;
+  readonly valueType: EastType;
   readonly opType: EastType;
   /** Builds `(source, key, op, within, emit) → Null`: one change given to
    *  `emit`, where `within` says its key is one the launch changes. */
@@ -170,6 +188,7 @@ function givingTotals(ik: EastType): Giving {
   const keyType = StructType({ ik, k: NullType });
   return {
     keyType,
+    valueType: RecordSummaryTotalsType,
     opType: RecordSummaryTotalsType,
     give: () => {
       const own = ownOnly();
@@ -192,8 +211,12 @@ function givingTotals(ik: EastType): Giving {
 /** The changes of a collection keyed by the record's rows, given as they are:
  *  `sourceOf` builds `(key) → the source it is of`. */
 function givingRows(keyType: EastType, opType: EastType, sourceOf: () => FunctionExpr<EastType[], StringType>): Giving {
+  // A delete holds the value it takes away (`dictPatchOpsType`)
+  const valueType: EastType | undefined = opType.type === 'Variant' ? (opType as Arms).cases.delete : undefined;
+  if (valueType === undefined) throw new Error(`a change of a row is one of a Dict's own operations, not ${printType(opType)}`);
   return {
     keyType,
+    valueType,
     opType,
     give: () => {
       const own = ownOnly();
@@ -312,15 +335,18 @@ function changeGiven(keyType: EastType) {
   });
 }
 
+/** The fold of a summary's totals under a key of this type. */
+const foldOf = (keyType: EastType): Uint8Array => summaryFold(toEastTypeValue(keyType));
+
 /**
  * What a composite record's delta adds to one summary's totals of every source:
- * `(delta, emit) → Null`, which emits the net of the sources' changes of each
- * total, under the key the totals hold it by, and nothing of any other
+ * `(totals, delta, emit) → Null`, which emits the net of the sources' changes
+ * of each total, under the key the totals hold it by, and nothing of any other
  * collection.
  *
  * @remarks
  * A write's own launch changes those totals as they were when it began. Where
- * another write has changed them since, a launch of this over the delta changes
+ * another write has changed them since, a task of this over the delta changes
  * them as they are now.
  *
  * A delta is in the order of its keys, and a change of a total is under the
@@ -329,26 +355,25 @@ function changeGiven(keyType: EastType) {
  *
  * @param deltaType - The delta's type, as its manifest names it
  * @param name - The summary
- * @returns The program's IR, whose output is a `patch` job's operations with the
- *   summary's fold
+ * @returns The program
  * @throws {Error} When the delta names no such summary
  *
  * @example
  * ```ts
- * const program = summaryNet(delta.typeValue, 'by_month');
+ * const answer = await executePatch(storage, runner, repo, summaryNet(delta.typeValue, 'by_month'), [merged, delta.hash]);
  * ```
  */
-export function summaryNet(deltaType: EastTypeValue, name: string): Uint8Array {
-  return keptProgram(named(deltaType, 'net', name), () => {
-    const { key, op } = armsOf(deltaType);
-    const armKey: EastType | undefined = key.cases[name];
-    const armOp: EastType | undefined = op.cases[name];
-    if (armKey?.type !== 'Struct' || armOp === undefined || !isTypeEqual(armOp, RecordSummaryOpType)) {
-      throw new Error(`the delta names no summary '${name}': it has ${Object.keys(key.cases).join(', ')}`);
-    }
-    const { ik } = (armKey as EntryKey).fields;
+export function summaryNet(deltaType: EastTypeValue, name: string): PatchProgram {
+  const { key, op } = armsOf(deltaType);
+  const armKey: EastType | undefined = key.cases[name];
+  const armOp: EastType | undefined = op.cases[name];
+  if (armKey?.type !== 'Struct' || armOp === undefined || !isTypeEqual(armOp, RecordSummaryOpType)) {
+    throw new Error(`the delta names no summary '${name}': it has ${Object.keys(key.cases).join(', ')}`);
+  }
+  const { ik } = (armKey as EntryKey).fields;
+  const keyType = StructType({ ik, k: NullType });
+  const ir = keptProgram(named(deltaType, 'net', name), () => {
     const changeKey = StructType({ ik, k: StringType });
-    const keyType = StructType({ ik, k: NullType });
     const emitType = FunctionType([keyType, RecordSummaryTotalsType], NullType);
     // The total being added up, and what its changes so far come to
     const runningType = OptionType(StructType({ ik, change: RecordSummaryTotalsType }));
@@ -372,7 +397,7 @@ export function summaryNet(deltaType: EastTypeValue, name: string): Uint8Array {
         });
         return some({ ik: at.ik, change: more });
       });
-      return East.function([DictType(key, op), emitType], NullType, ($, delta, emit) => {
+      return East.function([DictType(keyType, RecordSummaryTotalsType), DictType(key, op), emitType], NullType, ($, _totals, delta, emit) => {
         const take = $.const(taken);
         const give = $.const(given);
         const running = $.let(none, runningType);
@@ -390,38 +415,39 @@ export function summaryNet(deltaType: EastTypeValue, name: string): Uint8Array {
       });
     });
   });
+  return { ir, inputs: 2, fold: foldOf(keyType) };
 }
 
 /**
- * What one source's totals of a summary moved by: `(before, after, emit) →
- * Null`, given those that differ, before and after.
+ * What one source's totals of a summary moved by, added to its totals of every
+ * source: `(totals, before, after, emit) → Null`, given the source's that
+ * differ, before and after.
  *
  * @remarks
  * A total only one of them holds came or went whole. So the two may be the
  * segments that differ alone: a total of a segment both hold did not move.
  *
  * @param totalsType - The totals' type, as their manifest names it
- * @returns The program's IR, whose output is a `patch` job's operations with the
- *   summary's fold
+ * @returns The program
  * @throws {Error} When it is no summary's totals'
  *
  * @example
  * ```ts
- * const program = totalsMoved(held.typeValue);
+ * const answer = await executePatch(storage, runner, repo, totalsMoved(held.typeValue), [merged, before, after]);
  * ```
  */
-export function totalsMoved(totalsType: EastTypeValue): Uint8Array {
-  return keptProgram(named(totalsType, 'moved'), () => {
-    const totals = fromEastTypeValue(totalsType);
-    if (totals.type !== 'Dict' || !isTypeEqual(totals.value as EastType, RecordSummaryTotalsType)) {
-      throw new Error(`a summary's totals are a Dict of what each comes to, not ${printType(totals)}`);
-    }
-    const keyType = totals.key as EastType;
+export function totalsMoved(totalsType: EastTypeValue): PatchProgram {
+  const totals = fromEastTypeValue(totalsType);
+  if (totals.type !== 'Dict' || !isTypeEqual(totals.value as EastType, RecordSummaryTotalsType)) {
+    throw new Error(`a summary's totals are a Dict of what each comes to, not ${printType(totals)}`);
+  }
+  const keyType = totals.key as EastType;
+  const ir = keptProgram(named(totalsType, 'moved'), () => {
     const heldType = DictType(keyType, RecordSummaryTotalsType);
     const emitType = FunctionType([keyType, RecordSummaryTotalsType], NullType);
     return irOf(() => {
       const given = changeGiven(keyType);
-      return East.function([heldType, heldType, emitType], NullType, ($, before, after, emit) => {
+      return East.function([heldType, heldType, heldType, emitType], NullType, ($, _totals, before, after, emit) => {
         const give = $.const(given);
         const nothing = $.const({ count: 0n, ms: 0n }, RecordSummaryTotalsType);
         $.for(before, ($, was, at) => {
@@ -436,11 +462,12 @@ export function totalsMoved(totalsType: EastTypeValue): Uint8Array {
       });
     });
   });
+  return { ir, inputs: 3, fold: foldOf(keyType) };
 }
 
 /**
- * The route of a record's delta to one collection: the program whose output is
- * that collection's operations, a `patch` job's own.
+ * The route of a record's delta to one collection: the program that applies
+ * the delta's changes of it.
  *
  * @remarks
  * It walks the delta it is given and emits each change of the collection
@@ -463,8 +490,8 @@ export function totalsMoved(totalsType: EastTypeValue): Uint8Array {
  * @example
  * ```ts
  * const route = deltaRoute(delta.typeValue, { name: 'primary', holds: 'rows', source: 'erp' });
- * const program = await storage.objects.write(repo, route.ir);
- * const every = await storage.objects.write(repo, route.encodeBounds({ base, from: none, to: none }));
+ * const every = route.encodeBounds({ from: none, to: none });
+ * const answer = await executePatch(storage, runner, repo, route, [rows, delta.hash, every]);
  * ```
  */
 export function deltaRoute(deltaType: EastTypeValue, arm: DeltaArm): DeltaRoute {
@@ -476,8 +503,8 @@ export function deltaRoute(deltaType: EastTypeValue, arm: DeltaArm): DeltaRoute 
   const armKey: EastType | undefined = key.cases[arm.name];
   const armOp: EastType | undefined = op.cases[arm.name];
   if (armKey === undefined || armOp === undefined) throw new Error(`the delta names no '${arm.name}': it has ${Object.keys(key.cases).join(', ')}`);
-  const { keyType, opType, give } = givingOf(arm, armKey, armOp);
-  const boundsType = StructType({ base: StringType, from: OptionType(keyType), to: OptionType(keyType) });
+  const { keyType, valueType, opType, give } = givingOf(arm, armKey, armOp);
+  const boundsType = StructType({ from: OptionType(keyType), to: OptionType(keyType) });
   const withinType = FunctionType([keyType], BooleanType);
   const emitType = FunctionType([keyType, opType], NullType);
   const { name, source } = arm;
@@ -493,7 +520,7 @@ export function deltaRoute(deltaType: EastTypeValue, arm: DeltaArm): DeltaRoute 
           $(giveFn(own, at.unwrap(name), change.unwrap(name), within, emit));
         });
       });
-      return East.function([DictType(key, op), boundsType, emitType], NullType, ($, delta, bounds, emit) => {
+      return East.function([DictType(keyType, valueType), DictType(key, op), boundsType, emitType], NullType, ($, _held, delta, bounds, emit) => {
         const changeFn = $.const(change);
         const within = $.const(East.function([keyType], BooleanType, (_$, key) => (
           bounds.from.match({ none: () => true, some: (_$, from) => East.lessEqual<EastType>(from, key) })
@@ -504,6 +531,8 @@ export function deltaRoute(deltaType: EastTypeValue, arm: DeltaArm): DeltaRoute 
         });
       });
     }),
+    inputs: 3,
+    fold: arm.holds === 'totals' ? foldOf(keyType) : null,
     encodeBounds: encodeBeast2For(boundsType) as DeltaRoute['encodeBounds'],
   };
   routes.set(at, route);

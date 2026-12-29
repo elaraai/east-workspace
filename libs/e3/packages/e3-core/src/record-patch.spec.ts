@@ -9,8 +9,8 @@
  *
  * One property carries the module: **whatever a delta holds, and however many
  * launches it is spread over, the manifests are the model's**, or the refusal
- * is in its class and words. The runner here runs each launch as any other, and
- * counts them.
+ * is in its class and words. The runner here runs each launch as any other task,
+ * and counts them.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -23,11 +23,10 @@ import {
 import { DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType, type DeltaTarget } from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
-import type { MutationResult } from './execution/interfaces.js';
+import type { TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 import {
   DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult, type CompositeDeltaState,
 } from './record-apply.js';
-import type { LaunchRunner } from './record-launch.js';
 import { patchSource, type SourcePatched } from './record-patch.js';
 import { LocalStorage } from './storage/local/index.js';
 import { createTestRepo, removeTestRepo, withEnv } from './test-helpers.js';
@@ -68,10 +67,10 @@ describe("a load's delta, applied by launches", () => {
   let storage: LocalStorage;
   let runner: LocalTaskRunner;
   let state: CompositeDeltaState;
-  /** The launches made, and how each was applied. */
-  let launches: MutationResult[] = [];
+  /** The launches made, and how each ended. */
+  let launches: TaskResult[] = [];
   /** The runner, its launches kept. */
-  let counted: LaunchRunner;
+  let counted: Pick<TaskRunner, 'execute'>;
 
   const sorted = (type: EastType, entries: Iterable<[unknown, unknown]>): SortedMap<unknown, unknown> =>
     new SortedMap(entries, compareFor(toEastTypeValue(type)) as (a: unknown, b: unknown) => -1 | 0 | 1);
@@ -137,14 +136,14 @@ describe("a load's delta, applied by launches", () => {
     ]),
   });
 
-  const patched = (of: CompositeDeltaState, delta: string, on: typeof counted = counted): Promise<SourcePatched> => {
+  const patched = (of: CompositeDeltaState, delta: string, options?: TaskExecuteOptions): Promise<SourcePatched> => {
     launches = [];
-    return patchSource(storage, on, repo, { state: of, source: 'erp', delta });
+    return patchSource(storage, counted, repo, { state: of, source: 'erp', delta }, options);
   };
 
   /** Applies a delta both ways, and answers the launches it took. */
-  async function agreed(of: CompositeDeltaState, delta: string, on: typeof counted = counted): Promise<MutationResult[]> {
-    const answer = await patched(of, delta, on);
+  async function agreed(of: CompositeDeltaState, delta: string, options?: TaskExecuteOptions): Promise<TaskResult[]> {
+    const answer = await patched(of, delta, options);
     assert.ok(answer.kind === 'patched');
     const model = await modelApplied(storage, repo, { kind: 'composite', state: of, allowed: new Set(['erp']) }, delta);
     assert.ok(model.kind === 'applied' && model.written.kind === 'composite');
@@ -157,8 +156,8 @@ describe("a load's delta, applied by launches", () => {
     storage = new LocalStorage(dirname(repo));
     runner = new LocalTaskRunner(repo);
     counted = {
-      executeMutation: async (on, spec, options) => {
-        const result = await runner.executeMutation(on, spec, options);
+      execute: async (...args) => {
+        const result = await runner.execute(...args);
         launches.push(result);
         return result;
       },
@@ -181,8 +180,25 @@ describe("a load's delta, applied by launches", () => {
       [idOf(7), jobOf(7), null], [idOf(4_500), jobOf(4_500), { press: pressOf(3), hours: 5n }], [idOf(N + 1), null, jobOf(1)],
     ])));
     // The rows, the entries, and the summary's own totals and its merged
-    assert.equal(ran.length, 4);
-    assert.deepEqual(ran.map(({ apply }) => apply.kind), ['applied', 'applied', 'applied', 'applied']);
+    assert.deepEqual(ran.map(({ state, cached }) => [state, cached]), Array.from({ length: 4 }, () => ['success', false]));
+  });
+
+  it('is served what its launches left when it is made again, and runs them again where it is told to', async () => {
+    const delta = await deltaOf(changing([[idOf(9), jobOf(9), null], [idOf(N + 2), null, jobOf(2)]]));
+    const cachedOf = (ran: readonly TaskResult[]): boolean[] => ran.map(({ cached }) => cached);
+    assert.deepEqual(cachedOf(await agreed(state, delta)), [false, false, false, false]);
+    assert.deepEqual(cachedOf(await agreed(state, delta)), [true, true, true, true]);
+    assert.deepEqual(cachedOf(await agreed(state, delta, { force: true })), [false, false, false, false]);
+    // Over collections that hold anything else, they are other launches
+    const moved = await stateOf({ erp: Array.from({ length: N - 1 }, (_, i) => [idOf(i), jobOf(i)] as const), own: [[idOf(0), jobOf(0)]] });
+    assert.deepEqual(cachedOf(await agreed(moved, delta)), [false, false, false, false]);
+  });
+
+  it('answers two callers at once alike', async () => {
+    const delta = await deltaOf(changing([[idOf(13), jobOf(13), null], [idOf(N + 3), null, jobOf(3)]]));
+    const [one, other] = await Promise.all([patched(state, delta), patched(state, delta)]);
+    assert.ok(one.kind === 'patched' && other.kind === 'patched');
+    assert.deepEqual(one.result, other.result);
   });
 
   it('stores the same however many launches a collection is spread over', async () => {
@@ -193,7 +209,7 @@ describe("a load's delta, applied by launches", () => {
     const counts = [];
     for (const bytes of ['32768', '64']) {
       const many = await withEnv({ E3_TEST_PIECE_BYTES: bytes }, () => agreed(state, delta));
-      assert.ok(many.every(({ apply }) => apply.kind === 'applied'));
+      assert.ok(many.every((launch) => launch.state === 'success'));
       counts.push(many.length);
     }
     assert.ok(few.length < counts[0]! && counts[0]! < counts[1]!, `launches: ${[few.length, ...counts].join(', ')}`);
@@ -226,21 +242,16 @@ describe("a load's delta, applied by launches", () => {
     assert.equal(launches.length, 0);
   });
 
-  it('raises where a launch applies nothing of what its program emitted, and applies none of it in its place', async () => {
-    const leaving: LaunchRunner = {
-      executeMutation: async (on, spec, options) => ({ ...await counted.executeMutation(on, spec, options), apply: { kind: 'left', why: 'a test' } }),
-    };
-    await assert.rejects(patched(state, await deltaOf(everywhere()), leaving), /^Error: the launch of [0-9a-f]{64} did not apply what it emitted: a test$/);
-  });
-
   it('refuses a stale change, a total no summary holds and another source\'s row, and what the program refused', async () => {
+    // The collection, and then its execution's own words
     const stale = await deltaOf([['primary', variant('erp', idOf(3)), variant('insert', jobOf(3))]]);
-    await assert.rejects(patched(state, stale), (err) => err instanceof DeltaConflictError && /^primary:erp: Cannot insert key \.erp "j-000003" - /.test(err.message));
+    await assert.rejects(patched(state, stale), (err) => err instanceof DeltaConflictError && /^primary:erp: [^]*Cannot insert key \.erp "j-000003" - /.test(err.message));
     const short = await deltaOf([['run_load', { ik: { press: pressOf(7) }, k: 'erp' }, variant('add', { count: -9n, ms: 0n })]]);
-    await assert.rejects(patched(state, short), (err) => err instanceof IndexIntegrityError && /^run_load: the total under .* fewer than no rows/.test(err.message));
+    await assert.rejects(patched(state, short), (err) => err instanceof IndexIntegrityError && /^run_load: [^]*the total under .* fewer than no rows/.test(err.message));
     await assert.rejects(patched(state, await deltaOf([[DELTA_CONFLICT, 'stale', null]])), (err) => err instanceof DeltaConflictError && err.message === 'stale');
     await assert.rejects(patched(state, await deltaOf([[DELTA_CONFLICT, 'stale', null], [DELTA_EXTERNAL, 'no', null]])), (err) => err instanceof ExternalSourceWriteError && err.message === 'no');
 
+    // A launch that failed for a reason of its own says nothing of the collection
     const others = await patched(state, await deltaOf([['primary', variant('own', idOf(3)), variant('delete', jobOf(3))]]));
     assert.ok(others.kind === 'ended');
     assert.equal(others.target, 'primary:erp');
@@ -250,7 +261,8 @@ describe("a load's delta, applied by launches", () => {
   it('answers a launch that was stopped with its execution', async () => {
     const stop = new AbortController();
     stop.abort();
-    const answer = await patchSource(storage, counted, repo, { state, source: 'erp', delta: await deltaOf(everywhere()) }, { signal: stop.signal });
+    // One no launch has applied: what the cache holds is answered, stopped or not
+    const answer = await patched(state, await deltaOf(changing([[idOf(17), jobOf(17), null]])), { signal: stop.signal });
     assert.ok(answer.kind === 'ended' && answer.execution.cancelled === true);
   });
 
@@ -297,7 +309,7 @@ describe("a load's delta, applied by launches", () => {
     const watched = new Proxy(storage, { get: (target, name) => (name === 'objects' ? objects : Reflect.get(target, name) as unknown) });
     launches = [];
     // The launches read theirs through the store the runner is given
-    const answer = await patchSource(watched, { executeMutation: (_on, spec, options) => counted.executeMutation(storage, spec, options) }, repo, { state, source: 'erp', delta });
+    const answer = await patchSource(watched, { execute: (_on, ...rest) => counted.execute(storage, ...rest) }, repo, { state, source: 'erp', delta });
     assert.equal(answer.kind, 'patched');
     assert.equal(launches.length, 4);
     assert.deepEqual(read, []);

@@ -23,7 +23,8 @@ import {
 } from '@elaraai/e3-types';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { computeHash } from './objects.js';
-import { deltaMerge, deltaRoute, storedRelay, summaryNet, totalsMoved, type DeltaArm } from './record-delta-programs.js';
+import { deltaMerge, deltaRoute, storedRelay, summaryNet, totalsMoved, type DeltaArm, type PatchProgram } from './record-delta-programs.js';
+import { summaryFold } from './record-fold.js';
 import { LocalStorage } from './storage/local/index.js';
 import { createTestRepo, removeTestRepo } from './test-helpers.js';
 import { datasetRead, datasetWrite } from './trees.js';
@@ -84,6 +85,14 @@ describe('the programs of a stored change, as e3 runs them', () => {
     return { refused: `${stderr}${result.error ?? ''}` };
   }
 
+  /** Runs a program whose output changes a collection of this type, for what it
+   *  emits: it reads nothing of the collection, which holds nothing here. */
+  async function emitted(held: DictType<EastType, EastType>, { ir, inputs }: PatchProgram, given: string[]): ReturnType<typeof run> {
+    assert.equal(inputs, given.length + 1, 'the collection is an input of its own');
+    const empty = new SortedMap<unknown, unknown>([], compareFor(held.key) as (a: unknown, b: unknown) => -1 | 0 | 1);
+    return run(ir, [await datasetWrite(storage, repo, empty, held), ...given], null);
+  }
+
   /** Stores a delta of these changes. */
   const store = async (changes: readonly Change[]): Promise<string> => datasetWrite(storage, repo, new SortedMap(
     changes.map(([name, key, op]) => [variant(name, key), variant(name, op)] as const), compareFor(DeltaType.key) as (a: unknown, b: unknown) => -1 | 0 | 1), DeltaType);
@@ -115,7 +124,7 @@ describe('the programs of a stored change, as e3 runs them', () => {
   });
 
   describe("a summary's net", () => {
-    const net = async (name: string, changes: readonly Change[]): ReturnType<typeof run> => run(summaryNet(DELTA, name), [await store(changes)], null);
+    const net = async (name: string, changes: readonly Change[]): ReturnType<typeof run> => emitted(TotalsType, summaryNet(DELTA, name), [await store(changes)]);
     const of = (ik: string, k: string): ValueTypeOf<typeof ChangeKey> => ({ ik, k });
 
     it("adds up the sources' changes of each total, under the key it is held by, and gives no other collection's", async () => {
@@ -144,7 +153,8 @@ describe('the programs of a stored change, as e3 runs them', () => {
     });
 
     it("is of a summary the delta names, and of no index's entries nor its rows", () => {
-      assert.notDeepEqual(summaryNet(DELTA, 'load'), summaryNet(DELTA, 'week'));
+      assert.notDeepEqual(summaryNet(DELTA, 'load').ir, summaryNet(DELTA, 'week').ir);
+      assert.deepEqual(summaryNet(DELTA, 'load').fold, summaryFold(toEastTypeValue(TotalKey)), 'added by the fold every summary of the key is');
       for (const name of ['by_crew', 'by_press', 'primary']) assert.throws(() => summaryNet(DELTA, name), new RegExp(`the delta names no summary '${name}': it has `));
     });
   });
@@ -157,9 +167,10 @@ describe('the programs of a stored change, as e3 runs them', () => {
     it('gives each total that differs what it changed by, one that came or went whole, and none that is as it was', async () => {
       const before = await totalsOf([total('gone', 2n, 20n), total('less', 5n, 50n), total('more', 1n, 10n), total('same', 3n, 30n), total('time', 4n, 40n)]);
       const after = await totalsOf([total('come', 6n, 60n), total('less', 2n, 50n), total('more', 9n, 11n), total('same', 3n, 30n), total('time', 4n, 0n)]);
-      holds(TotalsType, await run(totalsMoved(TOTALS), [before, after], null),
+      holds(TotalsType, await emitted(TotalsType, totalsMoved(TOTALS), [before, after]),
         [total('come', 6n, 60n), total('gone', -2n, -20n), total('less', -3n, 0n), total('more', 8n, 1n), total('time', 0n, -40n)]);
-      holds(TotalsType, await run(totalsMoved(TOTALS), [before, before], null), []);
+      holds(TotalsType, await emitted(TotalsType, totalsMoved(TOTALS), [before, before]), []);
+      assert.deepEqual(totalsMoved(TOTALS).fold, summaryFold(toEastTypeValue(TotalKey)));
     });
 
     it('is of totals and nothing else', () => {
@@ -236,10 +247,12 @@ describe('the programs of a stored change, as e3 runs them', () => {
   });
 
   describe('a route', () => {
+    /** The collections a route is to. */
+    const HELD = { rows: JobsType, entries: EntriesType, totals: TotalsType };
     /** What a collection's route gives of a delta, between two keys. */
     const routed = async (arm: DeltaArm, changes: readonly Change[], from: option<unknown> = none, to: option<unknown> = none) => {
       const route = deltaRoute(DELTA, arm);
-      return run(route.ir, [await store(changes), await storage.objects.write(repo, route.encodeBounds({ base: 'b'.repeat(64), from, to }))], null);
+      return emitted(HELD[arm.holds], route, [await store(changes), await storage.objects.write(repo, route.encodeBounds({ from, to }))]);
     };
 
     const rows = ['a', 'b', 'c', 'd'].map((id, i) => [variant('erp', id), variant('insert', row('P1', BigInt(i)))] as const);
@@ -284,12 +297,13 @@ describe('the programs of a stored change, as e3 runs them', () => {
       }
     });
 
-    it('is one program for a type, a collection and a source, whatever it is applied to', () => {
+    it('is one program for a type, a collection and a source, folded where the collection is a summary\'s totals', () => {
       const arm: DeltaArm = { name: 'primary', holds: 'rows', source: 'erp' };
       assert.deepEqual(deltaRoute(DELTA, arm).ir, deltaRoute(toEastTypeValue(DeltaType), { ...arm }).ir);
       assert.notDeepEqual(deltaRoute(DELTA, arm).ir, deltaRoute(DELTA, { ...arm, source: 'own' }).ir);
-      const { encodeBounds } = deltaRoute(DELTA, arm);
-      assert.notDeepEqual(encodeBounds({ base: 'a'.repeat(64), from: none, to: none }), encodeBounds({ base: 'b'.repeat(64), from: none, to: none }));
+      assert.equal(deltaRoute(DELTA, arm).fold, null);
+      assert.equal(deltaRoute(DELTA, { name: 'by_press', holds: 'entries', source: 'erp' }).fold, null);
+      assert.deepEqual(deltaRoute(DELTA, { name: 'load', holds: 'totals', source: 'erp' }).fold, summaryFold(toEastTypeValue(TotalKey)));
     });
 
     it("refuses a delta that is not a composite record's, and a collection it does not name", () => {

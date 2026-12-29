@@ -239,6 +239,14 @@ export type TaskInput = ValueTypeOf<typeof TaskInputType>;
  *   hash of a `(K, V, V) -> V` IR bundle, and without it are refused.
  * - `fold`: emitted values folded with `combine`, the hash of a `(T, T) -> T`
  *   IR bundle, starting at `zero`, the hash of a stored value.
+ * - `patch`: emitted operations, by key, applied to the Set or the Dict that is
+ *   the task's first input: the output is that collection as they leave it, or
+ *   as it was where none is emitted. The program is given it as its first
+ *   parameter, as it is every input. With `fold`, the hash of a `(K, Option<V>,
+ *   A) -> Option<V>` IR bundle, what is emitted under a key is a change `A` the
+ *   value there is folded with, in place of an operation. An execution whose
+ *   operations the collection refuses fails with an exit code of its own
+ *   (`UNIT_REFUSED_EXIT_CODE` in `@elaraai/east`).
  */
 export const TaskOutputKindType = VariantType({
   value: NullType,
@@ -246,9 +254,50 @@ export const TaskOutputKindType = VariantType({
   set: NullType,
   dict: StructType({ merge: OptionType(StringType) }),
   fold: StructType({ zero: StringType, combine: StringType }),
+  patch: StructType({ fold: OptionType(StringType) }),
 });
 export type TaskOutputKindType = typeof TaskOutputKindType;
 export type TaskOutputKind = ValueTypeOf<typeof TaskOutputKindType>;
+
+/**
+ * The programs an output of a kind is made with, beside the task's own: a
+ * `dict`'s merge, a `fold`'s combine, a `patch`'s fold.
+ *
+ * @param kind - The output kind
+ * @returns Their hashes
+ *
+ * @example
+ * ```ts
+ * outputPrograms(variant('patch', { fold: some(fold) })); // [fold]
+ * ```
+ */
+export function outputPrograms(kind: TaskOutputKind): string[] {
+  switch (kind.type) {
+    case 'value':
+    case 'array':
+    case 'set': return [];
+    case 'dict': return kind.value.merge.type === 'some' ? [kind.value.merge.value] : [];
+    case 'fold': return [kind.value.combine];
+    case 'patch': return kind.value.fold.type === 'some' ? [kind.value.fold.value] : [];
+  }
+}
+
+/**
+ * Every object an output kind names: what a package carries, and what a garbage
+ * collection keeps, beside the task's program.
+ *
+ * @param kind - The output kind
+ * @returns Their hashes: its programs ({@link outputPrograms}), and the value a
+ *   `fold` starts at
+ *
+ * @example
+ * ```ts
+ * const objects = [body.value.program, ...outputObjects(task.output.kind)];
+ * ```
+ */
+export function outputObjects(kind: TaskOutputKind): string[] {
+  return kind.type === 'fold' ? [kind.value.zero, ...outputPrograms(kind)] : outputPrograms(kind);
+}
 
 /** Where a task's output goes, and how it is made. */
 export const TaskOutputType = StructType({

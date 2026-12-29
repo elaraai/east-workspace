@@ -20,6 +20,7 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   ArrayType,
@@ -48,10 +49,12 @@ import {
 import {
   RecordIndexObjectType,
   RecordSummaryTotalsType,
+  TaskObjectType,
   manifestElementCount,
 } from '@elaraai/e3-types';
 import e3 from '@elaraai/e3';
 import { LocalStorage } from './storage/local/index.js';
+import { objectPath } from './storage/local/localHelpers.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
@@ -493,7 +496,7 @@ describe('composite records core', () => {
 
     // Reconcile when `own` moved from m2 -> m2Updated concurrently while candidate applied erp's change
     const reconciled = await reconcileSummaryMerged(
-      storage, runner, repo, 'totals_by_status', idxObj,
+      storage, runner, repo, idxObj,
       new Map([['erp', m1], ['own', m2]]),
       baseMerged.merged,
       new Map([['erp', m1], ['own', m2Updated]]),
@@ -811,7 +814,7 @@ describe('composite records core', () => {
     const totalsMerged = afterRestoreSt.indexes.get('totals')!.merged;
     assert.equal(totalsMerged.type, 'some');
     const fallbackReconciled = await reconcileSummaryMerged(
-      storage, runner, repo, 'totals', totalsIdxObj,
+      storage, runner, repo, totalsIdxObj,
       new Map([['own', totalsSources.get('own')!]]), // different source set than latestSources
       totalsMerged.value,
       totalsSources,
@@ -847,10 +850,15 @@ describe('composite records core', () => {
   });
 
   // The other writer's row, which moves the summary's merged manifest too, so the
-  // rebase launches what the patch moved of the totals over the one it finds; or
+  // rebase adds what the patch moved of the totals to the one it finds; or
   // is on no day and moves it not at all, so the rebase keeps the one the patch
-  // left
-  for (const [other, ws, planRow] of [['moved the same totals', 'ws-rebase', job('open', 5n, 1)], ['moved no total', 'ws-rebase-still', job('open', 5n, null)]] as const) it(`commits a patch that lost its first swing to a writer that ${other} by rebasing it, its program not run again and every object its commit reaches stored`, async () => {
+  // left. Totals the cache serves may have lost their record to gc since, and
+  // what they are made of with it: the rebase makes them again
+  for (const [other, ws, planRow, relaunched, collected] of [
+    ['moved the same totals', 'ws-rebase', job('open', 5n, 1), ['a patch task'], false],
+    ['moved no total', 'ws-rebase-still', job('open', 5n, null), [], false],
+    ['moved the same totals, whose sum the cache serves with an object gone,', 'ws-rebase-served', job('open', 5n, 1), ['a patch task', 'a patch task'], true],
+  ] as const) it(`commits a patch that lost its first swing to a writer that ${other} by rebasing it, its program not run again and every object its commit reaches stored`, async () => {
     const rebaseJobs = e3.recordComposite('rebase_jobs', JobRow, {
       sources: (source) => ({
         erp: source.load(StringType, ArrayType(DeliveryRow), () => {}),
@@ -887,7 +895,8 @@ describe('composite records core', () => {
     // The mutation's first swing is lost to another writer's patch of another
     // part of the record, committed just before it
     let swings = 0;
-    /** What each launch was of: the record, or one collection by its name. */
+    /** What each launch was: a mutation of the record, or a task, by the kind of
+     *  its output. */
     const launches: string[] = [];
     let launchesAtFirstSwing: number | undefined;
     const racedDatasets = new Proxy(storage.datasets, {
@@ -916,11 +925,29 @@ describe('composite records core', () => {
     });
     // What the mutation launches, so a rerun of its program shows
     const heard = Object.create(runner, {
-      execute: { value: (...args: Parameters<LocalTaskRunner['execute']>) => { launches.push('a unit'); return runner.execute(...args); } },
+      execute: {
+        value: async (...args: Parameters<LocalTaskRunner['execute']>) => {
+          const { output } = decodeBeast2For(TaskObjectType)(await storage.objects.read(repo, args[1]));
+          const first = launches.push(`a ${output.kind.type} task`) === launchesAtFirstSwing! + 1;
+          if (collected && first) {
+            // Launched before, over the same totals: its record answers this
+            // one, and gc has taken what it made
+            const before = await runner.execute(...args);
+            const { readObject } = gcObjectReaders(storage, repo);
+            const held = await markReachable(readObject, new Set([args[2][0]!]));
+            const made = [...await markReachable(readObject, new Set([before.outputHash!]))].filter((hash) => !held.has(hash));
+            assert.ok(made.length > 0, 'the launch made something');
+            for (const hash of made) rmSync(objectPath(repo, hash));
+            const served = await runner.execute(...args);
+            assert.deepEqual([served.cached, served.outputHash], [true, before.outputHash], 'the cache serves the totals');
+            return served;
+          }
+          return runner.execute(...args);
+        },
+      },
       executeMutation: {
         value: (...args: Parameters<LocalTaskRunner['executeMutation']>) => {
-          const { targets } = args[1];
-          launches.push(targets.kind === 'collection' ? targets.target : `a ${targets.kind} record`);
+          launches.push(`a ${args[1].targets.kind} record`);
           return runner.executeMutation(...args);
         },
       },
@@ -930,8 +957,8 @@ describe('composite records core', () => {
     assert.ok(out.kind === 'committed', JSON.stringify(out));
     assert.equal(swings, 2, 'the first swing is lost and the rebase\'s wins');
     assert.deepEqual(launches.slice(0, launchesAtFirstSwing), ['a composite record'], 'the program was launched before the first swing');
-    assert.deepEqual(launches.slice(launchesAtFirstSwing), planRow.start.type === 'some' ? ['totals_by_status'] : [],
-      'the program is not run again: the rebase launches what moved of the totals both writers moved, and nothing else');
+    assert.deepEqual(launches.slice(launchesAtFirstSwing), relaunched,
+      'the program is not run again: the rebase changes the totals both writers moved, the record\'s one summary, and nothing else');
 
     // A fresh handle on the repository sees every object the committed ref
     // names, and the value both writers made
