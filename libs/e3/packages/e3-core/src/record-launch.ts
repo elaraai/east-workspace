@@ -70,7 +70,7 @@ import { DatasetSegments } from './dataset-open.js';
 import type {
   MutationApply, MutationResult, MutationSpec, MutationTargets, MutationWritten, TaskExecuteOptions, TaskResult, TaskRunner,
 } from './execution/interfaces.js';
-import type { PatchJob, PatchPlan, PatchedCollection } from './execution/unit-forms.js';
+import { UNIT_EMITTED_FILE, type PatchJob, type PatchPlan, type PatchedCollection } from './execution/unit-forms.js';
 import { touchReachable } from './gc-graph.js';
 import { hashMemo, keptObject, storageMemoKey } from './memo.js';
 import { computeHash } from './objects.js';
@@ -129,19 +129,17 @@ export interface LaunchPlan extends PatchPlan<MutationApply> {
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param targets - What the program's output is applied to
- * @param emitted - The file the program's output is, relative to the launch's
- *   directory
  * @returns The plan
  * @throws {Error} When the state names no source, no manifest for a source of an
  *   index, or no object for an index.
  *
  * @example
  * ```ts
- * const plan = await planLaunch(storage, repo, targets, 'output/0.beast2');
+ * const plan = await planLaunch(storage, repo, targets);
  * const unit = patchedUnitOf(program, plan.jobs.map(({ job }) => job));
  * ```
  */
-export async function planLaunch(storage: StorageBackend, repo: string, targets: MutationTargets, emitted: string): Promise<LaunchPlan> {
+export async function planLaunch(storage: StorageBackend, repo: string, targets: MutationTargets): Promise<LaunchPlan> {
   const jobs: LaunchJob[] = [];
   const folds = new Map<string, Uint8Array>();
   /** The source whose job only reads the delta, where the write may change none. */
@@ -151,7 +149,7 @@ export async function planLaunch(storage: StorageBackend, repo: string, targets:
     jobs.push({ ...of, job: { base: `base-${at}.beast2`, ops, fold, output: `patched-${at}.beast2` } });
   };
   const arm = (name: string, source: string | null, sum = false): PatchJob['ops'] =>
-    variant('delta', { delta: emitted, arm: name, source: source === null ? none : some(source), sum });
+    variant('delta', { delta: UNIT_EMITTED_FILE, arm: name, source: source === null ? none : some(source), sum });
   /** The file of an index's fold, where it is a summary's. */
   const foldOf = async (name: string, object: string | undefined): Promise<PatchJob['fold']> => {
     if (object === undefined) throw new Error(`the record's state names no object for its index '${name}'`);

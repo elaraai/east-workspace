@@ -36,7 +36,7 @@ import {
 import type { StorageBackend } from './storage/interfaces.js';
 import { LocalStorage } from './storage/local/index.js';
 import { objectPath } from './storage/local/localHelpers.js';
-import { createTestRepo, removeTestRepo, withEnv } from './test-helpers.js';
+import { createTestRepo, removeTestRepo, watchObjects, withEnv } from './test-helpers.js';
 import { datasetWrite } from './trees.js';
 import { modelApplied } from './verify/delta-model.js';
 
@@ -308,17 +308,7 @@ describe("a load's delta, applied by launches", () => {
   async function segmentsRead(manifests: readonly string[], patch: (on: StorageBackend, runner: Pick<TaskRunner, 'execute'>) => Promise<unknown>): Promise<string[]> {
     const segments = new Set((await Promise.all(manifests.map(async (hash) => (await DatasetSegments.open(storage, repo, hash)).manifest.entries.map((entry) => entry.hash)))).flat());
     const read: string[] = [];
-    const objects = new Proxy(storage.objects, {
-      get(target, name) {
-        const member = Reflect.get(target, name) as unknown;
-        if (typeof member !== 'function') return member;
-        return (...args: unknown[]): unknown => {
-          if ((name === 'read' || name === 'readRange') && segments.has(args[1] as string)) read.push(args[1] as string);
-          return Reflect.apply(member, target, args);
-        };
-      },
-    });
-    const watched = new Proxy(storage, { get: (target, name) => (name === 'objects' ? objects : Reflect.get(target, name) as unknown) });
+    const watched = watchObjects(storage, (method, hash) => { if ((method === 'read' || method === 'readRange') && segments.has(hash)) read.push(hash); });
     launches = [];
     // The launches read theirs through the store the runner is given
     await patch(watched, { execute: (_on, ...rest) => counted.execute(storage, ...rest) });

@@ -9,7 +9,8 @@
  * collection as the program's operations leave it, stored, and found by the task
  * and its inputs as any output is; operations the collection refuses fail the
  * execution with the exit code that says so, which nothing else ends one with;
- * and of the collection no more is read than the operations land in.
+ * of the collection no more is read, or looked for, than the operations land in;
+ * and it is recorded running, then once how it ended, its output stored by then.
  *
  * The program here emits the operations it is given, so a case is a collection
  * and its operations. What the task leaves is held to what the same operations
@@ -35,7 +36,7 @@ import type { StorageBackend } from '../storage/interfaces.js';
 import { datasetWrite } from '../trees.js';
 import { modelPatched } from '../verify/delta-model.js';
 import type { RunnerContext, RunnerSetup } from './default-runner.js';
-import { watchObjects } from './watched-objects.js';
+import { watchExecutions, watchObjects } from './watched-objects.js';
 
 const JobType = StructType({ press: StringType, hours: IntegerType });
 type Job = ValueTypeOf<typeof JobType>;
@@ -213,17 +214,51 @@ export function outputPatchTests(setup: RunnerSetup, on: TaskObject['runner'] = 
       assert.match((await executionReadLog(storage, repo, result.hash, inputsHash([jobs, operations]), result.executionId, 'stderr')).data, why);
     });
 
-    it('reads of the collection only the segments its changes land in, and those beside them; and stopped as it reads one, or finding one gone, is not refused', async (t) => {
+    it('is recorded running, and once how it ended, with its output stored by then', async (t) => {
+      const context = await setup(t);
+      const { runner, storage, repo } = context;
+      const jobs = await storeJobs(storage, repo);
+      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
+      for (const [entries, ends] of [[edits(), 'success'], [[[idOf(3), variant('insert', jobOf(3))]], 'failed']] as [[string, unknown][], string][]) {
+        const recorded: string[] = [];
+        let stored = true;
+        await runner.execute(watchExecutions(storage, async (status) => {
+          recorded.push(status.type);
+          if (status.type === 'success') stored = await touchReachable(storage, repo, [status.value.outputHash]);
+        }), hash, [jobs, await jobOps(context, entries)]);
+        assert.equal(recorded[0], 'running', 'which keeps its inputs from gc');
+        assert.deepEqual(recorded.filter((status) => status !== 'running'), [ends]);
+        assert.equal(stored, true, 'its output was stored before it was recorded');
+      }
+    });
+
+    it('is run beside another of the same task over other operations, each by its own', async (t) => {
+      const context = await setup(t);
+      const { runner, storage, repo } = context;
+      const jobs = await storeJobs(storage, repo);
+      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
+      const asked = await Promise.all([edits(), edits(100)].map((entries) => jobOps(context, entries)));
+      const ran = await Promise.all(asked.map((operations) => runner.execute(storage, hash, [jobs, operations])));
+      for (const [i, { outputHash, error }] of ran.entries()) {
+        assert.deepEqual({ manifest: outputHash }, await modelPatched(storage, repo, jobs, asked[i]!, false), error);
+      }
+    });
+
+    it('reads of the collection only the segments its changes land in, and those beside them, and looks for no other; and stopped as it reads one, or finding one gone, is not refused', async (t) => {
       const context = await setup(t);
       const { runner, storage, repo } = context;
       const jobs = await storeJobs(storage, repo);
       const segments = new Set((await DatasetSegments.open(storage, repo, jobs)).manifest.entries.map((entry) => entry.hash));
       const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
       const inputs = [jobs, await jobOps(context, [[idOf(9_000), variant('delete', jobOf(9_000))]])];
-      /** Runs it over a store that does this as a segment of the collection is asked for. */
-      const reading = (asked: (segment: string) => void, signal?: AbortSignal): Promise<TaskResult> => runner.execute(
-        watchObjects(storage, (method, object) => { if (segments.has(object) && method !== 'touch') asked(object); }), hash, inputs, { force: true, ...(signal !== undefined && { signal }) },
-      );
+      const lookedFor = new Set<string>();
+      /** Runs it over a store that does this as a segment of the collection is asked
+       *  for, but not where it is only looked for. */
+      const reading = (asked: (segment: string) => void, signal?: AbortSignal): Promise<TaskResult> => runner.execute(watchObjects(storage, (method, object) => {
+        if (!segments.has(object)) return;
+        if (method === 'touch') lookedFor.add(object);
+        else asked(object);
+      }), hash, inputs, { force: true, ...(signal !== undefined && { signal }) });
 
       const abort = new AbortController();
       const stopped = await reading(() => abort.abort(), abort.signal);
@@ -237,6 +272,7 @@ export function outputPatchTests(setup: RunnerSetup, on: TaskObject['runner'] = 
       const result = await reading((segment) => read.add(segment));
       assert.equal(result.state, 'success', result.error);
       assert.ok(read.size >= 1 && read.size <= 4 && segments.size > 8, `${read.size} of ${segments.size} segments`);
+      assert.deepEqual([...lookedFor].filter((segment) => !read.has(segment)), [], 'what it changes nothing of is not looked for');
     });
 
     it('fails as any task does where its program raises, or emits another collection\'s operations, and is no failure of its own where it is stopped', async (t) => {

@@ -24,7 +24,7 @@ import { planLaunch, type MutationLaunch } from '../record-launch.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type { MutationApply } from './interfaces.js';
 import { outputPatchOf } from './output-patch.js';
-import { UNIT_EMITTED_FILE, unitInputFile, type PatchPlan } from './unit-forms.js';
+import { unitInputFile, type PatchPlan } from './unit-forms.js';
 
 /** What the patch after a program came to. */
 export type ProgramPatched =
@@ -35,11 +35,9 @@ export type ProgramPatched =
 
 /** The patch after a task's program. */
 export interface ProgramPatch {
-  /** Whether it makes the task's output. What the program emitted is then not
-   *  kept. */
-  readonly makesOutput: boolean;
   /** The files of the program's inputs that the patch changes: its host stages
-   *  each once, for both, as its manifest and unread. */
+   *  each once, for both, as its manifest and unread. One that changes any makes
+   *  the task's output of it, and what the program emitted is then not kept. */
   readonly changes: ReadonlySet<string>;
   /**
    * Names everything the patch is given.
@@ -89,16 +87,14 @@ export function patchAfter(
   if (task.output.kind.type === 'patch') {
     const { fold } = task.output.kind.value;
     return {
-      makesOutput: true,
       changes: new Set([unitInputFile(0)]),
       plan: async () => answering(await outputPatchOf(storage, repo, fold, inputHashes), (outputHash) => ({ kind: 'output', outputHash })),
     };
   }
   if (launch === null) return null;
   return {
-    makesOutput: false,
     changes: new Set(),
-    plan: async () => answering(await planLaunch(storage, repo, launch.targets, UNIT_EMITTED_FILE), (apply) => ({ kind: 'delta', apply })),
+    plan: async () => answering(await planLaunch(storage, repo, launch.targets), (apply) => ({ kind: 'delta', apply })),
   };
 }
 
@@ -136,7 +132,7 @@ export interface ExecutionStored {
 export async function storeExecution(
   patch: ProgramPatch | null, program: () => Promise<string>, patched: (() => Promise<ProgramPatched>) | null,
 ): Promise<ExecutionStored> {
-  const storing = patch?.makesOutput === true ? null : program();
+  const storing = patch !== null && patch.changes.size > 0 ? null : program();
   const applying = patched?.();
   await Promise.allSettled([storing, applying]);
   const outputHash = await storing;

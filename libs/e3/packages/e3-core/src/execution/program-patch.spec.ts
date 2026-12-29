@@ -47,7 +47,7 @@ describe('the patch after a program', () => {
   it('makes the output of a task whose output is its first input changed, whatever else it is given', async () => {
     for (const given of [null, launch]) {
       const patch = patchAfter(storage, repo, taskOf(variant('patch', { fold: none })), [rows], given)!;
-      assert.deepEqual([patch.makesOutput, [...patch.changes]], [true, ['input-0.beast2']]);
+      assert.deepEqual([...patch.changes], ['input-0.beast2']);
       const plan = await patch.plan();
       assert.deepEqual(plan.jobs.map(({ base, job }) => [base, job.base]), [[rows, 'input-0.beast2']]);
       assert.deepEqual(plan.stored(new Map([[0, 'b'.repeat(64)]])), { kind: 'output', outputHash: 'b'.repeat(64) });
@@ -60,7 +60,7 @@ describe('the patch after a program', () => {
 
   it('applies the delta of a mutation\'s program, and answers a refusal', async () => {
     const patch = patchAfter(storage, repo, taskOf(variant('dict', { merge: none })), ['c'.repeat(64)], launch)!;
-    assert.deepEqual([patch.makesOutput, patch.changes.size], [false, 0]);
+    assert.equal(patch.changes.size, 0);
     const plan = await patch.plan();
     assert.deepEqual(plan.jobs.map(({ base }) => base), [rows]);
     assert.deepEqual(plan.stored(new Map([[0, 'b'.repeat(64)]])),
@@ -72,8 +72,8 @@ describe('the patch after a program', () => {
 });
 
 describe('what an execution leaves', () => {
-  const making: ProgramPatch = { makesOutput: true, changes: new Set(), plan: () => Promise.reject(new Error('planned already')) };
-  const applying: ProgramPatch = { ...making, makesOutput: false };
+  const making: ProgramPatch = { changes: new Set(['input-0.beast2']), plan: () => Promise.reject(new Error('planned already')) };
+  const applying: ProgramPatch = { ...making, changes: new Set() };
   const apply: MutationApply = { kind: 'refused', refusal: 'conflict', message: 'stale' };
   const output = (): Promise<string> => Promise.resolve('the program\'s');
   const patched = (answer: ProgramPatched) => (): Promise<ProgramPatched> => Promise.resolve(answer);

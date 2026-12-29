@@ -1048,12 +1048,14 @@ export async function taskExecuteBody(
      *  when it did not end well — `null` when it did, and what to run again
      *  with when the guard or the attempt's cap stopped it.
      *
-     *  Unless e3 stopped the runner, how a unit ended is what its runner
-     *  recorded, which is the last thing it does but say so and exit: whatever
-     *  ended the process after, a signal or an abort, changes nothing of it. The
-     *  process is asked only where nothing is recorded, and a code that says how
-     *  a unit ended is then an error. A unit ends well when an `ok` is recorded,
-     *  or, of a mutation's, why the record refuses the write: its program ran,
+     *  Unless e3 stopped the runner, a unit that recorded a failure or a refusal
+     *  ended so, whatever ended the process after: nothing it does then makes a
+     *  success of it. One that recorded `ok` ended well where the process exits 0,
+     *  or a signal ended it; at any other exit it failed, since what its program
+     *  left running, a test of east-node's say, may fail after it returns, and
+     *  the exit alone says so. A code that says a unit ended well, or was refused,
+     *  where nothing recorded says it too is an error. A mutation's unit ends well
+     *  too where it recorded why the record refuses the write: its program ran,
      *  and its delta is the execution's output either way. */
     const spawnRunner = async (held: Attempt): Promise<ExecutionResult | Requeue | null> => {
       const { result, recorded } = await runUnder(held);
@@ -1062,7 +1064,8 @@ export async function taskExecuteBody(
         const stopped = await stoppedRunner(result, held);
         if (stopped !== null) return stopped;
       }
-      if (unit === null ? result.exitCode === 0 : recorded?.outcome.type === 'ok') {
+      const done = recorded?.outcome.type === 'ok';
+      if (unit === null ? result.exitCode === 0 : done && (result.exitCode === 0 || result.signal !== null)) {
         if (patch !== null && recorded !== null) patched.store = () => patch.store(recorded.steps);
         return null;
       }
@@ -1081,7 +1084,7 @@ export async function taskExecuteBody(
         await attempt.note(`${launchSaid === null ? '' : `${launchSaid}; `}it ran task ${taskHash} over ${inputHashes.join(', ')}; ${patch.said()}`);
       }
       const ended = result.signal !== null ? `runner killed by ${result.signal}` : `the runner exited ${result.exitCode}`;
-      if (recorded !== null) {
+      if (recorded !== null && !done) {
         const code = unitExitCode(recorded.outcome);
         if (result.exitCode === code) return await attempt.recordFailed(code, result.error, peakBytes);
         // Its last words may not have reached its log
@@ -1091,7 +1094,8 @@ export async function taskExecuteBody(
       }
       if (result.exitCode === null && result.signal !== null) return await stoppedResult('failed', ended);
       if (unit !== null && (result.exitCode === 0 || result.exitCode === UNIT_REFUSED_EXIT_CODE)) {
-        return await errorResult(`${ended} without recording how its unit ended${result.error === null ? '' : `\n${result.error}`}`, result.exitCode);
+        const unsaid = done ? 'that its unit was refused' : 'how its unit ended';
+        return await errorResult(`${ended} without recording ${unsaid}${result.error === null ? '' : `\n${result.error}`}`, result.exitCode);
       }
       return await attempt.recordFailed(result.exitCode, result.error, peakBytes);
     };

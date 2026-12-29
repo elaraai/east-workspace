@@ -364,8 +364,8 @@ export interface RecordLoadOptions {
   readonly maxLogBytes?: number;
   /** Runner callbacks forwarded to `TaskRunner.execute`. */
   readonly onStdout?: (data: string) => void;
-  /** Told too, a line that begins `e3:`, of an index built over every row since a
-   *  step failed that was to say what changed of it, and why. */
+  /** Told too, in words that begin `e3:`, of an index built over every row since a
+   *  step failed that was to say what changed of it, with what that step said. */
   readonly onStderr?: (data: string) => void;
   readonly onPartitionProgress?: (progress: PartitionProgress) => void;
   readonly onWaiting?: (needs: number | null) => void;

@@ -135,7 +135,7 @@ describe("a mutation's delta in its launch", () => {
   /** Applies a stored delta as a launch does, with its unit run here: what it
    *  came to, and the jobs it was given. */
   async function inLaunch(targets: MutationTargets, delta: string): Promise<Ran> {
-    const plan = await planLaunch(storage, repo, targets, UNIT_EMITTED_FILE);
+    const plan = await planLaunch(storage, repo, targets);
     const files = new Map(plan.folds);
     /** Stages a manifest at a file, its segments among `segments`. */
     const stage = async (hash: string, file: string, segments: Map<string, Uint8Array>): Promise<number> => {
@@ -360,7 +360,7 @@ describe("a mutation's delta in its launch", () => {
     });
 
     it('plans nothing over a state that names no object for one of its indexes', async () => {
-      await assert.rejects(planLaunch(storage, repo, { kind: 'plain', targets: held, indexes: new Map([...indexes].slice(0, 1)) }, UNIT_EMITTED_FILE),
+      await assert.rejects(planLaunch(storage, repo, { kind: 'plain', targets: held, indexes: new Map([...indexes].slice(0, 1)) }),
         /^Error: the record's state names no object for its index 'run_load'$/);
     });
   });

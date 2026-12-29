@@ -77,7 +77,7 @@ describe('a task whose output is its first input changed, on this machine', () =
   });
   const jobOps = (entries: [string, unknown][]): Promise<string> => datasetWrite(storage, repo, byText(entries), JobOpsType);
 
-  it('ends as its runner recorded it, whatever ended the process after, and is refused only where that is recorded', {
+  it('fails or is refused as its runner recorded it, whatever ended the process after; and succeeds only where the process did not say otherwise', {
     skip: process.platform === 'win32' ? 'the runner is a shell script' : false,
   }, async () => {
     /** The local runner over an east-c that does the unit's work, or not, and then something else. */
@@ -103,8 +103,13 @@ describe('a task whose output is its first input changed, on this machine', () =
       ['kill -9 $$', 'runner killed by SIGKILL'], ...[0, 1, 2, 3, 4].map((code) => [`exit ${code}`, `the runner exited ${code}`] as const),
     ] as const) {
       const runner = scripted(end.replaceAll(/\W/g, ''), `RUN\n${end}`);
-      const done = await run(runner, relay, good);
-      assert.equal(done.result.state, 'success', `${end}: ${done.result.error}`);
+
+      // What a program left running may fail once it has recorded that its unit is done, as a
+      // test of east-node's does, and the exit alone says so. A code of 4 says it was refused
+      const { result: done, record: kept } = await run(runner, relay, good);
+      const ends = end === 'exit 4' ? ['error', undefined, 'error'] : /^exit [123]$/.test(end) ? ['failed', Number(end.at(-1)), 'failed'] : ['success', undefined, 'success'];
+      assert.deepEqual([done.state, done.exitCode, kept?.type], ends, `${end}: ${done.error}`);
+      if (end === 'exit 4') assert.match(done.error ?? '', /^the runner exited 4 without recording that its unit was refused\n/);
 
       // What it recorded is why it failed, and by it the code
       for (const [program, operations, code, why] of [

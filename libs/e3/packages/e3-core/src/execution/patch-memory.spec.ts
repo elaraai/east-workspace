@@ -34,7 +34,6 @@ import { modelApplied, modelPatched } from '../verify/delta-model.js';
 import type { MutationApply, MutationTargets } from './interfaces.js';
 import { outputPatchOf } from './output-patch.js';
 import { applyInMemory, type MemoryPatchHost, type MemoryPatched, type ProgramInMemory } from './patch-memory.js';
-import { UNIT_EMITTED_FILE } from './unit-forms.js';
 
 const RowsType = DictType(IntegerType, IntegerType);
 const PressType = StructType({ press: StringType });
@@ -142,7 +141,7 @@ describe('what a program emitted, applied in memory', () => {
   /** Applies what a mutation's program left to a record's collections. */
   const applying = (
     program: ProgramInMemory, host: MemoryPatchHost<string>, on: StorageBackend = storage, to: MutationTargets = targets,
-  ): Promise<MemoryPatched<MutationApply, string>> => applyInMemory(on, repo, program, () => planLaunch(on, repo, to, UNIT_EMITTED_FILE), host);
+  ): Promise<MemoryPatched<MutationApply, string>> => applyInMemory(on, repo, program, () => planLaunch(on, repo, to), host);
 
   /** Applies a delta in its launch, and answers what the launch does. */
   async function launched(delta: string, host: MemoryPatchHost<string>, on: StorageBackend = storage): Promise<MutationApply> {
