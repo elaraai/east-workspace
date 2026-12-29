@@ -291,7 +291,10 @@ each shared:
   few objects it wrote. It asks while the execution is recorded running, which
   keeps the input from gc.
 
-`outputPatchTests` holds every runner to it.
+`outputPatchTests` holds every runner to what it answers of one, and to what the
+store says after, wherever its work ran; e3-rack runs it with every task on a
+rack. `outputPatchStoreTests` holds a runner whose work goes through the store it
+is given to what it reads and records there.
 
 **What a poll reads lives in a store, never in a process.** A request may
 reach any instance of a server, so a job's status is its `TransferBackend`
@@ -597,9 +600,11 @@ processes share a directory. What a closed tab leaves:
 `src/contract/` and are exported from `@elaraai/e3-core/test`: one for each
 store, one for the execution state store, and one for each mechanism built
 over them — the repository open, gc, the execution cache's probe, the
-workspace status, the dataflow loop. Two hold a `TaskRunner`: to what it runs a
-program on by default (`defaultRunnerTests`), and to a task whose output is its
-first input changed (`outputPatchTests`).
+workspace status, the dataflow loop. Three hold a `TaskRunner`: to what it runs a
+program on by default (`defaultRunnerTests`), to a task whose output is its
+first input changed (`outputPatchTests`), and to what it reads and records of one
+in the store it is given (`outputPatchStoreTests`), which a runner that hands its
+work to another machine does not run.
 Each takes a setup that makes a fresh backend for one test and registers its
 cleanup with `t.after`; most take a `BackendSetup`, which gives a backend and
 a repository created in it. gc's suite holds a backend to gc beside running

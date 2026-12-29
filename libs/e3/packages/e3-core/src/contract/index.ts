@@ -39,4 +39,4 @@ export { workspaceDeployTests } from './workspace-deploy.js';
 export { workspaceCopyTests } from './workspace-copy.js';
 export { workspaceBundleTests } from './workspace-bundle.js';
 export { defaultRunnerTests, type RunnerContext, type RunnerSetup } from './default-runner.js';
-export { outputPatchTests } from './output-patch.js';
+export { outputPatchTests, outputPatchStoreTests } from './output-patch.js';

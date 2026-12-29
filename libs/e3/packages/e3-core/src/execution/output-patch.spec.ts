@@ -5,7 +5,7 @@
 
 /**
  * A task whose output is its first input changed (`TaskOutputKindType`'s
- * `patch`, #2141): its contract suite (`contract/output-patch.ts`) on every stock
+ * `patch`, #2141): its contract suites (`contract/output-patch.ts`) on every stock
  * runner this machine has and in memory.
  *
  * And what is this machine's own: how an execution ends whose runner's process
@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { none, some, variant } from '@elaraai/east';
 import { eastCBinary } from '@elaraai/east-c-cli/binary';
 import type { TaskObject } from '@elaraai/e3-types';
-import { outputPatchTests } from '../contract/index.js';
+import { outputPatchStoreTests, outputPatchTests, type RunnerSetup } from '../contract/index.js';
 import {
   JobOpsType, JobsType, TotalsType, byText, edits, idOf, jobOf, patchedTask, raises, relayOf, storeJobs, totalsFold,
 } from '../contract/output-patch.js';
@@ -52,11 +52,13 @@ const HELD: readonly (readonly [name: string, on: TaskObject['runner'], runnerOf
 
 for (const [name, on, runnerOf] of HELD) {
   describe(name, () => {
-    outputPatchTests((t) => {
+    const setup: RunnerSetup = (t) => {
       const repo = createTestRepo();
       t.after(() => removeTestRepo(repo));
       return Promise.resolve({ runner: runnerOf(repo), storage: new LocalStorage(dirname(repo)), repo });
-    }, on);
+    };
+    outputPatchTests(setup, on);
+    outputPatchStoreTests(setup, on);
   });
 }
 

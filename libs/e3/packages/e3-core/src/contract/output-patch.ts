@@ -7,10 +7,13 @@
  * What a runner does with a task whose output is its first input changed
  * (`TaskOutputKindType`'s `patch`, #2141), over any runner: the output is the
  * collection as the program's operations leave it, stored, and found by the task
- * and its inputs as any output is; operations the collection refuses fail the
- * execution with the exit code that says so, which nothing else ends one with;
- * of the collection no more is read, or looked for, than the operations land in;
- * and it is recorded running, then once how it ended, its output stored by then.
+ * and its inputs as any output is; and operations the collection refuses fail the
+ * execution with the exit code that says so, which nothing else ends one with.
+ *
+ * And what one does with the store it is given, for a runner whose work goes
+ * through that store: of the collection no more is read, or looked for, than the
+ * operations land in; and it is recorded running, then once how it ended, its
+ * output stored by then.
  *
  * The program here emits the operations it is given, so a case is a collection
  * and its operations. What the task leaves is held to what the same operations
@@ -116,9 +119,21 @@ export async function patchedTask(
 export const storeJobs = (storage: StorageBackend, repo: string): Promise<string> =>
   datasetWrite(storage, repo, byText(Array.from({ length: JOBS }, (_, i) => [idOf(i), jobOf(i)])), JobsType);
 
+/** What each task runs as, as whatever runs one names it: by its name a rule says
+ *  where it runs, and work without one goes to no rack. */
+const NAMED = { taskName: 'jobs' };
+
+/** Stores operations on the jobs. */
+const jobOps = ({ storage, repo }: RunnerContext, entries: [string, unknown][]): Promise<string> => datasetWrite(storage, repo, byText(entries), JobOpsType);
+
 /**
  * Registers the contract suite of a task whose output is its first input changed
- * over a runner, which reads and writes the store each case gives it.
+ * over a runner.
+ *
+ * @remarks
+ * What it holds a runner to is what the runner answers, and what the store says
+ * once it has: so a runner whose work is another machine's, a rack's or a
+ * hosted backend's, is held to it as one here is.
  *
  * @param setup - Makes a runner and a fresh repository for each test
  * @param on - The runner the tasks name: e3's own, for what it runs over what is
@@ -143,11 +158,10 @@ export function outputPatchTests(setup: RunnerSetup, on: TaskObject['runner'] = 
       { runner, storage, repo }: RunnerContext, program: Uint8Array, fold: Uint8Array | null, held: string, operations: string,
     ): Promise<TaskResult & { readonly hash: string }> => {
       const { hash } = await patchedTask(storage, repo, program, fold, on);
-      const result = await runner.execute(storage, hash, [held, operations], { force: true });
+      const result = await runner.execute(storage, hash, [held, operations], { ...NAMED, force: true });
       if (result.state === 'success') assert.equal(await touchReachable(storage, repo, [result.outputHash!]), true, 'its output is stored');
       return { hash, ...result };
     };
-    const jobOps = ({ storage, repo }: RunnerContext, entries: [string, unknown][]): Promise<string> => datasetWrite(storage, repo, byText(entries), JobOpsType);
     const amounts = ({ storage, repo }: RunnerContext, entries: [string, ValueTypeOf<typeof RecordSummaryTotalsType>][]): Promise<string> =>
       datasetWrite(storage, repo, byText(entries), TotalsType);
 
@@ -214,6 +228,70 @@ export function outputPatchTests(setup: RunnerSetup, on: TaskObject['runner'] = 
       assert.match((await executionReadLog(storage, repo, result.hash, inputsHash([jobs, operations]), result.executionId, 'stderr')).data, why);
     });
 
+    it('is run beside another of the same task over other operations, each by its own', async (t) => {
+      const context = await setup(t);
+      const { runner, storage, repo } = context;
+      const jobs = await storeJobs(storage, repo);
+      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
+      const asked = await Promise.all([edits(), edits(100)].map((entries) => jobOps(context, entries)));
+      const ran = await Promise.all(asked.map((operations) => runner.execute(storage, hash, [jobs, operations], NAMED)));
+      for (const [i, { outputHash, error }] of ran.entries()) {
+        assert.deepEqual({ manifest: outputHash }, await modelPatched(storage, repo, jobs, asked[i]!, false), error);
+      }
+    });
+
+    it('fails as any task does where its program raises, or emits another collection\'s operations, and is no failure of its own where it is stopped', async (t) => {
+      const context = await setup(t);
+      const { runner, storage, repo } = context;
+      const jobs = await storeJobs(storage, repo);
+      const operations = await jobOps(context, edits());
+      const raised = await changed(context, raises(), null, jobs, operations);
+      assert.deepEqual([raised.state, raised.exitCode], ['failed', 1]);
+      assert.match(raised.error ?? '', /the job is locked/);
+
+      const others = await changed(context, relayOf(JobsType, TotalsType), null, jobs, await amounts(context, [[idOf(7), { count: 1n, ms: 0n }]]));
+      assert.deepEqual([others.state, others.exitCode], ['failed', 1]);
+      assert.match(others.error ?? '', /the ops hold \.Dict .*, and a patch of the base holds \.Dict /);
+
+      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
+      const stopped = await runner.execute(storage, hash, [jobs, operations], { ...NAMED, signal: AbortSignal.abort() });
+      assert.deepEqual([stopped.state, stopped.cancelled, stopped.exitCode], ['error', true, undefined]);
+    });
+
+    it('is served from the cache the second time, and runs again where it is told to', async (t) => {
+      const context = await setup(t);
+      const { runner, storage, repo } = context;
+      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
+      const inputs = [await storeJobs(storage, repo), await jobOps(context, edits(20))];
+      const first = await runner.execute(storage, hash, inputs, NAMED);
+      assert.ok(first.outputHash !== undefined, first.error);
+      assert.equal(await touchReachable(storage, repo, [first.outputHash]), true, 'its output is stored');
+      const again = await runner.execute(storage, hash, inputs, NAMED);
+      const forced = await runner.execute(storage, hash, inputs, { ...NAMED, force: true });
+      assert.deepEqual([first.cached, again.cached, forced.cached], [false, true, false]);
+      assert.deepEqual([again.outputHash, forced.outputHash], [first.outputHash, first.outputHash]);
+      assert.equal(again.executionId, first.executionId);
+    });
+  });
+}
+
+/**
+ * Registers what a task whose output is its first input changed asks of the store
+ * it is run over, and records there, over a runner whose work goes through the
+ * store each call gives it: beside {@link outputPatchTests}, which every runner
+ * runs.
+ *
+ * @remarks
+ * Each case watches the store it gives. A runner that hands its work to another
+ * machine reads and records through that machine's own, so these see nothing of
+ * it, and say nothing of whether it is right.
+ *
+ * @param setup - Makes a runner and a fresh repository for each test
+ * @param on - The runner the tasks name: e3's own, for what it runs over what is
+ *   stored, unless given
+ */
+export function outputPatchStoreTests(setup: RunnerSetup, on: TaskObject['runner'] = EAST_C): void {
+  describe('a task whose output is its first input changed, and the store it is run over', () => {
     it('is recorded running, and once how it ended, with its output stored by then', async (t) => {
       const context = await setup(t);
       const { runner, storage, repo } = context;
@@ -229,18 +307,6 @@ export function outputPatchTests(setup: RunnerSetup, on: TaskObject['runner'] = 
         assert.equal(recorded[0], 'running', 'which keeps its inputs from gc');
         assert.deepEqual(recorded.filter((status) => status !== 'running'), [ends]);
         assert.equal(stored, true, 'its output was stored before it was recorded');
-      }
-    });
-
-    it('is run beside another of the same task over other operations, each by its own', async (t) => {
-      const context = await setup(t);
-      const { runner, storage, repo } = context;
-      const jobs = await storeJobs(storage, repo);
-      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
-      const asked = await Promise.all([edits(), edits(100)].map((entries) => jobOps(context, entries)));
-      const ran = await Promise.all(asked.map((operations) => runner.execute(storage, hash, [jobs, operations])));
-      for (const [i, { outputHash, error }] of ran.entries()) {
-        assert.deepEqual({ manifest: outputHash }, await modelPatched(storage, repo, jobs, asked[i]!, false), error);
       }
     });
 
@@ -273,39 +339,6 @@ export function outputPatchTests(setup: RunnerSetup, on: TaskObject['runner'] = 
       assert.equal(result.state, 'success', result.error);
       assert.ok(read.size >= 1 && read.size <= 4 && segments.size > 8, `${read.size} of ${segments.size} segments`);
       assert.deepEqual([...lookedFor].filter((segment) => !read.has(segment)), [], 'what it changes nothing of is not looked for');
-    });
-
-    it('fails as any task does where its program raises, or emits another collection\'s operations, and is no failure of its own where it is stopped', async (t) => {
-      const context = await setup(t);
-      const { runner, storage, repo } = context;
-      const jobs = await storeJobs(storage, repo);
-      const operations = await jobOps(context, edits());
-      const raised = await changed(context, raises(), null, jobs, operations);
-      assert.deepEqual([raised.state, raised.exitCode], ['failed', 1]);
-      assert.match(raised.error ?? '', /the job is locked/);
-
-      const others = await changed(context, relayOf(JobsType, TotalsType), null, jobs, await amounts(context, [[idOf(7), { count: 1n, ms: 0n }]]));
-      assert.deepEqual([others.state, others.exitCode], ['failed', 1]);
-      assert.match(others.error ?? '', /the ops hold \.Dict .*, and a patch of the base holds \.Dict /);
-
-      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
-      const stopped = await runner.execute(storage, hash, [jobs, operations], { signal: AbortSignal.abort() });
-      assert.deepEqual([stopped.state, stopped.cancelled, stopped.exitCode], ['error', true, undefined]);
-    });
-
-    it('is served from the cache the second time, and runs again where it is told to', async (t) => {
-      const context = await setup(t);
-      const { runner, storage, repo } = context;
-      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
-      const inputs = [await storeJobs(storage, repo), await jobOps(context, edits(20))];
-      const first = await runner.execute(storage, hash, inputs);
-      assert.ok(first.outputHash !== undefined, first.error);
-      assert.equal(await touchReachable(storage, repo, [first.outputHash]), true, 'its output is stored');
-      const again = await runner.execute(storage, hash, inputs);
-      const forced = await runner.execute(storage, hash, inputs, { force: true });
-      assert.deepEqual([first.cached, again.cached, forced.cached], [false, true, false]);
-      assert.deepEqual([again.outputHash, forced.outputHash], [first.outputHash, first.outputHash]);
-      assert.equal(again.executionId, first.executionId);
     });
   });
 }
