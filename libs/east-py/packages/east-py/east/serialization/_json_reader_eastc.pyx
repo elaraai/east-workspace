@@ -178,9 +178,9 @@ cdef class JsonReader:
     def more(self):
         """Whether another element remains in the container being iterated.
 
-        Of a reader opened at ``""``, False says that the document has ended
-        too: something after its container is refused, naming it and the byte it
-        starts at. What follows a container opened at a pointer is not examined.
+        Of a container opened at ``""``, False says that the document has ended
+        too: something after it is refused, naming it and the byte it starts at.
+        What follows a container opened at a pointer is not examined.
         """
         if self._reader == NULL:
             return False

@@ -219,6 +219,31 @@ describe("JsonReader / AsyncJsonReader / decodeJsonElementsFor / decodeJsonValue
     await waiting.close();
   });
 
+  test("a limit met at the closing bracket itself leaves the end of the document to be looked for", async () => {
+    // Three spaces are all the limit allows, so the bracket after them is over it.
+    const limit = { name: "JsonReadError", message: "value exceeds maximum size of 3 bytes" };
+    const refusal = { name: "JsonReadError", message: "expected end of document, got an array at byte 8" };
+    for (const [doc, followed] of [['["1"   ]', false], ['["1"   ]["2"]', true]] as const) {
+      const plain = JsonReader.open(oneByteChunks(enc.encode(doc)), "", { maxElementBytes: 3 });
+      const waiting = await AsyncJsonReader.open(asyncOneByteChunks(enc.encode(doc)), "", { maxElementBytes: 3 });
+      assert.equal(plain.next(IntegerType), 1n);
+      assert.equal(await waiting.next(IntegerType), 1n);
+      assert.throws(() => plain.more(), limit);
+      await assert.rejects(async () => waiting.more(), limit);
+      for (let call = 0; call < 2; call++) {
+        if (followed) {
+          assert.throws(() => plain.more(), refusal);
+          await assert.rejects(async () => waiting.more(), refusal);
+        } else {
+          assert.equal(plain.more(), false);
+          assert.equal(await waiting.more(), false);
+        }
+      }
+      plain.close();
+      await waiting.close();
+    }
+  });
+
   test("a look for the end of the document that a failed read cuts short is taken up again", async () => {
     // A source whose second read fails once and can be made again.
     const reads = (...texts: string[]): () => IteratorResult<Uint8Array, undefined> => {

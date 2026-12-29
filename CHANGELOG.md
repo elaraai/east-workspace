@@ -107,8 +107,10 @@ requests; this file is the record of behaviour. Changes land under
     with `--force`.
   - A program that catches what `next` says of an element and goes on can be
     refused where nothing follows the document, if the value refused was the
-    last inside an element that closes with the container's own bracket (an
-    object in an object, a list in an array).
+    last inside any object or list, at any depth, that closes with the
+    container's own bracket: the last value of a list in a row of an array of
+    rows, say. Such a program was told there that the document was done, and
+    lost the rows after it without a word.
   - A loop that catches what `more` says too does not end over such a file:
     `more` says the same each time.
   - The last `more` of an `AsyncJsonReader` waits for what follows the closing

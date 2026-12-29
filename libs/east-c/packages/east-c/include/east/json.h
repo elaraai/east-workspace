@@ -92,7 +92,7 @@ EastJsonReader *east_json_reader_open_ex(const char *data, size_t len, const cha
  * closing bracket once nothing is left and otherwise leaves the cursor alone,
  * so it need not alternate with east_json_reader_next.
  *
- * False means that nothing is left, and of a reader opened at "" that the
+ * False means that nothing is left, and of a container opened at "" that the
  * document has ended too. Where something follows such a container it is true
  * with *error_out set (caller frees; unset where there is no memory for it),
  * the other way round from east_json_reader_expect_end, which is false with a

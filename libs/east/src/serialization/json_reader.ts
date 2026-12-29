@@ -2374,9 +2374,9 @@ export class JsonReader {
    * Whether another element remains in the container being iterated.
    *
    * @remarks
-   * Opened at `""`, the container is the whole document, so `false` says that
-   * the document has ended too. Opened at a pointer, what follows the
-   * container is not examined.
+   * A container opened at `""` is the whole document, so `false` says that the
+   * document has ended too. What follows a container opened at a pointer is
+   * not examined.
    *
    * @returns `true` while elements remain; consumes the closing bracket once done
    * @throws {JsonReadError} When the reader was opened at `""` and something
@@ -2559,10 +2559,10 @@ export class AsyncJsonReader {
    * Whether another element remains in the container being iterated.
    *
    * @remarks
-   * Opened at `""`, the container is the whole document, so `false` says that
-   * the document has ended too, and waits for what follows the closing bracket
-   * or for the source to end. Opened at a pointer, what follows the container
-   * is not examined.
+   * A container opened at `""` is the whole document, so `false` says that the
+   * document has ended too, and waits for what follows the closing bracket or
+   * for the source to end. What follows a container opened at a pointer is not
+   * examined.
    *
    * @returns `true` while elements remain
    * @throws {JsonReadError} When the reader was opened at `""` and something
