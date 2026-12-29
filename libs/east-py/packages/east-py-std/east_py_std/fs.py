@@ -24,7 +24,7 @@ from east.types.values import EastArray, EastBlob
 
 @platform_function(name="fs_read_file", inputs=[StringType], output=StringType)
 def fs_read_file(path: str) -> str:
-    """Read the entire contents of a file as UTF-8 text.
+    """Read the entire contents of a file as UTF-8 text, its line endings as they are.
 
     Args:
         path: ``String`` (``str``) - path to the file.
@@ -36,7 +36,10 @@ def fs_read_file(path: str) -> str:
         RuntimeError: If the file cannot be read or is not valid UTF-8.
     """
     try:
-        return Path(path).read_text(encoding="utf-8")
+        # newline="" reads and writes text as its bytes, as every other runner does;
+        # without it python turns "\r\n" and "\r" into "\n" as it reads
+        with open(path, encoding="utf-8", newline="") as f:
+            return f.read()
     except OSError as err:
         # Cross-runtime error-message parity (#64): east-node-std and east-c
         # raise "Failed to read file <path>: <detail>" — match it so shared
@@ -46,7 +49,7 @@ def fs_read_file(path: str) -> str:
 
 @platform_function(name="fs_write_file", inputs=[StringType, StringType], output=NullType)
 def fs_write_file(path: str, content: str) -> None:
-    """Write a UTF-8 string to a file, replacing any existing content.
+    """Write a UTF-8 string to a file as it is, replacing any existing content.
 
     Args:
         path: ``String`` (``str``) - path to the file.
@@ -59,14 +62,15 @@ def fs_write_file(path: str, content: str) -> None:
         RuntimeError: If the file cannot be written.
     """
     try:
-        Path(path).write_text(content, encoding="utf-8")
+        # Without newline="", python writes "\n" as "\r\n" on Windows
+        Path(path).write_text(content, encoding="utf-8", newline="")
     except OSError as err:
         raise RuntimeError(f"Failed to write file {path}: {err}") from err
 
 
 @platform_function(name="fs_append_file", inputs=[StringType, StringType], output=NullType)
 def fs_append_file(path: str, content: str) -> None:
-    """Append a UTF-8 string to the end of a file.
+    """Append a UTF-8 string, as it is, to the end of a file.
 
     Creates the file if it does not exist.
 
@@ -81,7 +85,7 @@ def fs_append_file(path: str, content: str) -> None:
         RuntimeError: If the file cannot be opened for appending.
     """
     try:
-        with open(path, "a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8", newline="") as f:
             f.write(content)
     except OSError as err:
         raise RuntimeError(f"Failed to append to file {path}: {err}") from err
