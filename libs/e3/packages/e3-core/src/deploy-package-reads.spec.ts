@@ -4,20 +4,22 @@
  */
 
 /**
- * A deploy of a package an SDK too old for this release exported: refused
- * whichever of the package's objects does not read, before it changes the
- * workspace, and the workspace it would have changed as it was.
+ * What a deploy reads of its package. One an SDK too old for this release
+ * exported is refused, whichever of the package's objects does not read, before
+ * the deploy changes the workspace, and the workspace stays as it was. And the
+ * package is the one the workspace comes to name.
  */
 
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ArrayType, DictType, East, IntegerType, StringType, StructType, VariantType, encodeBeast2For, none, some, variant, type EastType, type ValueTypeOf,
+  ArrayType, DictType, East, IntegerType, StringType, StructType, VariantType, encodeBeast2For, equalFor, none, some, variant, type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import {
-  EnvironmentSpecType, FunctionObjectType, MigrationObjectType, MutationObjectType, PackageObjectType, RecordObjectType, TaskObjectType,
-  decodeFunctionObject, decodeMigrationObject, decodeMutationObject, decodeRecordObject, decodeTaskObject, type PackageObject,
+  DatasetRefType, EnvironmentSpecType, FunctionObjectType, MigrationObjectType, MutationObjectType, PackageObjectType, RecordObjectType,
+  TaskObjectType, decodeFunctionObject, decodeMigrationObject, decodeMutationObject, decodeRecordObject, decodeTaskObject,
+  type DatasetRef, type PackageObject,
 } from '@elaraai/e3-types';
 import { join } from 'node:path';
 import { packageImport } from './package-files.js';
@@ -42,7 +44,7 @@ const pkg = e3.package('every', '1.0.0',
     migrations: (migration) => [migration.rows('retitle', East.function([StringType, Row], Row, ($, _id, row) => row))],
   }));
 
-describe('a deploy of a package one of whose objects does not read', () => {
+describe('a deploy\'s reads of its package', () => {
   let storage: InMemoryStorage;
   let whole: PackageObject;
   const repo = 'repo';
@@ -139,5 +141,35 @@ describe('a deploy of a package one of whose objects does not read', () => {
     const index = await write(StructType({ keyIr: StringType }), { keyIr: 'a'.repeat(64) });
     await refused(await withRecord(() => ({ indexes: new Map([['by_title', index]]) })),
       /the index object does not decode: the package was exported by an older e3 SDK/);
+  });
+
+  it('gives the workspace the values of the package it names, whatever is imported under its version meanwhile', async () => {
+    /** The package giving its input a value. */
+    const giving = async (n: bigint): Promise<{ given: DatasetRef; hash: string }> => {
+      const given: DatasetRef = variant('value', { hash: await write(IntegerType, n), versions: new Map() });
+      const refs = new Map(whole.data.refs).set('inputs/n', given);
+      return { given, hash: await write(PackageObjectType, { ...whole, data: { ...whole.data, refs } }) };
+    };
+    const first = await giving(1n);
+    const second = await giving(2n);
+    await storage.refs.packageWrite(repo, pkg.name, '3.0.0', first.hash);
+    const importedAgain = Object.create(storage, {
+      refs: {
+        value: Object.create(storage.refs, {
+          packageResolve: {
+            value: async (...named: Parameters<typeof storage.refs.packageResolve>) => {
+              const hash = await storage.refs.packageResolve(...named);
+              await storage.refs.packageWrite(repo, pkg.name, '3.0.0', second.hash);
+              return hash;
+            },
+          },
+        }) as typeof storage.refs,
+      },
+    }) as InMemoryStorage;
+
+    await workspaceDeploy(importedAgain, repo, 'imported-again', pkg.name, '3.0.0');
+    assert.equal((await workspaceGetPackage(storage, repo, 'imported-again')).hash, first.hash);
+    const held = await storage.datasets.read(repo, 'imported-again', 'inputs/n');
+    assert.ok(held !== null && equalFor(DatasetRefType)(held, first.given));
   });
 });

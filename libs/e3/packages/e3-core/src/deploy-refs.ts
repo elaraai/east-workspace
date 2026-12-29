@@ -79,7 +79,8 @@ export class DeployRefs {
    * @param ws - Workspace name
    * @param paths - The refs' paths, each read once
    * @returns The refs as they were read
-   * @throws {E3Error} When one does not read, naming it
+   * @throws {E3Error} When one does not read: the store's own error where it is
+   *   one of e3's, and otherwise one that names the ref
    */
   static async read(storage: StorageBackend, repo: string, ws: string, paths: Iterable<string>): Promise<DeployRefs> {
     const held = new Map<string, HeldRef | null>();

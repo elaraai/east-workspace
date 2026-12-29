@@ -35,7 +35,7 @@ import type { DatasetAdoptProgress, DatasetTaken, ObjectAdoptResult } from './da
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { keptObject } from './memo.js';
 import { taskObjectRead } from './tasks.js';
-import { ZIP_RELEASE_ENTRY, addPackageObjects, packageResolve, packageRead, writePackageZip } from './packages.js';
+import { ZIP_RELEASE_ENTRY, addPackageObjects, packageObjectRead, packageResolve, writePackageZip } from './packages.js';
 import { zipSinkOf } from './zip.js';
 import type { PackageZipCheckpoint } from './transfer/types.js';
 import { inputVersionVector, leafRefPaths, refPathToKeypath, writeRefsFromPackage } from './dataset-refs.js';
@@ -972,11 +972,16 @@ const NO_FILES: DeployFiles = {
  * ({@link assertMigrationsDeclared}).
  *
  * It decides what each record and input is to hold from what the workspace
- * held at one moment as it starts, the package it named with it, and writes
- * each only while it is as it was read. So a write that lands on one while the
- * deploy is at work, as one can where a lock is a lease its holder outlives, is
- * never written over: the deploy stops there ({@link WorkspaceConflictError}),
- * and deploying again finishes it over what the other writer wrote.
+ * holds of it as the deploy starts, and writes each only while it is as it was
+ * read. So a write that lands on one while the deploy is at work, as one can
+ * where a lock is a lease its holder outlives, is never written over: the
+ * deploy stops there ({@link WorkspaceConflictError}), and deploying again
+ * finishes it over what the other writer wrote.
+ *
+ * That holds for each of them, and not for the workspace as a whole. A deploy
+ * changes it a dataset at a time, and nothing says that one is part way
+ * through: two that outlive their locks can each write some of its datasets,
+ * and the one that ends first names its package over both (#2144).
  *
  * It keeps each task output the execution cache serves for the task's code
  * and inputs as they are after the deploy: the output a run would take from
@@ -1070,13 +1075,15 @@ export async function workspaceDeployWith(
       }
     }
     try {
-      // Resolve package hash and read package object
+      // The package its name and version name now, looked up once: the workspace
+      // names the package whose values it is given, whatever is imported under
+      // the version meanwhile
       const packageHash = await packageResolve(storage, repo, pkgName, pkgVersion);
-      const pkg = await packageRead(storage, repo, pkgName, pkgVersion);
+      const pkg = await packageObjectRead(storage, repo, packageHash);
       await checkPackageReads(storage, repo, pkg);
 
-      // What the workspace holds of everything this deploy decides, at one
-      // moment. Each is written over what was read here, and over nothing else.
+      // What the workspace holds of everything this deploy decides. Each is
+      // written over what was read here, and over nothing else.
       const { record, deployment, refs, undeclared } = await readDeployedOver(storage, repo, name, pkg);
 
       // Decide what happens to each record BEFORE any ref is written, so a
@@ -1535,7 +1542,8 @@ interface DeployedOver {
 }
 
 /**
- * Reads what a workspace holds, all of it as it stood at one moment.
+ * Reads what a workspace holds, with no deploy finished between the package it
+ * names and its refs.
  *
  * @remarks
  * A deploy decides from both: the refs say what each dataset holds, and the
@@ -1546,8 +1554,10 @@ interface DeployedOver {
  * it. So the record is read again once the refs have been, and where it has
  * moved, both are read once more.
  *
- * From that moment on, a writer that changes a ref moves its revision, and one
- * that changes the record its bytes, and the deploy writes over neither.
+ * After that, a writer that changes a ref moves its revision, and one that
+ * changes the record its bytes, and the deploy writes over neither. A deploy
+ * that is part way through its writes has changed refs and not yet the record,
+ * and is not noticed (#2144).
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier

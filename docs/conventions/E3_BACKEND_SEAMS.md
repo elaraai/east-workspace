@@ -137,9 +137,9 @@ write decided from what a ref held is refused once the ref has moved, whatever
 lock its writer believes it holds. A dataset's ref is written and removed at the
 revision it was read at (`DatasetRefStore.writeIf`, `remove`), and a workspace's
 record over the bytes it was read as (`RefStore.workspaceWrite`, whose `held` is
-null where none was there). What a writer decides from several of them it reads
-as they stood at one moment: a deploy reads the workspace's record, then its
-refs, then the record again, and begins again where that has moved. A ref whose
+null where none was there). A deploy decides from the record and the refs
+together, so it reads the record, then the refs, then the record again, and
+begins again where another deploy has finished in between. A ref whose
 writer decided nothing from it, a task's output, is written with `write`. The
 writer that is refused reads again, or stops and says so
 (`WorkspaceConflictError`): a deploy stops, since what it decided no longer

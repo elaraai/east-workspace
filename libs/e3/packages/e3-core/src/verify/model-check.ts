@@ -2938,6 +2938,10 @@ interface DeployBesideDeployModelState {
  * step, and one that stopped is deployed again. What a deploy does to rows a
  * mutation is at work on is {@link deployBesideMutationsModel}'s.
  *
+ * It asks whether a Save is kept, of one dataset, and not whose package the
+ * dataset's state was made for: a deploy may name its own over another's
+ * (#2144).
+ *
  * @param options - How often a deploy may be killed, and the negative controls
  * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
  *
