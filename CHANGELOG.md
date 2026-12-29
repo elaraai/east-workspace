@@ -91,6 +91,34 @@ requests; this file is the record of behaviour. Changes land under
   *Migration:* a result that depends on the old draws is recomputed; nothing
   stored by e3 changes.
 
+### The JSON readers (breaking: what follows a whole document is refused)
+
+- **A file that holds two JSON documents, or anything else after the first, is
+  refused on every runner** where a program goes through it an element at a
+  time (`Json.open`, `Json.openText`, `Json.more` and `Json.next`; East's
+  `JsonReader` and `AsyncJsonReader`). It loaded as the first document alone
+  and said nothing of the rest. A container opened at `""` now answers `more`
+  with false only where the document has ended, and names what follows with the
+  byte it starts at, as `Json.value` does: `json_more: expected end of
+  document, got an array at byte 24`. What follows a container at a pointer
+  (`/data`) is not examined, as before. *Wire:* none. What a caller may notice:
+  - A file that loaded is refused where something follows its document. A task
+    that already ran over it is answered from the cache until it is run again
+    with `--force`.
+  - A program that catches what `next` says of an element and goes on can be
+    refused where nothing follows the document, if the value refused was the
+    last inside any object or list, at any depth, that closes with the
+    container's own bracket: the last value of a list in a row of an array of
+    rows, say. Where such a program is refused now, it was told before that the
+    document was done, and lost any rows after that one without a word. At a
+    pointer it still is.
+  - A loop that catches what `more` says too does not end over such a file:
+    `more` says the same each time.
+  - The last `more` of an `AsyncJsonReader` waits for what follows the closing
+    bracket, or for its source to end.
+  - `east_json_reader_more` (the C API) takes a `char **error_out`, and is true
+    with a message where something follows.
+
 ### east-py-datascience and east-c-datascience (XGBoost; breaking for pre-UBJSON blobs)
 
 - **A model blob from before the UBJSON form (a cloudpickle) is refused by

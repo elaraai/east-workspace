@@ -66,8 +66,9 @@ int east_json_parse_datetime_ex(const char *s, size_t len, bool allow_missing_of
  * corpus pins the text on every runtime, which is what makes a published
  * contract enforceable wherever it is read. What the reader skips past (the
  * members before a pointer target, a field the type does not model) is still
- * held to JSON's grammar and to the JSON_MAX_DEPTH nesting bound, though
- * nothing after the container being iterated is examined.
+ * held to JSON's grammar and to the JSON_MAX_DEPTH nesting bound. After a
+ * container opened at "", which is the whole document, nothing but white space
+ * may follow; after one opened at a pointer, what follows is not examined.
  *
  * The reader BORROWS `data`: the caller keeps the bytes alive and unchanged
  * until east_json_reader_free.
@@ -89,8 +90,14 @@ EastJsonReader *east_json_reader_open_ex(const char *data, size_t len, const cha
 
 /* Whether the container has another element. A predicate: it consumes the
  * closing bracket once nothing is left and otherwise leaves the cursor alone,
- * so it need not alternate with east_json_reader_next. */
-bool east_json_reader_more(EastJsonReader *r);
+ * so it need not alternate with east_json_reader_next.
+ *
+ * False means that nothing is left, and of a container opened at "" that the
+ * document has ended too. Where something follows such a container it is true
+ * with *error_out set (caller frees; unset where there is no memory for it),
+ * the other way round from east_json_reader_expect_end, which is false with a
+ * message. Asked again it says the same, and so does east_json_reader_next. */
+bool east_json_reader_more(EastJsonReader *r, char **error_out);
 
 /* Reads the next element as `type`. For an object container `type` must be a
  * Struct of exactly `key` (a String) and `value`, in either declared order:

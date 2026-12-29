@@ -176,10 +176,23 @@ cdef class JsonReader:
         return JsonReader._open(text.encode("utf-8"), None, pointer, False)
 
     def more(self):
-        """Whether another element remains in the container being iterated."""
+        """Whether another element remains in the container being iterated.
+
+        Of a container opened at ``""``, False says that the document has ended
+        too: something after it is refused, naming it and the byte it starts at.
+        What follows a container opened at a pointer is not examined.
+        """
         if self._reader == NULL:
             return False
-        return bool(_eastc.east_json_reader_more(self._reader))
+        cdef char* error_msg = NULL
+        cdef bint more = _eastc.east_json_reader_more(self._reader, &error_msg)
+        if error_msg != NULL:
+            _raise_from(
+                error_msg,
+                _eastc.east_json_reader_error_pointer(self._reader),
+                "expected end of document",
+            )
+        return bool(more)
 
     def next(self, object py_type):
         """Read the next element of the container as ``py_type``."""

@@ -550,6 +550,65 @@ def test_expect_end_refuses_what_follows_a_whole_document():
         closed.expect_end()
 
 
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('["1"]\n["2"]', "expected end of document, got an array at byte 6"),
+        ('["1"] and so on', 'expected end of document, got "a" at byte 6'),
+        ('["1"]]', 'expected end of document, got "]" at byte 5'),
+    ],
+)
+@pytest.mark.parametrize("order", range(16))
+def test_what_follows_a_whole_container_is_refused_in_whatever_order_it_is_asked(
+    text, message, order
+):
+    """``more`` and ``next`` asked four times, in every order, say the same each time."""
+    reader = JsonReader.open_text(text, "")
+    try:
+        assert reader.next(IntegerType) == 1
+        for call in range(4):
+            with pytest.raises(JsonReadError) as excinfo:
+                if order >> call & 1:
+                    reader.next(IntegerType)
+                else:
+                    reader.more()
+            assert str(excinfo.value) == message
+            assert excinfo.value.pointer == ""
+    finally:
+        reader.close()
+
+
+@pytest.mark.parametrize(
+    ("text", "pointer"),
+    [
+        ('["1"] \n\t\r ', ""),
+        ('{"data":["1"],"meta":2} and so on', "/data"),
+    ],
+)
+def test_a_container_is_done_where_nothing_follows_it_or_it_is_not_the_whole_document(
+    text, pointer
+):
+    reader = JsonReader.open_text(text, pointer)
+    try:
+        assert reader.next(IntegerType) == 1
+        assert reader.more() is False
+        assert reader.more() is False
+        with pytest.raises(JsonReadError, match="the reader is exhausted$"):
+            reader.next(IntegerType)
+    finally:
+        reader.close()
+
+
+def test_a_reader_in_front_of_a_value_reads_several_in_turn():
+    """A file with one document a line is read a value at a time."""
+    reader = JsonReader.open_value_text('"1"\n"2"\n"3"\n', "")
+    try:
+        assert [reader.read_value(IntegerType) for _ in range(3)] == [1, 2, 3]
+        reader.expect_end()
+    finally:
+        reader.close()
+
+
 def test_a_wrong_entry_type_is_refused_at_the_container():
     reader = JsonReader.open_text('{"a":"1"}', "")
     try:

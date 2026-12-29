@@ -680,7 +680,7 @@ cdef extern from "east/serialization.h":
                                           cbool enter, char **error_out)
     EastJsonReader *east_json_reader_open_ex(const char *data, size_t len, const char *pointer,
                                              cbool enter, char **pointer_out, char **error_out)
-    cbool east_json_reader_more(EastJsonReader *r)
+    cbool east_json_reader_more(EastJsonReader *r, char **error_out)
     EastValue *east_json_reader_next(EastJsonReader *r, EastType *type, char **error_out)
     EastValue *east_json_reader_read(EastJsonReader *r, EastType *type, char **error_out)
     cbool east_json_reader_expect_end(EastJsonReader *r, char **error_out)

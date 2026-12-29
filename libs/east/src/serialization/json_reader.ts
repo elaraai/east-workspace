@@ -321,7 +321,7 @@ type Frame =
   | { kind: "Variant"; cases: { name: string; type: EastTypeValue }[]; phase: "open" | "first" | "name" | "colon" | "tag" | "sep"; tag: string | null; value: unknown; haveValue: boolean; currentField: "type" | "value" | null; pushedPath: boolean }
   | { kind: "Skip"; phase: "start" | "arrFirst" | "arrSep" | "objFirst" | "objName" | "objColon" | "objSep" }
   | { kind: "Descend"; segments: string[]; segIdx: number; mode: EntryMode; phase: "seg" | "objFirst" | "objName" | "objColon" | "objSep" | "arrFirst" | "arrSep" | "enter"; targetKey: string; curIdx: number }
-  | { kind: "Next"; type: EastTypeValue; isDictTuple: boolean; phase: "sep" | "memberName" | "memberColon" | "read"; memberName: string; entryValueType: EastTypeValue | null; pushedPath: boolean };
+  | { kind: "Next"; type: EastTypeValue; isDictTuple: boolean; phase: "sep" | "memberName" | "memberColon" | "read" | "closed"; memberName: string; entryValueType: EastTypeValue | null; pushedPath: boolean };
 
 /**
  * Resumable, pull-driven strict East JSON state machine.
@@ -348,6 +348,10 @@ class JsonStreamCore {
   container: "[" | "{" | null = null;
   private index = 0;
   private started = false;
+  /** Whether the reader was opened at `""`, so that the document ends with its container. */
+  private whole = false;
+  /** Whether that container has closed and the document has not been seen to end. */
+  private ending = false;
 
   /** Configuration. */
   private readonly frozen: boolean;
@@ -403,6 +407,7 @@ class JsonStreamCore {
     this.pos = 0;
     this.eof = true;
     this.container = null;
+    this.ending = false;
     this.pendingRootType = null;
     this.rejectEmptyRoot = false;
     this.unwindOnError();
@@ -852,6 +857,7 @@ class JsonStreamCore {
 
   startDescend(pointer: string, mode: EntryMode): void {
     const segments = parsePointer(pointer);
+    this.whole = pointer === "";
     this.setBudget(this.maxSkipBytes);
     this.frames = [{
       kind: "Descend",
@@ -866,11 +872,13 @@ class JsonStreamCore {
   }
 
   startMore(): void {
+    if (this.ending) this.setBudget(this.maxSkipBytes);
     this.op = "more";
   }
 
   startNext(type: EastTypeValue, isDictTuple: boolean = false): void {
-    if (this.container === null) this.fail("the reader is exhausted");
+    if (this.container === null && !this.ending) this.fail("the reader is exhausted");
+    if (this.ending) this.setBudget(this.maxSkipBytes);
     let entryValueType: EastTypeValue | null = null;
     if (this.container === "{") {
       entryValueType = this.entryValueType(type);
@@ -879,7 +887,7 @@ class JsonStreamCore {
       kind: "Next",
       type,
       isDictTuple,
-      phase: this.started ? "sep" : (this.container === "{" ? "memberName" : "read"),
+      phase: this.ending ? "closed" : this.started ? "sep" : (this.container === "{" ? "memberName" : "read"),
       memberName: "",
       entryValueType,
       pushedPath: false,
@@ -904,41 +912,66 @@ class JsonStreamCore {
   }
 
   /**
+   * Closes the container being iterated, whose closing bracket is at the cursor.
+   *
+   * @remarks
+   * The one place a container closes. The container of a reader opened at `""`
+   * is the document, which has yet to end: nothing says that the container is
+   * done before {@link reachEnd} has seen it end.
+   */
+  private closeContainer(): void {
+    this.container = null;
+    this.ending = this.whole;
+    this.advance(1);
+    if (this.ending) this.setBudget(this.maxSkipBytes);
+  }
+
+  /**
+   * Goes on over white space to the end of the document, and refuses whatever
+   * comes before it.
+   *
+   * @remarks
+   * What is refused stays at the cursor, and {@link ending} as it was, so that
+   * whoever asks again is told the same.
+   */
+  private reachEnd(): void | NeedMore {
+    const sp = this.skipSpace();
+    if (sp === NEED_MORE) return NEED_MORE;
+    const b = this.peekByte();
+    if (b === NEED_MORE) return NEED_MORE;
+    if (b !== EOF) {
+      const at = this.base + this.pos;
+      const desc = this.describe();
+      if (desc === NEED_MORE) return NEED_MORE;
+      this.fail(`expected end of document, got ${desc} at byte ${at}`);
+    }
+    this.ending = false;
+  }
+
+  /**
    * Advances the currently active operation until it either completes or needs
    * another input chunk (returning {@link NEED_MORE}).
    */
   step(): unknown | NeedMore {
     if (this.op === "more") {
-      if (this.container === null) {
-        this.op = "none";
-        return false;
+      if (this.container !== null) {
+        const sp = this.skipSpace();
+        if (sp === NEED_MORE) return NEED_MORE;
+        const b = this.peekByte();
+        if (b === NEED_MORE) return NEED_MORE;
+        if (b !== (this.container === "[" ? RBRACKET : RBRACE)) {
+          this.op = "none";
+          return true;
+        }
+        this.closeContainer();
       }
-      const sp = this.skipSpace();
-      if (sp === NEED_MORE) return NEED_MORE;
-      const b = this.peekByte();
-      if (b === NEED_MORE) return NEED_MORE;
-      const close = this.container === "[" ? RBRACKET : RBRACE;
-      if (b === close) {
-        this.advance(1);
-        this.container = null;
-        this.op = "none";
-        return false;
-      }
+      if (this.ending && this.reachEnd() === NEED_MORE) return NEED_MORE;
       this.op = "none";
-      return true;
+      return false;
     }
 
     if (this.op === "expectEnd") {
-      const sp = this.skipSpace();
-      if (sp === NEED_MORE) return NEED_MORE;
-      const b = this.peekByte();
-      if (b === NEED_MORE) return NEED_MORE;
-      if (b !== EOF) {
-        const at = this.base + this.pos;
-        const desc = this.describe();
-        if (desc === NEED_MORE) return NEED_MORE;
-        this.fail(`expected end of document, got ${desc} at byte ${at}`);
-      }
+      if (this.reachEnd() === NEED_MORE) return NEED_MORE;
       this.op = "none";
       return undefined;
     }
@@ -2137,15 +2170,20 @@ class JsonStreamCore {
       if (b === NEED_MORE) return NEED_MORE;
       const close = this.container === "[" ? RBRACKET : RBRACE;
       if (b === close) {
+        this.closeContainer();
+        frame.phase = "closed";
+      } else {
+        if (b !== COMMA) {
+          this.fail(`expected "," or ${JSON.stringify(String.fromCharCode(close))}`);
+        }
         this.advance(1);
-        this.container = null;
-        this.fail("the reader is exhausted");
+        frame.phase = this.container === "{" ? "memberName" : "read";
       }
-      if (b !== COMMA) {
-        this.fail(`expected "," or ${JSON.stringify(String.fromCharCode(close))}`);
-      }
-      this.advance(1);
-      frame.phase = this.container === "{" ? "memberName" : "read";
+    }
+
+    if (frame.phase === "closed") {
+      if (this.ending && this.reachEnd() === NEED_MORE) return NEED_MORE;
+      this.fail("the reader is exhausted");
     }
 
     this.started = true;
@@ -2335,7 +2373,15 @@ export class JsonReader {
   /**
    * Whether another element remains in the container being iterated.
    *
+   * @remarks
+   * A container opened at `""` is the whole document, so `false` says that the
+   * document has ended too. What follows a container opened at a pointer is
+   * not examined.
+   *
    * @returns `true` while elements remain; consumes the closing bracket once done
+   * @throws {JsonReadError} When the reader was opened at `""` and something
+   * follows the container, naming it and the byte it starts at. Asked again,
+   * it throws the same
    */
   more(): boolean {
     if (this.closed) return false;
@@ -2512,7 +2558,16 @@ export class AsyncJsonReader {
   /**
    * Whether another element remains in the container being iterated.
    *
+   * @remarks
+   * A container opened at `""` is the whole document, so `false` says that the
+   * document has ended too, and waits for what follows the closing bracket or
+   * for the source to end. What follows a container opened at a pointer is not
+   * examined.
+   *
    * @returns `true` while elements remain
+   * @throws {JsonReadError} When the reader was opened at `""` and something
+   * follows the container, naming it and the byte it starts at. Asked again,
+   * it throws the same
    */
   async more(): Promise<boolean> {
     if (this.closed) return false;
@@ -2668,9 +2723,6 @@ export function decodeJsonElementsFor(
         } else {
           yield await reader.next(elemType);
         }
-      }
-      if (pointer === "") {
-        await reader.expectEnd();
       }
     } catch (err) {
       unwinding = true;

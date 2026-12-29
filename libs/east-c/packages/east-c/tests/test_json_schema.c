@@ -102,6 +102,110 @@ static void check_expect_end(void)
     CHECK(!east_json_reader_expect_end(NULL, NULL), "no reader has no end");
 }
 
+/* What a reader opened on the container of one element at `pointer` says once
+ * that element is read, in every order it can be asked four times: `want` each
+ * time, or with `want` NULL that the container is done. */
+static void closed_container(const char *doc, const char *pointer, EastType *type, const char *want)
+{
+    char done[64];
+    snprintf(done, sizeof done, "%s%sthe reader is exhausted", pointer, pointer[0] ? ": " : "");
+    const char *refusal = want ? want : done;
+    for (unsigned order = 0; order < 16; order++) {
+        char *err = NULL;
+        EastJsonReader *r = east_json_reader_open(doc, strlen(doc), pointer, true, &err);
+        CHECK(r != NULL, "%s: not opened: %s", doc, err ? err : "(null)");
+        free(err);
+        if (!r) return;
+        EastValue *v = east_json_reader_next(r, type, &err);
+        CHECK(v != NULL, "%s: not read: %s", doc, err ? err : "(null)");
+        east_value_release(v);
+        free(err);
+        for (unsigned call = 0; call < 4; call++) {
+            if (order >> call & 1) {
+                v = east_json_reader_next(r, type, &err);
+                CHECK(v == NULL && err && strcmp(err, refusal) == 0, "%s: order %u, next %u: %s",
+                      doc, order, call, err ? err : "(null)");
+                east_value_release(v);
+            } else {
+                bool more = east_json_reader_more(r, &err);
+                CHECK(more == (want != NULL), "%s: order %u, more %u: %d", doc, order, call, more);
+                CHECK(want ? err && strcmp(err, want) == 0 : err == NULL,
+                      "%s: order %u, more %u: %s", doc, order, call, err ? err : "(null)");
+            }
+            free(err);
+        }
+        /* The same with no message wanted. */
+        CHECK(east_json_reader_more(r, NULL) == (want != NULL), "%s: another answer", doc);
+        CHECK(east_json_reader_next(r, type, NULL) == NULL, "%s: another element", doc);
+        east_json_reader_free(r);
+    }
+}
+
+static void check_closed_container(void)
+{
+    EastType *entry = east_struct_type((const char *[]){"key", "value"},
+                                       (EastType *[]){&east_string_type, &east_integer_type}, 2);
+    closed_container("[\"1\"]\n[\"2\"]", "", &east_integer_type,
+                     "expected end of document, got an array at byte 6");
+    closed_container("[\"1\"] and so on", "", &east_integer_type,
+                     "expected end of document, got \"a\" at byte 6");
+    closed_container("[\"1\"]]", "", &east_integer_type,
+                     "expected end of document, got \"]\" at byte 5");
+    closed_container("{\"a\":\"1\"}{\"b\":\"2\"}", "", entry,
+                     "expected end of document, got an object at byte 9");
+    closed_container("{\"a\":\"1\"} }", "", entry,
+                     "expected end of document, got \"}\" at byte 10");
+    /* Done where only white space follows, or where more of the document does. */
+    closed_container("[\"1\"] \n\t\r ", "", &east_integer_type, NULL);
+    closed_container("{\"data\":[\"1\"],\"meta\":2} and so on", "/data", &east_integer_type, NULL);
+    CHECK(!east_json_reader_more(NULL, NULL), "no reader has no more");
+
+    /* An empty container closes at its first `more`. `next` asked first meets
+     * the bracket where an element would be, and what is asked after it
+     * refuses what follows. */
+    const char *doc = "[] [\"1\"]";
+    const char *follows = "expected end of document, got an array at byte 3";
+    for (int taken = 0; taken < 2; taken++) {
+        char *err = NULL;
+        EastJsonReader *r = east_json_reader_open(doc, strlen(doc), "", true, &err);
+        CHECK(r != NULL, "%s: not opened: %s", doc, err ? err : "(null)");
+        free(err);
+        if (!r) return;
+        if (taken) {
+            EastValue *v = east_json_reader_next(r, &east_integer_type, &err);
+            CHECK(v == NULL && err &&
+                      strcmp(err, "/0: expected Integer as a quoted decimal string, got \"]\"") ==
+                          0,
+                  "%s: %s", doc, err ? err : "(null)");
+            east_value_release(v);
+            free(err);
+        }
+        CHECK(east_json_reader_more(r, &err) && err && strcmp(err, follows) == 0, "%s: %s", doc,
+              err ? err : "(null)");
+        free(err);
+        east_json_reader_free(r);
+    }
+}
+
+/* A reader in front of a value reads several in turn, a document a line. */
+static void check_values_in_turn(void)
+{
+    const char *lines = "\"1\"\n\"2\"\n\"3\"\n";
+    char *err = NULL;
+    EastJsonReader *r = east_json_reader_open(lines, strlen(lines), "", false, &err);
+    CHECK(r != NULL, "the lines are not opened: %s", err ? err : "(null)");
+    free(err);
+    if (!r) return;
+    for (int64_t want = 1; want <= 3; want++) {
+        EastValue *v = east_json_reader_read(r, &east_integer_type, &err);
+        CHECK(v != NULL && v->data.integer == want, "line %d: %s", (int)want, err ? err : "(null)");
+        east_value_release(v);
+        free(err);
+    }
+    CHECK(east_json_reader_expect_end(r, NULL), "the lines have not ended");
+    east_json_reader_free(r);
+}
+
 int main(void)
 {
     EastType *recursive_type = make_recursive_list();
@@ -281,6 +385,8 @@ int main(void)
     err = NULL;
 
     check_expect_end();
+    check_closed_container();
+    check_values_in_turn();
 
     east_type_registry_clear();
     if (failures > 0) {

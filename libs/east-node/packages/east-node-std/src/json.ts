@@ -141,6 +141,10 @@ function wrap<T>(fn: string, body: () => T): T {
  * constructs one value per {@link json_next}. Reading past the container is
  * skipping, not parsing, so a pointer naming a small envelope member costs a
  * scan and nothing more.
+ *
+ * Opened at `""`, the container is the whole document, and {@link json_more}
+ * refuses anything but whitespace after it; opened at a pointer, what follows
+ * the container is not examined.
  */
 export const json_open = East.platform("json_open", [StringType, StringType], StringType);
 
@@ -153,7 +157,8 @@ export const json_open = East.platform("json_open", [StringType, StringType], St
  *
  * @remarks
  * The same reader over a string, so a request body and a multi-gigabyte file
- * are read by one implementation and held to one definition of strict.
+ * are read by one implementation and held to one definition of strict. What
+ * follows the container is refused at `""`, and not examined at a pointer.
  */
 export const json_open_text = East.platform("json_open_text", [StringType, StringType], StringType);
 
@@ -163,11 +168,16 @@ export const json_open_text = East.platform("json_open_text", [StringType, Strin
  * @param handle - A handle from {@link json_open} or {@link json_open_text}
  * @returns True while elements remain
  *
- * @throws {EastError} When the handle is not open, or the document is malformed
+ * @throws {EastError} When the handle is not open, the document is malformed, or
+ * the reader was opened at `""` and something other than whitespace follows the
+ * container, naming it and the byte it starts at
  *
  * @remarks
  * A predicate, not an advance: {@link json_next} moves the cursor, so the two
  * need not alternate and asking twice is harmless.
+ *
+ * False says that the container is done, and at `""` that the document has
+ * ended with it. Of a container at a pointer, what follows is not examined.
  */
 export const json_more = East.platform("json_more", [StringType], BooleanType);
 
@@ -325,6 +335,10 @@ export const Json = {
      * @param pointer - RFC 6901 pointer to the container, `""` for the whole document
      * @returns An opaque handle
      * @throws {EastError} When the file cannot be opened or the pointer does not resolve
+     *
+     * @remarks
+     * What follows the container is refused by {@link Json.more} at `""`, and
+     * not examined at a pointer.
      */
     open: json_open,
 
@@ -335,6 +349,10 @@ export const Json = {
      * @param pointer - RFC 6901 pointer to the container, `""` for the whole document
      * @returns An opaque handle
      * @throws {EastError} When the pointer does not resolve
+     *
+     * @remarks
+     * What follows the container is refused by {@link Json.more} at `""`, and
+     * not examined at a pointer.
      */
     openText: json_open_text,
 
@@ -343,6 +361,9 @@ export const Json = {
      *
      * @param handle - A handle from {@link Json.open} or {@link Json.openText}
      * @returns True while elements remain
+     * @throws {EastError} When the reader was opened at `""` and something other
+     * than whitespace follows the container. What follows a container at a
+     * pointer is not examined
      */
     more: json_more,
 

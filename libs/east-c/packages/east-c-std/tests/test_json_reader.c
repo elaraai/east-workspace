@@ -342,9 +342,9 @@ int main(void)
     /* Iteration: `more` is a predicate and `next` advances, so reading two
      * elements in a row needs no `more` between them. */
     {
+        const char *doc = "[{\"v\":\"1\"},{\"v\":\"2\"}]";
         char *err = NULL;
-        EastJsonReader *r =
-            east_json_reader_open("[{\"v\":\"1\"},{\"v\":\"2\"}]", 25, "", true, &err);
+        EastJsonReader *r = east_json_reader_open(doc, strlen(doc), "", true, &err);
         CHECK(r != NULL, "the array opens: %s", err ? err : "");
         free(err);
         if (r) {
@@ -357,8 +357,7 @@ int main(void)
             CHECK(b != NULL, "second element reads without an intervening more(): %s",
                   err ? err : "");
             free(err);
-            CHECK(!east_json_reader_more(r), "the array is exhausted");
-            err = NULL;
+            CHECK(!east_json_reader_more(r, &err), "the array is exhausted: %s", err ? err : "");
             EastValue *c = east_json_reader_next(r, int_struct, &err);
             CHECK(c == NULL && err && strcmp(err, "the reader is exhausted") == 0,
                   "reading past the end is refused by name: %s", err ? err : "(none)");
@@ -466,7 +465,7 @@ int main(void)
         free(err);
         if (r) {
             size_t count = 0;
-            while (east_json_reader_more(r)) {
+            while (east_json_reader_more(r, NULL)) {
                 err = NULL;
                 EastValue *v = east_json_reader_next(r, int_struct, &err);
                 free(err);
