@@ -42,7 +42,6 @@ import {
 import type { RecordIndexObject } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
-import { ObjectNotFoundError } from './errors.js';
 import type { TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 import { pieceSizes } from './execution/pieces.js';
 import { ranTogether, runTogether, type WorkRan } from './execution/together.js';
@@ -79,8 +78,6 @@ export interface SourceDelta {
  *  of the changes stands. */
 export interface LaunchEnded {
   readonly kind: 'ended';
-  /** The collection it was of. */
-  readonly target: string;
   readonly taskHash: string;
   readonly inputsHash: string;
   readonly execution: TaskResult;
@@ -97,7 +94,8 @@ export type SourcePatched =
   /** The delta is applied: the manifests it left. */
   | (WorkRan & { readonly kind: 'patched'; readonly result: CompositeDeltaResult })
   | ChangesRefused
-  | LaunchEnded;
+  /** A launch did not succeed: which collection it was of. */
+  | (LaunchEnded & { readonly target: string });
 
 /** A collection the delta changes, as it is held. */
 interface Collection {
@@ -112,8 +110,6 @@ interface Collection {
 
 /** One collection to change. */
 interface Change {
-  /** The collection, as a launch of it that did not succeed is said to be of. */
-  readonly target: string;
   readonly held: DatasetSegments;
   /** Says what the changes do to it, between two of its keys. */
   readonly program: RangeProgram;
@@ -269,7 +265,8 @@ type ChangesLaunched =
   /** Every collection's manifest once changed, in the order they were given. */
   | (WorkRan & { readonly kind: 'changed'; readonly manifests: string[] })
   | ChangesRefused
-  | LaunchEnded;
+  /** A launch did not succeed: which of them it was of, by its place. */
+  | (LaunchEnded & { readonly of: number });
 
 /**
  * Changes collections, by the launches their weight asks for.
@@ -296,7 +293,7 @@ async function launchChanges(
   const ran: WorkRan[] = [];
   const runOf = storedRuns(storage, repo);
   const ended = await runTogether(launches.flat(), options.width ?? OBJECT_CONCURRENCY, options, async (launch, shared) => {
-    const { change: { target, held, program }, from, to } = launch;
+    const { change: { held, program }, from, to } = launch;
     const [base, ...reads] = await Promise.all([
       from === 0 && to === held.segmentCount ? held.hash
         : storeCollection(storage, repo, held.typeValue, [{ stored: held.hash, manifest: held.manifest, from, to }]),
@@ -309,7 +306,7 @@ async function launchChanges(
     const { taskHash, inputHashes, execution, refused } = await executePatch(storage, runner, repo, program, [base, ...reads, bounds], { ...options, ...shared });
     if (refused) return { kind: 'refused' as const };
     if (execution.state !== 'success' || execution.outputHash === undefined) {
-      return { kind: 'ended' as const, target, taskHash, inputsHash: inputsHash(inputHashes), execution };
+      return { kind: 'ended' as const, of: changes.indexOf(launch.change), taskHash, inputsHash: inputsHash(inputHashes), execution };
     }
     manifests.set(launch, execution.outputHash);
     ran.push(execution);
@@ -395,10 +392,11 @@ export async function patchSource(
     const runs = changesOf(delta, arm);
     if (runs.length === 0) return [];
     const held = await DatasetSegments.open(storage, repo, base);
-    return [{ place, change: { target, held, program: deltaRoute(delta.typeValue, arm), reads: [{ stored: delta, runs }] } }];
+    return [{ place, target, change: { held, program: deltaRoute(delta.typeValue, arm), reads: [{ stored: delta, runs }] } }];
   }))).flat();
   const launched = await launchChanges(storage, runner, repo, planned.map(({ change }) => change), options);
-  if (launched.kind !== 'changed') return launched;
+  if (launched.kind === 'refused') return launched;
+  if (launched.kind === 'ended') return { ...launched, target: planned[launched.of]!.target };
 
   const written = new Map(planned.map(({ place }, i) => [place, launched.manifests[i]!]));
   const sources = new Map<string, string>();
@@ -448,34 +446,6 @@ function collectionsOf(state: CompositeDeltaState, source: string, deltaType: Ea
   return collections;
 }
 
-/**
- * What work over something a record holds comes to; or `null` where it cannot be
- * done, since a step of it failed, or the store has lost an object of what the
- * record holds.
- *
- * @remarks
- * For work whose caller has all it takes to go without: a `source.loadDiff` is
- * given every row its source is to hold, and a summary's totals are the sum of
- * its sources'. So a record that has lost an object of an index is mended by the
- * next load of its source. An execution that failed is recorded, as any is. One
- * that was stopped, or handed back by where it ran, says nothing of the kind, and
- * ends the work.
- *
- * @param work - The work
- * @returns What it came to, or `null`; or the execution that was stopped
- */
-export async function whereItCan<T extends { readonly kind: string }>(work: () => Promise<T | LaunchEnded | null>): Promise<T | LaunchEnded | null> {
-  try {
-    const answer = await work();
-    if (answer?.kind !== 'ended') return answer;
-    const { cancelled, handedBack } = (answer as LaunchEnded).execution;
-    return cancelled === true || handedBack !== undefined ? answer : null;
-  } catch (err) {
-    if (err instanceof ObjectNotFoundError) return null;
-    throw err;
-  }
-}
-
 /** What became of one collection, to be done to others. */
 export interface CollectionMoved {
   /** Whether they are a summary's totals, which what moved is added to, or an
@@ -488,12 +458,14 @@ export interface CollectionMoved {
   readonly held: readonly string[];
 }
 
-/** Collections once what became of another is done to them: the manifest each now
- *  has, in the order they were given. */
-export interface MovedPatched extends WorkRan {
-  readonly kind: 'patched';
-  readonly manifests: readonly string[];
-}
+/** What {@link patchMoved} came to. */
+export type MovedPatched =
+  /** The manifest each collection now has, in the order they were given. */
+  | (WorkRan & { readonly kind: 'patched'; readonly manifests: readonly string[] })
+  /** One of them does not hold what moved, or lies in segments an older release
+   *  cut. */
+  | ChangesRefused
+  | LaunchEnded;
 
 /**
  * Does to collections what became of another between two versions of it.
@@ -508,40 +480,34 @@ export interface MovedPatched extends WorkRan {
  * @param repo - Repository identifier
  * @param moved - The two versions, and the collections
  * @param options - Each launch's options
- * @returns The manifests the collections now have; or `null` where they are to be
- *   made anew: one of them does not hold what moved, or lies in segments an older
- *   release cut, or it cannot be done ({@link whereItCan}); or the launch that was
- *   stopped
+ * @returns The manifests the collections now have; or that one of them does not
+ *   take what moved, or the launch that did not succeed
  *
  * @example
  * ```ts
  * const patched = await patchMoved(storage, runner, repo, { summary: true, before, after, held: [totals] });
- * if (patched?.kind === 'patched') patched.manifests[0]; // the totals, with what moved added
+ * if (patched.kind === 'patched') patched.manifests[0]; // the totals, with what moved added
  * ```
  */
-export function patchMoved(
+export async function patchMoved(
   storage: StorageBackend,
   runner: Pick<TaskRunner, 'execute'>,
   repo: string,
   { summary, before, after, held }: CollectionMoved,
   options: TaskExecuteOptions = {},
-): Promise<MovedPatched | LaunchEnded | null> {
-  return whereItCan(async () => {
-    const distinct = [...new Set(held)];
-    const collections = await Promise.all(distinct.map((hash) => DatasetSegments.open(storage, repo, hash)));
-    // Asked where nothing moved too: what an older release cut is not to be kept
-    if (collections.some(({ manifest }) => manifestCutElsewhere(manifest) !== null)) return null;
-    if (before === after) return { kind: 'patched', manifests: held, cached: true };
-    const [was, is] = await Promise.all([DatasetSegments.open(storage, repo, before), DatasetSegments.open(storage, repo, after)]);
-    const reads = await Promise.all([unshared(storage, repo, was, is), unshared(storage, repo, is, was)]);
-    const program = summary ? totalsMoved(was.typeValue) : entriesMoved(was.typeValue);
-    const target = summary ? "a summary's totals" : "an index's entries";
-    const launched = await launchChanges(storage, runner, repo, collections.map((collection) => ({ target, held: collection, program, reads })), options);
-    if (launched.kind === 'refused') return null;
-    if (launched.kind === 'ended') return launched;
-    const now = new Map(distinct.map((hash, i) => [hash, launched.manifests[i]!]));
-    return { ...launched, kind: 'patched', manifests: held.map((hash) => now.get(hash)!) };
-  });
+): Promise<MovedPatched> {
+  const distinct = [...new Set(held)];
+  const collections = await Promise.all(distinct.map((hash) => DatasetSegments.open(storage, repo, hash)));
+  // Asked where nothing moved too: what an older release cut is not to be kept
+  if (collections.some(({ manifest }) => manifestCutElsewhere(manifest) !== null)) return { kind: 'refused' };
+  if (before === after) return { kind: 'patched', manifests: held, cached: true };
+  const [was, is] = await Promise.all([DatasetSegments.open(storage, repo, before), DatasetSegments.open(storage, repo, after)]);
+  const reads = await Promise.all([unshared(storage, repo, was, is), unshared(storage, repo, is, was)]);
+  const program = summary ? totalsMoved(was.typeValue) : entriesMoved(was.typeValue);
+  const launched = await launchChanges(storage, runner, repo, collections.map((collection) => ({ held: collection, program, reads })), options);
+  if (launched.kind !== 'changed') return launched;
+  const now = new Map(distinct.map((hash, i) => [hash, launched.manifests[i]!]));
+  return { ...launched, kind: 'patched', manifests: held.map((hash) => now.get(hash)!) };
 }
 
 /**

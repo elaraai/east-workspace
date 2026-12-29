@@ -6,13 +6,15 @@
 /**
  * What a runner does with a task whose output is its first input changed
  * (`TaskOutputKindType`'s `patch`, #2141), over any runner: the output is the
- * collection as the program's operations leave it, found by the task and its
- * inputs as any output is; and operations the collection refuses fail the
- * execution with the exit code that says so, which nothing else ends one with.
+ * collection as the program's operations leave it, stored, and found by the task
+ * and its inputs as any output is; operations the collection refuses fail the
+ * execution with the exit code that says so, which nothing else ends one with;
+ * and of the collection no more is read than the operations land in.
  *
  * The program here emits the operations it is given, so a case is a collection
  * and its operations. What the task leaves is held to what the same operations
- * come to on whole values (`verify/delta-model.ts`).
+ * come to on whole values (`verify/delta-model.ts`), once it is found in the
+ * store: the model stores what it comes to there too.
  */
 
 import { describe, it } from 'node:test';
@@ -24,13 +26,16 @@ import {
 } from '@elaraai/east';
 import { RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, type TaskObject } from '@elaraai/e3-types';
 import { DatasetSegments } from '../dataset-open.js';
+import { ObjectNotFoundError } from '../errors.js';
 import type { TaskResult } from '../execution/interfaces.js';
-import { inputsHash } from '../executions.js';
+import { executionReadLog, inputsHash } from '../executions.js';
+import { touchReachable } from '../gc-graph.js';
 import { summaryFold } from '../record-fold.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { datasetWrite } from '../trees.js';
 import { modelPatched } from '../verify/delta-model.js';
 import type { RunnerContext, RunnerSetup } from './default-runner.js';
+import { watchObjects } from './watched-objects.js';
 
 const JobType = StructType({ press: StringType, hours: IntegerType });
 type Job = ValueTypeOf<typeof JobType>;
@@ -112,7 +117,7 @@ export const storeJobs = (storage: StorageBackend, repo: string): Promise<string
 
 /**
  * Registers the contract suite of a task whose output is its first input changed
- * over a runner.
+ * over a runner, which reads and writes the store each case gives it.
  *
  * @param setup - Makes a runner and a fresh repository for each test
  * @param on - The runner the tasks name: e3's own, for what it runs over what is
@@ -131,12 +136,15 @@ export const storeJobs = (storage: StorageBackend, repo: string): Promise<string
  */
 export function outputPatchTests(setup: RunnerSetup, on: TaskObject['runner'] = EAST_C): void {
   describe('a task whose output is its first input changed', () => {
-    /** Runs a collection's operations, over again however often they ran before. */
+    /** Runs a collection's operations, over again however often they ran before. What
+     *  a success names is in the store. */
     const changed = async (
       { runner, storage, repo }: RunnerContext, program: Uint8Array, fold: Uint8Array | null, held: string, operations: string,
     ): Promise<TaskResult & { readonly hash: string }> => {
       const { hash } = await patchedTask(storage, repo, program, fold, on);
-      return { hash, ...await runner.execute(storage, hash, [held, operations], { force: true }) };
+      const result = await runner.execute(storage, hash, [held, operations], { force: true });
+      if (result.state === 'success') assert.equal(await touchReachable(storage, repo, [result.outputHash!]), true, 'its output is stored');
+      return { hash, ...result };
     };
     const jobOps = ({ storage, repo }: RunnerContext, entries: [string, unknown][]): Promise<string> => datasetWrite(storage, repo, byText(entries), JobOpsType);
     const amounts = ({ storage, repo }: RunnerContext, entries: [string, ValueTypeOf<typeof RecordSummaryTotalsType>][]): Promise<string> =>
@@ -190,17 +198,45 @@ export function outputPatchTests(setup: RunnerSetup, on: TaskObject['runner'] = 
       }
     });
 
-    it('fails with an exit code of 4 where the collection refuses its operations, and its record keeps it', async (t) => {
+    it('fails with an exit code of 4 where the collection refuses its operations, its record keeping it and its log saying why', async (t) => {
       const context = await setup(t);
       const { storage, repo } = context;
       const jobs = await storeJobs(storage, repo);
       const operations = await jobOps(context, [[idOf(3), variant('insert', jobOf(3))]]);
       const result = await changed(context, relayOf(JobsType, JobOpsType), null, jobs, operations);
       assert.deepEqual([result.state, result.exitCode], ['failed', 4]);
-      assert.match(result.error ?? '', /Cannot insert key "j-000003" - key already exists with value /);
+      const why = /Cannot insert key "j-000003" - key already exists with value /;
+      assert.match(result.error ?? '', why);
       const record = await storage.refs.executionGet(repo, result.hash, inputsHash([jobs, operations]), result.executionId);
       assert.ok(record?.type === 'failed');
       assert.equal(record.value.exitCode, 4n);
+      assert.match((await executionReadLog(storage, repo, result.hash, inputsHash([jobs, operations]), result.executionId, 'stderr')).data, why);
+    });
+
+    it('reads of the collection only the segments its changes land in, and those beside them; and stopped as it reads one, or finding one gone, is not refused', async (t) => {
+      const context = await setup(t);
+      const { runner, storage, repo } = context;
+      const jobs = await storeJobs(storage, repo);
+      const segments = new Set((await DatasetSegments.open(storage, repo, jobs)).manifest.entries.map((entry) => entry.hash));
+      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
+      const inputs = [jobs, await jobOps(context, [[idOf(9_000), variant('delete', jobOf(9_000))]])];
+      /** Runs it over a store that does this as a segment of the collection is asked for. */
+      const reading = (asked: (segment: string) => void, signal?: AbortSignal): Promise<TaskResult> => runner.execute(
+        watchObjects(storage, (method, object) => { if (segments.has(object) && method !== 'touch') asked(object); }), hash, inputs, { force: true, ...(signal !== undefined && { signal }) },
+      );
+
+      const abort = new AbortController();
+      const stopped = await reading(() => abort.abort(), abort.signal);
+      assert.deepEqual([stopped.state, stopped.cancelled, stopped.exitCode], ['error', true, undefined]);
+
+      // A runner may answer it as a failure of the task's, or raise it
+      const gone = await reading((segment) => { throw new ObjectNotFoundError(segment); }).catch((err: unknown) => err);
+      assert.ok(gone instanceof Error || ((gone as TaskResult).state !== 'success' && (gone as TaskResult).exitCode !== 4), 'one gone');
+
+      const read = new Set<string>();
+      const result = await reading((segment) => read.add(segment));
+      assert.equal(result.state, 'success', result.error);
+      assert.ok(read.size >= 1 && read.size <= 4 && segments.size > 8, `${read.size} of ${segments.size} segments`);
     });
 
     it('fails as any task does where its program raises, or emits another collection\'s operations, and is no failure of its own where it is stopped', async (t) => {
@@ -227,10 +263,11 @@ export function outputPatchTests(setup: RunnerSetup, on: TaskObject['runner'] = 
       const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
       const inputs = [await storeJobs(storage, repo), await jobOps(context, edits(20))];
       const first = await runner.execute(storage, hash, inputs);
+      assert.ok(first.outputHash !== undefined, first.error);
+      assert.equal(await touchReachable(storage, repo, [first.outputHash]), true, 'its output is stored');
       const again = await runner.execute(storage, hash, inputs);
       const forced = await runner.execute(storage, hash, inputs, { force: true });
       assert.deepEqual([first.cached, again.cached, forced.cached], [false, true, false]);
-      assert.ok(first.outputHash !== undefined && first.outputHash !== null, first.error);
       assert.deepEqual([again.outputHash, forced.outputHash], [first.outputHash, first.outputHash]);
       assert.equal(again.executionId, first.executionId);
     });

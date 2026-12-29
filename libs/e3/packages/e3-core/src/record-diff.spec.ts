@@ -21,7 +21,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import {
@@ -385,12 +385,18 @@ describe('a load that changes the indexes its rows changed, whatever happens to 
     const { readObject, readHead } = gcObjectReaders(storage, repo);
     return markReachable(readObject, new Set([hash]), { readHead });
   };
-  /** Asserts the store holds every object a workspace's record names. */
-  async function assertStored(ws: string, what: string): Promise<void> {
+  /** The objects a workspace's record names that the store does not hold. */
+  async function goneOf(ws: string): Promise<string[]> {
     const names = [...await reached((await refOf(ws, 'shifts')).hash)];
     const stored = await storage.objects.touch(repo, names);
-    assert.deepEqual(names.filter((_, i) => !stored[i]), [], `${what}: the record names nothing that is gone`);
+    return names.filter((_, i) => !stored[i]);
   }
+  /** Asserts the store holds every object a workspace's record names. */
+  const assertStored = async (ws: string, what: string): Promise<void> => {
+    assert.deepEqual(await goneOf(ws), [], `${what}: the record names nothing that is gone`);
+  };
+  /** What a load says it builds over every row, since it could not work out what changed of it. */
+  const built = (said: readonly string[]): string[] => said.flatMap((text) => /^e3: building (.*) of 'shifts\.erp' over every row, /.exec(text)?.[1] ?? []);
   /** Every row of a source on another press for other hours, and so many other rows. */
   const everyRow = (count: number): Rows => new Map([...rowsOf(count, 30)].map(([id, { press }]) => [id, shift(press, 20 + ++made)]));
 
@@ -476,6 +482,38 @@ describe('a load that changes the indexes its rows changed, whatever happens to 
       }
     });
 
+    it(`${kind}: sums the totals again where they refuse what a Save moved, and ends where taking it in fails`, async () => {
+      const ws = await workspace();
+      const totals = async (): Promise<string> => ((await stateOf(ws, 'shifts')).indexes.get('totals')!.merged as { value: string }).value;
+      /** Loads beside a Save that lands as it commits, the launch that takes the Save in ending so. */
+      const beside = async (delivery: Rows, end?: Partial<TaskResult>): Promise<RecordLoadOutcome> => {
+        let landed = false;
+        const { outcome, ran } = await load(ws, source, delivery, { ends: (at) => (at === count + 1 ? end : undefined) }, {
+          beforeCommit: async () => { if (!landed) { landed = true; await save(ws, true); } return true; },
+        });
+        assert.ok(ran.length > count, 'the Save was taken in');
+        return outcome;
+      };
+
+      const first = next(source);
+      assert.equal((await beside(first.delivery, { exitCode: UNIT_REFUSED_EXIT_CODE })).kind, 'committed');
+      await assertHolds(ws, source, first.rows, 'refused');
+
+      // The source's own part is wrong and the totals are right, so a sum of the parts would be wrong
+      const was = await stateOf(ws, 'shifts');
+      const second = next(source, first.rows);
+      assert.equal((await load(ws, source, second.delivery)).outcome.kind, 'committed');
+      await forge(ws, (state) => mended(state, was, { parts: [source] }));
+      const third = next(source, second.rows);
+      const ended = await beside(third.delivery, FAILED);
+      assert.equal(ended.kind === 'failed' ? ended.stderr : ended.kind, `merging summary index: ${FAILED.error}`);
+      assert.equal((await load(ws, source, third.delivery)).outcome.kind, 'committed', 'taken up');
+      const left = await totals();
+      assert.equal((await recordReindex(storage, runner, repo, ws, 'shifts', { actor: 'test:reindex' })).kind, 'committed');
+      assert.equal(await totals(), left, 'the totals were right');
+      await assertHolds(ws, source, third.rows, 'failed');
+    });
+
     it(`${kind}: lands beside Saves that never stop, and runs its program once`, async () => {
       const ws = await workspace();
       let held = FIRST[source];
@@ -545,7 +583,7 @@ describe('a load that changes the indexes its rows changed, whatever happens to 
     });
   }
 
-  it('a source.loadDiff: builds over every row an index a failed step was to say the changes of, or to make them', async () => {
+  it('a source.loadDiff: builds over every row an index a failed step was to say the changes of, or to make them, and says so', async () => {
     const ws = await workspace();
     // Nothing stands in for its own program
     const { outcome: ended } = await load(ws, 'erp', next('erp').rows, { ends: (at) => (at === 1 ? FAILED : undefined) });
@@ -554,11 +592,14 @@ describe('a load that changes the indexes its rows changed, whatever happens to 
     let rows = FIRST.erp;
     for (let at = 2; at <= 10; at++) {
       rows = next('erp', rows).rows;
-      const { outcome, ran } = await load(ws, 'erp', rows, { ends: (of) => (of === at ? FAILED : undefined) });
+      const said: string[] = [];
+      const { outcome, ran } = await load(ws, 'erp', rows, { ends: (of) => (of === at ? FAILED : undefined) }, { onStderr: (text) => said.push(text) });
       assert.equal(outcome.kind, 'committed', `at ${at}`);
       // The rows are compared for both indexes, and the rest is of one
-      const { built } = await waysOf(ws, 'shifts', 'erp', ran);
-      assert.equal(built.length, at <= 3 ? 2 : 1, `at ${at}: ${built.join(', ')}`);
+      const ways = await waysOf(ws, 'shifts', 'erp', ran);
+      assert.equal(ways.built.length, at <= 3 ? 2 : 1, `at ${at}: ${ways.built.join(', ')}`);
+      assert.deepEqual(built(said), at <= 3 ? ['the indexes'] : [`index '${ways.built[0]}'`], `at ${at}`);
+      assert.ok(said.some((text) => text.endsWith(`: ${FAILED.error}\n`)), `at ${at}: it says why`);
       await assertHolds(ws, 'erp', rows, `at ${at}`);
     }
 
@@ -578,20 +619,43 @@ describe('a load that changes the indexes its rows changed, whatever happens to 
       "a summary's totals of every source": ({ indexes }) => (indexes.get('totals')!.merged as { value: string }).value,
     };
     for (const [of, manifestIn] of Object.entries(held)) {
-      for (const manifest of [false, true]) {
-        const what = `${of}, ${manifest ? 'the manifest' : 'every segment'}`;
+      for (const lost of ['every segment', 'the manifest', 'what its manifest holds']) {
+        const what = `${of}, ${lost}`;
         const at = manifestIn(await stateOf(ws, 'shifts'));
         const { entries } = (await DatasetSegments.open(storage, repo, at)).manifest;
-        for (const hash of manifest ? [at] : entries.map((entry) => entry.hash)) rmSync(objectPath(repo, hash));
+        for (const hash of lost === 'every segment' ? entries.map((entry) => entry.hash) : [at]) rmSync(objectPath(repo, hash));
+        if (lost === 'what its manifest holds') writeFileSync(objectPath(repo, at), '');
         // In a process that has read none of it before
         storage = new LocalStorage(dirname(repo));
         rows = next('erp', rows).rows;
-        const { outcome } = await load(ws, 'erp', rows);
+        const said: string[] = [];
+        const { outcome } = await load(ws, 'erp', rows, {}, { onStderr: (text) => said.push(text) });
         assert.equal(outcome.kind, 'committed', `${what}: ${outcome.kind === 'failed' ? outcome.stderr : outcome.kind}`);
+        assert.deepEqual(built(said), [of === "the source's rows" ? 'the indexes' : `index '${of.endsWith('an index') ? 'by_press' : 'totals'}'`], what);
         await assertStored(ws, what);
         await assertHolds(ws, 'erp', rows, what);
       }
     }
+  });
+
+  it('a source.loadDiff: leaves a part of an index that is gone where it changes nothing in it, and a reindex mends it', async () => {
+    const ws = await workspace();
+    let rows = rowsOf(6_000, 30);
+    assert.equal((await load(ws, 'erp', rows)).outcome.kind, 'committed');
+    const { entries } = (await DatasetSegments.open(storage, repo, (await stateOf(ws, 'shifts')).indexes.get('by_press')!.sources.get('erp')!)).manifest;
+    assert.ok(entries.length > 1);
+    rmSync(objectPath(repo, entries[0]!.hash));
+    storage = new LocalStorage(dirname(repo));
+
+    // A row on the last of the presses, whose entry is the index's last
+    rows = withRows(rows, [['z-last', shift('P9', 3)]]);
+    const { outcome, ran } = await load(ws, 'erp', rows);
+    assert.equal(outcome.kind, 'committed', outcome.kind === 'failed' ? outcome.stderr : outcome.kind);
+    assert.deepEqual((await waysOf(ws, 'shifts', 'erp', ran)).built, []);
+    assert.deepEqual(await goneOf(ws), [entries[0]!.hash]);
+    assert.equal((await recordReindex(storage, runner, repo, ws, 'shifts', { actor: 'test:reindex' })).kind, 'committed');
+    await assertStored(ws, 'reindexed');
+    await assertHolds(ws, 'erp', rows, 'reindexed');
   });
 
   it('leaves a part or a total that is wrong as wrong as it was where it changes it, and right where it builds it', async () => {

@@ -454,9 +454,10 @@ export type SummaryReconciled =
  *
  * Changes are added one after another, and a total may pass the largest Integer,
  * or below nothing, before another brings it back; or the totals changed may be
- * wrong, or the store have lost some of them. So where what moved cannot be added
- * they are made again whole, from each source's own, by
- * {@link mergeSummaryManifests}.
+ * wrong. So where the totals refuse what moved they are made again whole, from
+ * each source's own, by {@link mergeSummaryManifests}. A launch that ends any other
+ * way says nothing of them, and a source's own may be what is wrong: so nothing is
+ * made of it, and how it ended is the answer.
  *
  * @param storage - Storage backend
  * @param runner - Task runner
@@ -505,7 +506,7 @@ export async function reconcileSummaryMerged(
       continue;
     }
     const patched = await patchMoved(storage, runner, repo, { summary: true, before, after, held: [merged] }, options);
-    if (patched === null) return summed();
+    if (patched.kind === 'refused') return summed();
     if (patched.kind === 'ended') return (await endOf(storage, repo, patched.taskHash, patched.inputsHash, patched.execution))!;
     merged = patched.manifests[0]!;
     ran.push(patched);

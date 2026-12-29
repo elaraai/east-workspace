@@ -6,8 +6,7 @@
 /**
  * A task whose output is its first input changed (`TaskOutputKindType`'s
  * `patch`, #2141): its contract suite (`contract/output-patch.ts`) on every stock
- * runner this machine has and in memory, and what it reads of the collection
- * there.
+ * runner this machine has and in memory.
  *
  * And what is this machine's own: how an execution ends whose runner's process
  * and what it recorded say two things; and how its output is looked for.
@@ -29,7 +28,7 @@ import { executionReadLog, inputsHash } from '../executions.js';
 import { gcObjectReaders, markReachable } from '../gc-graph.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { LocalStorage } from '../storage/local/index.js';
-import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, stockRuntimesOnPath, watchObjects } from '../test-helpers.js';
+import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, stockRuntimesOnPath } from '../test-helpers.js';
 import { datasetWrite } from '../trees.js';
 import { InProcessUnitRunner } from '../verify/sim-runner.js';
 import { isSplitTask } from './engine.js';
@@ -78,27 +77,6 @@ describe('a task whose output is its first input changed, on this machine', () =
   });
   const jobOps = (entries: [string, unknown][]): Promise<string> => datasetWrite(storage, repo, byText(entries), JobOpsType);
 
-  for (const [name, on, runnerOf] of HELD) {
-    it(`reads of the collection only the segments its changes land in, and those beside them, and is stopped as it reads them, ${name}`, async () => {
-      const { manifest } = await DatasetSegments.open(storage, repo, jobs);
-      const segments = new Set(manifest.entries.map((entry) => entry.hash));
-      const { hash } = await patchedTask(storage, repo, relayOf(JobsType, JobOpsType), null, on);
-      const inputs = [jobs, await jobOps([[idOf(9_000), variant('delete', jobOf(9_000))]])];
-      const runner = runnerOf(repo);
-
-      const abort = new AbortController();
-      const stopping = watchObjects(storage, (method, object) => { if (segments.has(object) && method !== 'touch') abort.abort(); });
-      const stopped = await runner.execute(stopping, hash, inputs, { force: true, signal: abort.signal });
-      assert.deepEqual([stopped.state, stopped.cancelled, stopped.exitCode], ['error', true, undefined], 'which is no refusal');
-
-      const asked = new Set<string>();
-      const watched = watchObjects(storage, (method, object) => { if (segments.has(object) && method !== 'touch') asked.add(object); });
-      const result = await runner.execute(watched, hash, inputs, { force: true });
-      assert.equal(result.state, 'success', result.error);
-      assert.ok(asked.size >= 1 && asked.size <= 4 && segments.size > 8, `${asked.size} of ${segments.size} segments`);
-    });
-  }
-
   it('ends as its runner recorded it, whatever ended the process after, and is refused only where that is recorded', {
     skip: process.platform === 'win32' ? 'the runner is a shell script' : false,
   }, async () => {
@@ -108,7 +86,6 @@ describe('a task whose output is its first input changed, on this machine', () =
       writeFileSync(file, ['#!/bin/sh', does.replace('RUN', `${JSON.stringify(eastCBinary())} "$@"`), ''].join('\n'), { mode: 0o755 });
       return new LocalTaskRunner(repo, undefined, { env: { ...process.env, EAST_C_BINARY: file } });
     };
-    const [killed, silent, says4] = [scripted('killed', 'RUN\nkill -9 $$'), scripted('silent', 'exit 4'), scripted('says-4', 'RUN\nexit 4')];
     const relay = relayOf(JobsType, JobOpsType);
     const good = await jobOps(edits(70));
     const bad = await jobOps([[idOf(3), variant('insert', jobOf(3))]]);
@@ -121,28 +98,34 @@ describe('a task whose output is its first input changed, on this machine', () =
       return { result, record, log: data };
     };
 
-    const done = await run(killed, relay, good);
-    assert.equal(done.result.state, 'success', done.result.error);
-
-    // What it recorded is why it failed, and by it the code
-    for (const [program, operations, code, why] of [
-      [relay, bad, 4, /Conflict: job 0: Cannot insert key "j-000003" - key already exists/],
-      [raises(), good, 1, /Error: the job is locked/],
+    // By a signal, by the exit an abort is on Windows, and by each code that says another thing
+    for (const [end, says] of [
+      ['kill -9 $$', 'runner killed by SIGKILL'], ...[0, 1, 2, 3, 4].map((code) => [`exit ${code}`, `the runner exited ${code}`] as const),
     ] as const) {
-      const { result, record, log } = await run(killed, program, operations);
-      assert.deepEqual([result.state, result.exitCode], ['failed', code]);
-      assert.match(result.error ?? '', why);
-      assert.ok(record?.type === 'failed');
-      assert.equal(record.value.exitCode, BigInt(code));
-      assert.match(log, /e3: runner killed by SIGKILL, once it had recorded how its unit ended: /);
+      const runner = scripted(end.replaceAll(/\W/g, ''), `RUN\n${end}`);
+      const done = await run(runner, relay, good);
+      assert.equal(done.result.state, 'success', `${end}: ${done.result.error}`);
+
+      // What it recorded is why it failed, and by it the code
+      for (const [program, operations, code, why] of [
+        [relay, bad, 4, /Conflict: job 0: Cannot insert key "j-000003" - key already exists/],
+        [raises(), good, 1, /Error: the job is locked/],
+      ] as const) {
+        const { result, record, log } = await run(runner, program, operations);
+        assert.deepEqual([result.state, result.exitCode], ['failed', code], end);
+        assert.match(result.error ?? '', why, end);
+        assert.ok(record?.type === 'failed');
+        assert.equal(record.value.exitCode, BigInt(code), end);
+        assert.equal(log.includes(`e3: ${says}, once it had recorded how its unit ended: `), end !== `exit ${code}`, end);
+      }
     }
 
-    // And nothing says the collection refused it but that
-    for (const [name, runner, operations] of [['nothing recorded', silent, bad], ['recorded ok', says4, good]] as const) {
-      const { result, record } = await run(runner, relay, operations);
-      assert.deepEqual([result.state, result.exitCode], ['error', undefined], name);
-      assert.equal(result.error, 'the runner exited 4 without recording that its unit was refused', name);
-      assert.equal(record?.type, 'error', name);
+    // With nothing recorded, a code that says how a unit ended is an error, with the runner's last words
+    for (const code of [0, 4]) {
+      const { result, record, log } = await run(scripted(`silent${code}`, `echo no luck >&2; exit ${code}`), relay, bad);
+      assert.deepEqual([result.state, result.exitCode, record?.type], ['error', undefined, 'error']);
+      assert.match(result.error ?? '', new RegExp(`^the runner exited ${code} without recording how its unit ended${code === 0 ? '$' : '\\nExit code: 4\\nstderr:\\nno luck'}`));
+      assert.match(log, /^no luck\n.*it ran task /s);
     }
   });
 

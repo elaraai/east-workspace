@@ -26,11 +26,12 @@ import {
   DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryTotalsType, encodeCollectionManifest, encodeDatasetBlob, mutationDeltaType, type DeltaTarget,
 } from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
+import { ObjectNotFoundError } from './errors.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import type { TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 import { DeltaConflictError, ExternalSourceWriteError, type CompositeDeltaResult, type CompositeDeltaState } from './record-apply.js';
 import {
-  patchMoved, patchSource, unshared, type CollectionMoved, type LaunchEnded, type MovedPatched, type SourcePatched,
+  patchMoved, patchSource, unshared, type CollectionMoved, type MovedPatched, type SourcePatched,
 } from './record-patch.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import { LocalStorage } from './storage/local/index.js';
@@ -339,7 +340,7 @@ describe("a load's delta, applied by launches", () => {
     const entry = (source: 'erp' | 'own', i: number, hours = BigInt(i % 9)): EntryOf => [{ ik: { press: pressOf(i % PRESSES) }, k: variant(source, idOf(i)) }, hours];
     const total = (i: number, count: bigint): [ValueTypeOf<typeof LoadKeyType>, Totals] => [{ ik: { press: pressOf(i) }, k: null }, { count, ms: 0n }];
     const range = (from: number, to: number): number[] => Array.from({ length: to - from }, (_, i) => from + i);
-    const moved = (of: CollectionMoved, options?: TaskExecuteOptions): Promise<MovedPatched | LaunchEnded | null> => {
+    const moved = (of: CollectionMoved, options?: TaskExecuteOptions): Promise<MovedPatched> => {
       launches = [];
       return patchMoved(storage, counted, repo, of, options);
     };
@@ -348,7 +349,7 @@ describe("a load's delta, applied by launches", () => {
     async function become(of: CollectionMoved, wanted: readonly string[]): Promise<number> {
       for (const bytes of [undefined, '32768', '64']) {
         const answer = await withEnv({ E3_TEST_PIECE_BYTES: bytes }, () => moved(of));
-        assert.ok(answer?.kind === 'patched', said());
+        assert.ok(answer.kind === 'patched', said());
         assert.deepEqual(answer.manifests, wanted, `pieces of ${bytes ?? 'the usual size'}`);
         if (bytes === undefined) assert.equal(launches.length, new Set(of.held).size, 'a launch a collection');
       }
@@ -392,7 +393,7 @@ describe("a load's delta, applied by launches", () => {
       await become({ summary: true, before, after, held: [before, every] }, [after, wanted]);
       // Collections that are one are changed once
       const twice = await moved({ summary: true, before, after, held: [before, before] });
-      assert.ok(twice?.kind === 'patched');
+      assert.ok(twice.kind === 'patched');
       assert.deepEqual([twice.manifests, launches.length], [[after, after], 1]);
     });
 
@@ -403,37 +404,38 @@ describe("a load's delta, applied by launches", () => {
       assert.equal(launches.length, 0);
     });
 
-    it('is not done to one that does not hold what moved, which its launch says, nor to one an older release cut, by no launch', async () => {
+    it('is refused by one that does not hold what moved, which its launch says, and by one an older release cut, by no launch', async () => {
       const [before, after] = [await store(ByPressType, [entry('erp', 1), entry('erp', 2)]), await store(ByPressType, [entry('erp', 1, 8n)])];
-      assert.equal(await moved({ summary: false, before, after, held: [await store(ByPressType, [entry('erp', 1)])] }), null);
+      assert.deepEqual(await moved({ summary: false, before, after, held: [await store(ByPressType, [entry('erp', 1)])] }), { kind: 'refused' });
       assert.match(said(), /Cannot delete key /);
-      assert.equal(await moved({
+      assert.deepEqual(await moved({
         summary: true, before: await store(LoadType, [total(1, 4n)]), after: await store(LoadType, []), held: [await store(LoadType, [total(1, 3n)])],
-      }), null);
+      }), { kind: 'refused' });
       assert.match(said(), /fewer than no rows/);
 
       const { manifest } = await DatasetSegments.open(storage, repo, before);
       const older = await storage.objects.write(repo, encodeCollectionManifest({ ...manifest, rule: 'an older rule' }));
       for (const now of [after, before]) {
-        assert.equal(await moved({ summary: false, before, after: now, held: [older] }), null, now === before ? 'though nothing moved' : '');
+        assert.deepEqual(await moved({ summary: false, before, after: now, held: [older] }), { kind: 'refused' }, now === before ? 'though nothing moved' : '');
         assert.equal(launches.length, 0);
       }
     });
 
-    it('is not done to one the store has lost a part of, nor from one', async () => {
+    it('fails, and is not refused, where the store has lost a part of one, or of what moved', async () => {
       const lost = async (hash: string): Promise<string> => {
         for (const { hash: segment } of (await DatasetSegments.open(storage, repo, hash)).manifest.entries) rmSync(objectPath(repo, segment));
         return hash;
       };
       const [before, after, other] = await Promise.all([[entry('erp', 51)], [entry('erp', 52)], [entry('erp', 51), entry('own', 53)]].map((held) => store(ByPressType, held)));
       const stored = { before: before!, after: after! };
-      assert.equal(await moved({ summary: false, ...stored, held: [await lost(other!)] }), null);
-      assert.ok(launches.every(({ state }) => state !== 'success'), 'its launch did not find it');
-      assert.equal(await moved({ summary: false, ...stored, after: await lost(after!), held: [before!] }), null);
+      // The patch asks for its segments as it runs, and what moved is staged before it does
+      const answer = await moved({ summary: false, ...stored, held: [await lost(other!)] });
+      assert.ok(answer.kind === 'ended' && answer.execution.state !== 'success' && answer.execution.cancelled !== true, answer.kind);
+      await assert.rejects(moved({ summary: false, ...stored, after: await lost(after!), held: [before!] }), ObjectNotFoundError);
       // Its manifest gone, there is nothing to launch
       const gone = 'f'.repeat(64);
       for (const of of [{ ...stored, held: [gone] }, { ...stored, before: gone, held: [before!] }]) {
-        assert.equal(await moved({ summary: false, ...of }), null);
+        await assert.rejects(moved({ summary: false, ...of }), ObjectNotFoundError);
         assert.equal(launches.length, 0);
       }
     });
@@ -441,7 +443,7 @@ describe("a load's delta, applied by launches", () => {
     it('answers a launch that was stopped with its execution', async () => {
       const [before, after] = [await store(ByPressType, [entry('erp', 41)]), await store(ByPressType, [entry('erp', 42)])];
       const answer = await moved({ summary: false, before, after, held: [before] }, { signal: AbortSignal.abort() });
-      assert.ok(answer?.kind === 'ended' && answer.execution.cancelled === true);
+      assert.ok(answer.kind === 'ended' && answer.execution.cancelled === true);
     });
 
     it('reads no segment in this process, though the segments that differ lie apart', async () => {
@@ -450,7 +452,7 @@ describe("a load's delta, applied by launches", () => {
       const after = await store(ByPressType, was.map((of, i) => (i % 1_500 === 3 ? entry('erp', i, 77n) : of)));
       const read = await segmentsRead([before, after], async (on, runner) => {
         const answer = await patchMoved(on, runner, repo, { summary: false, before, after, held: [before] });
-        assert.ok(answer?.kind === 'patched');
+        assert.ok(answer.kind === 'patched');
         assert.deepEqual(answer.manifests, [after]);
       });
       assert.deepEqual(read, []);

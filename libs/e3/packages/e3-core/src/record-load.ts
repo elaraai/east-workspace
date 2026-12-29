@@ -26,9 +26,10 @@
  *      are the ones held, changed by what its rows changed of them, and a
  *      summary's totals of every source beside its own (`record-diff.ts`): so it
  *      costs what it changes too, but for its rows. Where that would run an
- *      index's program over as many rows as there are, or a change does not fit
- *      or cannot be worked out, and for a `source.load`, an index is built over
- *      `[newSourcePrimary]`. No sibling source's is read.
+ *      index's program over as many rows as there are, or a change does not fit,
+ *      or a step of it fails, and for a `source.load`, an index is built over
+ *      `[newSourcePrimary]`, which needs nothing the record holds. No sibling
+ *      source's is read.
  *   3. Stage 3 (summary merges): merges per-source summaries via
  *      {@link mergeSummaryManifests} for each summary whose own part was built.
  *
@@ -363,6 +364,8 @@ export interface RecordLoadOptions {
   readonly maxLogBytes?: number;
   /** Runner callbacks forwarded to `TaskRunner.execute`. */
   readonly onStdout?: (data: string) => void;
+  /** Told too, a line that begins `e3:`, of an index built over every row since a
+   *  step failed that was to say what changed of it, and why. */
   readonly onStderr?: (data: string) => void;
   readonly onPartitionProgress?: (progress: PartitionProgress) => void;
   readonly onWaiting?: (needs: number | null) => void;
@@ -1090,12 +1093,29 @@ export async function recordLoad(
         if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
           return { kind: 'conflict', attempts: attempts.count };
         }
+        /** Work over what the record holds of the source, which a build over every row
+         *  needs none of: `null` where it failed, whatever was wrong, and the load says
+         *  what. A stop is no failure. */
+        const orBuilt = async <T extends { readonly kind: string }>(what: string, work: Promise<T | LaunchEnded | null>): Promise<T | LaunchEnded | null> => {
+          let why: string;
+          try {
+            const answer = await work;
+            if (answer?.kind !== 'ended') return answer;
+            const { taskHash, inputsHash: inHash, execution } = answer as LaunchEnded;
+            if (execution.cancelled === true || execution.handedBack !== undefined) return answer;
+            why = await readFailureStderr(storage, repo, taskHash, inHash, execution.executionId, execution.error, maxLogBytes);
+          } catch (err) {
+            why = err instanceof Error ? err.message : String(err);
+          }
+          opts.onStderr?.(`e3: building ${what} of '${recordName}.${sourceName}' over every row, since working out what changed failed: ${why.trimEnd()}\n`);
+          return null;
+        };
         const stage2End = await bounded(async (all, timedOut) => {
           const stopped = async ({ taskHash, inputsHash: inHash, execution }: LaunchEnded): Promise<RecordLoadOutcome> =>
             (await endOf(execution, taskHash, inHash, timedOut))!;
           // A `source.loadDiff` whose rows are mostly as they were changes the indexes held
           const rows = mode === 'patch' ? null
-            : await rowsMoved(storage, runner, repo, { held: baseSourcePrimary, written: newSourcePrimary! }, stageOptions(all));
+            : await orBuilt('the indexes', rowsMoved(storage, runner, repo, { held: baseSourcePrimary, written: newSourcePrimary! }, stageOptions(all)));
           if (rows?.kind === 'ended') return stopped(rows);
           if (rows !== null) ran.push(rows);
           return runTogether(indexNames, OBJECT_CONCURRENCY, all, async (idxName, shared) => {
@@ -1103,7 +1123,7 @@ export async function recordLoad(
             if (rows !== null) {
               const { sources, merged } = baseState.indexes.get(idxName)!;
               const held = { own: sources.get(sourceName)!, ...(merged.type === 'some' && { merged: merged.value }) };
-              const changed = await indexMoved(storage, runner, repo, idxName, indexObj, held, rows, stageOptions(shared));
+              const changed = await orBuilt(`index '${idxName}'`, indexMoved(storage, runner, repo, indexObj, held, rows, stageOptions(shared)));
               if (changed?.kind === 'ended') return stopped(changed);
               if (changed !== null) {
                 ran.push(changed);

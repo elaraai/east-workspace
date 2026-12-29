@@ -19,10 +19,10 @@
  * An index is built over every row where that runs its program over no more of
  * them: the rows that differ, as they were and as they are, against all of them.
  * Both count the same work, so neither is weighed against a number of ours. It is
- * built so too where a change cannot be told or does not fit: the rows or the
- * index lie in segments an older release cut, the index does not hold what its
- * rows gave it, or a step over what the record holds fails, as where the store has
- * lost an object of it ({@link whereItCan}).
+ * built so too where a change does not fit: the rows or the index lie in segments
+ * an older release cut, or the index does not hold what its rows gave it. A step
+ * that fails is answered as it ended: the load, which has every row, goes on
+ * without (`record-load.ts`).
  *
  * Portable: it reaches nothing of Node.
  *
@@ -39,7 +39,7 @@ import { computeHash } from './objects.js';
 import { entriesMoved, rowsNotIn, totalsMoved } from './record-delta-programs.js';
 import { indexBuildTask } from './record-indexes.js';
 import { executeWhole, patchTask, storedTask } from './record-launch.js';
-import { patchMoved, unshared, whereItCan, type LaunchEnded } from './record-patch.js';
+import { patchMoved, unshared, type LaunchEnded } from './record-patch.js';
 import { manifestCutElsewhere } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
@@ -72,8 +72,9 @@ function rowsTask(program: Uint8Array): Uint8Array {
  * @param options - Each execution's options
  * @returns The rows that went and those that came; or `null` where the source's
  *   indexes are to be built over every row, since as many went and came as there
- *   are, or the rows held are not cut as this release cuts them, or they cannot be
- *   compared ({@link whereItCan}); or the comparison that was stopped
+ *   are, or the rows held are not cut as this release cuts them; or the comparison
+ *   that did not succeed
+ * @throws {Error} When the rows held cannot be opened
  *
  * @example
  * ```ts
@@ -81,26 +82,24 @@ function rowsTask(program: Uint8Array): Uint8Array {
  * if (moved?.kind === 'moved') moved.came; // the rows that are new, or changed
  * ```
  */
-export function rowsMoved(
+export async function rowsMoved(
   storage: StorageBackend, runner: Pick<TaskRunner, 'execute'>, repo: string,
   { held, written }: { readonly held: string; readonly written: string }, options: TaskExecuteOptions = {},
 ): Promise<RowsMoved | LaunchEnded | null> {
-  return whereItCan(async () => {
-    const [was, is] = await Promise.all([DatasetSegments.open(storage, repo, held), DatasetSegments.open(storage, repo, written)]);
-    // At least as many rows went or came as the two counts differ by
-    if (Math.abs(is.elementCount - was.elementCount) >= is.elementCount) return null;
-    if (manifestCutElsewhere(was.manifest) !== null) return null;
+  const [was, is] = await Promise.all([DatasetSegments.open(storage, repo, held), DatasetSegments.open(storage, repo, written)]);
+  // At least as many rows went or came as the two counts differ by
+  if (Math.abs(is.elementCount - was.elementCount) >= is.elementCount) return null;
+  if (manifestCutElsewhere(was.manifest) !== null) return null;
 
-    const [{ stored: older }, { stored: newer }] = await Promise.all([unshared(storage, repo, was, is), unshared(storage, repo, is, was)]);
-    const program = rowsNotIn(is.typeValue);
-    const [, taskHash] = await storage.objects.writeMany(repo, [program, rowsTask(program)]);
-    const compared = await runBoth(storage, runner, repo, 'the rows', taskHash!, [[older.hash, newer.hash], [newer.hash, older.hash]], options);
-    if (compared.kind === 'ended') return compared;
-    const [went, came] = compared.outputs;
-    const [gone, come] = await Promise.all([DatasetSegments.open(storage, repo, went), DatasetSegments.open(storage, repo, came)]);
-    if (gone.elementCount + come.elementCount >= is.elementCount) return null;
-    return { ...ranTogether([compared]), kind: 'moved', went, came };
-  });
+  const [{ stored: older }, { stored: newer }] = await Promise.all([unshared(storage, repo, was, is), unshared(storage, repo, is, was)]);
+  const program = rowsNotIn(is.typeValue);
+  const [, taskHash] = await storage.objects.writeMany(repo, [program, rowsTask(program)]);
+  const compared = await runBoth(storage, runner, repo, taskHash!, [[older.hash, newer.hash], [newer.hash, older.hash]], options);
+  if (compared.kind === 'ended') return compared;
+  const [went, came] = compared.outputs;
+  const [gone, come] = await Promise.all([DatasetSegments.open(storage, repo, went), DatasetSegments.open(storage, repo, came)]);
+  if (gone.elementCount + come.elementCount >= is.elementCount) return null;
+  return { ...ranTogether([compared]), kind: 'moved', went, came };
 }
 
 /** An index a source's rows changed. */
@@ -123,51 +122,49 @@ export interface IndexMoved extends WorkRan {
  * @param storage - Storage backend
  * @param runner - Task runner
  * @param repo - Repository identifier
- * @param name - The index
- * @param index - Its object
+ * @param index - The index's object
  * @param held - The manifests the record holds of it: the source's part, and a
  *   summary's totals of every source
  * @param rows - The rows that went, and those that came
  * @param options - Each execution's options
  * @returns The index as the rows leave it; or `null` where it does not take the
- *   change, or that cannot be worked out ({@link whereItCan}), and it is to be built
- *   over every row; or the step that was stopped
+ *   change, and is to be built over every row; or the step that did not succeed
+ * @throws {Error} When the index held cannot be opened
  *
  * @example
  * ```ts
- * const changed = await indexMoved(storage, runner, repo, 'by_status', index, { own }, moved, { signal });
+ * const changed = await indexMoved(storage, runner, repo, index, { own }, moved, { signal });
  * if (changed?.kind === 'moved') changed.own; // the source's part of the index
  * ```
  */
-export function indexMoved(
+export async function indexMoved(
   storage: StorageBackend, runner: Pick<TaskRunner, 'execute'>, repo: string,
-  name: string, index: RecordIndexObject, held: { readonly own: string; readonly merged?: string }, rows: RowsMoved, options: TaskExecuteOptions = {},
+  index: RecordIndexObject, held: { readonly own: string; readonly merged?: string }, rows: RowsMoved, options: TaskExecuteOptions = {},
 ): Promise<IndexMoved | LaunchEnded | null> {
-  return whereItCan(async () => {
-    const taskHash = await storage.objects.write(repo, encodeTaskObject(indexBuildTask(index)));
-    const built = await runBoth(storage, runner, repo, name, taskHash, [[rows.went], [rows.came]], options);
-    if (built.kind === 'ended') return built;
-    const [before, after] = built.outputs;
-    const patched = await patchMoved(storage, runner, repo, {
-      summary: index.form.type === 'summary', before, after, held: [held.own, ...(held.merged === undefined ? [] : [held.merged])],
-    }, options);
-    if (patched?.kind !== 'patched') return patched;
-    const [own, merged] = patched.manifests;
-    return { ...ranTogether([built, patched]), kind: 'moved', own: own!, ...(merged !== undefined && { merged }) };
-  });
+  const taskHash = await storage.objects.write(repo, encodeTaskObject(indexBuildTask(index)));
+  const built = await runBoth(storage, runner, repo, taskHash, [[rows.went], [rows.came]], options);
+  if (built.kind === 'ended') return built;
+  const [before, after] = built.outputs;
+  const patched = await patchMoved(storage, runner, repo, {
+    summary: index.form.type === 'summary', before, after, held: [held.own, ...(held.merged === undefined ? [] : [held.merged])],
+  }, options);
+  if (patched.kind === 'refused') return null;
+  if (patched.kind === 'ended') return patched;
+  const [own, merged] = patched.manifests;
+  return { ...ranTogether([built, patched]), kind: 'moved', own: own!, ...(merged !== undefined && { merged }) };
 }
 
 /** Runs a task over two sets of inputs side by side: both outputs, whole; or the
  *  first execution that did not succeed, the other stopped. */
 async function runBoth(
-  storage: StorageBackend, runner: Pick<TaskRunner, 'execute'>, repo: string, target: string, taskHash: string,
+  storage: StorageBackend, runner: Pick<TaskRunner, 'execute'>, repo: string, taskHash: string,
   inputs: readonly [string[], string[]], options: TaskExecuteOptions,
 ): Promise<(WorkRan & { readonly kind: 'ran'; readonly outputs: readonly [string, string] }) | LaunchEnded> {
   const results: [TaskResult?, TaskResult?] = [];
   const ended = await runTogether([0, 1] as const, inputs.length, options, async (side, shared): Promise<LaunchEnded | undefined> => {
     const execution = await executeWhole(storage, runner, repo, taskHash, inputs[side], [], { ...options, ...shared });
     if (execution.state !== 'success' || execution.outputHash === undefined) {
-      return { kind: 'ended', target, taskHash, inputsHash: inputsHash(inputs[side]), execution };
+      return { kind: 'ended', taskHash, inputsHash: inputsHash(inputs[side]), execution };
     }
     results[side] = execution;
     return undefined;
