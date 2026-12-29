@@ -36,8 +36,8 @@ def fs_read_file(path: str) -> str:
         RuntimeError: If the file cannot be read or is not valid UTF-8.
     """
     try:
-        # newline="" reads and writes text as its bytes, as every other runner does;
-        # without it python turns "\r\n" and "\r" into "\n" as it reads
+        # newline="" keeps every line ending, as the other runners do; without it
+        # python turns "\r\n" and "\r" into "\n" as it reads
         with open(path, encoding="utf-8", newline="") as f:
             return f.read()
     except OSError as err:
@@ -63,7 +63,8 @@ def fs_write_file(path: str, content: str) -> None:
     """
     try:
         # Without newline="", python writes "\n" as "\r\n" on Windows
-        Path(path).write_text(content, encoding="utf-8", newline="")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(content)
     except OSError as err:
         raise RuntimeError(f"Failed to write file {path}: {err}") from err
 

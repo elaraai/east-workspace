@@ -48,8 +48,8 @@ describeEast("FileSystem platform functions", (test) => {
         $(Assert.equal(content, "Line 1\nLine 2\n"));
     });
 
-    // A file's text is its bytes on every runner: no line ending is changed,
-    // whatever the system (python's text files change both ways unless told not to)
+    // No runner changes a line ending, whatever the system (python's text files
+    // change both ways unless told not to)
     test("text keeps its line endings, written, appended and read", $ => {
         const path = $.const(LINES_PATH);
         const text = $.const("a\r\nb\rc\nd\r\ne\n");
