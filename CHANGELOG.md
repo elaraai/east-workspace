@@ -97,7 +97,7 @@ requests; this file is the record of behaviour. Changes land under
   refused on every runner** where a program goes through it an element at a
   time (`Json.open`, `Json.openText`, `Json.more` and `Json.next`; East's
   `JsonReader` and `AsyncJsonReader`). It loaded as the first document alone
-  and said nothing of the rest. A reader opened at `""` now answers `more`
+  and said nothing of the rest. A container opened at `""` now answers `more`
   with false only where the document has ended, and names what follows with the
   byte it starts at, as `Json.value` does: `json_more: expected end of
   document, got an array at byte 24`. What follows a container at a pointer
@@ -109,8 +109,9 @@ requests; this file is the record of behaviour. Changes land under
     refused where nothing follows the document, if the value refused was the
     last inside any object or list, at any depth, that closes with the
     container's own bracket: the last value of a list in a row of an array of
-    rows, say. Such a program was told there that the document was done, and
-    lost the rows after it without a word.
+    rows, say. Where such a program is refused now, it was told before that the
+    document was done, and lost any rows after that one without a word. At a
+    pointer it still is.
   - A loop that catches what `more` says too does not end over such a file:
     `more` says the same each time.
   - The last `more` of an `AsyncJsonReader` waits for what follows the closing
