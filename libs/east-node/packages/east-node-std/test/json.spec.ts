@@ -780,6 +780,8 @@ describeEast("Json platform functions", (test) => {
     for (const [name, type, doc, message] of FOLLOWED) {
         const more = exactly(`json_more: ${message}`);
         const next = exactly(`json_next: ${message}`);
+        // Bytes, so the file holds the document as it is and the byte named is right on every host.
+        const bytes = new TextEncoder().encode(doc);
         test(`refuses ${name}, from text and from a file, on every runtime`, $ => {
             const orders = $.const(FOUR_CALLS, ArrayType(ArrayType(BooleanType)));
             $.for(orders, ($, calls) => {
@@ -795,7 +797,7 @@ describeEast("Json platform functions", (test) => {
                 $(Json.close(handle));
             });
             const path = $.let(FOLLOWED_PATH);
-            $(FileSystem.writeFile(path, doc));
+            $(FileSystem.writeFileBytes(path, bytes));
             const file = $.let(Json.open(path, ""));
             $(Json.next(type, file));
             $(Assert.throws(Json.more(file), more));
