@@ -1004,96 +1004,6 @@ def test_value_before_type_and_utf8_byte_fallback_guided_decoding(tmp_path: Path
         assert c_text == ""
 
 
-def test_grpo_best_state_snapshots_pre_step_weights() -> None:
-    """Finding #4: GRPO restores the exact pre-step weights that scored highest, not post-step weights."""
-    from east_py_llm import (
-        LlmGrpoConfigType,
-        llm_finetune_grpo,
-        llm_grpo_prompt_type,
-    )
-    from east_py_llm._gguf import decode_e3llm_blob, read_gguf_lora
-
-    fixture = str(_tiny_fixture_path())
-    model_val = struct(
-        {
-            "id": "tiny-grpo-snap",
-            "gguf_path": fixture,
-            "sha256": none,
-            "chat_protocol": variant("chatml", None),
-        },
-        LlmBaseModelRefType,
-    )
-    prompt_t = llm_grpo_prompt_type(IntegerType)
-    prompts = array(
-        prompt_t,
-        [
-            {
-                "id": "p1",
-                "messages": array(
-                    LlmMessageType,
-                    [variant("user", "Emit JSON")],
-                ),
-                "context": 1,
-            }
-        ],
-    )
-    grpo_cfg = struct(
-        {
-            "device": variant("cpu", None),
-            "lora": struct(
-                {
-                    "rank": 4,
-                    "alpha": 8.0,
-                    "dropout": 0.0,
-                    "target_modules": array(StringType, ["q_proj", "v_proj"]),
-                    "use_rslora": False,
-                },
-                LlmLoraConfigType,
-            ),
-            "max_prompt_len": 64,
-            "max_completion_len": 24,
-            "group_size": 2,
-            "num_steps": 2,
-            "prompts_per_step": 1,
-            "learning_rate": 0.2,
-            "min_learning_rate": 0.2,
-            "warmup_ratio": 0.0,
-            "weight_decay": 0.0,
-            "max_grad_norm": 10.0,
-            "kl_beta": 0.0,
-            "clip_eps": 0.2,
-            "temperature": 0.8,
-            "top_p": 0.95,
-            "reasoning_effort": none,
-            "guided_decoding": True,
-            "grammar_override": none,
-            "gradient_checkpointing": False,
-            "seed": 17,
-        },
-        LlmGrpoConfigType,
-    )
-
-    # Step 1 (calls 0, 1): distinct high rewards (1.0, 0.8 -> mean 0.9, non-zero advantages so step 1 updates B != 0).
-    # Step 2 (calls 2, 3): collapsed reward (0.1, 0.1 -> mean 0.1).
-    call_idx = 0
-
-    def reward_fn(_pid: str, _cand: object, _ctx: int) -> float:
-        nonlocal call_idx
-        val = (1.0, 0.8, 0.1, 0.1)[call_idx]
-        call_idx += 1
-        return val
-
-    res = llm_finetune_grpo(None, TinyAnswerType, IntegerType)(
-        model_val, none, prompts, reward_fn, grpo_cfg
-    )
-    assert int(res["best_step"]) == 1
-    env = decode_e3llm_blob(res["adapter"].value, "test")
-    _arch, _alpha, pairs = read_gguf_lora(env.gguf_lora_bytes)
-    # Pre-step 1 weights had B == 0; if post-step weights were wrongly saved, B would be non-zero!
-    max_b = max(float(np.max(np.abs(b_arr))) for _a, b_arr in pairs.values())
-    assert max_b == 0.0, f"expected pre-step zero-B weights, got max|B|={max_b}"
-
-
 def test_sft_example_weights_honored_with_micro_batch_size_1() -> None:
     """Finding #8: SFT example weights are normalized across the step/dataset, not divided out in micro-batch."""
     from east_py_llm._gguf import decode_e3llm_blob, read_gguf_lora
@@ -1917,8 +1827,10 @@ def test_atem_sft_alignment_and_single_pass_segment_cache(monkeypatch: pytest.Mo
 # ============================================================================
 
 
-def _score_in_both(models: dict[str, Path], texts: list[str], tmp_path: Path) -> dict[str, list[tuple[np.ndarray, np.ndarray]]]:
-    """The log-probabilities east-py and east-c give each text, by the model."""
+def _score_in_both(
+    models: dict[str, Path], conversations: list[list[Any]], tmp_path: Path
+) -> dict[str, list[tuple[np.ndarray, np.ndarray]]]:
+    """The log-probabilities east-py and east-c give each conversation, sent ``raw``, by the model."""
     found = _find_east_c()
     if found is None:
         if os.environ.get("EAST_C_INTERCHANGE_REQUIRED") == "1":
@@ -1932,7 +1844,7 @@ def _score_in_both(models: dict[str, Path], texts: list[str], tmp_path: Path) ->
             for name, path in models.items()
         ],
     )
-    messages = array(ArrayType(LlmMessageType), [[variant("user", text)] for text in texts])
+    messages = array(ArrayType(LlmMessageType), conversations)
     config = struct(
         {
             "device": variant("cpu", None),
@@ -2004,10 +1916,23 @@ def test_every_vocabulary_gives_the_tokens_llama_cpp_gives(tmp_path: Path) -> No
         )
         for name in _PRE_TOKENIZERS
     }
-    for name, each in _score_in_both(models, texts, tmp_path).items():
+    for name, each in _score_in_both(models, [[variant("user", text)] for text in texts], tmp_path).items():
         for text, (py, c) in zip(texts, each, strict=True):
             assert len(py) == len(c), (name, text)
             np.testing.assert_allclose(py, c, rtol=0, atol=1e-3, err_msg=f"{name}: {text!r}")
+
+
+def test_a_raw_answer_is_a_text_of_its_own_in_both_runtimes(tmp_path: Path) -> None:
+    """A token across a prompt's question mark and the line after it is in the prompt, and never across the two."""
+    model = write_tiny_model(
+        tmp_path / "merged.gguf", vocabulary=["?Ċ"], merges=["? Ċ"], header={"tokenizer.ggml.pre": "qwen2"}
+    )
+    answer = variant("assistant", {"content": "This.", "reasoning": none})
+    conversations = [[variant("user", "What?\nThis.")], [variant("user", "What?"), answer]]
+    joined, apart = _score_in_both({"merged": model}, conversations, tmp_path)["merged"]
+    for (py, c), tokens in ((joined, 10), (apart, 11)):  # and nothing comes before the first, to score it by
+        assert len(py) == len(c) == tokens - 1
+        np.testing.assert_allclose(py, c, rtol=0, atol=1e-3)
 
 
 def test_every_architecture_gives_the_log_probabilities_llama_cpp_gives(
@@ -2046,7 +1971,7 @@ def test_every_architecture_gives_the_log_probabilities_llama_cpp_gives(
         ),
     }
     text = "The window of a layer is shorter than this text, and so is what it sees."
-    scores = {name: pair for name, [pair] in _score_in_both(models, [text], tmp_path).items()}
+    scores = {name: pair for name, [pair] in _score_in_both(models, [[variant("user", text)]], tmp_path).items()}
     for name, (py, c) in scores.items():
         assert len(py) == len(c) == len(text) - 1, name
         np.testing.assert_allclose(py, c, rtol=0, atol=1e-4, err_msg=name)

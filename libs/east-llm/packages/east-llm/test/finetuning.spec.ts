@@ -111,6 +111,18 @@ describeEast("LLM Finetuning platform functions", (test) => {
         const overlayCfg = $.const({ ...sftCfgVal, epochs: 1n }, LLM.Types.SftConfigType);
         const overlay = $.const(LLM.sft(AnswerType, model, some(res.adapter), train, [], overlayCfg));
         $(Assert.equal(overlay.history.size(), 1n));
+        // It goes on from what the adapter learnt, and with nothing evaluated the last step is the best known
+        $(Assert.less(overlay.history.get(0n).loss, firstLoss));
+        $(Assert.equal(overlay.best_step, 1n));
+
+        const said = $.let("");
+        const otherCfg = $.const({ ...sftCfgVal, lora: { ...sftCfgVal.lora, rank: 2n } }, LLM.Types.SftConfigType);
+        $.try(($) => {
+            $(LLM.sft(AnswerType, model, some(res.adapter), train, [], otherCfg));
+        }).catch(($, message) => {
+            $.assign(said, message);
+        });
+        $(Assert.equal(said.contains("the adapter to start from has rank=4, where config.lora has rank=2"), true));
     });
 
     test("llm_finetune_grpo delivers decoded Option<T> on guided rollouts and parse_error diagnostics on broken JSON", ($) => {
@@ -221,6 +233,48 @@ describeEast("LLM Finetuning platform functions", (test) => {
         }, LLM.Types.GrpoConfigType);
         const resUnguided = $.const(LLM.grpo(FlagOnlyType, BooleanType, model, none, prompts, errorDiagReward, unguidedCfg));
         $(Assert.equal(resUnguided.history.get(0n).mean_reward.unwrap("some", () => 0.0), 0.25));
+    });
+
+    test("a reward that is no finite number is an error that names its prompt", ($) => {
+        const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
+        const prompts = $.const([
+            { id: "p7", messages: [variant("user", "Return JSON")], context: true },
+        ], ArrayType(LLM.Types.GrpoPromptType(BooleanType)));
+        const broken = East.function(
+            [StringType, LLM.Types.TypedCandidateType(FlagOnlyType), BooleanType],
+            FloatType,
+            (_$, _id, _cand, _wantOk) => NaN,
+        );
+        const cfg = $.const({
+            device: variant("cpu", null),
+            lora: { rank: 2n, alpha: 4.0, dropout: 0.0, target_modules: ["q_proj"], use_rslora: false },
+            max_prompt_len: 64n,
+            max_completion_len: 4n,
+            group_size: 2n,
+            num_steps: 1n,
+            prompts_per_step: 1n,
+            learning_rate: 5e-3,
+            min_learning_rate: 5e-4,
+            warmup_ratio: 0.0,
+            weight_decay: 0.0,
+            max_grad_norm: 1.0,
+            kl_beta: 0.02,
+            clip_eps: 0.2,
+            temperature: 0.8,
+            top_p: 0.95,
+            reasoning_effort: none,
+            guided_decoding: false,
+            grammar_override: none,
+            gradient_checkpointing: false,
+            seed: 3n,
+        }, LLM.Types.GrpoConfigType);
+        const said = $.let("");
+        $.try(($) => {
+            $(LLM.grpo(FlagOnlyType, BooleanType, model, none, prompts, broken, cfg));
+        }).catch(($, message) => {
+            $.assign(said, message);
+        });
+        $(Assert.equal(said.contains("the reward of a reply to prompt 'p7' is nan"), true));
     });
 
     test("llm_export_gguf_lora rejects corrupt E3LLM001 adapter blobs", ($) => {

@@ -3,10 +3,10 @@
 # Licensed under the Business Source License 1.1. See LICENSE.md for details.
 #
 """What is made of a model's text, with no model: the schema an answer is held to
-as it is written, a reply split into its reasoning and its answer, and an answer
-decoded as a type.
+as it is written, a reply split into its reasoning and its answer, an answer
+decoded as a type, and a conversation as text.
 
-The C twin of the last two is east-c-llm's ``tests/test_llm_common.cc``.
+The C twin of the last three is east-c-llm's ``tests/test_llm_common.cc``.
 """
 
 from __future__ import annotations
@@ -43,7 +43,13 @@ from east_py_llm._grammar import (
     decode_east_json_strict,
     schema_for_east_type,
 )
-from east_py_llm._tokenizer import opens_reasoning, split_atem_output
+from east_py_llm._tokenizer import (
+    ChatMessage,
+    check_reasoning,
+    format_chat_segments,
+    opens_reasoning,
+    split_atem_output,
+)
 
 Flag = VariantType([("a", NullType), ("b", NullType), ("c", BooleanType)])
 Pair = StructType([("x", BooleanType), ("y", BooleanType)])
@@ -266,3 +272,32 @@ def test_an_answer_with_more_after_it_is_not_decoded() -> None:
         ok, value, error, _pointer = decode_east_json_strict(BooleanType, more)
         assert (ok, value) == (False, None), more
         assert error, more
+
+
+@pytest.mark.parametrize(
+    ("messages", "texts"),
+    [
+        ([("user", "What?")], ["What?"]),
+        ([("system", "Be brief."), ("user", "What?")], ["Be brief.\nWhat?"]),
+        # An answer is a text of its own, as it is where it is written
+        ([("user", "What?"), ("assistant", "This.")], ["What?", "\nThis."]),
+        ([("user", "a"), ("assistant", "b"), ("user", "c"), ("assistant", "d")], ["a", "\nb\nc", "\nd"]),
+        ([("user", ""), ("assistant", "b")], ["\nb"]),
+    ],
+)
+def test_a_raw_conversation_opens_a_text_at_each_answer(messages: list[tuple[str, str]], texts: list[str]) -> None:
+    turns = [ChatMessage(role=role, content=content) for role, content in messages]
+    segments = format_chat_segments(turns, "raw", "none", add_generation_prompt=True)
+    assert segments == [(text, False) for text in texts]
+
+
+def test_reasoning_is_refused_where_there_is_no_place_for_it() -> None:
+    told = [ChatMessage(role="user", content="a"), ChatMessage(role="assistant", content="b", reasoning="why")]
+    for protocol in ("chatml", "llama3", "raw"):
+        with pytest.raises(RuntimeError) as refused:
+            check_reasoning(told, protocol, "llm_generate", "the prompt")
+        assert str(refused.value) == (
+            f"llm_generate: message 1 of the prompt has reasoning, which the '{protocol}' chat protocol has no place for"
+        )
+        check_reasoning([ChatMessage(role="assistant", content="b", reasoning="")], protocol, "llm_generate", "the prompt")
+    check_reasoning(told, "atem", "llm_generate", "the prompt")

@@ -439,6 +439,15 @@ class ChatMessage:
     reasoning: str | None = None
 
 
+def check_reasoning(messages: list[ChatMessage], protocol: str, fn: str, what: str) -> None:
+    """Raise for reasoning in a protocol that would leave it out: ATEM alone has a place for it."""
+    for i, m in enumerate(messages):
+        if m.reasoning and protocol != "atem":
+            raise RuntimeError(
+                f"{fn}: message {i} of {what} has reasoning, which the {protocol!r} chat protocol has no place for"
+            )
+
+
 def format_chat_segments(
     messages: list[ChatMessage],
     protocol: str,
@@ -453,8 +462,15 @@ def format_chat_segments(
     Mirrors ``format_chat_segments`` in ``east-c-llm/src/llm_common.h``.
     """
     if protocol == "raw":
-        joined = "\n".join(m.content for m in messages)
-        return [(joined, False)] if joined else []
+        # A line to a message. An assistant's opens a segment, as it opens after a prompt that is a text of its own
+        parts: list[str] = []
+        for i, m in enumerate(messages):
+            line = m.content if i == 0 else "\n" + m.content
+            if parts and m.role != "assistant":
+                parts[-1] += line
+            else:
+                parts.append(line)
+        return [(part, False) for part in parts if part]
 
     if protocol == "atem":
         sys_msgs: list[str] = []
@@ -587,24 +603,15 @@ def format_sft_example_tokens(
     prefix_segs = format_chat_segments(
         messages[:last_asst], protocol, reasoning_effort, add_generation_prompt=True
     )
-    if protocol != "raw":
-        n_prefix = len(prefix_segs)
-        if full_segs[:n_prefix] != prefix_segs:
-            raise RuntimeError(
-                f"format_sft_example_tokens: prompt prefix segments diverge from full {protocol!r} "
-                "conversation (ensure no system message follows the final assistant turn)"
-            )
-        # Single-pass encoding: tokenize shared prefix once, then continue with assistant completion.
-        prefix_ids = tokenizer.encode_segments(prefix_segs, add_bos=True)
-        suffix_ids = tokenizer.encode_segments(full_segs[n_prefix:], add_bos=False)
-        full_ids = prefix_ids + suffix_ids
-    else:
-        full_ids = tokenizer.encode_segments(full_segs, add_bos=True)
-        prefix_ids = tokenizer.encode_segments(prefix_segs, add_bos=True)
-        if full_ids[: len(prefix_ids)] != prefix_ids:
-            raise RuntimeError(
-                "format_sft_example_tokens: raw prompt prefix tokens do not align with full sequence"
-            )
+    n_prefix = len(prefix_segs)
+    if full_segs[:n_prefix] != prefix_segs:
+        raise RuntimeError(
+            f"format_sft_example_tokens: prompt prefix segments diverge from full {protocol!r} "
+            "conversation (ensure no system message follows the final assistant turn)"
+        )
+    # Single-pass encoding: tokenize shared prefix once, then continue with assistant completion.
+    prefix_ids = tokenizer.encode_segments(prefix_segs, add_bos=True)
+    full_ids = prefix_ids + tokenizer.encode_segments(full_segs[n_prefix:], add_bos=False)
 
     if len(prefix_ids) >= len(full_ids):
         raise RuntimeError(

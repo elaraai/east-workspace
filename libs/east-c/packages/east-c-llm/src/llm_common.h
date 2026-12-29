@@ -183,6 +183,21 @@ inline std::vector<ChatMessage> parse_messages(EastValue *arr, const char *fn)
     return out;
 }
 
+/* Refuses reasoning in a protocol that would leave it out: ATEM alone has a place
+ * for it. */
+inline void check_reasoning(const std::vector<ChatMessage> &messages, const std::string &protocol,
+                            const char *fn, const std::string &what)
+{
+    if (protocol == "atem") return;
+    for (size_t i = 0; i < messages.size(); i++) {
+        if (messages[i].reasoning && !messages[i].reasoning->empty()) {
+            throw Error(msg(fn, "message " + std::to_string(i) + " of " + what +
+                                    " has reasoning, which the '" + protocol +
+                                    "' chat protocol has no place for"));
+        }
+    }
+}
+
 inline std::vector<PromptSegment> format_chat_segments(const std::vector<ChatMessage> &messages,
                                                        const std::string &protocol,
                                                        const std::string &effort,
@@ -190,8 +205,14 @@ inline std::vector<PromptSegment> format_chat_segments(const std::vector<ChatMes
 {
     std::vector<PromptSegment> segs;
     if (protocol == "raw") {
+        /* A line to a message. An assistant's opens a segment, as it opens after a
+         * prompt that is a text of its own. */
         std::string s;
         for (size_t i = 0; i < messages.size(); i++) {
+            if (messages[i].role == "assistant" && !s.empty()) {
+                segs.push_back({std::move(s), false});
+                s.clear();
+            }
             if (i > 0) s += "\n";
             s += messages[i].content;
         }

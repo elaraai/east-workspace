@@ -37,6 +37,14 @@ A SentencePiece vocabulary (Llama 2, Mistral 7B, TinyLlama) is refused.
 
 `grammar_override` takes a JSON Schema of types, constants, choices, structs, lists and references. A keyword it does not hold an answer to as it is written, such as `maximum`, `maxLength`, `pattern` or `allOf`, is refused before the model loads, by its name and its place.
 
+## Fine-tuning
+
+- Training that starts from an adapter goes on at that adapter's rank, alpha, target modules and scaling, and from its scale. A `config.lora` that says otherwise is refused, naming both.
+- `llm_finetune_sft` returns the weights of the least evaluation loss, and the last step's where `eval_every_steps` asks for none.
+- `llm_finetune_grpo` scores each policy by the rewards of its own replies, the last step's included, and returns the best. `best_step` is how many steps it has taken: 0 is the policy it started from.
+- A reward that is not a finite number stops the run, naming the prompt.
+- The same inputs and `seed` give the same adapter on one machine, with dropout on.
+
 ## Functions
 
 | Function | What it does |
