@@ -14,7 +14,9 @@
  * index's own build runs over the rows that went, and over those that came, and
  * what became of its entries between the two is done to the index held
  * ({@link indexMoved}), beside a summary's totals of every source. What that
- * leaves is what a build over every row leaves, hash for hash.
+ * leaves is what a build over every row leaves, hash for hash, but where a row or
+ * an entry is equal to what it was and is stored as other bytes: the index keeps
+ * the entry it has, as it does of a Save.
  *
  * An index is built over every row where that runs its program over no more of
  * them: the rows that differ, as they were and as they are, against all of them.

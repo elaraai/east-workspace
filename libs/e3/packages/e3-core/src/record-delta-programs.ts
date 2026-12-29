@@ -43,7 +43,6 @@ import {
   DictType,
   East,
   EastTypeValueType,
-  FloatType,
   FunctionType,
   IntegerType,
   NullType,
@@ -508,96 +507,16 @@ export function totalsMoved(totalsType: EastTypeValue): RangeProgram {
 }
 
 /**
- * The types of the lists, sets and dicts a value of a type may hold, each in one
- * place at most; or `null` where two that are equal may be stored as different
- * bytes.
- *
- * @remarks
- * There are two ways they may. beast2 writes a list, set or dict a value holds in
- * a second place as a reference to the first, where one of the same type can be
- * there: so one value that holds a list twice, and another that holds two lists
- * alike, are equal and are other bytes. And it writes a vector or a matrix of
- * Floats as the memory it is, where a NaN is one of many.
- *
- * @param type - The type
- * @param within - The recursive types `type` is part of
- * @returns The types, none for a value that holds none; or `null`
- */
-function heldOnce(type: EastType, within: readonly EastType[] = []): EastType[] | null {
-  if (within.includes(type)) return [];
-  /** Those of each part, where a value holds every part; `null` where two may be one. */
-  const beside = (parts: readonly EastType[]): EastType[] | null => {
-    const held: EastType[] = [];
-    for (const part of parts) {
-      const own = heldOnce(part, within);
-      if (own === null || own.some((one) => held.some((other) => isTypeEqual(one, other)))) return null;
-      held.push(...own);
-    }
-    return held;
-  };
-  /** Whether many values of a type may lie side by side: none holds one. */
-  const repeats = (of: EastType): boolean => heldOnce(of, within)?.length === 0;
-  switch (type.type) {
-    case 'Vector':
-    case 'Matrix': return isTypeEqual(type.element, FloatType) ? null : [];
-    case 'Array': return repeats(type.value) ? [type] : null;
-    // A key holds no list, set or dict: it may be a vector, or hold one
-    case 'Set': return heldOnce(type.key, within) === null ? null : [type];
-    case 'Dict': return heldOnce(type.key, within) !== null && repeats(type.value) ? [type] : null;
-    case 'Struct': return beside(Object.values(type.fields));
-    case 'Variant': {
-      // A value is of one case, so what two of them hold is not held twice
-      const cases = Object.values(type.cases).map((of) => heldOnce(of, within));
-      return cases.includes(null) ? null : cases.flatMap((held) => held!);
-    }
-    // One value of it holds others, so each may hold what the next does
-    case 'Recursive': return heldOnce(type.node, [...within, type])?.length === 0 ? [] : null;
-    case 'Ref':
-    case 'Function':
-    case 'AsyncFunction': return null;
-    default: return [];
-  }
-}
-
-/**
- * Whether equal values of a type are always stored as the same bytes, wherever
- * each was made ({@link heldOnce}).
- *
- * @param type - The type
- * @returns Whether they are
- * @internal
- */
-export function storedAlike(type: EastType): boolean {
-  return heldOnce(type) !== null;
-}
-
-/**
- * `(a, b) → Boolean`: whether two values are stored as different bytes.
- *
- * @remarks
- * What is made of one row is stored otherwise than what is made of another that
- * is equal, where the two are stored otherwise themselves. A comparison that
- * called them the same would then leave an index other bytes than a build gives
- * it. So where that may be, their bytes are compared, which writes both. Of every
- * other type East's own equality says it, and reads no further than the first
- * difference.
- */
-function storedOtherwise(type: EastType) {
-  return East.function([type, type], BooleanType, storedAlike(type)
-    ? (_$, a, b) => East.notEqual<EastType>(a, b)
-    : (_$, a, b) => East.Blob.encodeBeast(a, 'v2').notEquals(East.Blob.encodeBeast(b, 'v2')));
-}
-
-/**
  * What became of an index's entries between two versions of them, done to
  * others: `(entries, before, after, bounds, emit) → Null`, an operation for
- * each entry the two do not store alike.
+ * each entry that came, went or changed.
  *
  * @remarks
  * {@link totalsMoved}'s sibling, and given the two versions as that is. The
  * operations are a Dict's own, each checked against the entry it lands on: one
- * that was not as `before` has it is refused. An entry that changed is replaced,
- * since a difference between two that are equal says nothing changed.
+ * that was not as `before` has it is refused. An entry that changed is replaced
+ * whole, by East's equality, as a Save tells it: one equal to what it was stays
+ * as it is stored, though a build might store it as other bytes.
  *
  * @param entriesType - The entries' type, as their manifest names it
  * @returns The program
@@ -617,15 +536,13 @@ export function entriesMoved(entriesType: EastTypeValue): RangeProgram {
     const emitType = FunctionType([keyType, dictPatchOpsType(valueType)], NullType);
     return irOf(() => {
       const inRange = withinBounds(keyType);
-      const otherwise = storedOtherwise(valueType);
       return East.function([heldType, heldType, heldType, boundsOf(keyType), emitType], NullType, ($, _entries, before, after, bounds, emit) => {
         const within = $.const(inRange);
-        const changed = $.const(otherwise);
         $.for(before, ($, was, at) => {
           $.if(within(bounds, at), ($) => {
             $.match(after.tryGet(at), {
               some: ($, now) => {
-                $.if(changed(was, now), ($) => {
+                $.if(East.notEqual<EastType>(was, now), ($) => {
                   $(emit(at, variant('update', variant('replace', { before: was, after: now }))));
                 });
               },
@@ -647,8 +564,8 @@ export function entriesMoved(entriesType: EastTypeValue): RangeProgram {
 }
 
 /**
- * The rows of a source that another version of it does not store as they are:
- * `(rows, others, emit) → Null`, which emits each such row as it is.
+ * The rows of a source that another version of it does not hold, or holds
+ * otherwise: `(rows, others, emit) → Null`, which emits each such row as it is.
  *
  * @remarks
  * Given the two versions one way round, then the other, it says which rows came,
@@ -668,24 +585,20 @@ export function rowsNotIn(rowsType: EastTypeValue): Uint8Array {
   const { key: keyType, value: valueType } = dictOf(rowsType, "a source's rows are");
   return keptProgram(named(rowsType, 'not in'), () => {
     const heldType = DictType(keyType, valueType);
-    return irOf(() => {
-      const otherwise = storedOtherwise(valueType);
-      return East.function([heldType, heldType, FunctionType([keyType, valueType], NullType)], NullType, ($, rows, others, emit) => {
-        const changed = $.const(otherwise);
-        $.for(rows, ($, row, at) => {
-          $.match(others.tryGet(at), {
-            some: ($, other) => {
-              $.if(changed(row, other), ($) => {
-                $(emit(at, row));
-              });
-            },
-            none: ($) => {
+    return irOf(() => East.function([heldType, heldType, FunctionType([keyType, valueType], NullType)], NullType, ($, rows, others, emit) => {
+      $.for(rows, ($, row, at) => {
+        $.match(others.tryGet(at), {
+          some: ($, other) => {
+            $.if(East.notEqual<EastType>(row, other), ($) => {
               $(emit(at, row));
-            },
-          });
+            });
+          },
+          none: ($) => {
+            $(emit(at, row));
+          },
         });
       });
-    });
+    }));
   });
 }
 

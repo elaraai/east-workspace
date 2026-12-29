@@ -8,8 +8,9 @@
  * runs before it, whose writes the runner sorts (#2100), on every stock runner: what a value-level
  * comparison with an earlier release (`record-edits-over-release.spec.ts`) does
  * not show. A row is stored as it was when the body set it, whatever the body
- * does to the value after. A row that holds one list in two places has the index
- * entry a rebuild gives it, byte for byte. And a write that moves as many of a
+ * does to the value after. A row that comes to hold one list in two places has the
+ * index entry a rebuild gives it, byte for byte, and one that was equal before
+ * keeps the entry it had. And a write that moves as many of a
  * summary's totals as a program sums at once, one more, more that come to
  * nothing between its rows, and more that many rows move, leaves the totals a
  * rebuild sums.
@@ -30,7 +31,7 @@ import { packageImport } from './package-files.js';
 import { recordLoad } from './record-load.js';
 import { readRecordState, type RecordStateRefs } from './record-state.js';
 import { verifyRecord } from './record-verify.js';
-import { recordHistory, recordMutate } from './records.js';
+import { recordHistory, recordMutate, recordReindex } from './records.js';
 import { LocalStorage } from './storage/local/index.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, stockRunners, type StockRunner } from './test-helpers.js';
 import { datasetWrite, workspaceGetDataset } from './trees.js';
@@ -192,12 +193,26 @@ for (const runtime of runtimes) {
           const delivery = new SortedMap([...others, ['held', sheet]], compareFor(StringType));
           const outcome = await recordLoad(storage, runner, repo, WS, 'given', source, await datasetWrite(storage, repo, delivery, SheetsType), { actor: 'test:edits' });
           assert.ok(outcome.kind === 'committed' || outcome.kind === 'noop', `${what}: ${JSON.stringify(outcome)}`);
-          await assertRebuilt('given', what);
           return outcome.kind;
         };
-        for (const [what, sheet] of sheets) assert.equal(await load(what, sheet), 'committed', what);
-        // The same rows but for how many lists they are, which a source.loadDiff stores as it is given them and a source.load's changes do not say
-        assert.equal(await load('one again, equal to the two', { site: 'z', planned: [1n, 5n], done: [] }), source === 'erp' ? 'noop' : 'committed');
+        for (const [what, sheet] of sheets) {
+          assert.equal(await load(what, sheet), 'committed', what);
+          await assertRebuilt('given', what);
+        }
+
+        // Equal to the row held, and one list where that has two: neither changes the index, whose entry stays as it is stored
+        const entriesOf = async (): Promise<string> => {
+          const ref = await storage.datasets.read(repo, WS, 'records/given');
+          assert.ok(ref?.type === 'value');
+          return (await readRecordState(storage, repo, ref.value.hash)).indexes.get('by_site')!.sources.get(source)!;
+        };
+        const entries = await entriesOf();
+        // A source.loadDiff stores its rows as it is given them, so what it is told is a commit
+        assert.equal(await load('one again', { site: 'z', planned: [1n, 5n], done: [] }), source === 'erp' ? 'noop' : 'committed');
+        assert.equal(await entriesOf(), entries);
+        const reindexed = await recordReindex(storage, runner, repo, WS, 'given', { actor: 'test:edits' });
+        assert.equal(reindexed.kind, 'committed', JSON.stringify(reindexed));
+        await assertRebuilt('given', 'a reindex stores each entry as its row is');
       });
     }
 
