@@ -121,7 +121,7 @@ def _patch_peak(root: Path, base: str, rows: int, count: int, width: int) -> int
         "result": f"{name}-result.beast2",
     }, unit_type)))
     proc = subprocess.run(
-        [sys.executable, "-m", "east_py_cli", "exec", str(unit)], capture_output=True, text=True)
+        [sys.executable, "-m", "east_py_cli", "exec", str(unit)], capture_output=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
     assert _rows(root / f"{name}-out.beast2") == rows - deleted + inserted
     data = (root / f"{name}-result.beast2").read_bytes()

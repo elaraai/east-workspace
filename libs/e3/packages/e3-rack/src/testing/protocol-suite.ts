@@ -19,6 +19,7 @@ import { RackEnrollRequestType, RackEnrollResponseType, RackLeaseRequestType, Ra
   RackLogsRequestType, RACK_CALL_VALUE_OBJECTS, RACK_OBJECT_KEY_BYTES, RACK_PROTOCOL, RACK_PROTOCOL_HEADER, RACK_SEALED_OBJECTS, RACK_TRANSFERS_AT_ONCE, readRackHello,
   readRackLeaseObjectKey, readRackRefusal, writeRackLeaseObjectKey, type RackLeaseEvent, type RackLeaseRef, type RackLeaseResult } from '../protocol/index.js';
 import { detachedSpecToWire } from '../runner-event.js';
+import { leasedTask } from './leased-task.js';
 
 /** Supplies a fresh real-listener control plane for each protocol case. */
 export interface RackProtocolFixture {
@@ -111,7 +112,7 @@ export function rackProtocolSuite(label: string, setup: () => Promise<RackProtoc
       runnerEvent: { mode: 'run-detached', repo: of, launchId: uuidv7(), timeoutMs: 60000, spec: detachedSpecToWire({ bodyIr: new Uint8Array(),
         args: [], runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }), limits: { timeoutMs: 60000, maxResultBytes: 1024, maxLogBytes: 1024 } }) } }, 'node');
     const create = async () => {
-      const hash = await f.seedObject(repo, encodeBeast2For(StringType)('input'));
+      const hash = await f.seedObject(repo, leasedTask());
       return f.dispatch.createLease({ version: 2, workspace: 'dev', taskName: 'contract', e3Version: E3_RACK_VERSION,
         closure: { hashes: [hash] }, runnerEvent: { mode: 'task', repo, taskHash: hash, inputHashes: [], launchId: uuidv7(), timeoutMs: 60000 } }, 'node');
     };

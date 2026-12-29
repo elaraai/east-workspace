@@ -12,9 +12,12 @@ import assert from 'node:assert';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { StringType, IntegerType, DictType, StructType, East, decodeBeast2For, encodeBeast2For, equalFor, none, variant } from '@elaraai/east';
+import { StringType, IntegerType, DictType, StructType, East, decodeBeast2For, encodeBeast2For, equalFor, none, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import { DataflowRunType, E3_RELEASE, ExecutionStatusType, PackageObjectType, type PackageObject, type RecordIndexPlan, type RecordPlan } from '@elaraai/e3-types';
+import {
+  DataflowRunType, E3_RELEASE, ExecutionStatusType, PackageObjectType, TASK_OBJECT_KIND, TaskObjectType,
+  type PackageObject, type RecordIndexPlan, type RecordPlan, type TaskOutputKind,
+} from '@elaraai/e3-types';
 import {
   comparePackageVersions,
   packageGetLatestVersion,
@@ -758,6 +761,39 @@ describe('packages', () => {
       // in the repository the export is imported into.
       const result = await zipEqual(originalZip, exportedZip);
       assert.ok(result.equal, `Zips should have equal content: ${result.diff}`);
+    });
+
+    it('carries what the output of a task is made with: a dict\'s merge, a fold\'s zero and combine, a patch\'s fold', async () => {
+      const store = (text: string): Promise<string> => storage.objects.write(testRepo, encodeBeast2For(StringType)(text));
+      const [program, merge, zero, combine, fold] = [await store('program'), await store('merge'), await store('zero'), await store('combine'), await store('fold')];
+      const kinds: [string, TaskOutputKind][] = [
+        ['merged', variant('dict', { merge: some(merge) })],
+        ['folded', variant('fold', { zero, combine })],
+        ['patched', variant('patch', { fold: some(fold) })],
+      ];
+      const tasks = new Map<string, string>();
+      for (const [name, kind] of kinds) {
+        tasks.set(name, await storage.objects.write(testRepo, encodeBeast2For(TaskObjectType)({
+          kind: TASK_OBJECT_KIND,
+          body: variant('east', { program, before: [] }),
+          runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+          inputs: [],
+          output: { path: [], kind },
+          role: variant('data', null),
+          environment: none,
+        })));
+      }
+      const packageHash = await storage.objects.write(testRepo, encodeBeast2For(PackageObjectType)({
+        tasks, data: { structure: variant('struct', new Map()), refs: new Map() }, functions: new Map(), records: new Map(), sources: new Map(),
+      }));
+      await storage.refs.packageWrite(testRepo, 'output-kinds', '1.0.0', packageHash);
+
+      const exportedZip = join(tempDir, 'output-kinds.zip');
+      await packageExport(storage, testRepo, 'output-kinds', '1.0.0', exportedZip);
+      const elsewhere = new InMemoryStorage();
+      await elsewhere.repos.create('r');
+      await packageImport(elsewhere, 'r', exportedZip);
+      assert.deepStrictEqual((await elsewhere.objects.list('r')).sort(), [packageHash, ...tasks.values(), program, merge, zero, combine, fold].sort());
     });
 
     it('exported zip can be re-imported', async () => {

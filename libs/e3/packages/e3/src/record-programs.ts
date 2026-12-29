@@ -2075,77 +2075,31 @@ function loadedRow(types: DictWrite, indexes: readonly RecordIndexDef[]) {
 }
 
 /**
- * The program that emits what a composite external source's load changes:
- * `(given, delivery, oldSource, emit) => Null`, the composite delta a record's
- * Save emits, of the source's rows and of every index of them.
+ * The program that emits what a `source.load` changes: `(given, delivery,
+ * oldSource, emit) => Null`, the composite delta a record's Save emits, of the
+ * source's rows and of every index of them.
  *
  * @remarks
- * It goes over the rows the load's body gave, the body run before it, each
- * beside the row held. A `loadDiff` reads every row the source holds, to find
- * those the delivery leaves out; a `load` reads the rows its body asks for and
- * those it writes, so it costs what it changes.
+ * It goes over the rows the load's body wrote, the body run before it, each
+ * beside the row held: it reads the rows its body asks for and those it writes,
+ * so it costs what it changes. A `source.loadDiff` has none: its body says what
+ * its source is to hold, and e3 works out from the rows it wrote what changed.
  *
  * @param rec - The record
  * @param source - The source
  * @returns The program, and the load's body before it
+ * @throws {Error} When the source is a `source.loadDiff`'s
  */
 export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadDef): GeneratedProgram {
+  if (source.mode === 'replace') throw new Error(`composite source '${rec.name}.${source.name}' is a source.loadDiff's, whose body does not say what it changes`);
   const { keyType: compositeKeyType, valueType: rowType } = dictEntry(rec.type, `composite source '${rec.name}.${source.name}'`);
   const indexes = builtIndexes(rec);
   // A load writes its own source: nothing it changes is refused as an external source's
   const types = withoutLocation(() => dictWrite(compositeKeyType, rowType, indexes, { externalSources: [] }));
   const { stateType: oldSourceType, emitType } = types;
-  if (source.mode === 'replace') {
-    const rowsType = DictType(source.keyType, rowType);
-    return {
-      program: locationFree(() => programOverGiven(source, rowsType, oldSourceType, emitType,
-        withTables(rowsType, oldSourceType, diffChanges(source, indexes, types), indexes, types))),
-      before: [{ program: locationFree(() => diffRows(source, oldSourceType, rowType)) }],
-    };
-  }
   const writesType = DictType(source.keyType, OptionType(rowType));
   return overWrites(source, oldSourceType, rowType, emitType,
     () => withTables(writesType, oldSourceType, loadChanges(source, indexes, types), indexes, types));
-}
-
-/** The function a `loadDiff` made by its changes runs before its program: `(delivery, _oldSource, emit) → Null`, its body, whose emit is the function's. An id it gives twice is refused, as what it writes anew is. */
-function diffRows(source: RecordSourceLoadDef, oldSourceType: EastType, rowType: EastType) {
-  const rowEmit = FunctionType([source.keyType, rowType], NullType);
-  const body = functionAt(source.fn, [source.deliveryType, rowEmit], NullType);
-  return East.function([source.deliveryType, oldSourceType, rowEmit], NullType, ($, delivery, _oldSource, emit) => {
-    const run = $.const(body);
-    $(run(delivery, emit));
-  });
-}
-
-/** What a `loadDiff` changes: `(Dict<Id, Row>, oldSource, Emit, Tables) → Null`, over the rows its body gave: the rows held that are not among them go, and each of them is compared with the row held. */
-function diffChanges(source: RecordSourceLoadDef, indexes: readonly RecordIndexDef[], types: DictWrite) {
-  const { keyType: compositeKeyType, valueType: rowType, stateType: oldSourceType, changesType, emitType, tablesType } = types;
-  const change = loadedRow(types, indexes);
-  const own = indexes.map((index) => indexChange(index, types, TOTALS_HELD));
-  const variantCompositeKey = compositeKeyType as VariantType<Record<string, EastType>>;
-  const extractKey = extractSourceKeyFn(variantCompositeKey, source.name, source.keyType);
-  const wrapKey = wrapSourceKeyFn(variantCompositeKey, source.name, source.keyType);
-  return East.function([DictType(source.keyType, rowType), oldSourceType, emitType, tablesType], NullType, ($, rows, oldSource, emit, tables) => {
-    const extract = $.const(extractKey);
-    const tagKey = $.const(wrapKey);
-    const changed = $.const(change);
-    const changes = $.const(own, changesType);
-    $.for(oldSource, ($, oldRow, compositeKey) => {
-      $.match(extract(compositeKey as never), {
-        some: ($, id) => {
-          $.if(rows.has(id).not(), ($) => {
-            $(changed(compositeKey, some(oldRow), none, changes, emit, tables));
-          });
-        },
-        none: () => {},
-      });
-    });
-    $.for(rows, ($, row, id) => {
-      const cKey = $.const(tagKey(id));
-      $(changed(cKey, oldSource.tryGet(cKey), some(row), changes, emit, tables));
-    });
-  });
 }
 
 /** What a `load` changes: `(Dict<Id, Option<Row>>, oldSource, Emit, Tables) → Null`, over what its body wrote ({@link loadWrites}), each row beside the one held. */

@@ -18,6 +18,7 @@ The errors a lazily opened input raises are runner protocol corpus cases
 (test_exec_corpus.py).
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -81,7 +82,7 @@ def test_lazy_input_is_paged_one_segment_at_a_time(tmp_path):
         proc = subprocess.run(
             [sys.executable, "-m", "east_py_cli", "run", str(FIXTURES / "paged_has.beast2"),
              "-i", str(table), "-v", *flags],
-            capture_output=True, text=True, check=True,
+            capture_output=True, encoding="utf-8", check=True,
         )
         return proc.stdout, proc.stderr
 
@@ -109,7 +110,7 @@ def test_lazy_input_is_paged_one_segment_at_a_time(tmp_path):
     refused = subprocess.run(
         [sys.executable, "-m", "east_py_cli", "run", str(FIXTURES / "paged_has.beast2"),
          "-i", str(table), "--decode", "eager"],
-        capture_output=True, text=True,
+        capture_output=True, encoding="utf-8",
     )
     assert refused.returncode == 1
     assert refused.stderr.strip() == "Error: --decode takes lazy or whole, not eager"
@@ -127,7 +128,7 @@ def test_a_runner_loads_neither_numpy_nor_asyncio_for_a_program_that_needs_neith
     proc = subprocess.run(
         [sys.executable, "-X", "importtime", "-m", "east_py_cli", "run",
          str(FIXTURES / "paged_has.beast2"), "-i", str(table), "-p", "east-py-std"],
-        capture_output=True, text=True, check=True,
+        capture_output=True, encoding="utf-8", check=True,
     )
     assert proc.stdout.strip() == "true"
     imported = {line.rsplit("|", 1)[-1].strip() for line in proc.stderr.splitlines()
@@ -149,6 +150,23 @@ def test_a_program_prints_its_own_bytes():
     assert proc.stdout == b"called\n1\n"
 
 
+def test_a_runner_prints_utf_8_whatever_the_machines_code_page(tmp_path):
+    # Windows gives a process with no console its code page to print in, which
+    # has no Japanese and its own byte for a dash. A task's log is read as the
+    # UTF-8 east-c and east-node write, and so is the error of a unit.
+    text = "a dash — and 日本"
+    value = tmp_path / "value.beast2"
+    value.write_bytes(encode_beast2_v5_for(StringType)(text))
+    machine = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+
+    def printed(*args: str) -> tuple[bytes, bytes]:
+        proc = subprocess.run([sys.executable, "-m", "east_py_cli", *args], capture_output=True, env=machine)
+        return proc.stdout, proc.stderr
+
+    assert printed("convert", str(value)) == (f'"{text}"\n'.encode(), b"")
+    assert printed("run", text) == (b"", f"Error: IR file not found: {text}\n".encode())
+
+
 def test_what_a_lazy_read_came_to(tmp_path, monkeypatch, capsys):
     # An operation the pager cannot serve — `toArray` — decodes the input
     # whole, once, and the account says how much resident memory that added:
@@ -164,7 +182,7 @@ def test_what_a_lazy_read_came_to(tmp_path, monkeypatch, capsys):
     hydrate = subprocess.run(
         [sys.executable, "-m", "east_py_cli", "run", str(FIXTURES / "paged_hydrate.beast2"),
          "-i", str(table), "-v"],
-        capture_output=True, text=True, check=True,
+        capture_output=True, encoding="utf-8", check=True,
     )
     assert hydrate.stdout.strip() == "160000"
     assert "input 0: opened lazily" in hydrate.stderr
@@ -191,7 +209,7 @@ def test_what_a_lazy_read_came_to(tmp_path, monkeypatch, capsys):
     profiled = subprocess.run(
         [sys.executable, "-m", "east_py_cli", "run", str(FIXTURES / "paged_scatter.beast2"),
          "-i", str(table), "--profile"],
-        capture_output=True, text=True, check=True,
+        capture_output=True, encoding="utf-8", check=True,
     )
     assert profiled.stdout.strip() == "200"
     entry = re.search(r"^  input 0 +(\d+) calls .* segment decodes  read at "
@@ -275,7 +293,7 @@ def test_exec_verbose_gives_the_account_of_each_input(tmp_path):
         proc = subprocess.run(
             [sys.executable, "-m", "east_py_cli", "exec", str(tmp_path / "paged_has_unit.beast2"),
              *flags],
-            capture_output=True, text=True,
+            capture_output=True, encoding="utf-8",
         )
         assert proc.returncode == 0, proc.stderr
         return proc.stderr
@@ -312,7 +330,7 @@ def test_exec_verbose_times_each_step_and_opens_once_an_input_two_steps_read(tmp
             "platforms": [], "threads": 1, "fetch": False, "result": "steps_result.beast2",
         }, unit_type)))
         proc = subprocess.run(
-            [sys.executable, "-m", "east_py_cli", "exec", str(path), "-v"], capture_output=True, text=True)
+            [sys.executable, "-m", "east_py_cli", "exec", str(path), "-v"], capture_output=True, encoding="utf-8")
         assert proc.returncode == 0, proc.stderr
         return proc.stderr
 

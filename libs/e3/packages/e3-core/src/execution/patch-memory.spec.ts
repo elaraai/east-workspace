@@ -4,34 +4,36 @@
  */
 
 /**
- * A mutation's delta applied in its program's launch with every file in memory
+ * What a program emitted applied in its execution with every file in memory
  * (`applyInMemory`, #1990): what a browser's runner and the simulator's share.
  *
- * Each case is a delta and the collections it is applied to, and what the
- * launch answers is held to what the same changes come to on whole values
- * (`verify/delta-model.ts`). The unit's host takes the bytes it is given, as one
- * that moves them to a worker does, so a file something else still holds is
- * found emptied.
+ * Each case is a mutation's delta and the collections it is applied to, or one
+ * collection's operations, and what it comes to is held to what the same changes
+ * come to on whole values (`verify/delta-model.ts`). The unit's host takes the
+ * bytes it is given, as one that moves them to a worker does, so a file
+ * something else still holds is found emptied.
  */
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import {
-  DictType, InMemoryUnitIO, IntegerType, NullType, PatchType, SortedMap, StringType, StructType, VariantType,
-  compareFor, decodeCollectionManifest, encodeBeast2For, executeUnit, none, toEastTypeValue, variant, type EastType, type Unit,
+  DictType, InMemoryUnitIO, IntegerType, NullType, SortedMap, StringType, StructType,
+  compareFor, decodeCollectionManifest, dictPatchOpsType, encodeBeast2For, executeUnit, none, toEastTypeValue, variant, type EastType, type Unit,
 } from '@elaraai/east';
 import {
   DELTA_CONFLICT, RecordIndexObjectType, RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType, type DeltaTarget,
 } from '@elaraai/e3-types';
+import { planLaunch } from '../record-launch.js';
 import { SEAM_READ_AHEAD } from '../store-collection.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { LocalStorage } from '../storage/local/index.js';
 import { createTestRepo, removeTestRepo } from '../test-helpers.js';
 import { datasetWrite } from '../trees.js';
-import { modelApplied } from '../verify/delta-model.js';
+import { modelApplied, modelPatched } from '../verify/delta-model.js';
 import type { MutationApply, MutationTargets } from './interfaces.js';
-import { applyInMemory, type MemoryPatchHost, type ProgramInMemory } from './mutation-memory.js';
+import { outputPatchOf } from './output-patch.js';
+import { applyInMemory, type MemoryPatchHost, type MemoryPatched, type ProgramInMemory } from './patch-memory.js';
 
 const RowsType = DictType(IntegerType, IntegerType);
 const PressType = StructType({ press: StringType });
@@ -54,7 +56,7 @@ type Entry = [target: string, key: unknown, op: unknown];
 const removed = (i: number): Entry => ['primary', BigInt(i), variant('delete', valueOf(i))];
 const inserted = (i: number): Entry => ['primary', BigInt(i), variant('insert', 1n)];
 
-describe("a mutation's delta applied in its launch, in memory", () => {
+describe('what a program emitted, applied in memory', () => {
   let repo: string;
   let storage: LocalStorage;
   let targets: Extract<MutationTargets, { kind: 'plain' }>;
@@ -136,9 +138,14 @@ describe("a mutation's delta applied in its launch, in memory", () => {
     return Object.create(storage, { objects: { value: objects } }) as StorageBackend;
   }
 
+  /** Applies what a mutation's program left to a record's collections. */
+  const applying = (
+    program: ProgramInMemory, host: MemoryPatchHost<string>, on: StorageBackend = storage, to: MutationTargets = targets,
+  ): Promise<MemoryPatched<MutationApply, string>> => applyInMemory(on, repo, program, () => planLaunch(on, repo, to), host);
+
   /** Applies a delta in its launch, and answers what the launch does. */
   async function launched(delta: string, host: MemoryPatchHost<string>, on: StorageBackend = storage): Promise<MutationApply> {
-    const patched = await applyInMemory(on, repo, await programLeft(delta), targets, host);
+    const patched = await applying(await programLeft(delta), host, on);
     assert.ok('store' in patched);
     return patched.store();
   }
@@ -244,55 +251,73 @@ describe("a mutation's delta applied in its launch, in memory", () => {
   it('fails the execution whose delta changes a collection the record does not hold, its log saying what the patch was applied to', async () => {
     const { host, given, notes } = hosting();
     const load = targets.targets.get('run_load')!;
-    const patched = await applyInMemory(storage, repo, await programLeft(await deltaOf([removed(3)])), { ...targets, targets: new Map([['run_load', load]]) }, host);
-    assert.deepEqual(patched, { failed: "patch: no job takes the delta's change under .primary 3", ran: true });
+    const patched = await applying(await programLeft(await deltaOf([removed(3)])), host, storage, { ...targets, targets: new Map([['run_load', load]]) });
+    assert.deepEqual(patched, { failed: "patch: no job takes the delta's change under .primary 3", exitCode: 1 });
     assert.equal(given.length, 1, 'a unit that asked for no segment is not run again');
     assert.deepEqual(notes, [`the patch failed: job 0 is run_load, ${load}`]);
   });
 
-  it('answers with the manifest it was given for a program that changed nothing of the one collection it is of', async () => {
+  it('makes a task\'s output of its first input, and leaves that input for a program that emitted nothing', async () => {
     const base = targets.targets.get('primary')!;
-    const OpsType = DictType(IntegerType, VariantType({ delete: IntegerType, insert: IntegerType, update: PatchType(IntegerType) }));
-    const { host, given, notes } = hosting();
-    const patched = await applyInMemory(storage, repo, await programLeft(await datasetWrite(storage, repo, sorted(IntegerType, []), OpsType)),
-      { kind: 'collection', target: 'primary:erp', base, summary: false }, host);
-    assert.ok('store' in patched);
-    assert.deepEqual(await patched.store(), { kind: 'applied', written: { kind: 'collection', manifest: base } });
-    assert.deepEqual(places(given[0]!, 'base-0.beast2'), []);
-    assert.deepEqual(notes, []);
+    const changed = async (operations: Array<[bigint, unknown]>) => {
+      const ops = await datasetWrite(storage, repo, sorted(IntegerType, operations), DictType(IntegerType, dictPatchOpsType(IntegerType)));
+      const program = await programLeft(ops);
+      const { host, given, notes } = hosting();
+      const patched = await applyInMemory(storage, repo, program, () => outputPatchOf(storage, repo, none, [base]), host);
+      return { patched, given, notes, model: await modelPatched(storage, repo, base, ops, false) };
+    };
+
+    const some = await changed([[BigInt(segments[20]!.first + 5), variant('delete', valueOf(segments[20]!.first + 5))], [BigInt(N), variant('insert', 1n)]]);
+    assert.ok('store' in some.patched && 'manifest' in some.model);
+    assert.equal(await some.patched.store(), some.model.manifest);
+    assert.notEqual(some.model.manifest, base);
+    assert.equal(some.given.length, 1);
+    assert.ok(places(some.given[0]!, 'input-0.beast2').length < 8, 'the segments its changes land in, and those beside them');
+
+    const nothing = await changed([]);
+    assert.ok('store' in nothing.patched);
+    assert.equal(await nothing.patched.store(), base);
+    assert.deepEqual(places(nothing.given[0]!, 'input-0.beast2'), []);
+
+    // Operations the collection refuses fail the execution, by the code a runner's process ends with for them
+    const refused = await changed([[3n, variant('insert', 1n)]]);
+    assert.ok('refused' in refused.model);
+    assert.deepEqual(refused.patched, { failed: refused.model.refused, exitCode: 4 });
+    assert.deepEqual(refused.notes, [`the patch failed: it changes the task's first input, ${base}`]);
+    assert.deepEqual([...some.notes, ...nothing.notes], []);
   });
 
   it('fails the execution whose program left no file for the delta, whose collection does not read, or whose patch nothing could run, its log saying why where no unit does', async () => {
     const program = await programLeft(await deltaOf([removed(3)]));
-    const failed = async (host: MemoryPatchHost<string>, of: ProgramInMemory = program, on: StorageBackend = storage): Promise<unknown> => applyInMemory(on, repo, of, targets, host);
+    const failed = (host: MemoryPatchHost<string>, of: ProgramInMemory = program, on: StorageBackend = storage): Promise<unknown> => applying(of, host, on);
 
     const torn = hosting();
-    assert.deepEqual(await failed(torn.host, { unit: program.unit, files: new Map() }), { failed: 'patch: job 0: no such file: output/0.beast2', ran: true });
+    assert.deepEqual(await failed(torn.host, { unit: program.unit, files: new Map() }), { failed: 'patch: job 0: no such file: output/0.beast2', exitCode: 1 });
     assert.deepEqual(torn.notes, [`the patch failed: ${APPLIED()}`]);
     const unread = hosting();
     const failing = withObjects({ read: (at, hash) => hash === segments[0]!.hash ? Promise.reject(new Error('the disk answered with an error')) : storage.objects.read(at, hash) });
-    assert.deepEqual(await failed(unread.host, program, failing), { failed: 'the disk answered with an error', ran: false });
+    assert.deepEqual(await failed(unread.host, program, failing), { unrun: 'the disk answered with an error' });
     assert.equal(unread.given.length, 0);
     assert.deepEqual(unread.notes, [`the patch could not be run: the disk answered with an error; ${APPLIED()}`]);
 
     for (const run of [() => Promise.resolve({ unrun: 'the worker stopped' }), () => Promise.reject(new Error('the worker stopped'))]) {
       const { host, notes } = hosting(run);
-      assert.deepEqual(await failed(host), { failed: 'the worker stopped', ran: false });
+      assert.deepEqual(await failed(host), { unrun: 'the worker stopped' });
       assert.deepEqual(notes, [`the patch could not be run: the worker stopped; ${APPLIED()}`]);
-      assert.deepEqual(await failed({ ...host, note: () => Promise.reject(new Error('the log is gone')) }), { failed: 'the worker stopped', ran: false });
+      assert.deepEqual(await failed({ ...host, note: () => Promise.reject(new Error('the log is gone')) }), { unrun: 'the worker stopped' });
     }
 
     // Before anything is planned, there is nothing it is applied to
     const { host, notes } = hosting();
     const unnamed: MutationTargets = { ...targets, indexes: new Map() };
     const why = "the record's state names no object for its index 'run_load'";
-    assert.deepEqual(await applyInMemory(storage, repo, program, unnamed, host), { failed: why, ran: false });
+    assert.deepEqual(await applying(program, host, storage, unnamed), { unrun: why });
     assert.deepEqual(notes, [`the patch could not be run: ${why}`]);
   });
 
   it('ends with an execution that was stopped, and says nothing of its delta', async () => {
     const { host, notes } = hosting(() => Promise.resolve({ ended: 'aborted' }));
-    assert.deepEqual(await applyInMemory(storage, repo, await programLeft(await deltaOf([removed(3)])), targets, host), { ended: 'aborted' });
+    assert.deepEqual(await applying(await programLeft(await deltaOf([removed(3)])), host), { ended: 'aborted' });
     assert.deepEqual(notes, []);
   });
 

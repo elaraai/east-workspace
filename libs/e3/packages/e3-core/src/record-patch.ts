@@ -4,17 +4,27 @@
  */
 
 /**
- * A load's delta applied to its record by launches: every change of it read,
- * told apart and written by a runner, side by side.
+ * Stored changes applied to a record's collections by launches: every change
+ * read, told apart and written by a runner, side by side.
  *
  * A Save's delta is applied by the launch that ran its program, beside it
- * (`record-launch.ts`). A load's is of any size, and may have been emitted by
- * many units, so it is applied once it is stored, by launches of its own: one a
- * collection it changes, and, of a collection it changes much of, one a range
- * of its keys. Each runs the delta's route to that collection
- * (`record-delta-programs.ts`), whose output a `patch` unit beside it takes as
- * its operations. This process reads manifests: it picks the ranges by their
+ * (`record-launch.ts`). A load's changes are of any size, and may have been
+ * worked out by many units, so they are applied once they are stored, by launches
+ * of their own: one a collection they change, and, of a collection they change
+ * much of, one a range of its keys. Each is a task whose output is its first
+ * input changed (`executePatch`): the collection, or the range of it, changed as
+ * a program says (`record-delta-programs.ts`). So a load taken up again finds what
+ * its launches left. This process reads manifests: it picks the ranges by their
  * fences, and names what the launches wrote.
+ *
+ * The changes are one of two things:
+ *
+ * - a load's **delta**, which its program emitted, of every collection the load
+ *   changes ({@link patchSource});
+ * - **two versions** of a collection, where what became of the one is done to
+ *   others that hold it, or hold it among more ({@link patchMoved}): the entries a
+ *   source's rows gave an index before a load and after it; a summary's totals,
+ *   where another write has changed them since a load read them.
  *
  * Portable: it reaches nothing of Node.
  *
@@ -32,9 +42,9 @@ import {
 import type { RecordIndexObject } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
-import type { CollectionTarget, TaskExecuteOptions, TaskResult } from './execution/interfaces.js';
+import type { TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 import { pieceSizes } from './execution/pieces.js';
-import { runTogether } from './execution/together.js';
+import { ranTogether, runTogether, type WorkRan } from './execution/together.js';
 import { inputsHash } from './executions.js';
 import { computeHash } from './objects.js';
 import {
@@ -44,9 +54,9 @@ import {
   type CompositeDeltaResult,
   type CompositeDeltaState,
 } from './record-apply.js';
-import { deltaRoute, type DeltaArm } from './record-delta-programs.js';
-import { appliedDelta, launchOver, launchTask, type LaunchRunner } from './record-launch.js';
-import { storeCollection } from './store-collection.js';
+import { deltaRoute, entriesMoved, totalsMoved, type DeltaArm, type RangeProgram } from './record-delta-programs.js';
+import { executePatch, patchTask } from './record-launch.js';
+import { manifestCutElsewhere, storeCollection, storeSegments } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
 const compareNames = compareFor(StringType);
@@ -64,24 +74,33 @@ export interface SourceDelta {
   readonly delta: string;
 }
 
+/** An execution that did not succeed, for no reason of the collection's: nothing
+ *  of the changes stands. */
+export interface LaunchEnded {
+  readonly kind: 'ended';
+  readonly taskHash: string;
+  readonly inputsHash: string;
+  readonly execution: TaskResult;
+}
+
+/** A collection does not take its changes: an operation is not as the entry it
+ *  lands on, or a total is one no summary holds. The launch it was of says which. */
+interface ChangesRefused {
+  readonly kind: 'refused';
+}
+
 /** What {@link patchSource} came to. */
 export type SourcePatched =
   /** The delta is applied: the manifests it left. */
-  | { readonly kind: 'patched'; readonly result: CompositeDeltaResult; readonly peakBytes?: number }
-  /** A launch did not succeed, and nothing of the delta stands: which
-   *  collection's it was, and its execution. */
-  | {
-    readonly kind: 'ended';
-    readonly target: string;
-    readonly taskHash: string;
-    readonly inputsHash: string;
-    readonly execution: TaskResult;
-  };
+  | (WorkRan & { readonly kind: 'patched'; readonly result: CompositeDeltaResult })
+  | ChangesRefused
+  /** A launch did not succeed: which collection it was of. */
+  | (LaunchEnded & { readonly target: string });
 
 /** A collection the delta changes, as it is held. */
 interface Collection {
   readonly arm: DeltaArm;
-  /** The collection, as a refusal names it. */
+  /** The collection, as a launch of it that did not succeed is said to be of. */
   readonly target: string;
   /** Its manifest. */
   readonly base: string;
@@ -89,31 +108,45 @@ interface Collection {
   readonly merged: boolean;
 }
 
-/** One launch: a range of a collection's segments, and the run of the delta's
- *  that holds its changes. */
-interface Launch {
-  readonly collection: Collection;
+/** One collection to change. */
+interface Change {
   readonly held: DatasetSegments;
-  /** The collection's segments it changes, `[from, to)`. */
-  readonly from: number;
-  readonly to: number;
-  /** The delta's segments it reads, `[first, last)`. */
-  readonly first: number;
-  readonly last: number;
+  /** Says what the changes do to it, between two of its keys. */
+  readonly program: RangeProgram;
+  /** What the program reads after the collection, in order. */
+  readonly reads: readonly ChangesRead[];
 }
 
-/** A segment of the delta that may hold a collection's changes: between which
- *  of the collection's keys, and how many. */
-interface Changes {
-  /** The delta's segment. */
+/** A stored collection the changes of another are read from, and the segments of
+ *  it that may hold one, in order. */
+export interface ChangesRead {
+  readonly stored: DatasetSegments;
+  readonly runs: readonly ChangesRun[];
+}
+
+/** A segment that may hold a collection's changes: between which of the
+ *  collection's keys, and how many. */
+export interface ChangesRun {
   readonly segment: number;
-  /** The first key, where the delta's fence says it; absent when the segment
-   *  begins with another collection's changes. */
+  /** The first key, where the segment's fence says it; absent when it begins with
+   *  another collection's changes. */
   readonly low?: { readonly key: unknown };
   /** The key they are all before; absent when the next segment does not say. */
   readonly high?: { readonly key: unknown };
   /** The most changes it holds. */
   readonly count: number;
+}
+
+/** One launch: a range of a collection's segments, and the segments that hold its
+ *  changes. */
+interface Launch {
+  readonly change: Change;
+  /** The collection's segments it changes, `[from, to)`. */
+  readonly from: number;
+  readonly to: number;
+  /** Of each of what its program reads, the segments `[first, last)`: none where
+   *  it holds no change of the range. */
+  readonly reads: readonly { readonly first: number; readonly last: number }[];
 }
 
 /**
@@ -124,12 +157,12 @@ interface Changes {
  * @param arm - The collection's changes
  * @returns The segments, in order
  */
-function changesOf(delta: DatasetSegments, arm: DeltaArm): Changes[] {
+function changesOf(delta: DatasetSegments, arm: DeltaArm): ChangesRun[] {
   // A delta's keys order by the collection's name first
   const fence = (i: number): { readonly type: string; readonly value: unknown } => delta.fenceSync(i) as never;
   // A summary's change names the source where the summary's own key holds Null
   const keyOf = (key: unknown): unknown => arm.holds === 'totals' ? { ik: (key as { readonly ik: unknown }).ik, k: null } : key;
-  const found: Changes[] = [];
+  const found: ChangesRun[] = [];
   for (let i = 0; i < delta.segmentCount; i++) {
     const own = fence(i);
     const next = i + 1 < delta.segmentCount ? fence(i + 1) : undefined;
@@ -145,19 +178,20 @@ function changesOf(delta: DatasetSegments, arm: DeltaArm): Changes[] {
   return found;
 }
 
-/** Where the changes of each delta segment land in a collection, and what they
- *  weigh there. */
+/** Where the changes each segment holds land in a collection, and what they weigh
+ *  there. */
 interface Landing {
-  /** The first and the last segment a run of changes may land in. */
-  readonly spans: ReadonlyArray<{ readonly first: number; readonly last: number }>;
+  /** Of each of what the changes are read from, the first and the last segment
+   *  each of its runs may land in. */
+  readonly spans: ReadonlyArray<ReadonlyArray<{ readonly first: number; readonly last: number }>>;
   /** The bytes of each of the collection's segments the changes are expected
    *  to have read and written again. */
   readonly weights: readonly number[];
 }
 
 /**
- * Where a delta's changes land in the collection they are of, by the fences of
- * both: nothing is read.
+ * Where changes land in the collection they are of, by its fences and those of
+ * what they are read from: nothing is read.
  *
  * @remarks
  * A run of changes lands between its first key's segment and its last's, one a
@@ -165,48 +199,46 @@ interface Landing {
  * evenly where there are fewer: so few changes far apart weigh the segments
  * they touch, not every one they lie among.
  *
- * @param held - The collection
- * @param changes - The changes
+ * @param change - The collection, and what its changes are read from
  * @returns Where they land
  */
-function landingOf(held: DatasetSegments, changes: readonly Changes[]): Landing {
+function landingOf({ held, reads }: Change): Landing {
   const compare = compareFor(segmentKeyTypeOf(held.typeValue)! as never) as (a: unknown, b: unknown) => number;
   const count = held.segmentCount;
-  /** The segment a key lands in: the last that starts at or before it, or the first. */
-  const segmentOf = (key: unknown): number => {
+  /** The last segment that starts before a key, or `through` it at the key too: the
+   *  first where none does. */
+  const segmentOf = (key: unknown, through: boolean): number => {
     let low = 0;
     let high = count - 1;
     while (low < high) {
       const middle = (low + high + 1) >> 1;
-      if (compare(held.fenceSync(middle), key) <= 0) low = middle;
+      if (compare(held.fenceSync(middle), key) < (through ? 1 : 0)) low = middle;
       else high = middle - 1;
     }
     return low;
   };
   const touched = new Array<number>(count).fill(0);
-  const spans = changes.map(({ low, high, count: rows }) => {
-    const first = low === undefined ? 0 : segmentOf(low.key);
+  const spans = reads.map(({ runs }) => runs.map(({ low, high, count: rows }) => {
+    const first = low === undefined ? 0 : segmentOf(low.key, true);
     // Of an empty collection, the place its first segment comes to
-    const last = Math.max(first, high === undefined ? count - 1 : segmentOf(high.key));
+    const last = Math.max(first, high === undefined ? count - 1 : segmentOf(high.key, false));
     const each = Math.min(1, rows / (last - first + 1));
     for (let i = first; i <= Math.min(last, count - 1); i++) touched[i]! += each;
     return { first, last };
-  });
+  }));
   return { spans, weights: touched.map((part, i) => Math.min(1, part) * held.segmentBytes(i)) };
 }
 
 /**
- * The launches a collection's changes are applied by: one, or, where they weigh
- * more than one unit's work, one a range of its keys.
+ * The launches a collection is changed by: one, or, where its changes weigh more
+ * than one unit's work, one a range of its keys.
  *
- * @param collection - The collection
- * @param held - It, opened
- * @param changes - Its changes
+ * @param change - The collection, and what its changes are read from
  * @param landing - Where they land
  * @param target - The bytes a launch reads and writes again
  * @returns The launches, in key order
  */
-function launchesOf(collection: Collection, held: DatasetSegments, changes: readonly Changes[], { spans, weights }: Landing, target: number): Launch[] {
+function launchesOf(change: Change, { spans, weights }: Landing, target: number): Launch[] {
   const starts = [0];
   let weight = 0;
   for (let i = 0; i < weights.length; i++) {
@@ -217,10 +249,100 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
     weight += weights[i]!;
   }
   return starts.map((from, r): Launch => {
-    const to = starts[r + 1] ?? held.segmentCount;
-    const own = changes.filter((_, i) => spans[i]!.last >= from && spans[i]!.first < Math.max(to, from + 1));
-    return { collection, held, from, to, first: own[0]!.segment, last: own.at(-1)!.segment + 1 };
+    const to = starts[r + 1] ?? change.held.segmentCount;
+    return {
+      change, from, to,
+      reads: change.reads.map(({ runs }, of) => {
+        const own = runs.filter((_, i) => spans[of]![i]!.last >= from && spans[of]![i]!.first < Math.max(to, from + 1));
+        return own.length === 0 ? { first: 0, last: 0 } : { first: own[0]!.segment, last: own.at(-1)!.segment + 1 };
+      }),
+    };
   });
+}
+
+/** What {@link launchChanges} came to. */
+type ChangesLaunched =
+  /** Every collection's manifest once changed, in the order they were given. */
+  | (WorkRan & { readonly kind: 'changed'; readonly manifests: string[] })
+  | ChangesRefused
+  /** A launch did not succeed: which of them it was of, by its place. */
+  | (LaunchEnded & { readonly of: number });
+
+/**
+ * Changes collections, by the launches their weight asks for.
+ *
+ * @remarks
+ * Which launches there are is read from the manifests of the collections, and of
+ * what their changes are read from. A launch is given the segments that hold its
+ * changes, and changes a run of its collection's. Together they aim at the size a
+ * split task's pieces have of what they change, so a few changes are one launch a
+ * collection, and many are spread over as many as their weight asks for. What they
+ * leave is what one launch over all of a collection's changes leaves, byte for
+ * byte: a collection is the one the Writer writes for its value, however many
+ * launches changed it.
+ */
+async function launchChanges(
+  storage: StorageBackend, runner: Pick<TaskRunner, 'execute'>, repo: string, changes: readonly Change[], options: TaskExecuteOptions,
+): Promise<ChangesLaunched> {
+  const landings = changes.map(landingOf);
+  const weight = landings.reduce((sum, { weights }) => weights.reduce((of, bytes) => of + bytes, sum), 0);
+  const target = options.whole === true ? Infinity : pieceSizes(weight).target;
+  const launches = changes.map((change, i) => launchesOf(change, landings[i]!, target));
+
+  const manifests = new Map<Launch, string>();
+  const ran: WorkRan[] = [];
+  const runOf = storedRuns(storage, repo);
+  const ended = await runTogether(launches.flat(), options.width ?? OBJECT_CONCURRENCY, options, async (launch, shared) => {
+    const { change: { held, program }, from, to } = launch;
+    const [base, ...reads] = await Promise.all([
+      from === 0 && to === held.segmentCount ? held.hash
+        : storeCollection(storage, repo, held.typeValue, [{ stored: held.hash, manifest: held.manifest, from, to }]),
+      ...launch.change.reads.map(({ stored }, i) => runOf(stored, launch.reads[i]!)),
+    ]);
+    const bounds = program.encodeBounds({
+      from: from === 0 ? none : some(held.fenceSync(from)),
+      to: to === held.segmentCount ? none : some(held.fenceSync(to)),
+    });
+    const { taskHash, inputHashes, execution, refused } = await executePatch(storage, runner, repo, program, [base, ...reads, bounds], { ...options, ...shared });
+    if (refused) return { kind: 'refused' as const };
+    if (execution.state !== 'success' || execution.outputHash === undefined) {
+      return { kind: 'ended' as const, of: changes.indexOf(launch.change), taskHash, inputsHash: inputsHash(inputHashes), execution };
+    }
+    manifests.set(launch, execution.outputHash);
+    ran.push(execution);
+    return undefined;
+  });
+  if (ended !== undefined) return ended;
+
+  // A collection changed over several ranges is what they left, one after another
+  const written = await Promise.all(changes.map(async ({ held }, i) => {
+    const parts = launches[i]!.map((launch) => manifests.get(launch)!);
+    return parts.length === 1 ? parts[0]! : storeCollection(storage, repo, held.typeValue, parts.map((stored) => ({ stored })));
+  }));
+  return { kind: 'changed', manifests: written, ...ranTogether(ran) };
+}
+
+/**
+ * Stores the runs of segments launches read, each once, however many read it: a
+ * run is named by its segments, and none of them is read.
+ *
+ * @returns Gives the object a program reads as a run `[first, last)` of a
+ *   collection's segments
+ */
+function storedRuns(storage: StorageBackend, repo: string): (stored: DatasetSegments, run: { readonly first: number; readonly last: number }) => Promise<string> {
+  const runs = new Map<string, Promise<string>>();
+  return ({ hash, manifest, segmentCount }, { first, last }) => {
+    if (first === 0 && last === segmentCount) return Promise.resolve(hash);
+    const at = `${hash}\n${first}-${last}`;
+    let run = runs.get(at);
+    if (run === undefined) {
+      run = storeSegments(storage, repo, manifest, (i) => i >= first && i < last).then((stored) => stored.hash);
+      // Taken by every launch that reads it, each raising its failure
+      run.catch(() => {});
+      runs.set(at, run);
+    }
+    return run;
+  };
 }
 
 /**
@@ -228,29 +350,21 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
  * source's part of each index, and each summary's merged totals.
  *
  * @remarks
- * What it leaves is what one launch over the whole delta leaves, byte for byte:
- * a collection is the one the Writer writes for its value, however many
- * launches changed it. A collection the delta does not name is not opened.
- *
- * Which launches there are is read from the manifests of the delta and of each
- * collection. A launch is given the run of the delta's segments that holds its
- * changes, and changes a run of the collection's segments. Together they aim at
- * the size a split task's pieces have of what they change, so a few changes are
- * one launch a collection, and many are spread over as many as their weight
- * asks for.
+ * What it leaves is what one launch over the whole delta leaves, byte for byte.
+ * A collection the delta does not name is not opened.
  *
  * @param storage - Storage backend
  * @param runner - Task runner
  * @param repo - Repository identifier
  * @param load - The delta, the source it is of, and the record's collections
- * @param options - Each launch's options: its cancellation, and whom to tell
- *   what
- * @returns The manifests it left, or the launch that did not succeed
- * @throws {DeltaConflictError} When a change disagrees with the row it lands on
+ * @param options - Each launch's options: its cancellation, whether it is run
+ *   again where the cache would serve it, and whom to tell what
+ * @returns The manifests it left; or that a collection refuses its changes, or the
+ *   launch that did not succeed
  * @throws {ExternalSourceWriteError} When the delta's program refused its write
- * @throws {IndexIntegrityError} When a change leaves a total no summary holds
- * @throws {Error} When the delta names a collection the record does not hold, or
- *   a launch did not apply what it emitted
+ * @throws {DeltaConflictError} When the delta's program found its write stale,
+ *   which no load's does
+ * @throws {Error} When the delta names a collection the record does not hold
  *
  * @example
  * ```ts
@@ -260,7 +374,7 @@ function launchesOf(collection: Collection, held: DatasetSegments, changes: read
  */
 export async function patchSource(
   storage: StorageBackend,
-  runner: LaunchRunner,
+  runner: Pick<TaskRunner, 'execute'>,
   repo: string,
   { state, source, delta: deltaHash }: SourceDelta,
   options: TaskExecuteOptions = {},
@@ -273,37 +387,18 @@ export async function patchSource(
 
   const collections = collectionsOf(state, source, delta.typeValue);
   // A summary's totals of one source alone are its merged ones too: changed once
-  const distinct = [...new Map(collections.map((collection) => [placeOf(collection), collection])).values()];
-  const planned = (await Promise.all(distinct.map(async (collection) => {
-    const changes = changesOf(delta, collection.arm);
-    if (changes.length === 0) return [];
-    const held = await DatasetSegments.open(storage, repo, collection.base);
-    return [{ collection, held, changes, landing: landingOf(held, changes) }];
+  const distinct = new Map(collections.map((collection) => [placeOf(collection), collection]));
+  const planned = (await Promise.all([...distinct].map(async ([place, { arm, target, base }]) => {
+    const runs = changesOf(delta, arm);
+    if (runs.length === 0) return [];
+    const held = await DatasetSegments.open(storage, repo, base);
+    return [{ place, target, change: { held, program: deltaRoute(delta.typeValue, arm), reads: [{ stored: delta, runs }] } }];
   }))).flat();
-  const weight = planned.reduce((sum, { landing }) => landing.weights.reduce((of, bytes) => of + bytes, sum), 0);
-  const target = options.whole === true ? Infinity : pieceSizes(weight).target;
-  const changed = planned.map(({ collection, held, changes, landing }) => ({
-    collection, held, launches: launchesOf(collection, held, changes, landing, target),
-  }));
+  const launched = await launchChanges(storage, runner, repo, planned.map(({ change }) => change), options);
+  if (launched.kind === 'refused') return launched;
+  if (launched.kind === 'ended') return { ...launched, target: planned[launched.of]!.target };
 
-  const manifests = new Map<Launch, string>();
-  let peakBytes: number | undefined;
-  const changesFor = deltaRuns(storage, repo, delta);
-  const all = changed.flatMap(({ launches }) => launches);
-  const ended = await runTogether(all, options.width ?? OBJECT_CONCURRENCY, options, async (launch, shared) => {
-    const ran = await runLaunch(storage, runner, repo, launch, delta.typeValue, await changesFor(launch), { ...options, ...shared });
-    if (ran.kind === 'ended') return ran;
-    manifests.set(launch, ran.manifest);
-    if (ran.peakBytes !== undefined) peakBytes = Math.max(peakBytes ?? 0, ran.peakBytes);
-    return undefined;
-  });
-  if (ended !== undefined) return ended;
-
-  // A collection changed over several ranges is what they left, one after another
-  const written = new Map(await Promise.all(changed.map(async ({ collection, held, launches }): Promise<[string, string]> => {
-    const parts = launches.map((launch) => manifests.get(launch)!);
-    return [placeOf(collection), parts.length === 1 ? parts[0]! : await storeCollection(storage, repo, held.typeValue, parts.map((stored) => ({ stored })))];
-  })));
+  const written = new Map(planned.map(({ place }, i) => [place, launched.manifests[i]!]));
   const sources = new Map<string, string>();
   const indexes = new Map<string, { sources: Map<string, string>; merged?: string }>();
   for (const collection of collections) {
@@ -319,7 +414,7 @@ export async function patchSource(
     if (merged) index.merged = manifest;
     else index.sources.set(source, manifest);
   }
-  return { kind: 'patched', result: compositeWritten(state, { sources, indexes }), ...(peakBytes !== undefined && { peakBytes }) };
+  return { ...ranTogether([launched]), kind: 'patched', result: compositeWritten(state, { sources, indexes }) };
 }
 
 /** Where a collection is written: by the arm of the delta it takes and the
@@ -351,66 +446,97 @@ function collectionsOf(state: CompositeDeltaState, source: string, deltaType: Ea
   return collections;
 }
 
-/**
- * Stores the runs of a delta's segments its launches read, each once: a run is
- * named by its segments, and none of them is read.
- *
- * @returns Gives a launch the object its program reads as the delta
- */
-function deltaRuns(storage: StorageBackend, repo: string, delta: DatasetSegments): (launch: Launch) => Promise<string> {
-  const runs = new Map<string, Promise<string>>();
-  return ({ first, last }) => {
-    if (first === 0 && last === delta.segmentCount) return Promise.resolve(delta.hash);
-    const at = `${first}-${last}`;
-    let run = runs.get(at);
-    if (run === undefined) {
-      run = storeCollection(storage, repo, delta.typeValue, [{ stored: delta.hash, manifest: delta.manifest, from: first, to: last }]);
-      // Taken by every launch that reads it, each raising its failure
-      run.catch(() => {});
-      runs.set(at, run);
-    }
-    return run;
-  };
+/** What became of one collection, to be done to others. */
+export interface CollectionMoved {
+  /** Whether they are a summary's totals, which what moved is added to, or an
+   *  index's entries, which come, change and go. */
+  readonly summary: boolean;
+  /** The one that moved, as it was and as it is: their manifests. */
+  readonly before: string;
+  readonly after: string;
+  /** The manifests of those it is done to. */
+  readonly held: readonly string[];
 }
 
+/** What {@link patchMoved} came to. */
+export type MovedPatched =
+  /** The manifest each collection now has, in the order they were given. */
+  | (WorkRan & { readonly kind: 'patched'; readonly manifests: readonly string[] })
+  /** One of them does not hold what moved, or lies in segments an older release
+   *  cut. */
+  | ChangesRefused
+  | LaunchEnded;
+
 /**
- * Runs one launch: the delta's route to a collection, and a patch of the range
- * of it the launch is of.
+ * Does to collections what became of another between two versions of it.
  *
- * @returns The range's manifest once changed, or the execution that did not
- *   succeed
+ * @remarks
+ * Only the segments the two versions do not share are read of them, and of the
+ * others the segments what moved lands in. So it costs what moved, whatever any
+ * of them holds, and runs nothing where nothing did.
+ *
+ * @param storage - Storage backend
+ * @param runner - Task runner
+ * @param repo - Repository identifier
+ * @param moved - The two versions, and the collections
+ * @param options - Each launch's options
+ * @returns The manifests the collections now have; or that one of them does not
+ *   take what moved, or the launch that did not succeed
+ *
+ * @example
+ * ```ts
+ * const patched = await patchMoved(storage, runner, repo, { summary: true, before, after, held: [totals] });
+ * if (patched.kind === 'patched') patched.manifests[0]; // the totals, with what moved added
+ * ```
  */
-async function runLaunch(
+export async function patchMoved(
   storage: StorageBackend,
-  runner: LaunchRunner,
+  runner: Pick<TaskRunner, 'execute'>,
   repo: string,
-  { collection, held, from, to }: Launch,
-  deltaType: EastTypeValue,
-  changes: string,
-  options: TaskExecuteOptions,
-): Promise<{ readonly kind: 'written'; readonly manifest: string; readonly peakBytes?: number } | Extract<SourcePatched, { kind: 'ended' }>> {
-  const { arm, target } = collection;
-  const whole = from === 0 && to === held.segmentCount;
-  const base = whole ? held.hash
-    : await storeCollection(storage, repo, held.typeValue, [{ stored: held.hash, manifest: held.manifest, from, to }]);
-  const route = deltaRoute(deltaType, arm);
-  const bounds = route.encodeBounds({
-    base,
-    from: from === 0 ? none : some(held.fenceSync(from)),
-    to: to === held.segmentCount ? none : some(held.fenceSync(to)),
-  });
-  const targets: CollectionTarget = { kind: 'collection', target, base, summary: arm.holds === 'totals' };
-  const { taskHash, inputHashes, execution, apply } = await launchOver(storage, runner, repo, route.ir, [changes, bounds], targets, options);
-  if (execution.state !== 'success' || execution.outputHash === undefined) {
-    return { kind: 'ended', target, taskHash, inputsHash: inputsHash([...inputHashes]), execution };
-  }
-  const { manifest } = appliedDelta(targets, apply);
-  return { kind: 'written', manifest, ...(execution.peakBytes !== undefined && { peakBytes: execution.peakBytes }) };
+  { summary, before, after, held }: CollectionMoved,
+  options: TaskExecuteOptions = {},
+): Promise<MovedPatched> {
+  const distinct = [...new Set(held)];
+  const collections = await Promise.all(distinct.map((hash) => DatasetSegments.open(storage, repo, hash)));
+  // Asked where nothing moved too: what an older release cut is not to be kept
+  if (collections.some(({ manifest }) => manifestCutElsewhere(manifest) !== null)) return { kind: 'refused' };
+  if (before === after) return { kind: 'patched', manifests: held, cached: true };
+  const [was, is] = await Promise.all([DatasetSegments.open(storage, repo, before), DatasetSegments.open(storage, repo, after)]);
+  const reads = await Promise.all([unshared(storage, repo, was, is), unshared(storage, repo, is, was)]);
+  const program = summary ? totalsMoved(was.typeValue) : entriesMoved(was.typeValue);
+  const launched = await launchChanges(storage, runner, repo, collections.map((collection) => ({ held: collection, program, reads })), options);
+  if (launched.kind !== 'changed') return launched;
+  const now = new Map(distinct.map((hash, i) => [hash, launched.manifests[i]!]));
+  return { ...launched, kind: 'patched', manifests: held.map((hash) => now.get(hash)!) };
 }
 
 /**
- * The tasks a source's loads are applied by, one a collection: how a caller
- * that knows a load by its record finds the executions of its launches.
+ * The segments of a collection another version of it does not hold, as a
+ * collection of its own: all of it that says what became of it. No segment is
+ * read.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param version - The collection
+ * @param other - The other version
+ * @returns The segments, or the collection itself where the two share none; and
+ *   between which keys each lies, which the segment after it said, theirs or not
+ */
+export async function unshared(storage: StorageBackend, repo: string, version: DatasetSegments, other: DatasetSegments): Promise<ChangesRead> {
+  const held = new Set(other.manifest.entries.map(({ hash }) => hash));
+  const own = version.manifest.entries.flatMap(({ hash }, i) => (held.has(hash) ? [] : [i]));
+  const runs = own.map((i, segment): ChangesRun => ({
+    segment, count: version.counts[i]!, low: { key: version.fenceSync(i) }, ...(i + 1 < version.segmentCount && { high: { key: version.fenceSync(i + 1) } }),
+  }));
+  if (own.length === version.segmentCount) return { stored: version, runs };
+  const kept = new Set(own);
+  return { stored: await DatasetSegments.of(storage, repo, await storeSegments(storage, repo, version.manifest, (i) => kept.has(i))), runs };
+}
+
+/**
+ * The tasks a source's loads are applied by where they are made by their delta,
+ * one a collection: how a caller that knows a load by its record finds the
+ * executions of its launches.
  *
  * @param deltaType - The type of the delta the source's load emits
  * @param source - The source
@@ -422,8 +548,5 @@ export function patchTaskHashes(deltaType: EastTypeValue, source: string, indexe
     { name: PRIMARY, holds: 'rows', source },
     ...[...indexes].map(([name, { form }]): DeltaArm => ({ name, holds: form.type === 'summary' ? 'totals' : 'entries', source })),
   ];
-  return arms.map((arm) => computeHash(launchTask(deltaRoute(deltaType, arm).ir, ROUTE_INPUTS)));
+  return arms.map((arm) => computeHash(patchTask(deltaRoute(deltaType, arm))));
 }
-
-/** What a route reads: the delta, and the bounds it gives operations of. */
-const ROUTE_INPUTS = 2;

@@ -14,7 +14,7 @@
  */
 
 import { decodeBeast2, isTypeValueStructurallyEqual, readBeast2Type, toEastTypeValue, type EastType, type EastTypeValue, type ValueTypeOf } from '@elaraai/east';
-import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, beforeObjects, environmentSpecObjectHashes, readStored, readsAsStored, type Before, type DataRef } from '@elaraai/e3-types';
+import { COLLECTION_MANIFEST_KIND, COMPOSITE_RECORD_STATE_KIND, CollectionManifestType, CompositeRecordStateType, EnvironmentSpecType, FunctionObjectType, LOOP_ITEMS_KIND, LOOP_STEPS_KIND, LOOP_STEP_KIND, LoopItemsType, LoopStepType, LoopStepsType, MigrationObjectType, MutationObjectType, PackageObjectType, RECORD_STATE_KIND, RecordCommitType, RecordIndexObjectType, RecordObjectType, RecordStateType, TASK_OBJECT_KIND, TaskObjectType, UNIT_PLAN_KIND, UnitPlanType, beforeObjects, environmentSpecObjectHashes, outputObjects, readStored, readsAsStored, type Before, type DataRef } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, TOUCH_BATCH, eachAtMost } from './concurrency.js';
 import { GcReadError, ObjectNotFoundError } from './errors.js';
 import { isObjectHash } from './objects.js';
@@ -427,13 +427,7 @@ const TAGGED_KINDS: ReadonlyMap<string, NamingKind> = new Map<string, NamingKind
           break;
         case 'collect': children.push({ hash: body.value.loop, kind: 'node' }); break;
       }
-      const kind = task.output.kind;
-      if (kind.type === 'dict' && kind.value.merge.type === 'some') {
-        children.push({ hash: kind.value.merge.value, kind: 'leaf' });
-      }
-      if (kind.type === 'fold') {
-        children.push({ hash: kind.value.zero, kind: 'leaf' }, { hash: kind.value.combine, kind: 'leaf' });
-      }
+      children.push(...outputObjects(task.output.kind).map((hash): GcChild => ({ hash, kind: 'leaf' })));
       if (task.environment.type === 'some') {
         children.push({ hash: task.environment.value, kind: 'node' }); // walk the spec's blobs
       }
@@ -664,16 +658,30 @@ export function gcObjectReaders(storage: StorageBackend, repo: string): {
 /** Options for {@link touchReachable}. */
 export interface TouchReachableOptions {
   /**
-   * Objects a ref names now, whose graphs the walk passes over: what they
-   * reach is read from their manifests, and neither touched nor looked for.
+   * Objects a ref or a running execution names now, whose graphs the walk
+   * passes over: what they reach is read from their manifests, and neither
+   * touched nor looked for.
    *
    * @remarks
-   * Only for a caller whose own write replaces that ref, and is refused once
-   * the ref has moved since the caller read it (`DatasetStore.writeIf`). Until
-   * the write, the ref keeps everything it reaches; from it, the caller's
-   * roots do. So an object both name is never unreachable, as one a record's
-   * Save carries from the state it read is not
-   * (`verify/model-check.ts`, `patchLaunchGcModel`).
+   * Only for a caller whose own write takes the place of what names them, in
+   * one step (`verify/model-check.ts`, `patchLaunchGcModel`), or that writes
+   * nothing. There are three:
+   *
+   * - One that replaces the ref, and is refused once the ref has moved since
+   *   the caller read it (`DatasetStore.writeIf`). Until the write, the ref
+   *   keeps everything it reaches; from it, the caller's roots do. So an object
+   *   both name is never unreachable, as one a record's Save carries from the
+   *   state it read is not.
+   * - One that records the success of an execution whose output is its first
+   *   input changed (`touchOutput`). The record that it runs keeps its inputs,
+   *   and the one written over it its output, but from the gc runs that begin
+   *   after it does: one under way as it began may take an object of an input
+   *   that nothing else names any more. So whoever is to name such an output in
+   *   a ref looks for all of it that the ref does not name, as a load does, and
+   *   has it made again where something is gone.
+   * - One that goes on to read an output the cache served, which is a later
+   *   version of a collection it was given (`executeWhole`). What it makes of it
+   *   is named in a ref by a caller of the first kind, which looks for it all.
    */
   readonly held?: Iterable<string>;
 }
@@ -707,12 +715,13 @@ export interface TouchReachableOptions {
  * may pay for each object of it. So a caller that replaces what a ref names
  * with much the same — a load of a few rows into a record of millions — says
  * what the ref names ({@link TouchReachableOptions.held}), and pays for what it
- * adds.
+ * adds; and so does one that records an execution whose output is much the same
+ * as its input.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param roots - The objects to re-reference
- * @param options - What a ref the caller replaces names already
+ * @param options - What is named already, by what the caller's write replaces
  * @returns true when the store holds every object reached, but for those
  *   `held` reaches, and false, once one is found gone
  * @throws {GcReadError} When an object cannot be read for a reason other than

@@ -2941,3 +2941,42 @@ Each wire changed under this rule, with the kind it is.
   between a launcher and the container it starts (e3-rack's `runner-event.ts`),
   loses `fallback`, which said that it had; a launcher of either release reads
   the other's answer.
+- **A task's output can be its first input changed: `TaskOutputKindType` gains
+  `patch` (#2141)** — package-borne, and a task's details; the runner protocol's
+  exit codes, and JSON between a launcher and the container it starts.
+  - `TaskOutputKindType` gains `patch`, whose program emits operations by key: the
+    output is the task's first input, a Set or a Dict, as they leave it. Its
+    `fold` is the merge its emitted changes are folded into a value with, where
+    they are not operations. e3 makes these tasks itself, for what a load and a
+    Save's rebase change of a stored collection, and the SDK exports none.
+  - A task object an earlier SDK exported lacks a case alone, so it reads, and
+    runs as it did. An earlier release's gc would take a task object of this one
+    for a leaf, and `two-pass-programs-gate` (above), released with it, has every
+    earlier release refuse the repository, so no step ships.
+  - What applies a load's changes was a mutation's launch over one collection,
+    named by no object, and is an execution of such a task. A load an earlier
+    release stopped part way through makes them again.
+  - A task's details (`TaskDetailsType`) hold its output's kind. An answer of
+    either release does not decode as the other's, so `e3`, e3-ui and the server
+    they call are of one release, as they were.
+  - A runner exits 4 where a unit's changes are refused by what they are applied
+    to (`UNIT_REFUSED_EXIT_CODE`, east's `runner_protocol.ts`), where it exited 1,
+    as for a program that failed. The unit's result says the same as it did.
+    east-node, east-c and east-py take it in one change. A host that stops an
+    execution, or loses its runner, records no such code for it.
+  - A runner container's event (e3-rack's `runner-event.ts`) loses the
+    `collection` arm of its `targets`, and its answer the arm beside it: the
+    container applies what such a task emits by the task's own kind. A container
+    of this release refuses an event that names it. No local hub leased one, so
+    nothing between e3, a hub and a rack changes.
+- **A `source.loadDiff` names no program that says what it changes (#2145)** —
+  package-borne, and no type changes. The SDK writes its load's `deltaIr` empty,
+  and `deltaBefore` with none, where it wrote a program for loads of few rows
+  (#2100, above): e3 compares the rows a load wrote with the rows the source held.
+  - A package an earlier SDK exported names the program still. It is kept, as
+    everything a package names is, and not run: its loads are made as those of a
+    package exported again are.
+  - No `source.loadDiff` commit names a delta (`RecordCommitType`'s `delta`), as
+    none of a load of many rows did. The commits a record has keep theirs.
+  - A load is told by its body, its pieces and its runner, which are as they
+    were, so no source is given its last delivery again.

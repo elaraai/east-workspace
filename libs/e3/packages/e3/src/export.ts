@@ -153,7 +153,8 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
         if (sdef.kind !== 'load') continue;
         const owner = `load "${rname}.${sname}"`;
         refer(sdef.body, owner, sdef.runner);
-        // Load delta programs embed every index's key/value functions under the load's runner.
+        // A `source.load`'s delta program embeds every index's key/value functions under the load's runner.
+        if (sdef.mode === 'replace') continue;
         for (const { key, value } of indexBundles) {
           refer(key, owner, sdef.runner);
           if (value !== undefined) refer(value, owner, sdef.runner);
@@ -634,7 +635,9 @@ export async function export_<D extends Record<string, unknown>>(pkg: PackageDef
           const owner = `load "${rname}.${sname}"`;
           const bodyIr = addObject(zipfile, Buffer.from(encodeEastIR(link(sdef.body, owner, sdef.runner, LOAD_PURITY))));
           const primary = programObjects(sourceLoadPrimaryProgram(rdef, sdef), owner, sdef.runner, LOAD_PURITY);
-          const delta = programObjects(sourceLoadDeltaProgram(rdef, sdef), owner, sdef.runner, LOAD_PURITY);
+          // A `source.loadDiff` names no program that says what it changes: e3 compares the rows it wrote
+          const delta = sdef.mode === 'replace' ? { program: '', before: [] }
+            : programObjects(sourceLoadDeltaProgram(rdef, sdef), owner, sdef.runner, LOAD_PURITY);
           recordSources.set(sname, {
             keyType: toEastTypeValue(sdef.keyType),
             kind: variant('load', {

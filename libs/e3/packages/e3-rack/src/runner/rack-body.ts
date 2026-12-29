@@ -4,7 +4,7 @@
  */
 
 import { setTimeout as delay } from 'node:timers/promises';
-import { ExecutionAttempt, touchReachable, unitCap, uuidv7, type ExecutionResult, type ExpectedPeakWatch, type TaskBodyExecutor, type TaskBodyRequest } from '@elaraai/e3-core';
+import { ExecutionAttempt, touchOutput, unitCap, uuidv7, type ExecutionResult, type ExpectedPeakWatch, type TaskBodyExecutor, type TaskBodyRequest } from '@elaraai/e3-core';
 import type { LeaseHandle } from '../client/session.js';
 import { recordClosure, stagedObjects, taskClosure } from '../lease/closure.js';
 import { RACK_LEASE_VERSION, describeRackPhases, leaseReserve, readRackPhases, type RackLeaseEvent, type RackLeaseResources, type RackLeaseScope,
@@ -517,7 +517,7 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
       }
       const state = result.state ?? (result.status === 'success' ? 'success' : (result.exitCode ?? 0) > 0 ? 'failed' : 'error');
       if (state === 'success') {
-        if (result.outputHash === undefined || !await touchReachable(request.storage, request.repo, [result.outputHash])) return await runLocal('fallback:incomplete-output');
+        if (result.outputHash === undefined || !await touchOutput(request.storage, request.repo, request, result.outputHash)) return await runLocal('fallback:incomplete-output');
         // How long it ran there, its fetch before its runner started not
         // among it: what later work of its task is weighed by
         const ranMs = rackRanMs(phases);

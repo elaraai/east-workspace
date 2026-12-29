@@ -16,7 +16,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { unitSteps, type UnitResult } from '@elaraai/east';
+import { UNIT_REFUSED_EXIT_CODE, unitExitCode, unitOutcomeReport, unitSteps, type UnitResult } from '@elaraai/east';
 import type { TaskObject } from '@elaraai/e3-types';
 import { RunnerNotFoundError } from '../errors.js';
 import { inputsHash, evaluateCommandIr } from '../executions.js';
@@ -24,7 +24,7 @@ import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type {
   DetachedResult, DetachedRunOptions, DetachedSpec, ExecutionLiveness, IntakeOptions, IntakeResult, IntakeSpec, MergeParts,
-  MutationApply, MutationResult, MutationSpec, RunningExecution, SplitUnit, TaskRunner, TaskExecuteOptions, TaskResult, UnitRequeue,
+  MutationResult, MutationSpec, RunningExecution, SplitUnit, TaskRunner, TaskExecuteOptions, TaskResult, UnitRequeue,
 } from './interfaces.js';
 import { ExecutionAttempt, readTaskObject, toTaskResult } from './attempt.js';
 import { probeExecutionCache as probeCache, type ExecuteOptions, type ExecutionIds, type ExecutionResult } from './cache.js';
@@ -33,7 +33,7 @@ import { getBootId, getPidStartTime, isProcessAlive, processOwner } from './proc
 import { checkProcessSettings, giveDirectory, marshalInputsToDir, spawnAndCapture, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
 import { runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
 import { SegmentFetcher } from './segment-fetch.js';
-import { launchMutation, storedBeside, type MutationLaunch } from '../record-launch.js';
+import { launchMutation, type MutationLaunch } from '../record-launch.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import { materializeEnvironment } from './environment.js';
 import { runDetached } from './runDetached.js';
@@ -44,7 +44,8 @@ import {
   LOCAL_DEFAULT_RUNNER, clearUnitOutput, readUnitResult, stageMergeUnit, stageRunUnit, storeUnitOutput, unitArgv, type TaskUnit,
 } from './units.js';
 import { stepsSaid } from './unit-forms.js';
-import { MutationPatch } from './mutation-launch.js';
+import { patchAfter, storeExecution, type ExecutionStored, type ProgramPatched } from './program-patch.js';
+import { StagedPatch } from './staged-patch.js';
 import { executeSplitTask as runSplitTask, isSplitTask, type SplitTaskDriver as SharedSplitTaskDriver, type UnitExecutor } from './engine.js';
 import { executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, type StepTaskExecutor } from './loop.js';
 import { readTestPieceBytesFrom } from './pieces.js';
@@ -806,10 +807,13 @@ interface Requeue {
  *  its error and the last line of its log say `Error: ` and why, with what to
  *  install. No other runner is tried.
  *
- *  Given a `mutation` (#1990), the unit's output is a delta, and a `patch` after
- *  the program applies it to the record, in the same process
- *  (`mutation-launch.ts`). The execution is recorded a success once there is an
- *  answer, applied or refused, and its option is then told it.
+ *  A `patch` follows the program in its process (`staged-patch.ts`) where what
+ *  it emits is applied to something stored. Given a `mutation` (#1990), the
+ *  unit's output is a delta, and the patch applies it to the record: the
+ *  execution is recorded a success once there is an answer, applied or refused,
+ *  and its option is then told it. Of a task whose output is its first input
+ *  changed (#2141), the patch makes the output: the execution fails where that
+ *  input refuses the operations, with the exit code that says so.
  *  @internal */
 export async function taskExecuteBody(
   storage: StorageBackend,
@@ -828,9 +832,9 @@ export async function taskExecuteBody(
   // and for a merge of what a loop's steps added, whose task runs no program
   // of its own; otherwise the author's own command.
   const stock = task.runner.type !== 'custom' && (task.body.type === 'east' || (merge !== null && task.body.type === 'collect'));
-  // What the delta it emits is applied to in this launch: a mutation's program
-  // is a whole task, never a unit of one, and runs on a stock runner.
-  const mutation = stock && kind === 'task' && merge === null ? options.mutation : undefined;
+  // What follows its program in the runner's process: a stock runner's alone. A
+  // mutation's program is a whole task, never a unit of one.
+  const after = stock && merge === null ? patchAfter(storage, repo, task, inputHashes, (kind === 'task' ? options.mutation : undefined) ?? null) : null;
   // The attempt's records, as every runner writes them.
   const attempt = new ExecutionAttempt(storage, repo, taskHash, inputHashes, ids, isUnit);
 
@@ -850,7 +854,7 @@ export async function taskExecuteBody(
   // staged without their segments: it asks for each as it reads it, and the
   // fetcher places it, so the unit downloads what it reads.
   const fetcher = stock && storage.objects.placement === 'download' ? new SegmentFetcher(storage, repo, true) : null;
-  let patching: MutationPatch | null = null;
+  let patching: StagedPatch<unknown> | null = null;
   try {
     // The runner writes its output here, as the user it runs as.
     await giveDirectory(scratchDir, options);
@@ -862,16 +866,18 @@ export async function taskExecuteBody(
     // a hard link would rewrite the object itself — so it gets copies, and a
     // collection spliced into one file.
     const staged = merge === null ? inputHashes : [...(merge.range === null ? [] : [merge.range]), ...merge.parts];
-    // The collections a mutation may change are staged beside them. Neither runs
-    // on past the other's failure, into a directory being removed.
+    // The collections a patch may change are staged beside them, an input it
+    // changes among them. Neither runs on past the other's failure, into a
+    // directory being removed.
     const marshalling = marshalInputsToDir(storage, repo, scratchDir, staged, {
       link: stock,
       manifests: stock,
       ...(fetcher !== null && { fetcher, owner: options }),
+      ...(after !== null && { except: after.changes }),
     });
-    const patchStaging = mutation === undefined ? Promise.resolve(null) : MutationPatch.stage(storage, repo, scratchDir, mutation.targets, options);
-    await Promise.allSettled([marshalling, patchStaging]);
-    const patch = patching = await patchStaging;
+    const stagingPatch = after?.plan().then((plan) => StagedPatch.stage(storage, repo, scratchDir, plan, options));
+    await Promise.allSettled([marshalling, stagingPatch]);
+    const patch = patching = await stagingPatch ?? null;
     const inputPaths = await marshalling;
     const fetching = fetcher !== null && fetcher.size > 0;
     if (fetching) fetcher.start();
@@ -957,10 +963,12 @@ export async function taskExecuteBody(
       args = unitArgv(unit.runner, unit, options.verbose, program);
     }
 
-    /** A mutation's answer, once its launch has one: what stores the
-     *  collections it changed, or why the record refuses it. */
-    let apply: (() => Promise<MutationApply>) | null = null;
-    /** What a mutation's log says of its launch: where its time went. */
+    /** What the patch came to, once it has: what stores the collections it
+     *  changed and answers for them, or gives the answer of a record that refuses
+     *  the write. */
+    const patched: { store: (() => Promise<ProgramPatched>) | null } = { store: null };
+    /** What the log says of an execution whose program a patch follows: where its
+     *  time went. */
     let launchSaid: string | null = null;
 
     /** Records an execution e3 stopped (`cancelled`, or an `error` naming
@@ -1038,41 +1046,56 @@ export async function taskExecuteBody(
 
     /** Spawns one attempt's runner, and resolves with the execution's record
      *  when it did not end well — `null` when it did, and what to run again
-     *  with when the guard or the attempt's cap stopped it. A unit ends well
-     *  only when its runner recorded an `ok` result, or a mutation's when it
-     *  recorded why the record refuses the write: its program ran, and its delta
-     *  is the execution's output either way. The result is the last thing a
-     *  runner writes, so one that a signal ended after it had done its work. */
+     *  with when the guard or the attempt's cap stopped it.
+     *
+     *  Unless e3 stopped the runner, a unit that recorded a failure or a refusal
+     *  ended so, whatever ended the process after: nothing it does then makes a
+     *  success of it. One that recorded `ok` ended well where the process exits 0,
+     *  or a signal ended it; at any other exit it failed, since what its program
+     *  left running, a test of east-node's say, may fail after it returns, and
+     *  the exit alone says so. A code that says a unit ended well, or was refused,
+     *  where nothing recorded says it too is an error. A mutation's unit ends well
+     *  too where it recorded why the record refuses the write: its program ran,
+     *  and its delta is the execution's output either way. */
     const spawnRunner = async (held: Attempt): Promise<ExecutionResult | Requeue | null> => {
       const { result, recorded } = await runUnder(held);
       if (patch !== null && unit !== null && recorded !== null) launchSaid = stepsSaid(unit.unit, recorded.steps);
-      const done = recorded?.outcome.type === 'ok';
       if (result.exitCode !== 0) {
         const stopped = await stoppedRunner(result, held);
         if (stopped !== null) return stopped;
-      } else if (unit !== null && !done) {
-        return await errorResult('the runner exited 0 without recording an ok result for its unit', 0);
       }
-      if (result.exitCode === 0 || (done && result.signal !== null)) {
-        if (patch !== null && done) apply = () => patch.store(recorded.steps);
+      const done = recorded?.outcome.type === 'ok';
+      if (unit === null ? result.exitCode === 0 : done && (result.exitCode === 0 || result.signal !== null)) {
+        if (patch !== null && recorded !== null) patched.store = () => patch.store(recorded.steps);
         return null;
       }
       const refused = recorded === null ? null : patch?.refused(recorded.outcome) ?? null;
       if (refused !== null) {
-        apply = () => Promise.resolve(refused);
+        patched.store = () => Promise.resolve(refused);
         return null;
       }
       const unstarted = unit === null || recorded !== null || result.stoppedByE3 ? null : startFailure(program, result);
       if (unstarted !== null) return await unrunnable(unstarted);
-      // What a mutation's launch ran over, where its patch was what failed or
-      // nothing says what did: its objects are in the store, so its log has all
-      // it takes to run it again. A program that failed says why itself, to
-      // whoever made the write, and nothing follows its words
+      // What it ran over, where the patch was what failed or nothing says what
+      // did: its objects are in the store, so its log has all it takes to run it
+      // again. A program that failed says why itself, to whoever made the write,
+      // and nothing follows its words
       if (patch !== null && unit !== null && (recorded === null || recorded.steps.length === unitSteps(unit.unit.work).length)) {
         await attempt.note(`${launchSaid === null ? '' : `${launchSaid}; `}it ran task ${taskHash} over ${inputHashes.join(', ')}; ${patch.said()}`);
       }
-      if (result.exitCode === null && result.signal !== null) {
-        return await stoppedResult('failed', `runner killed by ${result.signal}`);
+      const ended = result.signal !== null ? `runner killed by ${result.signal}` : `the runner exited ${result.exitCode}`;
+      if (recorded !== null && !done) {
+        const code = unitExitCode(recorded.outcome);
+        if (result.exitCode === code) return await attempt.recordFailed(code, result.error, peakBytes);
+        // Its last words may not have reached its log
+        const report = unitOutcomeReport(recorded.outcome);
+        await attempt.note(`${ended}, once it had recorded how its unit ended: ${report}`);
+        return await attempt.recordFailed(code, `Exit code: ${code}\nstderr:\n${report}`, peakBytes);
+      }
+      if (result.exitCode === null && result.signal !== null) return await stoppedResult('failed', ended);
+      if (unit !== null && (result.exitCode === 0 || result.exitCode === UNIT_REFUSED_EXIT_CODE)) {
+        const unsaid = done ? 'that its unit was refused' : 'how its unit ended';
+        return await errorResult(`${ended} without recording ${unsaid}${result.error === null ? '' : `\n${result.error}`}`, result.exitCode);
       }
       return await attempt.recordFailed(result.exitCode, result.error, peakBytes);
     };
@@ -1172,19 +1195,19 @@ export async function taskExecuteBody(
     // Its log is flushed while the output is stored: its runners have exited,
     // and a store that holds appends is waited on once for both (#1573). What
     // a mutation's patch wrote is stored beside its delta, and neither runs on
-    // past the other's failure, into a directory being removed.
+    // past the other's failure, into a directory being removed. Where a patch
+    // made the output, what the program emitted is not kept.
     const flushed = launchSaid === null ? attempt.flushLog() : attempt.note(launchSaid).then(() => attempt.flushLog());
-    const storing = unit !== null
-      ? storeUnitOutput(storage, repo, unit)
-      : storeDatasetFile(storage, repo, outputPath, { canonical: stock });
-    let stored: Awaited<ReturnType<typeof storedBeside>>;
+    let stored: ExecutionStored;
     try {
-      stored = await storedBeside(storing, apply === null ? null : { store: apply });
+      stored = await storeExecution(after,
+        () => (unit !== null ? storeUnitOutput(storage, repo, unit) : storeDatasetFile(storage, repo, outputPath, { canonical: stock })),
+        patched.store);
     } catch (err) {
       return await attempt.recordError(`Failed to read output: ${err}`, 0, flushed);
     }
     const succeeded = await attempt.recordSuccess(stored.outputHash, peakBytes, flushed);
-    if (stored.applied !== undefined) mutation!.answered(executionId, stored.applied);
+    if (stored.applied !== undefined) options.mutation!.answered(executionId, stored.applied);
     return succeeded;
   } finally {
     // Nothing more is asked for once the runners have exited.

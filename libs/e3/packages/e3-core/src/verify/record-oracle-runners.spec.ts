@@ -21,8 +21,8 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import {
-  DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, PatchType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
-  compareFor, diffFor, encodeBeast2For, isVariant, none, some, toEastTypeValue, variant, type ValueTypeOf,
+  DictType, East, IntegerType, NullType, PatchType, SetType, SortedMap, StringType, StructType, VariantType,
+  compareFor, diffFor, encodeBeast2For, isVariant, toEastTypeValue, variant, type ValueTypeOf,
 } from '@elaraai/east';
 import { randomStream } from '@elaraai/east/internal';
 import e3, { type PartRunner } from '@elaraai/e3';
@@ -42,77 +42,16 @@ import { createTempDir, removeTempDir } from '../test-helpers.js';
 import { datasetWrite } from '../trees.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { workspaceCreate } from '../workspaces.js';
-import { ADVERSARIAL_INTEGERS, ADVERSARIAL_STRINGS, SCHEDULE_BOUNDARY_DATETIMES, runRecordOracleFuzz, type RecordOracleFuzzReport } from './record-oracle.js';
-
-// =============================================================================
-// A row every index kind files
-// =============================================================================
-
-const StepType = StructType({ title: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
-const RowType = StructType({
-  hall: StringType,
-  press: StringType,
-  priority: IntegerType,
-  tags: SetType(StringType),
-  start: OptionType(DateTimeType),
-  end: OptionType(DateTimeType),
-  x: OptionType(FloatType),
-  y: OptionType(FloatType),
-  w: FloatType,
-  h: FloatType,
-  metrics: DictType(StringType, IntegerType),
-  steps: DictType(StringType, StepType),
-  load: DictType(DateTimeType, FloatType),
-});
-type Row = ValueTypeOf<typeof RowType>;
-const RowsType = DictType(StringType, RowType);
-const KeyPairType = StructType({ hall: StringType, priority: IntegerType });
-
-const textOrder = compareFor(StringType);
-const timeOrder = compareFor(DateTimeType);
-const HOUR = 3_600_000;
-const SCHEDULE = SCHEDULE_BOUNDARY_DATETIMES[0]!.getTime();
-const TAGS = ['rush', 'vip', 'night', 'qa'] as const;
-const METRICS = ['cpu', 'mem', 'io', '\u{E000}', '\u{10FFFF}'] as const;
-
-const pick = <T>(next: () => number, from: readonly T[]): T => from[Math.floor(next() * from.length)]!;
-const times = <T>(next: () => number, most: number, make: (i: number) => T): T[] => Array.from({ length: Math.floor(next() * most) }, (_, i) => make(i));
-
-/** A span on the schedule: on a tile's edge, inside it, open at its end, or none. */
-function span(next: () => number): { start: Row['start']; end: Row['end'] } {
-  const drawn = next();
-  if (drawn < 0.1) return { start: none, end: none };
-  const start = drawn < 0.25 ? pick(next, SCHEDULE_BOUNDARY_DATETIMES).getTime() : SCHEDULE + Math.floor(next() * 24 * 90) * HOUR;
-  return { start: some(new Date(start)), end: next() < 0.1 ? none : some(new Date(start + Math.floor(next() * 72) * HOUR)) };
-}
-
-function makeRow(next: () => number): Row {
-  const placed = next() < 0.9;
-  return {
-    hall: next() < 0.1 ? pick(next, ADVERSARIAL_STRINGS) : `H${Math.floor(next() * 4)}`,
-    press: `P${Math.floor(next() * 6)}`,
-    priority: BigInt(Math.floor(next() * 10) - 2),
-    tags: new SortedSet(times(next, 4, () => pick(next, TAGS)), textOrder),
-    ...span(next),
-    x: placed ? some((next() - 0.5) * 400) : none,
-    y: placed ? some((next() - 0.5) * 400) : none,
-    w: next() * 25,
-    h: next() * 25,
-    metrics: new SortedMap(times(next, 4, () => [pick(next, METRICS), next() < 0.2 ? pick(next, ADVERSARIAL_INTEGERS) : BigInt(Math.floor(next() * 100))] as [string, bigint]), textOrder),
-    steps: new SortedMap(times(next, 3, (i) => [`s${i}`, { title: `step ${i}`, ...span(next) }] as [string, ValueTypeOf<typeof StepType>]), textOrder),
-    load: new SortedMap(times(next, 3, () => [new Date(SCHEDULE + Math.floor(next() * 24 * 60) * HOUR), Math.round(next() * 100) / 10] as [Date, number]), timeOrder),
-  };
-}
-
-/** A row changed in a few fields, or drawn anew. */
-function changeRow(row: Row, next: () => number): Row {
-  const fresh = makeRow(next);
-  return next() < 0.5 ? fresh : { ...row, hall: fresh.hall, tags: fresh.tags, metrics: fresh.metrics };
-}
+import { RowType, changeRow, makeRow, type Row } from './every-index-rows.js';
+import { runRecordOracleFuzz, type RecordOracleFuzzReport } from './record-oracle.js';
 
 // =============================================================================
 // The records
 // =============================================================================
+
+const RowsType = DictType(StringType, RowType);
+const KeyPairType = StructType({ hall: StringType, priority: IntegerType });
+const textOrder = compareFor(StringType);
 
 /** A plain record whose mutations run as `on` says, with an index of each kind
  *  but entries, which no record has beside a nested series. */

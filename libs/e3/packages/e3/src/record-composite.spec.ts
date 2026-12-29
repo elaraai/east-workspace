@@ -44,6 +44,7 @@ import {
 import { open as openZip } from 'yauzl';
 import e3 from './index.js';
 import { compositeSourceNames, isCompositeRecord } from './record-composite.js';
+import { sourceLoadDeltaProgram } from './record-programs.js';
 
 const JobRow = StructType({
   status: StringType,
@@ -184,9 +185,14 @@ describe('e3.recordComposite SDK', () => {
       assert.ok(erpSpec.value.primaryIr.length === 64);
       assert.ok(erpSpec.value.deltaIr.length === 64);
 
+      // A source.loadDiff's body does not say what it changes, and its package names no program that does
       const wmsSpec = recObj.sources.get('wms')!.kind;
       assert.equal(wmsSpec.type, 'load');
       assert.equal(wmsSpec.value.feed.type, 'some');
+      assert.ok(wmsSpec.value.primaryIr.length === 64);
+      assert.equal(wmsSpec.value.deltaIr, '');
+      assert.deepEqual(wmsSpec.value.deltaBefore, []);
+      assert.throws(() => sourceLoadDeltaProgram(jobs, jobs.sources.wms), /^Error: composite source 'jobs\.wms' is a source\.loadDiff's, whose body does not say what it changes$/);
 
       // Task inputs: 3 expanded per-source entry index inputs (erp, own, wms) + 1 summary input (source: none)
       const taskObj = decodeBeast2For(TaskObjectType)(obj(pkgObj.tasks.get('read_by_status')!));

@@ -19,8 +19,10 @@
  *
  * It holds whole collections in memory, so it is a test's, and no write's.
  *
- * {@link launchedDelta} applies a delta that is stored as a launch does, with
- * its units run in this process, for a test that has a delta and no program.
+ * {@link modelPatched} is the same of one collection, for a task whose output is
+ * its first input changed. {@link launchedDelta} applies a delta that is stored
+ * as a launch does, with its units run in this process, for a test that has a
+ * delta and no program.
  *
  * @packageDocumentation
  */
@@ -47,11 +49,10 @@ import {
 } from '@elaraai/east';
 import { DELTA_CONFLICT, DELTA_EXTERNAL, type RecordSummaryTotals } from '@elaraai/e3-types';
 import { DatasetSegments, readDatasetWhole } from '../dataset-open.js';
-import type { LaunchTargets, LaunchWritten, MutationApply } from '../execution/interfaces.js';
+import type { MutationApply, MutationTargets, MutationWritten } from '../execution/interfaces.js';
 import { deltaEntries } from '../record-apply.js';
-import { storedRelay } from '../record-delta-programs.js';
 import { summaryFold } from '../record-fold.js';
-import { INDEX_DISAGREES, launchOver } from '../record-launch.js';
+import { INDEX_DISAGREES, relayDelta } from '../record-launch.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { datasetWrite } from '../trees.js';
 import { InProcessUnitRunner } from './sim-runner.js';
@@ -65,6 +66,9 @@ const INTEGER_MIN = -(1n << 63n);
 /** A summary's change of one total. */
 type Fold = (key: unknown, held: option<RecordSummaryTotals>, change: RecordSummaryTotals) => option<RecordSummaryTotals>;
 
+/** The changes made to one collection, by its own keys, in order. */
+type Changes = [key: unknown, change: variant][];
+
 /** One collection of the record, and the changes the delta makes to it. */
 interface Part {
   /** The collection, as a refusal names it. */
@@ -76,8 +80,8 @@ interface Part {
   readonly source: string | null;
   /** The manifest it holds. */
   readonly base: string;
-  /** Its changes, by its own keys, in the delta's order. */
-  readonly changes: [key: unknown, change: variant][];
+  /** Its changes, in the delta's order. */
+  readonly changes: Changes;
 }
 
 /** Changes of a total that no Integer holds together. */
@@ -85,13 +89,10 @@ class SumError extends Error {}
 
 /** The collections of a record a write may change, in the order a launch
  *  answers their refusals in. */
-function partsOf(targets: LaunchTargets): Part[] {
+function partsOf(targets: MutationTargets): Part[] {
   const parts: Part[] = [];
   const add = (target: string, index: string | null, source: string | null, base: string): void => { parts.push({ target, index, source, base, changes: [] }); };
   switch (targets.kind) {
-    case 'collection':
-      add(targets.target, null, null, targets.base);
-      break;
     case 'plain': {
       const primary = targets.targets.get('primary');
       if (primary !== undefined) add('primary', null, null, primary);
@@ -130,12 +131,12 @@ async function whole(storage: StorageBackend, repo: string, hash: string): Promi
 
 /** A summary's totals once these changes are added to them, those of one key
  *  summed first and added exactly. `null` where they come to nothing. */
-function totalled(typeValue: EastTypeValue, held: SortedMap<unknown, RecordSummaryTotals>, { target, changes }: Part): SortedMap<unknown, RecordSummaryTotals> | null {
+function totalled(typeValue: EastTypeValue, held: SortedMap<unknown, RecordSummaryTotals>, changes: Changes): SortedMap<unknown, RecordSummaryTotals> | null {
   const keyValue = segmentKeyTypeOf(typeValue)!;
   const compare = compareFor(keyValue) as (a: unknown, b: unknown) => -1 | 0 | 1;
   const net = new SortedMap<unknown, RecordSummaryTotals>(undefined, compare);
   for (const [key, change] of changes) {
-    if (change.type !== 'add') throw new Error(`${target}: a summary's change is what to add to a total, not a '${change.type}'`);
+    if (change.type !== 'add') throw new Error(`a summary's change is what to add to a total, not a '${change.type}'`);
     const { count, ms } = change.value as RecordSummaryTotals;
     const sum = net.get(key) ?? { count: 0n, ms: 0n };
     net.set(key, { count: sum.count + count, ms: sum.ms + ms });
@@ -158,11 +159,33 @@ function totalled(typeValue: EastTypeValue, held: SortedMap<unknown, RecordSumma
   return changed ? after : null;
 }
 
+/** What a collection's changes come to: the manifest it then holds, the one it
+ *  held where they come to nothing; or why it refuses them, and whether a
+ *  summary's fold does. */
+type Changed = { readonly manifest: string } | { readonly refused: string; readonly fold: boolean };
+
+/** Makes changes to a stored collection, whole. */
+async function changed(storage: StorageBackend, repo: string, base: string, changes: Changes): Promise<Changed> {
+  if (changes.length === 0) return { manifest: base };
+  const { typeValue, type, value } = await whole(storage, repo, base);
+  let after: unknown;
+  try {
+    after = changes[0]![1].type === 'add'
+      ? totalled(typeValue, value as SortedMap<unknown, RecordSummaryTotals>, changes)
+      : (applyFor(typeValue) as (held: unknown, patch: unknown) => unknown)(value, variant('patch', new SortedMap(changes, compareFor(segmentKeyTypeOf(typeValue)!) as (a: unknown, b: unknown) => -1 | 0 | 1)));
+  } catch (err) {
+    if (err instanceof ConflictError) return { refused: err.message, fold: false };
+    if (err instanceof EastError) return { refused: err.eastMessage, fold: true };
+    if (err instanceof SumError) return { refused: err.message, fold: true };
+    throw err;
+  }
+  return { manifest: after === null ? base : await datasetWrite(storage, repo, after, type) };
+}
+
 /** What the record holds after a write, from the manifests of the collections
  *  it changed. */
-function writtenOf(targets: LaunchTargets, manifests: ReadonlyMap<Part, string>): LaunchWritten {
+function writtenOf(targets: MutationTargets, manifests: ReadonlyMap<Part, string>): MutationWritten {
   switch (targets.kind) {
-    case 'collection': return { kind: 'collection', manifest: [...manifests.values()][0] ?? targets.base };
     case 'plain': return { kind: 'plain', targets: new Map([...manifests].map(([{ target }, manifest]) => [target, manifest])) };
     case 'composite': {
       const sources = new Map<string, string>();
@@ -192,7 +215,7 @@ function writtenOf(targets: LaunchTargets, manifests: ReadonlyMap<Part, string>)
  *   in
  * @param repo - Repository identifier
  * @param targets - What the delta is applied to, as a launch is given it
- * @param delta - The delta's hash, or one collection's operations'
+ * @param delta - The delta's hash
  * @returns The manifests of what it changed, or the refusal
  * @throws {Error} When no launch applies it: it changes a collection or a source
  *   there is none of, or a summary by an operation that adds nothing.
@@ -203,27 +226,22 @@ function writtenOf(targets: LaunchTargets, manifests: ReadonlyMap<Part, string>)
  * assert.deepEqual(apply, await modelApplied(storage, repo, targets, delta));
  * ```
  */
-export async function modelApplied(storage: StorageBackend, repo: string, targets: LaunchTargets, delta: string): Promise<MutationApply> {
+export async function modelApplied(storage: StorageBackend, repo: string, targets: MutationTargets, delta: string): Promise<MutationApply> {
   const parts = partsOf(targets);
   const refusals = new Map<string, string>();
-  if (targets.kind === 'collection') {
-    const { value } = await whole(storage, repo, delta);
-    for (const [key, op] of value as SortedMap<unknown, unknown>) parts[0]!.changes.push([key, targets.summary ? variant('add', op) : op as variant]);
-  } else {
-    for await (const { target, key, op } of deltaEntries(storage, repo, delta)) {
-      if (target.startsWith('$')) {
-        if (!refusals.has(target)) refusals.set(target, key as string);
-        continue;
-      }
-      const change = op as variant;
-      const source = targets.kind === 'composite' ? sourceOf(target, key) : null;
-      const of = parts.find((part) => (part.index ?? 'primary') === target && part.source === source);
-      if (of === undefined) throw new Error(`the write may change no '${target}'${source === null ? '' : ` of source '${source}'`}, and the delta does`);
-      const summed = source !== null && change.type === 'add';
-      const at = summed ? { ...(key as object), k: null } : key;
-      of.changes.push([at, change]);
-      if (summed) parts.find((part) => part.index === target && part.source === null)?.changes.push([at, change]);
+  for await (const { target, key, op } of deltaEntries(storage, repo, delta)) {
+    if (target.startsWith('$')) {
+      if (!refusals.has(target)) refusals.set(target, key as string);
+      continue;
     }
+    const change = op as variant;
+    const source = targets.kind === 'composite' ? sourceOf(target, key) : null;
+    const of = parts.find((part) => (part.index ?? 'primary') === target && part.source === source);
+    if (of === undefined) throw new Error(`the write may change no '${target}'${source === null ? '' : ` of source '${source}'`}, and the delta does`);
+    const summed = source !== null && change.type === 'add';
+    const at = summed ? { ...(key as object), k: null } : key;
+    of.changes.push([at, change]);
+    if (summed) parts.find((part) => part.index === target && part.source === null)?.changes.push([at, change]);
   }
   for (const [name, refusal] of [[DELTA_EXTERNAL, 'external'], [DELTA_CONFLICT, 'conflict']] as const) {
     const message = refusals.get(name);
@@ -232,25 +250,43 @@ export async function modelApplied(storage: StorageBackend, repo: string, target
 
   const manifests = new Map<Part, string>();
   for (const part of parts) {
-    if (part.changes.length === 0) continue;
-    const { typeValue, type, value } = await whole(storage, repo, part.base);
-    let after: unknown;
-    try {
-      after = part.changes[0]![1].type === 'add'
-        ? totalled(typeValue, value as SortedMap<unknown, RecordSummaryTotals>, part)
-        : (applyFor(typeValue) as (held: unknown, patch: unknown) => unknown)(value, variant('patch', new SortedMap(part.changes, compareFor(segmentKeyTypeOf(typeValue)!) as (a: unknown, b: unknown) => -1 | 0 | 1)));
-    } catch (err) {
-      if (err instanceof ConflictError) {
-        const message = `${part.target}: ${err.message}`;
-        return part.index === null ? { kind: 'refused', refusal: 'conflict', message } : { kind: 'refused', refusal: 'integrity', message: `${message}: ${INDEX_DISAGREES}` };
-      }
-      if (err instanceof EastError) return { kind: 'refused', refusal: 'integrity', message: `${part.target}: ${err.eastMessage}` };
-      if (err instanceof SumError) return { kind: 'refused', refusal: 'integrity', message: `${part.target}: ${err.message}` };
-      throw err;
+    const made = await changed(storage, repo, part.base, part.changes);
+    if ('manifest' in made) {
+      if (made.manifest !== part.base) manifests.set(part, made.manifest);
+      continue;
     }
-    if (after !== null) manifests.set(part, await datasetWrite(storage, repo, after, type));
+    const message = `${part.target}: ${made.refused}`;
+    if (made.fold) return { kind: 'refused', refusal: 'integrity', message };
+    return part.index === null ? { kind: 'refused', refusal: 'conflict', message } : { kind: 'refused', refusal: 'integrity', message: `${message}: ${INDEX_DISAGREES}` };
   }
   return { kind: 'applied', written: writtenOf(targets, manifests) };
+}
+
+/**
+ * What a task whose output is its first input changed must leave, for the
+ * operations its program emits.
+ *
+ * @param storage - Storage backend, which the collection after them is stored in
+ * @param repo - Repository identifier
+ * @param base - The collection's manifest
+ * @param operations - What the program emits, stored: each key's operation, or,
+ *   of a summary, what to add to its total
+ * @param summary - Whether it is a summary's totals
+ * @returns The manifest the task's output must be, or why the collection refuses
+ *   the operations
+ *
+ * @example
+ * ```ts
+ * const { execution } = await executePatch(storage, runner, repo, program, [base, operations]);
+ * assert.deepEqual({ manifest: execution.outputHash }, await modelPatched(storage, repo, base, operations, false));
+ * ```
+ */
+export async function modelPatched(
+  storage: StorageBackend, repo: string, base: string, operations: string, summary: boolean,
+): Promise<{ readonly manifest: string } | { readonly refused: string }> {
+  const { value } = await whole(storage, repo, operations);
+  const made = await changed(storage, repo, base, [...value as SortedMap<unknown, unknown>].map(([key, op]) => [key, summary ? variant('add', op) : op as variant]));
+  return 'manifest' in made ? made : { refused: made.refused };
 }
 
 /**
@@ -260,7 +296,7 @@ export async function modelApplied(storage: StorageBackend, repo: string, target
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param targets - What the delta is applied to
- * @param delta - The delta's hash, or one collection's operations'
+ * @param delta - The delta's hash
  * @returns What the launch answers
  * @throws {Error} When the launch fails, in its execution's words.
  *
@@ -269,9 +305,8 @@ export async function modelApplied(storage: StorageBackend, repo: string, target
  * const { targets: written } = appliedDelta(targets, await launchedDelta(storage, repo, targets, delta));
  * ```
  */
-export async function launchedDelta(storage: StorageBackend, repo: string, targets: LaunchTargets, delta: string): Promise<MutationApply> {
-  const { typeValue } = await DatasetSegments.open(storage, repo, delta);
-  const { execution, apply } = await launchOver(storage, new InProcessUnitRunner({ repo }), repo, storedRelay(typeValue), [delta], targets);
+export async function launchedDelta(storage: StorageBackend, repo: string, targets: MutationTargets, delta: string): Promise<MutationApply> {
+  const { execution, apply } = await relayDelta(storage, new InProcessUnitRunner({ repo }), repo, delta, targets);
   if (execution.state !== 'success') throw new Error(execution.error);
   return apply;
 }

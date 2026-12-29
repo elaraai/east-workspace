@@ -136,11 +136,7 @@ export type {
   IntakeOptions,
   IntakeResult,
   MutationTargets,
-  CollectionTarget,
-  LaunchTargets,
   MutationWritten,
-  CollectionWritten,
-  LaunchWritten,
   MutationApply,
   MutationSpec,
   MutationResult,
@@ -432,21 +428,25 @@ export {
   type DeltaArmSummary,
 } from './record-apply.js';
 
-// What a record's program emits, applied in the launch that ran it — a
-// mutation's delta, or a load's changes to one collection: what every runner
-// that does it shares, and the apply of one whose units' files are in memory
-export {
-  launchMutation,
-  storedBeside,
-  type LaunchedPatch,
-  type MutationLaunch,
-} from './record-launch.js';
+// A mutation's delta, applied in the launch that ran its program: what every
+// runner that does it shares
+export { launchMutation, type MutationLaunch } from './record-launch.js';
+
+// The patch that follows a program in its execution, a mutation's or that of a
+// task whose output is its first input changed, and what the two leave stored:
+// what every runner shares; and the patch run where the units' files are in
+// memory
+export { patchAfter, storeExecution, type ExecutionStored, type ProgramPatch, type ProgramPatched } from './execution/program-patch.js';
 export {
   applyInMemory,
   type MemoryPatchHost,
   type MemoryPatchRun,
+  type MemoryPatched,
   type ProgramInMemory,
-} from './execution/mutation-memory.js';
+} from './execution/patch-memory.js';
+
+// How a host whose work ran elsewhere looks for an execution's output
+export { touchOutput, type OutputOf } from './execution/output-patch.js';
 
 // Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
 export {
@@ -454,13 +454,14 @@ export {
   mergeSummaryManifests,
   reconcileSummaryMerged,
   splitFlatManifestBySource,
-  type SummaryMergeOptions,
   type SummaryMergeOutcome,
+  type SummaryReconciled,
+  type SummaryTotals,
 } from './record-composite.js';
 
 export { PLAIN_SOURCE, plainState, readRecordState, writeRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
 
-// Composite record external load engine: by a load's changes, or anew in 3 stages
+// Composite record external load engine: by a load's delta, or by its rows written anew
 export {
   recordLoad,
   recordAdvanceLoadFeed,
@@ -471,7 +472,6 @@ export {
   resolveLoadStage1Task,
   resolveLoadDeltaTask,
   SMALL_DELIVERY_MAX_ROWS,
-  SMALL_DELIVERY_MAX_BYTES,
   DEFAULT_RECORD_LOAD_KEEP,
   resolveManualSourceDeliveryType,
   recordLoadSubmit,
@@ -626,9 +626,13 @@ export {
   mergeUnitOf,
   callUnitOf,
   intakeUnitOf,
+  unitInputFile,
   unitLoadsOf,
   unitOutputOf,
   unitWritesOf,
+  type PatchJob,
+  type PatchPlan,
+  type PatchedCollection,
   type StockRunner,
   type UnitLoads,
   type UnitStage,

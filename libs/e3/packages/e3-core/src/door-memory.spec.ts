@@ -90,10 +90,8 @@ switch (door) {
     break;
   case 'record commit': {
     // Applied on a runner: what this process holds is its own share.
-    const { launchOver } = await import(new URL('./record-launch.js', coreUrl));
-    const { storedRelay } = await import(new URL('./record-delta-programs.js', coreUrl));
-    const { typeValue } = await core.DatasetSegments.open(storage, repo, input.delta);
-    const { execution, apply } = await launchOver(storage, new core.LocalTaskRunner(repo), repo, storedRelay(typeValue), [input.delta],
+    const { relayDelta } = await import(new URL('./record-launch.js', coreUrl));
+    const { execution, apply } = await relayDelta(storage, new core.LocalTaskRunner(repo), repo, input.delta,
       { kind: 'plain', targets: new Map([['primary', input.manifest]]), indexes: new Map() });
     if (apply.kind !== 'applied') throw new Error('the launch ended ' + execution.state + ', ' + apply.kind + ': ' + execution.error);
     break;

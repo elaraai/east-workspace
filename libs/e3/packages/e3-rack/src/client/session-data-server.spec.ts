@@ -18,6 +18,7 @@ import { RackHubError, socketRequest, socketStream } from './local-http.js';
 import { LeaseOutcomeType, LeaseRunningType, SessionLogsType, SessionUploadType, VerifyOutputType, type SessionUpload } from '../protocol/session-data.js';
 import { makeLeaseId, type RackLeaseRecord } from '../lease/lease-store.js';
 import { envLayerBlobKey, envLayerDigest, envManifestKey, envManifestName, type EnvLayerManifest } from '../server/env-publication.js';
+import { leasedTask } from '../testing/leased-task.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -123,7 +124,7 @@ it('recovers an acknowledged upload in a successor session and refuses inline an
 
 it('writes a claim-time attempt and flushes ordered logs before recording a verified outcome', async () => {
   const { data, auth, storage, repo, logs } = await setup();
-  const taskHash = 'a'.repeat(64);
+  const taskHash = await storage.objects.write(repo, leasedTask());
   const outputHash = await storage.objects.write(repo, encodeBeast2For(IntegerType)(42n));
   const executionId = uuidv7();
   const lease: RackLeaseRecord = {

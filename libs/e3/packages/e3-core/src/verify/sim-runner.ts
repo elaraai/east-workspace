@@ -13,7 +13,8 @@
  *   and hard AWS DynamoDB (400 KiB) + Step Functions (256 KiB Base64-JSON envelope) limits
  * - {@link InProcessUnitRunner}: portable, subprocess-free `TaskRunner` backed by
  *   `@elaraai/east`'s `executeUnit` + `InMemoryUnitIO`, a mutation's delta applied in its
- *   program's launch as every runner applies one, with shared cluster session liveness,
+ *   program's launch, and an output that is an input changed made in its own, as every
+ *   runner does, with shared cluster session liveness,
  *   simulated clock timestamps, full post-running error cleanup, cancellation/timeout enforcement,
  *   and strict platform resolution
  * - {@link assertReferentialIntegrity}: exhaustive reachability & graph integrity verifier
@@ -34,6 +35,7 @@ import {
   executeUnit,
   readBeast2Manifest,
   spliceBeast2,
+  unitExitCode,
   type Unit,
 } from '@elaraai/east';
 import { randomStream, type PlatformFunction } from '@elaraai/east/internal';
@@ -105,7 +107,8 @@ import type {
   TaskResult,
   TaskRunner,
 } from '../execution/interfaces.js';
-import { applyInMemory } from '../execution/mutation-memory.js';
+import { applyInMemory } from '../execution/patch-memory.js';
+import { patchAfter, storeExecution, type ProgramPatched } from '../execution/program-patch.js';
 import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
@@ -113,6 +116,7 @@ import {
   intakeUnitOf,
   mergeUnitOf,
   runUnitOf,
+  unitInputFile,
   unitLoadsOf,
   unitOutputOf,
   type UnitStage,
@@ -120,7 +124,7 @@ import {
 import { inputsHash } from '../executions.js';
 import { collectAllRoots, gcObjectReaders, markReachable } from '../gc.js';
 import { isObjectHash } from '../objects.js';
-import { launchMutation, storedBeside, type LaunchedPatch, type MutationLaunch } from '../record-launch.js';
+import { launchMutation, type MutationLaunch } from '../record-launch.js';
 import { storeCollection, storeDatasetBytes } from '../store-collection.js';
 import type {
   DatasetRefStore,
@@ -1372,10 +1376,13 @@ export class InProcessUnitRunner implements TaskRunner {
     };
 
     const loads = unitLoadsOf(task.runner, this.defaultRunner);
+    /** What follows its program, in a unit of its own. */
+    const after = merge === null ? patchAfter(storage, this.repo, task, inputHashes, mutation) : null;
     let unit: Unit;
     if (merge === null) {
-      const inputs = await this.stageDatasets(storage, inputHashes, files);
-      unit = await runUnitOf(task, loads, inputs, 1, false, stage);
+      const inputs = await this.stageDatasets(storage, inputHashes, files, after?.changes);
+      // An input a patch changes is staged without its segments, and opens only where they may be asked for
+      unit = await runUnitOf(task, loads, inputs, 1, after !== null && after.changes.size > 0, stage);
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
       unit = merge.range === null
@@ -1390,14 +1397,15 @@ export class InProcessUnitRunner implements TaskRunner {
     const startedAt = new Date(this.now());
     await attempt.recordOwner(this.owner, startedAt);
 
-    /** A unit failed: its message is the end of the execution's stderr, as a runner's is. */
-    const recordFailed = async (msg: string): Promise<ExecutionResult> => {
+    /** A unit failed: its message is the end of the execution's stderr, as a runner's is, and its
+     *  exit code the one a runner's process ends with. */
+    const recordFailed = async (msg: string, exitCode: number): Promise<ExecutionResult> => {
       const stderrLine = `Error: ${msg}\n`;
       options.onStderr?.(stderrLine);
       const stderrLog = attempt.log('stderr');
       void stderrLog.push(stderrLine);
       await stderrLog.idle();
-      return attempt.recordFailed(1, `Exit code: 1\nstderr:\nError: ${msg}`);
+      return attempt.recordFailed(exitCode, `Exit code: ${exitCode}\nstderr:\nError: ${msg}`);
     };
 
     // Every failure from `recordRunning` on MUST settle the execution record (never leaving a zombie 'running' entry!):
@@ -1411,24 +1419,22 @@ export class InProcessUnitRunner implements TaskRunner {
         return await attempt.recordStopped('cancelled', 'cancelled: aborted during unit execution');
       }
 
-      if (unitResult.outcome.type === 'failed') return await recordFailed(unitResult.outcome.value.message);
+      if (unitResult.outcome.type === 'failed') return await recordFailed(unitResult.outcome.value.message, unitExitCode(unitResult.outcome));
 
-      let launched: Extract<LaunchedPatch<'aborted'>, { store: unknown }> | null = null;
-      if (mutation !== null) {
-        const patched = await applyInMemory<'aborted'>(storage, this.repo, { unit, files: io.files }, mutation.targets, {
-          run: async (patch, patchFiles) => {
-            const patchIo = new InMemoryUnitIO(patchFiles);
-            const { outcome } = await executeUnit(patch, patchIo, { platforms: (name) => this.resolvePlatforms(name) });
-            return options.signal?.aborted ? { ended: 'aborted' } : { outcome, files: patchIo.files };
-          },
-          note: (line) => attempt.note(line),
-        });
-        if ('ended' in patched) return await attempt.recordStopped('cancelled', 'cancelled: aborted during the patch unit');
-        if ('failed' in patched) return await (patched.ran ? recordFailed(patched.failed) : attempt.recordError(patched.failed));
-        launched = patched;
-      }
+      // What the program emitted is applied in a unit of its own
+      const patched = after === null ? null : await applyInMemory<ProgramPatched, 'aborted'>(storage, this.repo, { unit, files: io.files }, after.plan, {
+        run: async (patchUnit, patchFiles) => {
+          const patchIo = new InMemoryUnitIO(patchFiles);
+          const { outcome } = await executeUnit(patchUnit, patchIo, { platforms: (name) => this.resolvePlatforms(name) });
+          return options.signal?.aborted ? { ended: 'aborted' } : { outcome, files: patchIo.files };
+        },
+        note: (line) => attempt.note(line),
+      });
+      if (patched !== null && 'ended' in patched) return await attempt.recordStopped('cancelled', 'cancelled: aborted during the patch unit');
+      if (patched !== null && 'failed' in patched) return await recordFailed(patched.failed, patched.exitCode);
+      if (patched !== null && 'unrun' in patched) return await attempt.recordError(patched.unrun);
 
-      const { outputHash, applied } = await storedBeside(storeUnitWritten(storage, this.repo, io.files, unitOutputOf(unit)), launched);
+      const { outputHash, applied } = await storeExecution(after, () => storeUnitWritten(storage, this.repo, io.files, unitOutputOf(unit)), patched?.store ?? null);
       const succeeded = await attempt.recordSuccess(outputHash);
       if (applied !== undefined) mutation!.answered(ids.executionId, applied);
       return succeeded;
@@ -1440,11 +1446,16 @@ export class InProcessUnitRunner implements TaskRunner {
     }
   }
 
-  private async stageDatasets(storage: StorageBackend, hashes: readonly string[], files: Map<string, Uint8Array>): Promise<string[]> {
+  /** Stages datasets as a unit's inputs, each whole but those a patch changes, whose segments the
+   *  patch's own unit is given. */
+  private async stageDatasets(
+    storage: StorageBackend, hashes: readonly string[], files: Map<string, Uint8Array>, patched: ReadonlySet<string> = new Set(),
+  ): Promise<string[]> {
     const names: string[] = [];
     for (const [i, hash] of hashes.entries()) {
-      const at = `input-${i}.beast2`;
-      await this.stageDataset(storage, hash, at, files);
+      const at = unitInputFile(i);
+      if (patched.has(at)) files.set(at, await storage.objects.read(this.repo, hash));
+      else await this.stageDataset(storage, hash, at, files);
       names.push(at);
     }
     return names;
@@ -1502,7 +1513,8 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
   const checkLoadPrograms = async (load: RecordSourceLoad, context: string): Promise<void> => {
     await checkHashExists(load.bodyIr, `${context} bodyIr`);
     await checkHashExists(load.primaryIr, `${context} primaryIr`);
-    await checkHashExists(load.deltaIr, `${context} deltaIr`);
+    // A `source.loadDiff` names none
+    if (load.deltaIr !== '') await checkHashExists(load.deltaIr, `${context} deltaIr`);
     for (const hash of beforeObjects(load.primaryBefore)) await checkHashExists(hash, `${context} primaryBefore`);
     for (const hash of beforeObjects(load.deltaBefore)) await checkHashExists(hash, `${context} deltaBefore`);
   };

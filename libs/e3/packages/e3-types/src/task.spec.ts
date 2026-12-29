@@ -16,12 +16,16 @@ import {
   TaskBodyType,
   TaskInputType,
   TaskObjectType,
+  TaskOutputKindType,
   TaskOutputType,
   TaskPartitionType,
   TaskRoleType,
   beforeObjects,
   decodeTaskObject,
+  outputObjects,
+  outputPrograms,
   type TaskObject,
+  type TaskOutputKind,
 } from './task.js';
 import { RunnerType, type RunnerValue } from './runner.js';
 import { TreePathType } from './structure.js';
@@ -69,6 +73,9 @@ describe('TaskObjectType', () => {
       },
       { ...base, output: { path: totals, kind: variant('fold', { zero: 'e'.repeat(64), combine: 'f'.repeat(64) }) } },
       { ...base, output: { path: totals, kind: variant('set', null) } },
+      // A change applied to its first input, and one whose changes are folded with what is there
+      { ...base, output: { path: totals, kind: variant('patch', { fold: none }) } },
+      { ...base, output: { path: totals, kind: variant('patch', { fold: some('9'.repeat(64)) }) } },
       // Functions that run before its program
       {
         ...base,
@@ -210,6 +217,34 @@ describe('TaskObjectType', () => {
   it('names every function that runs before a program, and its merge, in the order they run', () => {
     assert.deepEqual(beforeObjects([]), []);
     assert.deepEqual(beforeObjects([{ program: 'a', merge: some('b') }, { program: 'c', merge: none }]), ['a', 'b', 'c']);
+  });
+
+  it('names every object an output kind is made with, and which of them are programs', () => {
+    const kinds: [TaskOutputKind, objects: string[], programs: string[]][] = [
+      [variant('value', null), [], []],
+      [variant('array', null), [], []],
+      [variant('set', null), [], []],
+      [variant('dict', { merge: none }), [], []],
+      [variant('dict', { merge: some('merge') }), ['merge'], ['merge']],
+      [variant('fold', { zero: 'zero', combine: 'combine' }), ['zero', 'combine'], ['combine']],
+      [variant('patch', { fold: none }), [], []],
+      [variant('patch', { fold: some('fold') }), ['fold'], ['fold']],
+    ];
+    for (const [kind, objects, programs] of kinds) {
+      assert.deepEqual(outputObjects(kind), objects, kind.type);
+      assert.deepEqual(outputPrograms(kind), programs, kind.type);
+    }
+    // Every kind there is, so a new one is asked for what it names
+    assert.deepEqual([...new Set(kinds.map(([kind]) => kind.type))].sort(), Object.keys(TaskOutputKindType.cases).sort());
+  });
+
+  it('reads a task object exported before an output could be a change to the first input', () => {
+    const { patch: _patch, ...before } = TaskOutputKindType.cases;
+    const older = encodeBeast2For(StructType({
+      ...TaskObjectType.fields, output: StructType({ path: TreePathType, kind: VariantType(before) }),
+    }))({ ...base, output: { path: totals, kind: variant('dict', { merge: some('d'.repeat(64)) }) } });
+    assert.ok(equalFor(TaskObjectType)(decodeTaskObject(older),
+      { ...base, output: { path: totals, kind: variant('dict', { merge: some('d'.repeat(64)) }) } }));
   });
 
   it('reads a task object whose body predates loops, and functions that run before a program: none do', () => {

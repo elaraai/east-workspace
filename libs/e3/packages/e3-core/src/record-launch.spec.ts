@@ -21,18 +21,19 @@ import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import {
   ArrayType, Beast2ManifestWriter, DictType, InMemoryUnitIO, IntegerType, NullType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
-  compareFor, decodeCollectionManifest, dictPatchOpsType, diffFor, encodeBeast2For, executeUnit, none, some, toEastTypeValue, variant,
+  compareFor, decodeCollectionManifest, diffFor, encodeBeast2For, executeUnit, none, some, toEastTypeValue, variant,
   type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import {
-  DELTA_CONFLICT, DELTA_EXTERNAL, RecordIndexObjectType, RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType, type DeltaTarget,
+  DELTA_CONFLICT, DELTA_EXTERNAL, RecordIndexObjectType, RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, encodeDatasetBlob, mutationDeltaType,
+  type DeltaTarget,
 } from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
-import type { CollectionTarget, LaunchTargets, MutationApply, MutationResult, MutationSpec, MutationTargets } from './execution/interfaces.js';
+import type { MutationApply, MutationResult, MutationSpec, MutationTargets } from './execution/interfaces.js';
 import { UNIT_EMITTED_FILE, patchUnitOf } from './execution/unit-forms.js';
 import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError } from './record-apply.js';
 import { storedRelay } from './record-delta-programs.js';
-import { appliedDelta, executeLaunch, launchOver, launchTask, planLaunch, type LaunchJob, type LaunchRunner } from './record-launch.js';
+import { appliedDelta, executeLaunch, planLaunch, type LaunchJob, type LaunchRunner } from './record-launch.js';
 import { storePatchOutput } from './store-collection.js';
 import { createTestRepo, encodeInSegmentsOf, removeTestRepo, storeSegmentsOf } from './test-helpers.js';
 import { datasetWrite } from './trees.js';
@@ -133,8 +134,8 @@ describe("a mutation's delta in its launch", () => {
 
   /** Applies a stored delta as a launch does, with its unit run here: what it
    *  came to, and the jobs it was given. */
-  async function inLaunch(targets: LaunchTargets, delta: string): Promise<Ran> {
-    const plan = await planLaunch(storage, repo, targets, UNIT_EMITTED_FILE);
+  async function inLaunch(targets: MutationTargets, delta: string): Promise<Ran> {
+    const plan = await planLaunch(storage, repo, targets);
     const files = new Map(plan.folds);
     /** Stages a manifest at a file, its segments among `segments`. */
     const stage = async (hash: string, file: string, segments: Map<string, Uint8Array>): Promise<number> => {
@@ -176,7 +177,7 @@ describe("a mutation's delta in its launch", () => {
   }
 
   /** Applies a delta both ways, and answers what both answered. */
-  async function agreed(targets: LaunchTargets, delta: string): Promise<{ apply: MutationApply; jobs: readonly RanJob[] }> {
+  async function agreed(targets: MutationTargets, delta: string): Promise<{ apply: MutationApply; jobs: readonly RanJob[] }> {
     const { apply, jobs } = await inLaunch(targets, delta);
     assert.deepEqual(apply, await modelApplied(storage, repo, targets, delta));
     return { apply: apply as MutationApply, jobs };
@@ -184,7 +185,7 @@ describe("a mutation's delta in its launch", () => {
 
   /** The launch's unit fails on a delta no program of e3's emits: with `why`, in
    *  words that name what stopped it. */
-  async function fails(targets: LaunchTargets, delta: string, why: RegExp): Promise<void> {
+  async function fails(targets: MutationTargets, delta: string, why: RegExp): Promise<void> {
     const { apply } = await inLaunch(targets, delta);
     assert.ok(apply.kind === 'failed', `the launch ended ${apply.kind}`);
     assert.match(apply.message, why);
@@ -359,7 +360,7 @@ describe("a mutation's delta in its launch", () => {
     });
 
     it('plans nothing over a state that names no object for one of its indexes', async () => {
-      await assert.rejects(planLaunch(storage, repo, { kind: 'plain', targets: held, indexes: new Map([...indexes].slice(0, 1)) }, UNIT_EMITTED_FILE),
+      await assert.rejects(planLaunch(storage, repo, { kind: 'plain', targets: held, indexes: new Map([...indexes].slice(0, 1)) }),
         /^Error: the record's state names no object for its index 'run_load'$/);
     });
   });
@@ -554,90 +555,6 @@ describe("a mutation's delta in its launch", () => {
     });
   });
 
-  describe('of one collection, whose program emitted its operations', () => {
-    const JobsType = DictType(StringType, JobType);
-    const JobOps = DictType(StringType, dictPatchOpsType(JobType));
-    const LoadOps = DictType(LoadKeyType, TotalsType);
-    const N = 12_000;
-    let jobs: CollectionTarget;
-    let load: CollectionTarget;
-    before(async () => {
-      const rows = Array.from({ length: N }, (_, i): [string, Job] => [idOf(i), jobOf(i)]);
-      jobs = { kind: 'collection', target: 'primary:erp', base: await store(JobsType, sorted(StringType, rows)), summary: false };
-      load = {
-        kind: 'collection', target: 'run_load', summary: true,
-        base: await store(LoadType, sorted(LoadKeyType, Array.from({ length: 4_000 }, (_, i) => [loadKey(pressOf(i)), { count: 3n, ms: 0n }]))),
-      };
-    });
-    const jobOps = (entries: [string, unknown][]): Promise<string> => store(JobOps, sorted(StringType, entries));
-
-    it('stores the manifest of the value after, its operations the file the program wrote', async () => {
-      const ops = await jobOps([
-        [idOf(7), variant('delete', jobOf(7))],
-        [idOf(9_000), variant('update', jobDiff(jobOf(9_000), { ...jobOf(9_000), hours: 99n }))],
-        [idOf(N + 4), variant('insert', jobOf(4))],
-      ]);
-      const { apply, jobs: ran } = await agreed(jobs, ops);
-      assert.ok(apply.kind === 'applied' && apply.written.kind === 'collection');
-      assert.notEqual(apply.written.manifest, jobs.base);
-      assert.equal(ran.length, 1);
-      assert.deepEqual(ran[0]!.job.ops, variant('file', UNIT_EMITTED_FILE));
-      assert.equal(ran[0]!.job.fold.type, 'none');
-      assert.ok(ran[0]!.read >= 3 && ran[0]!.read < ran[0]!.segments, `each lands in a segment of its own: ${ran[0]!.read} of ${ran[0]!.segments} read`);
-    });
-
-    it('adds a summary\'s changes to its totals, and leaves a program that emitted nothing its manifest', async () => {
-      const { apply, jobs: ran } = await agreed(load, await store(LoadOps, sorted(LoadKeyType, [
-        [loadKey(pressOf(7)), { count: -3n, ms: 0n }], [loadKey(pressOf(3_000)), { count: 2n, ms: 60n }], [loadKey('Q'), { count: 1n, ms: 5n }],
-      ])));
-      assert.ok(apply.kind === 'applied' && apply.written.kind === 'collection');
-      assert.equal(ran[0]!.job.fold.type, 'some');
-      const held = await DatasetSegments.open(storage, repo, apply.written.manifest);
-      assert.equal(held.elementCount, 4_000, 'one gone, and one come');
-
-      for (const [targets, nothing] of [[jobs, await jobOps([])], [load, await store(LoadOps, sorted(LoadKeyType, []))]] as const) {
-        const { apply: same, jobs: idle } = await agreed(targets, nothing);
-        assert.deepEqual(same, { kind: 'applied', written: { kind: 'collection', manifest: targets.base } });
-        assert.equal(idle[0]!.read, 0);
-      }
-    });
-
-    it('refuses a stale change and a total a summary cannot hold, naming the collection', async () => {
-      const stale = await agreed(jobs, await jobOps([[idOf(3), variant('insert', jobOf(3))]]));
-      assert.ok(stale.apply.kind === 'refused' && stale.apply.refusal === 'conflict');
-      assert.match(stale.apply.message, /^primary:erp: Cannot insert key "j-000003" - key already exists with value /);
-      const short = await agreed(load, await store(LoadOps, sorted(LoadKeyType, [[loadKey(pressOf(7)), { count: -4n, ms: 0n }]])));
-      assert.ok(short.apply.kind === 'refused' && short.apply.refusal === 'integrity');
-      assert.match(short.apply.message, /^run_load: the total under .* would be -1 rows covering 0 ms — fewer than no rows/);
-    });
-
-    it('fails on operations that are another collection\'s, and applies none of them', async () => {
-      const { apply, jobs: ran } = await inLaunch(jobs, await store(LoadOps, sorted(LoadKeyType, [[loadKey(pressOf(7)), { count: 1n, ms: 0n }]])));
-      assert.ok(apply.kind === 'failed');
-      assert.match(apply.message, /^patch: job 0: the ops hold \.Dict .*, and a patch of the base holds \.Dict /);
-      assert.equal(ran[0]!.read, 0);
-    });
-
-    it('answers what the model does, whatever changes a fixed stream makes', async () => {
-      let state = 0x2f6e2b1;
-      const next = (below: number): number => {
-        state ^= state << 13; state >>>= 0;
-        state ^= state >>> 17;
-        state ^= state << 5; state >>>= 0;
-        return state % below;
-      };
-      for (let round = 0; round < 20; round++) {
-        const entries = new Map<string, unknown>();
-        for (let n = next(400) + 1; n > 0; n--) {
-          const i = next(N + 2_000);
-          entries.set(idOf(i), i >= N ? variant('insert', jobOf(i)) : next(2) === 0 ? variant('delete', jobOf(i))
-            : variant('update', jobDiff(jobOf(i), { press: pressOf(next(4_000)), hours: 50n })));
-        }
-        assert.equal((await agreed(jobs, await jobOps([...entries]))).apply.kind, 'applied');
-      }
-    });
-  });
-
   describe('taken by the write that launched it', () => {
     const JobsType = DictType(StringType, JobType);
     const TARGETS: DeltaTarget[] = [{ name: 'primary', keyType: StringType, collectionType: JobsType }];
@@ -677,8 +594,11 @@ describe("a mutation's delta in its launch", () => {
       /** A program that emits the delta it is given, as a task. */
       let program: string;
       before(async () => {
-        const relay = storedRelay((await DatasetSegments.open(storage, repo, delta)).typeValue);
-        [, program] = await storage.objects.writeMany(repo, [relay, launchTask(relay, 1)]) as [string, string];
+        const relay = await storage.objects.write(repo, storedRelay((await DatasetSegments.open(storage, repo, delta)).typeValue));
+        program = await storage.objects.write(repo, encodeBeast2For(TaskObjectType)({
+          kind: TASK_OBJECT_KIND, body: variant('east', { program: relay, before: [] }), runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+          inputs: [{ path: [], index: none, source: none, partition: none }], output: { path: [], kind: variant('dict', { merge: none }) }, role: variant('data', null), environment: none,
+        }));
       });
 
       /** A runner that runs its units here, keeping what each launch was given
@@ -759,7 +679,7 @@ describe("a mutation's delta in its launch", () => {
         const base = targets.targets.get('primary')!;
         const other = await store(JobsType, sorted(StringType, []));
         const [entries, summary] = [await indexOf('entries'), await indexOf('summary')];
-        const plain = (primary: string, index?: readonly [manifest: string, object: string]): LaunchTargets => ({
+        const plain = (primary: string, index?: readonly [manifest: string, object: string]): MutationTargets => ({
           kind: 'plain',
           targets: new Map([['primary', primary], ...(index === undefined ? [] : [['by_press', index[0]] as const])]),
           indexes: new Map(index === undefined ? [] : [['by_press', index[1]]]),
@@ -767,17 +687,15 @@ describe("a mutation's delta in its launch", () => {
         const composite = (
           { source = base, allowed = ['own'], object = entries, held = base, merged = none }:
           { source?: string; allowed?: string[]; object?: string; held?: string; merged?: ReturnType<typeof some<string>> | typeof none },
-        ): LaunchTargets => ({
+        ): MutationTargets => ({
           kind: 'composite',
           state: { sources: new Map([['erp', base], ['own', source]]), indexes: new Map([['by_press', { index: object, sources: new Map([['erp', base], ['own', held]]), merged }]]) },
           allowed: new Set(allowed),
         });
-        const collection = (target: string, of: string, sums: boolean): LaunchTargets => ({ kind: 'collection', target, base: of, summary: sums });
-        const over: LaunchTargets[] = [
+        const over: MutationTargets[] = [
           plain(base), plain(other), plain(base, [base, entries]), plain(base, [other, entries]), plain(base, [base, summary]),
           composite({}), composite({ source: other }), composite({ allowed: [] }), composite({ allowed: ['erp', 'own'] }), composite({ object: summary }),
           composite({ held: other }), composite({ merged: some(base) }), composite({ merged: some(other) }),
-          collection('primary', base, false), collection('by_press', base, false), collection('primary', other, false), collection('primary', base, true),
         ];
 
         // The program's launch leaves its delta, and one of its own answers what no other does
@@ -793,7 +711,7 @@ describe("a mutation's delta in its launch", () => {
           },
         });
         const own = new LocalStorage(dirname(repo));
-        const ask = async (of: string, on: LaunchTargets): Promise<{ said: string; ran: number }> => {
+        const ask = async (of: string, on: MutationTargets): Promise<{ said: string; ran: number }> => {
           const began = launches;
           const { apply } = await executeLaunch(own, runner(of), repo, { taskHash: 'the program', inputHashes: [of], targets: on });
           assert.ok(apply.kind === 'refused');
@@ -820,12 +738,9 @@ describe("a mutation's delta in its launch", () => {
         assert.deepEqual([failed.taskHash, failed.inputHashes], [runner.specs[1]!.taskHash, runner.specs[1]!.inputHashes], 'its log is found by its own task');
       });
 
-      it('raises where that one leaves it too, as a launch over what is stored does', async () => {
+      it('raises where that one leaves it too', async () => {
         await assert.rejects(executeLaunch(new LocalStorage(dirname(repo)), kept(leaving), repo, { taskHash: program, inputHashes: [delta], targets }),
           new RegExp(`^Error: no launch applied the delta ${delta}: its program's left it \\(a test\\), and so did its own \\(a test\\)$`));
-        const relay = storedRelay((await DatasetSegments.open(storage, repo, delta)).typeValue);
-        await assert.rejects(launchOver(storage, kept(leaving), repo, relay, [delta], targets),
-          new RegExp(`^Error: the launch of ${program} did not apply what it emitted: a test$`));
       });
     });
   });

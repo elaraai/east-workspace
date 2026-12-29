@@ -125,7 +125,7 @@ def open_document(server: Server, path: Path, text: str) -> str:
 
 
 def test_the_probe_says_the_server_can_start():
-    result = subprocess.run([sys.executable, "-m", "east_py_cli", "lsp", "--probe"], capture_output=True, text=True, check=False)
+    result = subprocess.run([sys.executable, "-m", "east_py_cli", "lsp", "--probe"], capture_output=True, encoding="utf-8", check=False)
     assert result.returncode == 0, result.stderr
     assert "pygls" in result.stdout
 

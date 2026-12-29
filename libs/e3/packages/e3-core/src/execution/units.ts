@@ -10,10 +10,10 @@
  * A unit (`UnitType` in `@elaraai/east`) names every file its work needs, and a
  * runner given one does the work, writes its output by the output's kind, and
  * records a result (`UnitResultType`). What each unit is — a task object's
- * `run` unit, with a `patch` after a mutation's program, the `merge` units that
- * assemble a split task's pieces, a function call's `run` unit, an `intake`
- * unit — and where its output is once it has run are every backend's
- * (`unit-forms.ts`).
+ * `run` unit, with a `patch` after a program whose output is applied to something
+ * stored, the `merge` units that assemble a split task's pieces, a function
+ * call's `run` unit, an `intake` unit — and where its output is once it has run
+ * are every backend's (`unit-forms.ts`).
  * This module stages them here: each file a unit names, linked into its
  * directory beside the unit's own file. It takes what a task's units wrote into
  * the store through its door: a value and a fold as the file the runner wrote,
@@ -157,8 +157,9 @@ async function writeTaskUnit(dir: string, unit: Unit, runner: StockRunner): Prom
  * @param fetch - Whether the inputs' segments were left to a
  *   `SegmentFetcher`, which places each as the runner asks for it
  * @param patches - The jobs of a patch that applies what the program emits,
- *   after it and in the same process ({@link patchedUnitOf}): a mutation's.
- *   Its collections' segments are left to a `SegmentFetcher`
+ *   after it and in the same process ({@link patchedUnitOf}): a mutation's, or
+ *   the one that makes the task's output of its first input. Its collections'
+ *   segments are left to a `SegmentFetcher`
  * @returns The staged unit
  * @throws {Error} When the task's body is a command, or its runner is the
  *   `custom` runtime, which executes no unit.
@@ -197,7 +198,7 @@ export async function stageRunUnit(
  *   `SegmentFetcher`, which places each as the runner asks for it
  * @returns The staged unit
  * @throws {Error} When the task's runner is the `custom` runtime, or its output
- *   is a value or an array, whose parts no unit merges.
+ *   is a value, an array or a patch, whose parts no unit merges.
  */
 export async function stageMergeUnit(
   storage: StorageBackend,

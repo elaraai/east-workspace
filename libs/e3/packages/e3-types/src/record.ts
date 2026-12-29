@@ -697,12 +697,14 @@ export const COMPOSITE_SOURCE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * @property primaryBefore - The functions that run before it
  *   ({@link BeforeType}): a `source.load`'s is the one that runs its body, a
  *   `source.loadDiff` has none
- * @property deltaIr - Hash of the IR bundle of the program that makes a load by
- *   its changes, over the same, emitting a mutation's delta
- *   ({@link mutationDeltaType}); or empty string when unused
+ * @property deltaIr - Hash of the IR bundle of the program that makes a
+ *   `source.load` by its changes, over the same, emitting a mutation's delta
+ *   ({@link mutationDeltaType}). Empty for a `source.loadDiff`, whose body does
+ *   not say what it changes; one an SDK exported before this was so names a
+ *   program, which is not run
  * @property deltaBefore - The functions that run before it: the one that runs
- *   the load's body
- * @property partition - Optional `cut` partition specification of both
+ *   the load's body; none where there is no such program
+ * @property partition - Optional `cut` partition specification of the load's
  *   programs
  * @property runner - Author-chosen runtime the load runs on
  */

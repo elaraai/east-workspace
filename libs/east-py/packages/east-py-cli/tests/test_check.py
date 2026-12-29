@@ -55,7 +55,7 @@ def _module(tmp_path: Path, source: str, name: str = "mod.py") -> str:
 
 def _run(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-m", "east_py_cli", *args],
-                          capture_output=True, text=True, check=False)
+                          capture_output=True, encoding="utf-8", check=False)
 
 
 def test_a_module_with_three_broken_functions_reports_all_three(tmp_path):

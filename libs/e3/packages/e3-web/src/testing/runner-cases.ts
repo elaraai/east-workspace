@@ -37,6 +37,7 @@ import {
   UnitType,
   compareFor,
   decodeBeast2For,
+  dictPatchOpsType,
   diffFor,
   encodeBeast2For,
   encodeBeast2PagedFor,
@@ -301,6 +302,8 @@ export function runnerSetup(environment: RunnerEnvironment): AdapterSetup<Runner
 const WordsType = ArrayType(StringType);
 const EventsType = ArrayType(IntegerType);
 const SalesType = DictType(IntegerType, IntegerType);
+/** Operations on the sales, by key. */
+const SaleOpsType = DictType(IntegerType, dictPatchOpsType(IntegerType));
 const CountsType = DictType(StringType, IntegerType);
 const IntDictType = DictType(IntegerType, IntegerType);
 const JobType = StructType({ press: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
@@ -598,6 +601,25 @@ function remainders(n: number, by: number): SortedMap<bigint, bigint> {
   return counts;
 }
 
+/** Stores operations on the sales, by key. */
+function saleOps(setup: RunnerSetup, operations: Iterable<[bigint, unknown]>): Promise<string> {
+  return datasetWrite(setup.storage, setup.repo, new SortedMap(operations, compareFor(IntegerType)), SaleOpsType);
+}
+
+/** Stores a task of two inputs, the sales and what a program emits to change
+ *  them, whose output is the sales changed: by operations, or by a fold. */
+async function patchTaskOf(setup: RunnerSetup, program: Program, fold: Program | null = null): Promise<string> {
+  const { storage, repo } = setup;
+  const input = { path: [], index: none, source: none, partition: none };
+  return storage.objects.write(repo, encodeBeast2For(TaskObjectType)({
+    kind: TASK_OBJECT_KIND, runner: PLATFORM_FREE,
+    body: variant('east', { program: await storage.objects.write(repo, ir(program)), before: [] }),
+    inputs: [input, input],
+    output: { path: [], kind: variant('patch', { fold: fold === null ? none : some(await storage.objects.write(repo, ir(fold))) }) },
+    role: variant('data', null), environment: none,
+  }));
+}
+
 // =============================================================================
 // The programs a call runs
 // =============================================================================
@@ -666,6 +688,29 @@ const shares = East.function([CountsType, WordsType, FunctionType([StringType, I
   $.for(counts, ($, count, word) => {
     $(emit(word, count.multiply(100n).divide(words.size())));
   });
+});
+
+/** Emits each operation it is given on the sales: it reads nothing of them. */
+const relayOps = East.function([SalesType, SaleOpsType, FunctionType([IntegerType, SaleOpsType.value], NullType)], NullType, ($, _sales, operations, emit) => {
+  $.for(operations, ($, operation, key) => {
+    $(emit(key, operation));
+  });
+});
+
+/** Emits each amount it is given to add to the sales. */
+const relaySales = East.function([SalesType, SalesType, FunctionType([IntegerType, IntegerType], NullType)], NullType, ($, _sales, amounts, emit) => {
+  $.for(amounts, ($, amount, key) => {
+    $(emit(key, amount));
+  });
+});
+
+/** An amount added to the sale under a key, which a sum of nothing removes. */
+const addSale = East.function([IntegerType, OptionType(IntegerType), IntegerType], OptionType(IntegerType), ($, _key, held, amount) => {
+  const sum = $.const(held.match({ some: (_$, before) => before.add(amount), none: (_$) => amount }));
+  $.if(sum.equals(0n), ($) => {
+    $.return(none);
+  });
+  return some(sum);
 });
 
 /** Counts for ever, never yielding its thread. */
@@ -1313,6 +1358,67 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
       const { spec, execution } = heard[0]!;
       equal((await recordOf(setup, spec.taskHash, spec.inputHashes, execution.executionId))?.type, 'cancelled');
       await assertJobs(setup, jobsOf(0), 'the record holds what it held');
+    },
+  },
+  {
+    name: 'leaves a task\'s first input as the operations it emits change it, by a key\'s own or by its fold, or as it was; and fails with an exit code of 4 where the input refuses them',
+    run: async (setup) => {
+      const runner = setup.runner(setup.pool());
+      const { storage, repo } = setup;
+      const rows = salesOf(6_000);
+      const [sales] = await datasets(setup, [[SalesType, rows]]) as [string];
+      const changed = async (program: Program, operations: string, fold: Program | null = null) => {
+        const taskHash = await patchTaskOf(setup, program, fold);
+        return { taskHash, inputs: [sales, operations], result: await runner.execute(storage, taskHash, [sales, operations]) };
+      };
+
+      const operations = await saleOps(setup, [[7n, variant('delete', 7n)], [3_000n, variant('update', diffFor(IntegerType)(3_000n, 5n))], [9_000n, variant('insert', 1n)]]);
+      const edited = await changed(relayOps, operations);
+      equal(edited.result.state, 'success', edited.result.error ?? '');
+      const expected = new SortedMap(rows, compareFor(IntegerType));
+      expected.delete(7n);
+      expected.set(3_000n, 5n);
+      expected.set(9_000n, 1n);
+      equal(edited.result.outputHash, await datasetWrite(storage, repo, expected, SalesType), 'its output is what the value path stores of the rows after');
+      const record = await recordOf(setup, edited.taskHash, edited.inputs, edited.result.executionId);
+      ok(record?.type === 'success' && record.value.outputHash === edited.result.outputHash, `whoever asks finds it by the task and its inputs: ${record?.type}`);
+      equal((await runner.execute(storage, edited.taskHash, edited.inputs)).cached, true, 'and is served it');
+
+      // What the fold answers none for is gone, and what it is given none for is new
+      const [amounts] = await datasets(setup, [[SalesType, new SortedMap([[7n, -7n], [3_000n, 5n], [9_000n, 1n]], compareFor(IntegerType))]]) as [string];
+      const summed = await changed(relaySales, amounts, addSale);
+      equal(summed.result.state, 'success', summed.result.error ?? '');
+      expected.set(3_000n, 3_005n);
+      equal(summed.result.outputHash, await datasetWrite(storage, repo, expected, SalesType), 'each amount is added by the fold');
+
+      const unchanged = await changed(relayOps, await saleOps(setup, []));
+      equal(unchanged.result.outputHash, sales, 'with nothing emitted, its output is its first input');
+
+      const refused = await changed(relayOps, await saleOps(setup, [[7n, variant('insert', 7n)]]));
+      deepEqual([refused.result.state, refused.result.exitCode], ['failed', 4]);
+      ok(/Cannot insert key 7 - key already exists/.test(refused.result.error ?? ''), `it says what was refused: ${refused.result.error}`);
+      const failure = await recordOf(setup, refused.taskHash, refused.inputs, refused.result.executionId);
+      ok(failure?.type === 'failed', `recorded ${failure?.type}`);
+      same(IntegerType, failure.value.exitCode, 4n, 'its record keeps the exit code');
+    },
+  },
+  {
+    name: 'fails a task whose patch no worker could run as no refusal, its record saying why, and runs it again once one can',
+    run: async (setup) => {
+      const { storage } = setup;
+      const breaking = setup.runner(setup.pool({ units: takingPatches((id, answer) => answer({ kind: 'broken', id, message: 'out of memory' })) }));
+      const taskHash = await patchTaskOf(setup, relayOps);
+      const [sales] = await datasets(setup, [[SalesType, salesOf(50)]]) as [string];
+      const inputs = [sales, await saleOps(setup, [[7n, variant('delete', 7n)]])];
+      const failed = await breaking.execute(storage, taskHash, inputs);
+      equal(failed.state, 'error');
+      equal(failed.exitCode, undefined, 'it exited with no code');
+      const record = await recordOf(setup, taskHash, inputs, failed.executionId);
+      ok(record?.type === 'error' && /could not run the unit: out of memory/.test(record.value.message), `its record says why: ${record?.type}`);
+
+      const again = await setup.runner(setup.pool()).execute(storage, taskHash, inputs);
+      equal(again.state, 'success', again.error ?? '');
+      equal(again.cached, false, 'the failure is no answer the cache keeps');
     },
   },
   {

@@ -25,11 +25,7 @@ export {
   type IntakeOptions,
   type IntakeResult,
   type MutationTargets,
-  type CollectionTarget,
-  type LaunchTargets,
   type MutationWritten,
-  type CollectionWritten,
-  type LaunchWritten,
   type MutationApply,
   type MutationSpec,
   type MutationResult,
@@ -65,9 +61,13 @@ export {
   mergeUnitOf,
   callUnitOf,
   intakeUnitOf,
+  unitInputFile,
   unitLoadsOf,
   unitOutputOf,
   unitWritesOf,
+  type PatchJob,
+  type PatchPlan,
+  type PatchedCollection,
   type StockRunner,
   type UnitLoads,
   type UnitStage,
@@ -80,9 +80,15 @@ export { LOCAL_DEFAULT_RUNNER, localRunnerOf } from './units.js';
 // A program's IR bundle, read
 export { decodeProgramIR, emittedCollectionType } from './programs.js';
 
-// A mutation's delta applied in its program's launch, for a runner whose units'
-// files are in memory
-export { applyInMemory, type MemoryPatchHost, type MemoryPatchRun, type ProgramInMemory } from './mutation-memory.js';
+// The patch that follows a program in its execution, a mutation's or that of a
+// task whose output is its first input changed, and what the two leave stored:
+// what every runner shares; and the patch run where the units' files are in
+// memory
+export { patchAfter, storeExecution, type ExecutionStored, type ProgramPatch, type ProgramPatched } from './program-patch.js';
+export { applyInMemory, type MemoryPatchHost, type MemoryPatchRun, type MemoryPatched, type ProgramInMemory } from './patch-memory.js';
+
+// How a host whose work ran elsewhere looks for an execution's output
+export { touchOutput, type OutputOf } from './output-patch.js';
 
 // The engine: a task split into pieces, as the stages its units run in, and
 // the driver that runs a task on its own — whose judgement of what still runs

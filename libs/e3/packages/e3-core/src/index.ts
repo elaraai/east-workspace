@@ -351,15 +351,9 @@ export {
   type DeltaArmSummary,
 } from './record-apply.js';
 
-// What a record's program emits, applied in the launch that ran it — a
-// mutation's delta, or a load's changes to one collection: what every runner
-// that does it shares
-export {
-  launchMutation,
-  storedBeside,
-  type LaunchedPatch,
-  type MutationLaunch,
-} from './record-launch.js';
+// A mutation's delta, applied in the launch that ran its program: what every
+// runner that does it shares
+export { launchMutation, type MutationLaunch } from './record-launch.js';
 
 // Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
 export {
@@ -367,13 +361,14 @@ export {
   mergeSummaryManifests,
   reconcileSummaryMerged,
   splitFlatManifestBySource,
-  type SummaryMergeOptions,
   type SummaryMergeOutcome,
+  type SummaryReconciled,
+  type SummaryTotals,
 } from './record-composite.js';
 
 export { PLAIN_SOURCE, plainState, readRecordState, writeRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
 
-// Composite record external load engine: by a load's changes, or anew in 3 stages
+// Composite record external load engine: by a load's delta, or by its rows written anew
 export {
   recordLoad,
   recordAdvanceLoadFeed,
@@ -384,7 +379,6 @@ export {
   resolveLoadStage1Task,
   resolveLoadDeltaTask,
   SMALL_DELIVERY_MAX_ROWS,
-  SMALL_DELIVERY_MAX_BYTES,
   DEFAULT_RECORD_LOAD_KEEP,
   resolveManualSourceDeliveryType,
   recordLoadSubmit,

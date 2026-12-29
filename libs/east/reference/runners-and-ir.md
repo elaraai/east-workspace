@@ -36,10 +36,10 @@ east-py   run prog.beast2 -p east-py-std -i a.beast2 -o out.beast2 [--profile]  
   program over its inputs, a merge of an output's parts, the intake of a
   delivered collection, a patch of stored collections, or several of these as
   steps, one after another — writes the output by its kind and records a
-  result; exit 0 when it succeeded, 1 when it failed, a patch's operations
-  conflict with its base, or its delta refuses the write. Its stderr then says
-  why: `Error: <message>`, `Conflict: job <n>: <message>` naming the patch job,
-  or `Refused: <case>: <message>` naming the delta's case, and a line
+  result; exit 0 when it succeeded, 1 when it failed, and 4 when a patch's
+  operations conflict with its base, or its delta refuses the write. Its stderr
+  then says why: `Error: <message>`, `Conflict: job <n>: <message>` naming the
+  patch job, or `Refused: <case>: <message>` naming the delta's case, and a line
   `  at <file>:<line>:<column>` per source location. `-v` says where each
   step's time went.
 - `version [-p <package>…]` prints the runner's version and each package's.

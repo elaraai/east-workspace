@@ -68,6 +68,8 @@ export {
   type TaskInput,
   TaskOutputKindType,
   type TaskOutputKind,
+  outputPrograms,
+  outputObjects,
   TaskOutputType,
   type TaskOutput,
   DataManifestType,

@@ -441,6 +441,49 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       });
     }
 
+    for (const [shape, options] of [
+      ['two of one writer\'s and one of another\'s, whose base comes back', { maxCrashes: 0, maxStates: 400_000 }],
+      ['one of each writer\'s, one killed at any step', { leftSaves: 1 }],
+    ] as const) {
+      it(`proves changes to a collection that are launched as tasks, pruned at any time and served again, beside two-sweep GC: ${shape}`, () => {
+        const spec = patchLaunchGcModel({ recorded: true, ...options });
+        const seen = new Set<string>();
+        const res = assertModelHolds({
+          ...spec,
+          actions: (s) => {
+            const steps = spec.actions(s);
+            for (const { action } of steps) seen.add(action.replace(/\(.*/, ''));
+            return steps;
+          },
+        });
+        assert.ok(res.exploredStates > 100_000, `expected every interleaving of the launch's steps, got ${res.exploredStates} states`);
+        assert.ok(seen.has('left:served') || seen.has('right:served'), 'a launch is served from the record of another');
+        assert.ok(seen.has('left:look-finds-one-gone') || seen.has('right:look-finds-one-gone'), 'and what it left may have been collected');
+      });
+    }
+
+    it('catches a change served from the cache whose output nobody looks for (negative control)', () => {
+      const res = modelCheck(patchLaunchGcModel({ recorded: true, servedUnlooked: true }));
+      assert.equal(res.violation?.kind, 'invariant');
+      if (res.violation?.kind === 'invariant') assert.equal(res.violation.property, 'no-dangling-ref');
+    });
+
+    it('reaches a success that names what GC took from its first input as it was launched, which is why its output is looked for before a ref names it', () => {
+      const spec = patchLaunchGcModel({ recorded: true, maxCrashes: 0, maxStates: 400_000 });
+      const res = modelCheck({
+        ...spec,
+        liveness: [],
+        invariants: [{
+          name: 'a-success-is-whole',
+          check: (s) => s.recorded.every(({ status, side, base, puts }) => {
+            const [left, right] = side === 0 ? [puts, base[1]] : [base[0], puts];
+            return status !== 'success' || [30 + left * 2 + right, 10 + left, 20 + right].every((id) => s.objects.includes(id));
+          }),
+        }],
+      });
+      assert.equal(res.violation?.kind, 'invariant');
+    });
+
     for (const resets of [false, true]) {
       const deploy = resets ? 'a deploy that resets the record' : 'a deploy that migrates the record';
 

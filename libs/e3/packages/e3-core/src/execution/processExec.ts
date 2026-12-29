@@ -26,6 +26,7 @@ import { DatasetSegments, openDatasetObject } from '../dataset-open.js';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type { SegmentFetcher } from './segment-fetch.js';
+import { unitInputFile } from './unit-forms.js';
 
 // On Windows, pnpm's workspace bins are `.cmd` / `.ps1` files, not real
 // executables. Node's `spawn(name, ...)` doesn't honour PATHEXT and
@@ -206,6 +207,12 @@ export interface MarshalInputsOptions {
    * asks for a segment by writing there. Every file staged is left as it is.
    */
   owner?: Pick<ProcessSettings, 'uid' | 'gid'>;
+  /**
+   * Files of the scratch directory another stages: an input whose file is one of
+   * them is left to it, as the one a patch changes is to the patch, which places
+   * its segments as they are asked for.
+   */
+  except?: ReadonlySet<string>;
 }
 
 /** One object staged at a path, for a runner to read. */
@@ -331,9 +338,9 @@ export async function stageInput(
  * @param scratchDir - The execution's scratch directory
  * @param inputHashes - Object hashes, in input order
  * @param options - Whether a staged input may share the object's storage,
- *   whether the runner opens a manifest, and the fetcher segments are left to,
- *   with the user who asks for them
- * @returns The staged file paths, in input order
+ *   whether the runner opens a manifest, the fetcher segments are left to,
+ *   with the user who asks for them, and the files another stages
+ * @returns The staged file paths, in input order, those another stages among them
  */
 export async function marshalInputsToDir(
   storage: StorageBackend,
@@ -342,9 +349,10 @@ export async function marshalInputsToDir(
   inputHashes: string[],
   options: MarshalInputsOptions = {}
 ): Promise<string[]> {
-  const inputPaths = inputHashes.map((_, i) => path.join(scratchDir, `input-${i}.beast2`));
+  const inputPaths = inputHashes.map((_, i) => path.join(scratchDir, unitInputFile(i)));
   const placements: Placement[][] = inputHashes.map(() => []);
-  await eachAtMost([...inputHashes.keys()], options.manifests === true ? OBJECT_CONCURRENCY : 1, async (i) => {
+  const own = [...inputHashes.keys()].filter((i) => options.except?.has(unitInputFile(i)) !== true);
+  await eachAtMost(own, options.manifests === true ? OBJECT_CONCURRENCY : 1, async (i) => {
     placements[i] = await inputPlacements(storage, repo, inputHashes[i]!, inputPaths[i]!, options);
   });
   await place(storage, repo, placements.flat(), options);

@@ -288,7 +288,9 @@ static void hold_case(const char *name, const char *dir, EastValue *expected, in
     char path[8192];
     EastValue *outcome = east_struct_get_field_idx(expected, 1);
     bool ok = strcmp(east_variant_case_name(outcome), "ok") == 0;
-    CHECK(rc == (ok ? 0 : 1), "%s: exit %d, expected %d", name, rc, ok ? 0 : 1);
+    /* A failure exits 1, and a patch's conflict or refusal 4. */
+    int exits = ok ? 0 : strcmp(east_variant_case_name(outcome), "failed") == 0 ? 1 : 4;
+    CHECK(rc == exits, "%s: exit %d, expected %d", name, rc, exits);
 
     if (!ok) {
         /* The report ends the unit's stderr: a program's own lines may come

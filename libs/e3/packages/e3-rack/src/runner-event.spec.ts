@@ -12,7 +12,8 @@
  * itself wrote, and nothing else of the repository. Every write it makes is
  * made again on this machine over a workspace of its own, its delta applied
  * in a launch apart from its program's, which the cache answers, and the two
- * states are held to one hash.
+ * states are held to one hash. So is each task a load changes a collection by,
+ * run in a container over its closure alone (#2141).
  *
  * And the runner a function's call is sent with.
  */
@@ -29,11 +30,11 @@ import { CompositeRecordIndexStateType, RunnerType, decodeTaskObject, type Progr
 import {
   LocalStorage, LocalTaskRunner, ObjectNotFoundError, datasetWrite, launchMutation, localRunnerOf, packageImport, recordLoad, recordMutate, taskExecute, toTaskResult, uuidv7,
   verifyRecord, workspaceCreate, workspaceDeploy,
-  type LaunchTargets, type MutationOutcome, type MutationResult, type MutationSpec, type ObjectStore, type StorageBackend, type TaskExecuteOptions, type TaskRunner,
+  type MutationOutcome, type MutationResult, type MutationSpec, type MutationTargets, type ObjectStore, type StorageBackend, type TaskExecuteOptions, type TaskRunner,
 } from '@elaraai/e3-core';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
 import { closeAll, event, fixture } from './hub/hub.test-utils.js';
-import { mutationClosure } from './lease/closure.js';
+import { mutationClosure, taskClosure } from './lease/closure.js';
 import type { RackLeaseEvent } from './protocol/task-envelope.js';
 import {
   decodeRunnerEvent, detachedSpecFromWire, detachedSpecToWire, mutationResultFromWire, mutationResultToWire, mutationTargetsFromWire, mutationTargetsToWire,
@@ -101,6 +102,9 @@ describe('a mutation\'s launch in a runner container', () => {
   let storage: LocalStorage;
   /** What each launch was asked and answered, in order. */
   let heard: Array<{ spec: MutationSpec; result: MutationResult }>;
+  /** Each task that changed a collection in a container, in order: the
+   *  collection it was given, and what it left. */
+  let changed: Array<{ base: string; left: string }>;
   /** The objects a container asked for that its closure does not admit. */
   let refused: string[];
 
@@ -161,8 +165,21 @@ describe('a mutation\'s launch in a runner container', () => {
     ))));
   }
 
-  /** A runner whose mutations are launched in a container. */
+  /** A runner whose mutations are launched in a container, and the tasks that
+   *  change a collection; any other task runs on this machine. */
   function launcher(): TaskRunner {
+    const local = new LocalTaskRunner(repo);
+    const execute: TaskRunner['execute'] = async (_storage, taskHash, inputHashes, options) => {
+      const task = decodeTaskObject(await storage.objects.read(repo, taskHash));
+      if (task.output.kind.type !== 'patch') return local.execute(storage, taskHash, inputHashes, options);
+      const store = admitting(await taskClosure(storage, repo, taskHash, task, inputHashes));
+      const result = toTaskResult(await taskExecute(store, repo, taskHash, inputHashes, {
+        timeout: 60_000, ...(options?.force !== undefined && { force: options.force }), ...(options?.signal !== undefined && { signal: options.signal }),
+      }));
+      assert(result.outputHash !== undefined, result.error);
+      changed.push({ base: inputHashes[0]!, left: result.outputHash });
+      return result;
+    };
     const executeMutation = async (_storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> => {
       const task = decodeTaskObject(await storage.objects.read(repo, spec.taskHash));
       const sent: RunnerMutationEvent = {
@@ -174,7 +191,7 @@ describe('a mutation\'s launch in a runner container', () => {
       heard.push({ spec, result });
       return result;
     };
-    return Object.create(new LocalTaskRunner(repo), { executeMutation: { value: executeMutation } }) as TaskRunner;
+    return Object.create(local, { execute: { value: execute }, executeMutation: { value: executeMutation } }) as TaskRunner;
   }
 
   /**
@@ -250,36 +267,37 @@ describe('a mutation\'s launch in a runner container', () => {
   });
 
   it('applies a load\'s changes to each collection over that collection alone, to the state this machine writes', async () => {
-    const load = async (first: number, count: number, press: (i: number) => string): Promise<MutationResult[]> => {
+    const load = async (first: number, count: number, press: (i: number) => string): Promise<void> => {
       heard = [];
+      changed = [];
       refused = [];
       const given = await datasetWrite(storage, repo,
         new SortedMap(Array.from({ length: count }, (_, i) => [jobId(first + i), press(i)] as const), compareFor(StringType)), LoadType);
       const states: string[] = [];
-      for (const [runner, workspace] of [[launcher(), 'contained'], [new LocalTaskRunner(repo), 'here']] as const) {
-        const outcome = await recordLoad(storage, runner, repo, workspace, 'shifts', 'erp', given, { actor: 'test' });
+      // This machine's are forced, so none is served what the container left
+      for (const [runner, workspace, force] of [[launcher(), 'contained', false], [new LocalTaskRunner(repo), 'here', true]] as const) {
+        const outcome = await recordLoad(storage, runner, repo, workspace, 'shifts', 'erp', given, { actor: 'test', force });
         assert(outcome.kind === 'committed', outcome.kind === 'failed' ? outcome.stderr : outcome.kind);
         states.push(outcome.stateHash);
       }
-      assert.deepEqual(refused, [], 'no launch asked for anything past its closure');
+      assert.deepEqual(refused, [], 'no task asked for anything past its closure');
       assert.equal(states[0], states[1]);
       const report = await verifyRecord(storage, repo, 'contained', 'shifts', { tier: 'equivalence' });
       assert.deepEqual(report.issues.map((issue) => issue.message), []);
-      return heard.map(({ result }) => result);
+      assert.deepEqual(heard, [], 'a mutation\'s launch is for a mutation alone');
     };
-    // Most of the source is written anew, and a few rows of it by what they change: a launch a collection
-    assert.deepEqual(await load(0, 6_000, (i) => `P${i % 40}`), []);
-    const launches = await load(2_990, 20, () => 'P50');
-    assert.deepEqual(heard.map(({ spec }) => (spec.targets.kind === 'collection' ? spec.targets.target : spec.targets.kind)).sort(),
-      ['by_press', 'press_load', 'press_load', 'primary:erp']);
-    for (const { apply } of launches) assert(apply.kind === 'applied' && apply.written.kind === 'collection');
+    // Most of the source is written anew, and a few rows of it by what they change: a task each for
+    // its rows, its index, its totals, and the totals over every source
+    await load(0, 6_000, (i) => `P${i % 40}`);
+    assert.deepEqual(changed, []);
+    await load(2_990, 20, () => 'P50');
+    assert.equal(changed.length, 4);
+    for (const { base, left } of changed) assert.notEqual(left, base);
   });
 
   it('carries what a delta is applied to whole, a collection of any name among them', () => {
-    const through = (targets: LaunchTargets): LaunchTargets =>
+    const through = (targets: MutationTargets): MutationTargets =>
       mutationTargetsFromWire((decodeRunnerEvent(JSON.parse(JSON.stringify(eventOf(targets)))) as RunnerMutationEvent).targets);
-    const one: LaunchTargets = { kind: 'collection', target: 'by_press', base: HASH, summary: true };
-    assert.deepEqual(through(one), one);
     const names = new Map([['primary', HASH], ['__proto__', 'b'.repeat(64)], ['', 'c'.repeat(64)], ['a "b"\n', 'd'.repeat(64)]]);
     const objects = new Map([...names.keys()].slice(1).map((name) => [name, 'e'.repeat(64)]));
     assert.deepEqual(through({ kind: 'plain', targets: names, indexes: objects }), { kind: 'plain', targets: names, indexes: objects });
@@ -314,10 +332,7 @@ describe('a mutation\'s launch in a runner container', () => {
     assert.doesNotThrow(reads(plain));
     for (const [targets, problem] of [
       [undefined, /targets is not an object/],
-      [{ kind: 'other' }, /targets\.kind is "other", not plain, composite or collection/],
-      [{ kind: 'collection', target: '', base: HASH, summary: false }, /targets\.target is not a string/],
-      [{ kind: 'collection', target: 'primary', base: 'no hash', summary: false }, /targets\.base is not an object hash/],
-      [{ kind: 'collection', target: 'primary', base: HASH }, /targets\.summary is not a boolean/],
+      [{ kind: 'other' }, /targets\.kind is "other", not plain or composite/],
       [{ ...plain, targets: { primary: HASH } }, /targets\.targets is not an array/],
       [{ ...plain, targets: [['primary', HASH, HASH]] }, /targets\.targets\[0\] is not a name and a manifest/],
       [{ ...plain, targets: [['primary', 'no hash']] }, /targets\.targets\[0\]\[1\] is not an object hash/],
@@ -355,7 +370,7 @@ describe('a function\'s call in a runner container', () => {
   });
 });
 
-/** An event of a launch whose output is applied to the targets given. */
-function eventOf(targets: LaunchTargets): RunnerMutationEvent {
+/** An event of a launch whose delta is applied to the targets given. */
+function eventOf(targets: MutationTargets): RunnerMutationEvent {
   return { mode: 'mutation', launchId: uuidv7(), repo: 'repo', timeoutMs: 1_000, taskHash: HASH, inputHashes: [HASH], targets: mutationTargetsToWire(targets) };
 }

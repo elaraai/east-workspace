@@ -5,12 +5,13 @@
 
 /**
  * Executions run side by side as one piece of work (`together.ts`): what ends
- * it, what the others are told, and what the caller hears of their waits.
+ * it, what the others are told, what the caller hears of their waits, and what
+ * they cost together.
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { runTogether } from './together.js';
+import { ranTogether, runTogether } from './together.js';
 
 /** Settles once a signal is aborted. */
 const aborted = (signal: AbortSignal | undefined): Promise<void> => new Promise((resolve) => {
@@ -105,5 +106,15 @@ describe('executions run together', () => {
     await runTogether(['a'], 1, { onWaiting: (needs) => { heard.push(needs); } }, (_item, { onWaiting }) => { onWaiting!(5); return Promise.resolve(undefined); });
     assert.deepEqual(heard.slice(4), [5, null]);
     await runTogether(['a'], 1, {}, (_item, shared) => { assert.equal('onWaiting' in shared, false); return Promise.resolve(undefined); });
+  });
+});
+
+describe('what executions cost together', () => {
+  it('is served by the cache where every one was, and used the most memory any did, where one says', () => {
+    assert.deepEqual(ranTogether([]), { cached: true }, 'nothing ran');
+    assert.deepEqual(ranTogether([{ cached: true }, { cached: true }]), { cached: true });
+    assert.deepEqual(ranTogether([{ cached: true, peakBytes: 30 }, { cached: false }, { cached: true, peakBytes: 70 }, { cached: true, peakBytes: 0 }]), { cached: false, peakBytes: 70 });
+    // Any part's own members are not the whole's
+    assert.deepEqual(ranTogether([{ cached: true, peakBytes: 0, kind: 'moved' } as { cached: boolean; peakBytes: number }]), { cached: true, peakBytes: 0 });
   });
 });
