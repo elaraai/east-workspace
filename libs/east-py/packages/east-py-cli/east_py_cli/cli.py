@@ -685,10 +685,11 @@ def cmd_lsp(args: argparse.Namespace) -> int:
 def main() -> None:
     """Main entry point."""
     # What a program prints is its own bytes, as on every other system and from
-    # east-node and east-c: Windows' text streams would end each line "\r\n".
+    # east-node and east-c: Windows' text streams would end each line "\r\n",
+    # and write it in the machine's code page, or refuse what that has no byte for.
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
-            stream.reconfigure(newline="\n")
+            stream.reconfigure(encoding="utf-8", errors=stream.errors, newline="\n")
     parser = create_parser()
     args = parser.parse_args()
 

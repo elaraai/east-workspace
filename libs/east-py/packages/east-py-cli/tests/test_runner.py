@@ -18,6 +18,7 @@ The errors a lazily opened input raises are runner protocol corpus cases
 (test_exec_corpus.py).
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -147,6 +148,23 @@ def test_a_program_prints_its_own_bytes():
         capture_output=True, check=True,
     )
     assert proc.stdout == b"called\n1\n"
+
+
+def test_a_runner_prints_utf_8_whatever_the_machines_code_page(tmp_path):
+    # Windows gives a process with no console its code page to print in, which
+    # has no Japanese and its own byte for a dash. A task's log is read as the
+    # UTF-8 east-c and east-node write, and so is the error of a unit.
+    text = "a dash — and 日本"
+    value = tmp_path / "value.beast2"
+    value.write_bytes(encode_beast2_v5_for(StringType)(text))
+    machine = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+
+    def printed(*args: str) -> tuple[bytes, bytes]:
+        proc = subprocess.run([sys.executable, "-m", "east_py_cli", *args], capture_output=True, env=machine)
+        return proc.stdout, proc.stderr
+
+    assert printed("convert", str(value)) == (f'"{text}"\n'.encode(), b"")
+    assert printed("run", text) == (b"", f"Error: IR file not found: {text}\n".encode())
 
 
 def test_what_a_lazy_read_came_to(tmp_path, monkeypatch, capsys):
