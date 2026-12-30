@@ -119,6 +119,19 @@ requests; this file is the record of behaviour. Changes land under
   - `east_json_reader_more` (the C API) takes a `char **error_out`, and is true
     with a message where something follows.
 
+### east-py-std (breaking: text files keep their line endings)
+
+- **`FileSystem.readFile`, `writeFile` and `appendFile` change no line ending
+  on python**, as on Node and C. `readFile` turned `\r\n` and `\r` into `\n`,
+  and on Windows the other two wrote `\n` as `\r\n`. So a python program that
+  splits a Windows file at `\n` now finds the `\r` at the end of each line, as
+  it does on the other runners. *Wire:* none. A task that already ran over
+  such a file is answered from the cache until it is run again with `--force`;
+  one with a python environment of its own runs again once it is deployed with
+  this release.
+- `readFile` and `writeFile` on python refuse a file's path that ends in a
+  slash, as on Node and C.
+
 ### east-py-datascience and east-c-datascience (XGBoost; breaking for pre-UBJSON blobs)
 
 - **A model blob from before the UBJSON form (a cloudpickle) is refused by
