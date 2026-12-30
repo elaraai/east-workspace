@@ -18,6 +18,10 @@
       "types": "./dist/src/server/index.d.ts",
       "default": "./dist/src/server/index.js"
     },
+    "./launch": {
+      "types": "./dist/src/launch.d.ts",
+      "default": "./dist/src/launch.js"
+    },
     "./testing": {
       "types": "./dist/src/testing/index.d.ts",
       "default": "./dist/src/testing/index.js"

@@ -409,6 +409,11 @@ requests; this file is the record of behaviour. Changes land under
   rack's features (`rackGivesGpu`, `RACK_GPU_FEATURES`), and the routes'
   `canEverHold` is given the lease. *Wire:* none; the lease carries no new
   field, and the word is one more in a report's JSON list.
+- **`@elaraai/e3-rack/launch` exports the event a runner container is started
+  with**, its answer and the closures, for a host that starts containers of its
+  own. Such a host updates its containers before its launcher:
+  `docs/conventions/WIRE_MIGRATION.md` says what fails in each order, in the
+  entry of a runner container's event (#2100). *Wire:* none.
 
 ### east-node-io and the agent plugins (libraries off vulnerable releases)
 

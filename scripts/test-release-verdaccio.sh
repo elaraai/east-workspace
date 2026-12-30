@@ -315,7 +315,7 @@ assert.equal(manifest.version, process.argv[2]);
 for (const [name, version] of Object.entries({ ...manifest.dependencies, ...manifest.peerDependencies })) {
   if (name.startsWith('@elaraai/')) assert.equal(version, manifest.version, name);
 }
-for (const suffix of ['', '/protocol', '/server', '/testing']) {
+for (const suffix of ['', '/protocol', '/server', '/launch', '/testing']) {
   await import(`@elaraai/e3-rack${suffix}`);
   console.log(`  import @elaraai/e3-rack${suffix}: ok`);
 }
