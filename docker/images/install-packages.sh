@@ -20,8 +20,8 @@
 # Flags (each selects one image's package set; default = the e3 everything image):
 #   --node-only    East's Node.js packages only (east-node image: no e3, no
 #                  Python, no east-c)
-#   --py-only      Python packages minus datascience (east-py image: no Node
-#                  East packages, no east-c; datascience is the
+#   --py-only      Python packages minus datascience, and east-c (east-py
+#                  image: no Node East packages; datascience is the
 #                  east-py-datascience image's own FROM-layer)
 #   --datascience-only
 #                  The datascience and language-model packages alone, over
@@ -46,8 +46,9 @@ for arg in "$@"; do
         # and no native east-c runtime.
         --node-only) INSTALL_E3=false; INSTALL_PYTHON=false; INSTALL_DATASCIENCE=false; INSTALL_EAST_C=false ;;
         # --py-only = the slim BUSL east-py image: python runtime without the
-        # multi-GB datascience stack (elaraai/east-workspace#299).
-        --py-only) INSTALL_NODE=false; INSTALL_E3=false; INSTALL_DATASCIENCE=false; INSTALL_EAST_C=false ;;
+        # multi-GB datascience stack (elaraai/east-workspace#299), and east-c,
+        # which a task that names no runner runs on.
+        --py-only) INSTALL_NODE=false; INSTALL_E3=false; INSTALL_DATASCIENCE=false ;;
         # --datascience-only = the east-py-datascience image's one layer, over
         # the east-py image it is built from, which holds everything else.
         --datascience-only) INSTALL_NODE=false; INSTALL_E3=false; INSTALL_PYTHON=false; INSTALL_EAST_C=false ;;
@@ -177,8 +178,8 @@ fi
 # "value is not iterable". pnpm hoists to one instance (dev works); npm -g does
 # not. All @elaraai packages are the same lockstep version, so collapse every
 # nested copy to a symlink to its top-level copy → exactly one instance of each.
-# Only when this run installed npm packages: a python layer leaves the global
-# npm root as it found it.
+# Only when this run installed npm packages: the datascience layer leaves the
+# global npm root as it found it.
 NM=""
 if [ "$INSTALL_NODE" = true ] || [ "$INSTALL_E3" = true ] || [ "$INSTALL_EAST_C" = true ]; then
     NM="$(npm root -g)"

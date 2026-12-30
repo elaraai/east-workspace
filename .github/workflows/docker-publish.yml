@@ -127,6 +127,11 @@ jobs:
       - name: Run tests (quick)
         run: bash docker/tests/test-docker-builds.sh
 
+  # Each image says its own source, description and licence, in its Dockerfile.
+  # A build is given the version and the commit beside them, and not the labels
+  # of its metadata step, whose tags alone it uses: those say the repository's
+  # description and `NOASSERTION` for a licence, over the image's own.
+
   build-east-node:
     name: Build east-node (AGPL)
     needs: test
@@ -171,7 +176,9 @@ jobs:
           file: ./docker/images/Dockerfile.east-node
           push: ${{ github.event_name != 'pull_request' && (github.event.inputs.push != 'false') }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.test.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
@@ -225,7 +232,9 @@ jobs:
           file: ./docker/images/Dockerfile.e3
           push: ${{ github.event_name != 'pull_request' && (github.event.inputs.push != 'false') }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.test.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
@@ -288,11 +297,14 @@ jobs:
           file: ./docker/images/Dockerfile.east-py
           push: ${{ github.event_name != 'pull_request' && (github.event.inputs.push != 'false') }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.test.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
             EAST_PY_VERSION=${{ needs.test.outputs.version }}
+            EAST_C_CLI_VERSION=${{ needs.test.outputs.version }}
             EAST_PY_CACHEBUST=${{ github.run_id }}
 
   build-east-py-datascience:
@@ -340,7 +352,9 @@ jobs:
           file: ./docker/images/Dockerfile.east-py-datascience
           push: ${{ github.event_name != 'pull_request' && (github.event.inputs.push != 'false') }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.test.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
@@ -391,7 +405,9 @@ jobs:
           file: ./docker/images/Dockerfile.east-c
           push: ${{ github.event_name != 'pull_request' && (github.event.inputs.push != 'false') }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.test.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
@@ -444,7 +460,9 @@ jobs:
           file: ./docker/images/Dockerfile.east-c-datascience
           push: ${{ github.event_name != 'pull_request' && (github.event.inputs.push != 'false') }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.test.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |

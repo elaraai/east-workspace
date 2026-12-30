@@ -981,8 +981,20 @@ override eligibility.
 Public package entries are `@elaraai/e3-rack` (local hub/client/routing/runner
 APIs), `@elaraai/e3-rack/protocol` (wire types),
 `@elaraai/e3-rack/server` (shared control-plane mechanisms without local hub startup),
+`@elaraai/e3-rack/launch` (what a host sends a runner container it starts, and
+what the container answers),
 `@elaraai/e3-rack/testing` (test agent and contracts), and
 `@elaraai/e3-rack/hub-main` (hub process entry point).
+
+A host that starts runner containers of its own takes from the launch entry the
+event it sends each one and the closures, which list the objects a container may
+read; the container reads the event and answers it with the same entry. The
+entry imports nothing of the rack's routes, so a host that has no racks ships
+none of them. The event has no version of its own: a launcher and its containers
+are of one e3 release. While a host moves from one release to the next, the two
+differ:
+[`WIRE_MIGRATION.md`](https://github.com/elaraai/east-workspace/blob/main/docs/conventions/WIRE_MIGRATION.md)
+says which of them to update first, and what goes on until the other follows.
 
 Hosts adopt shared routes, dispatch, identity and store interfaces through the
 server entry; this avoids importing the local hub's filesystem/runner adapters.

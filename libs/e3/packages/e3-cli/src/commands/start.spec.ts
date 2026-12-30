@@ -3,17 +3,17 @@
  * Licensed under BSL 1.1. See LICENSE for details.
  */
 
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { East, StringType, none, some, variant } from '@elaraai/east';
-import e3 from '@elaraai/e3';
+import { East, IntegerType, StringType, none, some, variant } from '@elaraai/east';
+import e3, { type TaskDef } from '@elaraai/e3';
 import type { DataflowExecutionState } from '@elaraai/e3-api-client';
 import { LocalStorage, packageImport, workspaceCreate, workspaceDeploy } from '@elaraai/e3-core';
-import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
+import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, withEnv } from '@elaraai/e3-core/test';
 import { followRemoteRun, forcedTasks, partitionLine, startCommand, taskResultLine } from './start.js';
 
 describe('forcedTasks', () => {
@@ -96,37 +96,69 @@ describe('followRemoteRun', () => {
   });
 });
 
+const text = e3.input('text', StringType, variant('value', 'four'));
+
+/**
+ * Runs one task here, with no rack, in a repository of the test's own.
+ *
+ * @param env - Environment variables set while it runs
+ * @returns The repository, each line the command printed and each it wrote to
+ *   stderr, and the exit code it left, `undefined` for none
+ */
+async function localRun(
+  t: TestContext, task: TaskDef, env: Record<string, string> = {},
+): Promise<{ repo: string; lines: string[]; errors: string[]; exitCode: typeof process.exitCode }> {
+  const repo = createTestRepo();
+  const temp = createTempDir();
+  t.after(() => {
+    removeTestRepo(repo);
+    removeTempDir(temp);
+  });
+  const zip = join(temp, 'package.zip');
+  await e3.export(e3.package('local', '1.0.0', task), zip);
+  const storage = new LocalStorage();
+  await packageImport(storage, repo, zip);
+  await workspaceCreate(storage, repo, 'dev');
+  await workspaceDeploy(storage, repo, 'dev', 'local', '1.0.0');
+
+  const lines: string[] = [];
+  const errors: string[] = [];
+  t.mock.method(console, 'log', (...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+  t.mock.method(console, 'error', (...args: unknown[]) => { errors.push(args.map(String).join(' ')); });
+  const exitCode = process.exitCode;
+  process.exitCode = undefined;
+  try {
+    // No policy file: the policy is off, and no flag asks for a rack
+    await withEnv({ E3_RACK_HOME: join(temp, 'rack-home'), ...env }, () => startCommand(repo, 'dev', {}));
+    return { repo, lines, errors, exitCode: process.exitCode };
+  } finally {
+    process.exitCode = exitCode;
+  }
+}
+
 describe('a local run without a rack', () => {
   it('runs its tasks and keeps no placement record: no rack/placement directory', async (t) => {
-    const repo = createTestRepo();
-    const temp = createTempDir();
-    // No policy file: the policy is off, and no flag asks for a rack
-    const rackHome = process.env.E3_RACK_HOME;
-    process.env.E3_RACK_HOME = join(temp, 'rack-home');
-    const lines: string[] = [];
-    t.mock.method(console, 'log', (...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
-    const exitCode = process.exitCode;
-    try {
-      // A custom task's command, which needs no East runner on this package's path
-      const input = e3.input('text', StringType, variant('value', 'four'));
-      const task = e3.customTask('length', [input], StringType, (_$, inputs, output) => East.str`cp ${inputs.get(0n)} ${output}`);
-      const zip = join(temp, 'package.zip');
-      await e3.export(e3.package('local', '1.0.0', task), zip);
-      const storage = new LocalStorage();
-      await packageImport(storage, repo, zip);
-      await workspaceCreate(storage, repo, 'dev');
-      await workspaceDeploy(storage, repo, 'dev', 'local', '1.0.0');
-      await startCommand(repo, 'dev', {});
-      assert.equal(process.exitCode, exitCode, lines.join('\n'));
-      assert.ok(lines.some((line) => /^ {2}\[DONE\] length/.test(line)), lines.join('\n'));
-      assert.ok(!lines.some((line) => line.startsWith('Rack')), 'no rack line');
-      assert.equal(existsSync(join(repo, 'rack', 'placement')), false);
-    } finally {
-      process.exitCode = exitCode;
-      if (rackHome === undefined) delete process.env.E3_RACK_HOME; else process.env.E3_RACK_HOME = rackHome;
-      removeTestRepo(repo);
-      removeTempDir(temp);
-    }
+    // A custom task's command, which needs no East runner on this package's path
+    const task = e3.customTask('length', [text], StringType, (_$, inputs, output) => East.str`cp ${inputs.get(0n)} ${output}`);
+    const { repo, lines, exitCode } = await localRun(t, task);
+    assert.equal(exitCode, undefined, lines.join('\n'));
+    assert.ok(lines.some((line) => /^ {2}\[DONE\] length/.test(line)), lines.join('\n'));
+    assert.ok(!lines.some((line) => line.startsWith('Rack')), 'no rack line');
+    assert.equal(existsSync(join(repo, 'rack', 'placement')), false);
+  });
+
+  it('lists a task whose runner could not read its unit in the runner\'s words alone', {
+    skip: process.platform === 'win32' ? 'the east-c here is a POSIX shell script' : false,
+  }, async (t) => {
+    const dir = createTempDir();
+    t.after(() => removeTempDir(dir));
+    const eastC = join(dir, 'east-c');
+    writeFileSync(eastC, '#!/bin/sh\necho "Error: the unit is of another type" >&2\nexit 2\n', { mode: 0o755 });
+    const task = e3.task('counted', [text], East.function([StringType], IntegerType, ($, value) => value.length()));
+    const { errors, exitCode } = await localRun(t, task, { EAST_C_BINARY: eastC });
+    assert.equal(exitCode, 1);
+    assert.deepEqual(errors, ['', 'Failed tasks:',
+      '  counted: the runner exited 2 without recording how its unit ended\nExit code: 2\nstderr:\nError: the unit is of another type']);
   });
 });
 

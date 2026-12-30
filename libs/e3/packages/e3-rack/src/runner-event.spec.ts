@@ -33,13 +33,13 @@ import {
   type MutationOutcome, type MutationResult, type MutationSpec, type MutationTargets, type ObjectStore, type StorageBackend, type TaskExecuteOptions, type TaskRunner,
 } from '@elaraai/e3-core';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
-import { closeAll, event, fixture } from './hub/hub.test-utils.js';
-import { mutationClosure, taskClosure } from './lease/closure.js';
-import type { RackLeaseEvent } from './protocol/task-envelope.js';
 import {
-  decodeRunnerEvent, detachedSpecFromWire, detachedSpecToWire, mutationResultFromWire, mutationResultToWire, mutationTargetsFromWire, mutationTargetsToWire,
+  decodeRunnerEvent, detachedSpecFromWire, detachedSpecToWire, mutationClosure, mutationResultFromWire, mutationResultToWire, mutationTargetsFromWire,
+  mutationTargetsToWire, taskClosure,
   type RunnerMutationEvent, type RunnerMutationResponse,
-} from './runner-event.js';
+} from '@elaraai/e3-rack/launch';
+import { closeAll, event, fixture } from './hub/hub.test-utils.js';
+import type { RackLeaseEvent } from './protocol/task-envelope.js';
 
 const JobType = StructType({ press: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
 const JobsType = DictType(StringType, JobType);

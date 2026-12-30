@@ -364,6 +364,16 @@ requests; this file is the record of behaviour. Changes land under
 
 ### e3
 
+- **A task or a function that names no runner runs on east-c**, on a machine or
+  in a container; in a browser it runs on `east-web`. The `east-py` and
+  `east-py-datascience` images hold east-c for it. The `east-node` image does
+  not, since east-c is BUSL-1.1 and that image is AGPL-3.0 alone: a host that
+  builds over it and runs such tasks adds `@elaraai/east-c-cli` and `libcurl4`.
+  A package exported by an earlier release keeps such a task on east-node until
+  it is exported again. To keep it there, name the runner:
+  `runner: { runtime: 'east-node', platforms: ['@elaraai/east-node-std'] }`.
+- **A published image says its own licence** in its labels, and what it is,
+  where all six said `NOASSERTION` and the repository's description.
 - **A Save of a record with indexes is applied on the record's runner**, in the
   launch that runs its mutation (#1990): east-c reads and writes the segments
   the change touches, in the primary and in each index, where e3's own process
@@ -412,6 +422,34 @@ requests; this file is the record of behaviour. Changes land under
   rack's features (`rackGivesGpu`, `RACK_GPU_FEATURES`), and the routes'
   `canEverHold` is given the lease. *Wire:* none; the lease carries no new
   field, and the word is one more in a report's JSON list.
+- **`@elaraai/e3-rack/launch` exports the event a runner container is started
+  with**, its answer and the closures, for a host that starts containers of its
+  own. Such a host updates its containers before its launcher:
+  `docs/conventions/WIRE_MIGRATION.md` says what fails in each order, in the
+  entry of a runner container's event (#2100). *Wire:* none.
+- **A task whose runner could not read what it was started with ends in an
+  error, and not as failed** (#2155), as where the runner is of another release
+  than the e3 that started it. The error says that the runner exited 2 without
+  recording how its unit ended, and then what the runner wrote to stderr. Over a
+  rack such a task now runs on the developer's machine, or in the cloud, where
+  it was taken for the task's own failure. *Wire:* none. What a caller may
+  notice:
+  - A Save, a load, a reindex and a piece of a function call that end so are
+    `failed` as before, with exit code -1 in place of 2, since an error has none,
+    and a deploy that builds an index throws as before. Each says before the
+    runner's words that it exited 2 without recording how its unit ended. A
+    function call that runs whole is told as before, with exit code 2.
+  - A Save or a load whose launch ends in any error, such as a full disk, says
+    that error first. It gave the launch's log alone, which may say no more than
+    how long the launch took.
+  - A program that ends its runner by itself with exit code 2 (`os._exit(2)` in a
+    python function) ends in an error too, and over a rack runs once more
+    elsewhere. A command of `e3.customTask` that exits 2 has failed, as before.
+  - A build of an index, or a merge of a summary's totals, that ended without a
+    result is `failed`, where it was `invalid`, as if the request were wrong.
+  - `e3 dataflow run` lists a task that has no exit code by its error alone,
+    where it said "spawn failed" of a runner that had run.
+  - `@elaraai/east` exports the exit code, `UNIT_LOST_EXIT_CODE`.
 
 ### east-node-io and the agent plugins (libraries off vulnerable releases)
 

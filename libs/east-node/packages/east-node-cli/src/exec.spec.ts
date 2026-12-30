@@ -33,6 +33,7 @@ import {
     NullType,
     SortedMap,
     StringType,
+    UNIT_LOST_EXIT_CODE,
     UnitOutcomeType,
     UnitResultType,
     UnitType,
@@ -677,7 +678,7 @@ describe('exec: a unit it cannot read', () => {
     it('leaves no result, and exits 2', () => {
         writeFileSync(join(dir, 'garbage.beast2'), 'not a unit');
         const run = spawnSync(process.execPath, [bin, 'exec', join(dir, 'garbage.beast2')], { encoding: 'utf8' });
-        assert.equal(run.status, 2);
+        assert.equal(run.status, UNIT_LOST_EXIT_CODE);
         assert.match(run.stderr, /^Error: exec /);
     });
 });

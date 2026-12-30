@@ -582,6 +582,55 @@ export async function executeWhole(
   return runner.execute(storage, taskHash, inputHashes, { ...options, force: true });
 }
 
+/**
+ * What an execution that did not succeed is told by, to whoever asked for the
+ * work: a Save, a load, a merge of a summary's totals.
+ *
+ * @remarks
+ * One that failed is told by its log, which holds its program's own words. One
+ * that ended in an error did not fail by its program, and its log may say nothing
+ * of why, or only how long its steps took: so the error comes first, and then what
+ * the log holds that the error does not quote. Where e3 stopped it, the log ends
+ * with the cause, and is told as it is.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param taskHash - The execution's task
+ * @param inHash - Its inputs' hash
+ * @param result - The execution
+ * @param maxLogBytes - The most of its stderr log that is read: the last. An
+ *   error is told whole
+ * @returns What it is told by, empty where nothing says; and whether its log is
+ *   longer than what was read of it
+ *
+ * @example
+ * ```ts
+ * const { stderr } = await failureOf(storage, repo, taskHash, inputsHash(inputHashes), execution, 64 * 1024);
+ * // 'Failed to read output: Error: ENOSPC: no space left on device\ne3: its program took 5.8 ms …'
+ * ```
+ */
+export async function failureOf(
+  storage: StorageBackend, repo: string, taskHash: string, inHash: string, result: TaskResult, maxLogBytes: number,
+): Promise<{ readonly stderr: string; readonly cut: boolean }> {
+  let log = '';
+  let cut = false;
+  if (result.executionId !== '') {
+    try {
+      const { totalSize } = await storage.logs.read(repo, taskHash, inHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
+      const offset = Math.max(0, totalSize - maxLogBytes);
+      log = (await storage.logs.read(repo, taskHash, inHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
+      cut = offset > 0;
+    } catch {
+      // A log that does not read says nothing, and the execution's error stands
+    }
+  }
+  const error = result.error ?? '';
+  if (log === '') return { stderr: error, cut };
+  if (result.state !== 'error' || log.includes(error)) return { stderr: log, cut };
+  const quoted = new Set(error.split('\n'));
+  return { stderr: [error, ...log.split('\n').filter((line) => !quoted.has(line))].join('\n').trimEnd(), cut };
+}
+
 /** The manifests a delta left of the targets it was applied to. */
 export type WrittenOf<T extends MutationTargets> = Extract<MutationWritten, { kind: T['kind'] }>;
 
