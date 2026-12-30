@@ -1090,6 +1090,10 @@ export interface RecordOracleFuzzReport {
   readonly conflictsVerified: number;
   /** Count of immediate and delayed (`$idem.log`) idempotency replays verified. */
   readonly idempotentHitsVerified: number;
+  /** Count of the program's late requests answered with their commits, the record remembering their keys. */
+  readonly lateRequestsAnswered: number;
+  /** Count of the program's late requests refused, the record having forgotten their keys. */
+  readonly lateRequestsRefused: number;
   /** Count of `$compact` operations executed (with history truncation & pre-compact rollback refusal asserted). */
   readonly compactions: number;
   /** Count of `recordReindex` operations executed (with byte-identical manifest invariance asserted). */
@@ -1173,6 +1177,8 @@ export async function runRecordOracleFuzz<K, V>(
   let committedMutations = 0;
   let conflictsVerified = 0;
   let idempotentHitsVerified = 0;
+  let lateRequestsAnswered = 0;
+  let lateRequestsRefused = 0;
   let compactions = 0;
   let reindexes = 0;
   let rollbacks = 0;
@@ -1465,9 +1471,12 @@ export async function runRecordOracleFuzz<K, V>(
         if (answer instanceof RecordSenderError || answer.kind !== 'committed' || answer.commitHash !== late.commitHash) {
           throw new Error(`op ${op}: a late request that the record remembers was not answered with its commit ${late.commitHash}: ${JSON.stringify(answer)}`);
         }
-        idempotentHitsVerified++;
-      } else if (!(answer instanceof RecordSenderError)) {
-        throw new Error(`op ${op}: a late request that does not follow the program's last was not refused: ${JSON.stringify(answer)}`);
+        lateRequestsAnswered++;
+      } else {
+        if (!(answer instanceof RecordSenderError)) {
+          throw new Error(`op ${op}: a late request that does not follow the program's last was not refused: ${JSON.stringify(answer)}`);
+        }
+        lateRequestsRefused++;
       }
       const after = await storage.datasets.readVersioned(repo, workspace, resolved.refPath);
       if (before === null || before.revision !== after?.revision) throw new Error(`op ${op}: a late request changed the record's ref`);
@@ -1501,6 +1510,8 @@ export async function runRecordOracleFuzz<K, V>(
     committedMutations,
     conflictsVerified,
     idempotentHitsVerified,
+    lateRequestsAnswered,
+    lateRequestsRefused,
     compactions,
     reindexes,
     rollbacks,

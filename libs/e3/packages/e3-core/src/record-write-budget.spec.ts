@@ -25,7 +25,7 @@
  * round.
  *
  * A small write is held to what it reads and writes of the objects and the
- * record's ref, which a key, and a sender's name beside it, add nothing to
+ * record's ref. A key, and a sender's name beside it, add no call to any store
  * (#2143): the ref it reads and writes holds both.
  */
 
@@ -248,27 +248,28 @@ describe('the storage calls a record write makes', () => {
     assert.ok(rounds(calls) <= ROUND_BUDGET, `the write took ${rounds(calls)} rounds, over its budget of ${ROUND_BUDGET}`);
   });
 
-  it('reads and writes as often for a small write with a key, and for one that names its sender too, as for one with neither', async () => {
+  it('makes the same calls for a small write with a key, and for one that names its sender too, as for one with neither', async () => {
     const calls: Call[] = [];
     const on = counted(storage, calls, () => 0, () => true);
-    let writes = 0;
+    let sent = 0;
     let after: string | null = null;
-    /** What a write reads and writes, by store and method. */
-    const asked = async (kind: 'neither' | 'a key' | 'a sender'): Promise<{ reads: string[]; writes: string[] }> => {
+    /** Every call a write makes, by store and method. */
+    const asked = async (kind: 'neither' | 'a key' | 'a sender'): Promise<string[]> => {
       calls.length = 0;
-      const idempotencyKey = `write ${++writes}`;
+      const idempotencyKey = `write ${++sent}`;
       const options: Partial<RecordMutateOptions> = kind === 'neither' ? {} : { idempotencyKey, ...(kind === 'a sender' && { sender: { name: 'feed', after } }) };
-      const outcome = await recordMutate(on, runner, repo, 'main', 'total', 'add', [encodeBeast2For(IntegerType)(BigInt(writes))], { actor: 'cli:test', ...options });
+      const outcome = await recordMutate(on, runner, repo, 'main', 'total', 'add', [encodeBeast2For(IntegerType)(BigInt(sent))], { actor: 'cli:test', ...options });
       assert.ok(outcome.kind === 'committed', JSON.stringify(outcome));
       if (kind === 'a sender') after = outcome.commitHash;
-      const names = calls.map(({ name }) => name).sort();
-      return { reads: names.filter((name) => READS.has(name)), writes: names.filter((name) => WRITES.has(name)) };
+      return calls.map(({ name }) => name).sort();
     };
     // A first write, so what the process keeps of the package is kept
     await asked('neither');
     const plain = await asked('neither');
-    assert.ok(plain.reads.length <= SMALL_READS, `it read ${plain.reads.join(', ')}, over its budget of ${SMALL_READS}`);
-    assert.ok(plain.writes.length <= SMALL_WRITES, `it wrote ${plain.writes.join(', ')}, over its budget of ${SMALL_WRITES}`);
+    const reads = plain.filter((name) => READS.has(name));
+    const writes = plain.filter((name) => WRITES.has(name));
+    assert.ok(reads.length <= SMALL_READS, `it read ${reads.join(', ')}, over its budget of ${SMALL_READS}`);
+    assert.ok(writes.length <= SMALL_WRITES, `it wrote ${writes.join(', ')}, over its budget of ${SMALL_WRITES}`);
     for (const kind of ['a key', 'a sender', 'a key', 'a sender'] as const) assert.deepEqual(await asked(kind), plain, kind);
   });
 });

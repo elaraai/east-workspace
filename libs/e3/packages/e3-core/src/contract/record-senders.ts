@@ -482,7 +482,7 @@ export function recordSenderTests(setup: BackendSetup): void {
       assert.deepEqual(await refOf(stocked), before);
     });
 
-    it('is told which slot of the record does not read, and stops no other program', async (t) => {
+    it('is told which slot of the record does not read, and a request of another program is still taken', async (t) => {
       const stocked = await (await lab(t))();
       const a = await committed(sends(stocked, 'a', null));
       await committed(receive(stocked, 'theirs', following(null, 'their key', 'another feed')));

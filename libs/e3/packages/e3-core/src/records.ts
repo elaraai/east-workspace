@@ -449,12 +449,15 @@ export function recordLeafType(structure: Structure, refPath: string): EastTypeV
  * GC reclaims).
  *
  * @remarks
- * Any other outcome says that the request had not landed when it was answered.
- * A request sent twice under one key may have another sending under way still,
- * which can land afterwards. A call that throws says nothing of whether the
- * request landed. So a caller that has to know sends its request with a key
- * ({@link RecordMutateOptions.idempotencyKey}), and sends it again with the
- * same one.
+ * Any other outcome says that this sending applied nothing. Another sending of
+ * the request, under the same key, may have: one under way still can land
+ * afterwards, and one that landed is found only while the record remembers its
+ * key ({@link RECORD_KEYS_REMEMBERED}). A call that throws says nothing of
+ * whether the request landed. So a caller that has to know sends its request
+ * with a key ({@link RecordMutateOptions.idempotencyKey}), and sends it again
+ * with the same one. A program that may do so once the key is forgotten gives
+ * its name too ({@link RecordMutateOptions.sender}), and {@link recordSenders}
+ * names the last request that the record took from it.
  */
 export type MutationOutcome =
   /** New state + commit written, record ref swung to the new commit. */
@@ -463,12 +466,10 @@ export type MutationOutcome =
   | { kind: 'invalid'; message: string }
   /** The program failed (incl. a body's `$.error`), or the call was aborted. */
   | { kind: 'failed'; exitCode: number; stderr: string }
-  /** The program exceeded its time budget: the request had not landed when it
-   *  was answered. */
+  /** The program exceeded its time budget. */
   | { kind: 'timed_out'; ms: number; stderr: string }
   /** The compare-and-swap lost the race `attempts` times, or a delta op
-   *  disagreed with the state it landed on — `detail` names the key. The
-   *  request had not landed when it was answered. */
+   *  disagreed with the state it landed on — `detail` names the key. */
   | { kind: 'conflict'; attempts: number; detail?: string };
 
 export interface RecordMutateOptions {
@@ -1145,7 +1146,7 @@ export async function recordMutate(
   opts: RecordMutateOptions,
 ): Promise<MutationOutcome> {
   const key = opts.idempotencyKey;
-  const landed = async (): Promise<MutationOutcome | null> => (key === undefined ? null : landedCommit(storage, repo, ws, recordName, opts));
+  const landed = async (): Promise<MutationOutcome | null> => (key === undefined ? null : landedCommit(storage, repo, ws, recordName, key));
   let outcome: MutationOutcome;
   try {
     outcome = await mutateRecord(storage, runner, repo, ws, recordName, mutationName, args, opts);
@@ -1164,28 +1165,28 @@ export async function recordMutate(
  * @remarks
  * It takes no lock: a request refused because a deploy holds the workspace may
  * have landed before the deploy began. Where the ref does not read, or the
- * workspace cannot be woken for the commit, or the request does not follow its
- * sender's last, nothing is found, and what the request was about to be
- * answered stands. So a request that landed before sixteen others with a key
- * may still be answered an outcome other than `committed`, whether it names
- * its sender or not.
+ * workspace cannot be woken for the commit, nothing is found, and what the
+ * request was about to be answered stands. So it does where the record has
+ * forgotten the key: a request that landed before sixteen others with a key may
+ * be answered an outcome other than `committed`, whether it names its sender or
+ * not.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param ws - Workspace name
  * @param recordName - The record's name
- * @param request - The request's idempotency key, and its sender
- * @returns The outcome, or null when the ref answers no such request
+ * @param key - The request's idempotency key
+ * @returns The outcome, or null when the ref answers no such key
  */
 async function landedCommit(
-  storage: StorageBackend, repo: string, ws: string, recordName: string, request: Pick<RecordMutateOptions, 'idempotencyKey' | 'sender'>,
+  storage: StorageBackend, repo: string, ws: string, recordName: string, key: string,
 ): Promise<MutationOutcome | null> {
   try {
     const resolved = await resolveRecord(storage, repo, ws, recordName);
     if (resolved === null) return null;
     const ref = await storage.datasets.read(repo, ws, resolved.refPath);
     if (ref?.type !== 'value') return null;
-    const commitHash = landedAs(ref.value.versions, resolved.selfKeypath, recordName, request);
+    const commitHash = keyedCommit(ref.value.versions, resolved.selfKeypath, key);
     if (commitHash === undefined) return null;
     await wakeWorkspace(storage, repo, ws);
     return { kind: 'committed', commitHash, stateHash: ref.value.hash };

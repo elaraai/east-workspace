@@ -179,6 +179,7 @@ for (const [runtime, on] of [
       assert.ok(report.maxIndexSegments.has(brought), `${brought} is among its indexes`);
       for (const [made, count] of Object.entries({
         committed: report.committedMutations, conflicts: report.conflictsVerified, replays: report.idempotentHitsVerified,
+        'late requests answered': report.lateRequestsAnswered,
         compactions: report.compactions, reindexes: report.reindexes, rollbacks: report.rollbacks, sweeps: report.gcSweeps,
       })) assert.ok(count > 0, `the run has ${made}`);
       // Word for word: a launch that left its delta says so
