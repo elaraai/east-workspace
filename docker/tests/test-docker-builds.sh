@@ -78,10 +78,14 @@ if [ -n "${EAST_RELEASE_VERSION:-}" ]; then
 fi
 
 # runs_default_tasks <image>: the image has what a task runs on that names no
-# runner: east-c, and the libcurl it opens at a program's first fetch, by the
-# name it opens it by (git brings another build of it, under another name)
+# runner: east-c, at the release's version when one is named, and the libcurl
+# it opens at a program's first fetch, by the name it opens it by (git brings
+# another build of it, under another name)
 runs_default_tasks() {
     runs "$1" east-c version
+    if [ -n "${EAST_RELEASE_VERSION:-}" ]; then
+        runs "$1" sh -c 'east-c version | grep -qxF "east-c-cli $1"' sh "$EAST_RELEASE_VERSION"
+    fi
     runs "$1" python3 -c "import ctypes; ctypes.CDLL('libcurl.so.4')"
 }
 

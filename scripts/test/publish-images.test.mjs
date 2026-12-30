@@ -26,23 +26,35 @@ function jobsOf(workflow) {
   return jobs;
 }
 
-/** The lines of a `<key>: |` block of a job, without their indentation and its comments. */
-function block(job, key) {
-  const at = job.findIndex((line) => line.trim() === `${key}: |`);
+/** The builds of a job: the lines of each step that builds an image, from its action on. */
+function buildsOf(job) {
+  return job.flatMap((line, at) => {
+    if (!line.includes('docker/build-push-action@')) return [];
+    const end = job.findIndex((next, i) => i > at && /^ {6}- /.test(next));
+    return [job.slice(at, end < 0 ? undefined : end)];
+  });
+}
+
+/** The lines of a `<key>: |` block of a step, without their indentation. */
+function block(step, key) {
+  const at = step.findIndex((line) => line.trim() === `${key}: |`);
   if (at < 0) return null;
-  const indent = /^ */.exec(job[at])[0].length;
-  const end = job.findIndex((line, i) => i > at && line.trim() !== '' && /^ */.exec(line)[0].length <= indent);
-  return job.slice(at + 1, end < 0 ? undefined : end).map((line) => line.trim()).filter((line) => line !== '');
+  const indent = /^ */.exec(step[at])[0].length;
+  const end = step.findIndex((line, i) => i > at && line.trim() !== '' && /^ */.exec(line)[0].length <= indent);
+  return step.slice(at + 1, end < 0 ? undefined : end).map((line) => line.trim()).filter((line) => line !== '');
 }
 
 describe('the published images', () => {
-  const jobs = jobsOf(read('.github/workflows/docker-publish.yml'));
+  const builds = new Map([...jobsOf(read('.github/workflows/docker-publish.yml'))]
+    .map(([name, lines]) => [name, buildsOf(lines)]).filter(([, steps]) => steps.length > 0));
+  /** What an image's build is given: its job's one build. */
+  const buildOf = (image) => builds.get(`build-${image}`)[0];
 
-  it('are built by the six jobs, each from its own Dockerfile', () => {
-    const building = [...jobs].filter(([, lines]) => lines.some((line) => line.includes('docker/build-push-action@'))).map(([name]) => name);
-    assert.deepEqual(building.sort(), IMAGES.map((image) => `build-${image}`).sort());
+  it('are built by the six jobs, each once and from its own Dockerfile', () => {
+    assert.deepEqual([...builds.keys()].sort(), IMAGES.map((image) => `build-${image}`).sort());
     for (const image of IMAGES) {
-      const files = jobs.get(`build-${image}`).filter((line) => /^ +file:/.test(line)).map((line) => line.trim());
+      assert.equal(builds.get(`build-${image}`).length, 1, `${image} is built once`);
+      const files = buildOf(image).filter((line) => /^ +file:/.test(line)).map((line) => line.trim());
       assert.deepEqual(files, [`file: ./docker/images/Dockerfile.${image}`], image);
     }
   });
@@ -54,16 +66,19 @@ describe('the published images', () => {
       for (const name of ['source', 'description', 'licenses']) {
         assert.match(dockerfile, new RegExp(`^LABEL org\\.opencontainers\\.image\\.${name}="[^"]+"$`, 'm'), `the Dockerfile says its ${name}`);
       }
-      assert.deepEqual(block(jobs.get(`build-${image}`), 'labels'), [
+      assert.deepEqual(block(buildOf(image), 'labels'), [
         `org.opencontainers.image.version=${RUN_VERSION}`,
         'org.opencontainers.image.revision=${{ github.sha }}',
       ]);
+      assert.deepEqual(buildOf(image).filter((line) => /^ +annotations:/.test(line)), [], 'an annotation would say a licence of its own');
     });
 
     it(`${image} is given each version of East's its Dockerfile takes, at the run's: one left out would be \`latest\``, () => {
-      const taken = new Set([...dockerfile.matchAll(/^ARG ((?:EAST|E3)(?:_[A-Z]+)*_VERSION)\b/gm)].map((match) => match[1]));
+      // An ARG line may name several
+      const args = [...dockerfile.matchAll(/^ARG (.+)$/gm)].flatMap((match) => match[1].trim().split(/\s+/)).map((arg) => arg.split('=')[0]);
+      const taken = new Set(args.filter((arg) => /^(?:EAST|E3)(?:_[A-Z]+)*_VERSION$/.test(arg)));
       assert.ok(taken.size > 0, 'the Dockerfile takes a version');
-      const given = block(jobs.get(`build-${image}`), 'build-args').filter((line) => /_VERSION=/.test(line));
+      const given = block(buildOf(image), 'build-args').filter((line) => /_VERSION=/.test(line));
       assert.deepEqual(given.sort(), [...taken].map((name) => `${name}=${RUN_VERSION}`).sort());
     });
   }

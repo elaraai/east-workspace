@@ -8,10 +8,10 @@
  *
  *     check-licence.mjs <licence> <node_modules>
  *
- * A link is passed over: what it leads to is read where it is, as
- * install-packages.sh links each nested copy to the one at the top. Exits 1,
- * naming each package that says another licence or none, and where there is no
- * package of East's at all.
+ * A link is passed over. install-packages.sh makes them from a nested copy to
+ * the one at the top, which is read where it is. Exits 1, naming each package
+ * that says another licence or none, and where there is no package of East's
+ * at all.
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
