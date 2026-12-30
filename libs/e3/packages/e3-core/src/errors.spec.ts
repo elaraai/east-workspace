@@ -28,6 +28,7 @@ import {
   DataflowError,
   DataflowAbortedError,
   PermissionDeniedError,
+  RecordSenderError,
   InvalidNameError,
   checkHash,
   checkId,
@@ -266,6 +267,29 @@ describe('errors', () => {
       const err = new PermissionDeniedError('/protected/file');
       assert.ok(err.message.includes('/protected/file'));
       assert.strictEqual(err.path, '/protected/file');
+    });
+  });
+
+  describe('RecordSenderError', () => {
+    it('says what the record took last of the sender, what the request says it follows, that nothing was applied, and what to do', () => {
+      const [first, second] = ['a'.repeat(64), 'b'.repeat(64)] as const;
+      const next = 'this sending applied nothing. Another run of the program is at work, or one that was stopped had a request on its way: '
+        + 'ask the record for its senders, and go on from there';
+      const last = { commit: second, key: 'the-second-file' };
+      assert.strictEqual(new RecordSenderError('stock', 'stock-feed', first, last).message,
+        `record 'stock' took the request 'the-second-file' of 'stock-feed' last, as commit bbbbbbbb, and this one says that it follows commit aaaaaaaa: ${next}`);
+      assert.strictEqual(new RecordSenderError('stock', 'stock-feed', null, last).message,
+        `record 'stock' took the request 'the-second-file' of 'stock-feed' last, as commit bbbbbbbb, and this one says that it follows none: ${next}`);
+      assert.strictEqual(new RecordSenderError('stock', 'stock-feed', first, null).message,
+        `record 'stock' took no request of 'stock-feed' yet, and this one says that it follows commit aaaaaaaa: ${next}`);
+    });
+
+    it('holds each for the program to read, and is an E3Error', () => {
+      const last = { commit: 'b'.repeat(64), key: 'the-second-file' };
+      const err = new RecordSenderError('stock', 'stock-feed', 'a'.repeat(64), last);
+      assert.ok(err instanceof E3Error);
+      assert.strictEqual(err.name, 'RecordSenderError');
+      assert.deepStrictEqual([err.record, err.sender, err.after, err.last], ['stock', 'stock-feed', 'a'.repeat(64), last]);
     });
   });
 

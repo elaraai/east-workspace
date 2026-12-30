@@ -2980,3 +2980,19 @@ Each wire changed under this rule, with the kind it is.
     none of a load of many rows did. The commits a record has keep theirs.
   - A load is told by its body, its pieces and its runner, which are as they
     were, so no source is given its last delivery again.
+- **A record's ref names the last request of each program that gives its name
+  (#2143)** — stored state, and no type changes. Beside `$idem.log` (#1599,
+  above), a record's version vector, a `Dict<String, String>`, gains a reserved
+  entry for each sender, `$sender.<name>`: the commit its last request landed as
+  and that request's key, as East prints `Struct { commit: String, key: String }`
+  (e3-core's `records.ts`, `SENDER_SLOT`). The write that lands a request of the
+  sender writes its entry, and every other carries it, a deploy that keeps or
+  migrates the record among them; one that begins the record anew leaves it out.
+  A ref an earlier release wrote holds no such entry and reads as one that took
+  no request of any sender, so no repository upgrade step ships. An earlier
+  release carries the entry as it carries any reserved entry it does not know,
+  and does not write it: a request sent through it lands by its key alone, and
+  the entry names the sender's last before it. A sender's name is held to what
+  every stored name is (e3-types' `names.ts`, the kind `sender`). The API's types
+  do not change: no route takes a sender. A backend implements nothing for it,
+  since a ref store keeps a ref's version vector whole.

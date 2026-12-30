@@ -442,6 +442,33 @@ export class RecordHistoryDepthError extends E3Error {
 }
 
 /**
+ * Thrown by `recordMutate` for a request that names its sender and does not
+ * follow the last one the record took from it: another run of the program is at
+ * work, or one that was stopped had a request on its way.
+ *
+ * @remarks
+ * The sending it answers applied nothing. It is an error and no outcome, since
+ * the request may have landed before, by another sending of it, some time ago.
+ */
+export class RecordSenderError extends E3Error {
+  constructor(
+    public readonly record: string,
+    /** The sender's name */
+    public readonly sender: string,
+    /** The commit the request says it follows; `null` for the sender's first */
+    public readonly after: string | null,
+    /** The last request the record took from the sender; `null` for none */
+    public readonly last: { readonly commit: string; readonly key: string } | null,
+  ) {
+    super(
+      `record '${record}' took ${last === null ? `no request of '${sender}' yet` : `the request '${last.key}' of '${sender}' last, as commit ${last.commit.slice(0, 8)}`}, ` +
+      `and this one says that it follows ${after === null ? 'none' : `commit ${after.slice(0, 8)}`}: this sending applied nothing. ` +
+      'Another run of the program is at work, or one that was stopped had a request on its way: ask the record for its senders, and go on from there',
+    );
+  }
+}
+
+/**
  * Thrown by {@link DatasetRefStore.writeIf} and {@link DatasetRefStore.remove}
  * when the stored revision no longer matches the expected one — another writer
  * committed in between.
