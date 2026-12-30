@@ -256,7 +256,7 @@ static void test_writer(const char *name, EastType *type, bool encoded)
 {
     Elem first = elem_at(type, 0, 8), last = elem_at(type, 2, 8);
     Elem limit = elem_at(type, 1, LIMIT), longer = elem_at(type, 1, LONGER);
-    Elem small = elem_at(type, 1, 200);
+    Elem brief = elem_at(type, 1, 200);
     Segs out, expected;
 
     /* The wide one joins the segment that is open, and closes it. */
@@ -277,9 +277,9 @@ static void test_writer(const char *name, EastType *type, bool encoded)
     CHECK(give(w, type, &first, encoded), "%s: refused after a refusal: %s", name, posted());
     refused(give(w, type, &longer, encoded), type, 1, LONGER, name);
     refused(give(w, type, &longer, encoded), type, 1, LONGER, name);
-    bool ok = give(w, type, &small, encoded) && give(w, type, &last, encoded) &&
+    bool ok = give(w, type, &brief, encoded) && give(w, type, &last, encoded) &&
               east_beast2_element_writer_finish(w);
-    const Elem *kept[3] = {&first, &small, &last};
+    const Elem *kept[3] = {&first, &brief, &last};
     written(type, EAST_BEAST2_CODEC_NONE, kept, 3, &expected);
     CHECK(ok && same_segs(&out, &expected),
           "%s: a writer that refused an element does not write what it would have without it",
@@ -292,7 +292,7 @@ static void test_writer(const char *name, EastType *type, bool encoded)
     elem_free(&last);
     elem_free(&limit);
     elem_free(&longer);
-    elem_free(&small);
+    elem_free(&brief);
 }
 
 /* A pair a byte longer than one may be, whose key is `key`: its refusal. */
@@ -454,7 +454,7 @@ static void test_open_run(const char *name, EastType *type)
 {
     Elem last = elem_at(type, 2, 8), first = elem_at(type, 0, 8);
     Elem limit = elem_at(type, 1, LIMIT), longer = elem_at(type, 1, LONGER);
-    Elem small = elem_at(type, 1, 200);
+    Elem brief = elem_at(type, 1, 200);
     Runs out, expected;
 
     /* The element that takes a run to its cap is the run's last. */
@@ -471,8 +471,8 @@ static void test_open_run(const char *name, EastType *type)
     CHECK(sort_in(s, &last), "%s: refused after a refusal: %s", name, posted());
     refused(sort_in(s, &longer), type, 1, LONGER, name);
     refused(sort_in(s, &longer), type, 1, LONGER, name);
-    bool ok = sort_in(s, &small) && sort_in(s, &first) && east_beast2_run_sorter_finish(s);
-    sorted(type, NULL, false, false, &last, &small, &first, &expected);
+    bool ok = sort_in(s, &brief) && sort_in(s, &first) && east_beast2_run_sorter_finish(s);
+    sorted(type, NULL, false, false, &last, &brief, &first, &expected);
     CHECK(ok && same_runs(&out, &expected),
           "%s: a sorter that refused an element does not write what it would have without it",
           name);
@@ -484,7 +484,7 @@ static void test_open_run(const char *name, EastType *type)
     elem_free(&first);
     elem_free(&limit);
     elem_free(&longer);
-    elem_free(&small);
+    elem_free(&brief);
 }
 
 static EvalResult sum_invoke(EastCompiledFn *self, EastValue **args, size_t n)
@@ -576,21 +576,21 @@ static void test_fold_table(const char *name, EastType *type, EastValue *merge)
  * sorter fails; one made for any length writes it. */
 static void test_folded_run(EastType *type)
 {
-    Elem small = elem_at(type, 1, 8), longer = elem_at(type, 1, LONGER);
+    Elem brief = elem_at(type, 1, 8), longer = elem_at(type, 1, LONGER);
     EastValue *merge = fold_fn(answer_invoke, longer.value, type);
     Runs out;
     Beast2RunSorter *s = sorting(type, merge, true, false, &out);
-    CHECK(sort_in(s, &small) && sort_in(s, &small), "two short entries: %s", posted());
+    CHECK(sort_in(s, &brief) && sort_in(s, &brief), "two short entries: %s", posted());
     refused(east_beast2_run_sorter_finish(s), type, 1, LONGER, "a run's fold");
     CHECK(!east_beast2_run_sorter_finish(s), "a sorter whose run failed finished");
     east_beast2_run_sorter_free(s);
     runs_free(&out);
 
-    sorted(type, merge, true, true, &small, &small, NULL, &out);
+    sorted(type, merge, true, true, &brief, &brief, NULL, &out);
     CHECK(out.n == 1 && run_count(&out, 0, type) == 1, "a run's fold, made for any length");
     runs_free(&out);
     east_value_release(merge);
-    elem_free(&small);
+    elem_free(&brief);
     elem_free(&longer);
 }
 
@@ -738,12 +738,12 @@ static void test_recut(const char *name, EastType *type)
 {
     Elem e0 = elem_at(type, 0, 8), e2 = elem_at(type, 2, 8), e3 = elem_at(type, 3, 8);
     Elem limit = elem_at(type, 1, LIMIT), longer = elem_at(type, 1, LONGER);
-    Elem small = elem_at(type, 1, 200);
+    Elem brief = elem_at(type, 1, 200);
     Segs expected;
 
     /* Given one of the limit, and then one a byte longer: it goes on. */
     for (int wide = 0; wide < 2; wide++) {
-        const Elem *mid = wide ? &limit : &small;
+        const Elem *mid = wide ? &limit : &brief;
         Sink sink = {0};
         B2V5RecutSink io = sink_of(&sink);
         B2V5Recutter *r = must(b2v5_recutter_new(type, &io, false));
@@ -799,7 +799,7 @@ static void test_recut(const char *name, EastType *type)
     elem_free(&e3);
     elem_free(&limit);
     elem_free(&longer);
-    elem_free(&small);
+    elem_free(&brief);
 }
 
 /* ----- the patch --------------------------------------------------------------------- */
@@ -945,9 +945,9 @@ static void test_patch_beside(const Stored *s)
                            "one put after it");
         elem_free(&after);
         if (!s->dict) continue;
-        Elem small = elem_at(s->type, (unsigned)(2 * i), 300);
-        patched_is_writers(s, i, &small, NULL, e->head, update_of(s, e, &small), "made short");
-        elem_free(&small);
+        Elem brief = elem_at(s->type, (unsigned)(2 * i), 300);
+        patched_is_writers(s, i, &brief, NULL, e->head, update_of(s, e, &brief), "made short");
+        elem_free(&brief);
     }
 }
 
