@@ -1853,9 +1853,11 @@ export const FUNCTION_CALLS_PAGE_MAX = 200;
  * A record mutation call. Positional args (after the implicit current state),
  * one beast2-encoded value per declared parameter.
  *
- * Of the limits, `timeoutMs` bounds each run of the mutation's program and
- * `maxLogBytes` the stderr a failure returns. `maxResultBytes` does not apply:
- * a mutation's output is stored as segments and never read whole.
+ * Of the limits, `timeoutMs` bounds each run of the mutation's program, and
+ * `maxLogBytes` is the most of the launch's stderr log, in bytes, a failure
+ * returns: its tail. An error of the launch's own, which comes before it, is
+ * returned whole. `maxResultBytes` does not apply: a mutation's output is
+ * stored as segments and never read whole.
  */
 export const MutationCallRequestType = StructType({
   args:   ArrayType(BlobType),
