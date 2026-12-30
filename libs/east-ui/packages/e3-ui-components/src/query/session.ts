@@ -519,7 +519,8 @@ export async function queryCommit(ctx: QueryApplyContext, entries: readonly Quer
         case "transport": {
             if (requestId !== "") {
                 // It may have committed: the session keeps the request, and its
-                // retry sends the same id, which resolves to that commit.
+                // retry sends the same id, which resolves to that commit while
+                // the record remembers the id.
                 throw new Error(outcome.value.message);
             }
             // Outside a session batch (`commitNew`): there is no idempotent retry, so surface East's transport refusal guidance.

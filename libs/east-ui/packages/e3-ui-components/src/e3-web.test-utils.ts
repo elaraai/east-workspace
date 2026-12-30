@@ -150,7 +150,7 @@ export interface E3Request {
     readonly query: URLSearchParams;
     /** Its path after `/api`, decoded. */
     readonly path: string;
-    /** The key a retry repeats so it cannot apply twice (`Idempotency-Key`), when it sends one. */
+    /** The key a retry repeats so it cannot apply twice, while the record remembers the key (`Idempotency-Key`), when it sends one. */
     readonly idempotencyKey: string | undefined;
     /** The tag of the answer a conditional request holds (`If-None-Match`), when it asks conditionally. */
     readonly ifNoneMatch: string | undefined;

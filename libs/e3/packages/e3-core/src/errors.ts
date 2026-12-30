@@ -447,8 +447,9 @@ export class RecordHistoryDepthError extends E3Error {
  * work, or one that was stopped had a request on its way.
  *
  * @remarks
- * The sending it answers applied nothing. It is an error and no outcome, since
- * the request may have landed before, by another sending of it, some time ago.
+ * The sending it answers applied nothing. The request may have landed before, by
+ * another sending of it, some time ago: ask {@link recordSenders} for the last
+ * one the record took, and go on from there.
  */
 export class RecordSenderError extends E3Error {
   constructor(

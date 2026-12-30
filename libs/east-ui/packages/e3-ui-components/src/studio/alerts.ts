@@ -183,7 +183,7 @@ export interface AlertWrite {
  *
  * @param writes - The writes: a Save's one, a rename's two — the old name deleted, the new written
  * @param label - What the batch is, in words
- * @param requestId - The batch's request id: a retry of it with the same id resolves to its commit
+ * @param requestId - The batch's request id: a retry of it with the same id resolves to its commit, while the record remembers the id
  * @returns The batch
  */
 export function alertChanges(writes: readonly AlertWrite[], label: string, requestId: string): AlertChanges {
