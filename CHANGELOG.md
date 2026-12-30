@@ -351,6 +351,16 @@ requests; this file is the record of behaviour. Changes land under
 
 ### e3
 
+- **A task or a function that names no runner runs on east-c**, on a machine or
+  in a container; in a browser it runs on `east-web`. The `east-py` and
+  `east-py-datascience` images hold east-c for it. The `east-node` image does
+  not, since east-c is BUSL-1.1 and that image is AGPL-3.0 alone: a host that
+  builds over it and runs such tasks adds `@elaraai/east-c-cli` and `libcurl4`.
+  A package exported by an earlier release keeps such a task on east-node until
+  it is exported again. To keep it there, name the runner:
+  `runner: { runtime: 'east-node', platforms: ['@elaraai/east-node-std'] }`.
+- **A published image says its own licence** in its labels, and what it is,
+  where all six said `NOASSERTION` and the repository's description.
 - **A Save of a record with indexes is applied on the record's runner**, in the
   launch that runs its mutation (#1990): east-c reads and writes the segments
   the change touches, in the primary and in each index, where e3's own process

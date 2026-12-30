@@ -77,6 +77,14 @@ if [ -n "${EAST_RELEASE_VERSION:-}" ]; then
     echo "(every image pinned to ${EAST_RELEASE_VERSION})"
 fi
 
+# runs_default_tasks <image>: the image has what a task runs on that names no
+# runner: east-c, and the libcurl it opens at a program's first fetch, by the
+# name it opens it by (git brings another build of it, under another name)
+runs_default_tasks() {
+    runs "$1" east-c version
+    runs "$1" python3 -c "import ctypes; ctypes.CDLL('libcurl.so.4')"
+}
+
 # Test 1: east-node image: East's AGPL Node packages alone. No e3 (its core,
 # CLI and API packages are BUSL), which e3-cloud's node-tier runner, built on
 # this image, bundles itself; no east-c; no Python.
@@ -85,14 +93,17 @@ echo "[1/5] Building Dockerfile.east-node..."
 docker build -f docker/images/Dockerfile.east-node $(pin $NODE_ARGS) -t test-east-node-$$ . --progress=plain
 runs test-east-node-$$ east-node --version
 as_node test-east-node-$$
-runs test-east-node-$$ sh -c '! ls "$(npm root -g)/@elaraai" | grep -q "^e3"'
+# Every package of East's in it is AGPL, one nested under another included
+echo "  runs: check-licence.mjs"
+docker run --rm -v "$SCRIPT_DIR/check-licence.mjs:/tmp/check-licence.mjs:ro" test-east-node-$$ \
+    sh -c 'node /tmp/check-licence.mjs AGPL-3.0-or-later "$(npm root -g)"'
 # Its tier manifest names what it holds, for a node environment built over
 # it: East's packages, each at the release's version when one is named
 echo "  runs: check-node-tier.mjs"
 docker run --rm -e "RELEASE=${EAST_RELEASE_VERSION:-}" -v "$SCRIPT_DIR/check-node-tier.mjs:/tmp/check-node-tier.mjs:ro" test-east-node-$$ \
     node /tmp/check-node-tier.mjs /opt/e3/tier-manifest.json @elaraai/east @elaraai/east-node-cli @elaraai/east-node-io @elaraai/east-node-std @elaraai/east-ui
 docker rmi test-east-node-$$ > /dev/null
-echo "[OK] Dockerfile.east-node (builds + east-node runs + tier manifest, and it carries no e3)"
+echo "[OK] Dockerfile.east-node (builds + east-node runs + tier manifest, and East's packages in it are all AGPL)"
 
 # Test 2: east-c image (tiny — just the prebuilt evaluator).
 echo "[2/5] Building Dockerfile.east-c..."
@@ -116,13 +127,14 @@ docker rmi test-east-c-datascience-$$ > /dev/null
 docker rmi test-east-c-$$ > /dev/null
 echo "[OK] Dockerfile.east-c-datascience (builds + the package and libtorch load)"
 
-# Test 3: east-py image (python runtime, no datascience). Kept for test 4's
+# Test 3: east-py image (python runtime, no datascience, and east-c). Kept for test 4's
 # FROM chain, removed after. `east-py version` exits 0 when east cannot
 # import, so the import is checked on its own.
 echo "[3/5] Building Dockerfile.east-py..."
 # shellcheck disable=SC2046
-docker build -f docker/images/Dockerfile.east-py $(pin EAST_PY_VERSION) -t test-east-py-$$ . --progress=plain
+docker build -f docker/images/Dockerfile.east-py $(pin EAST_PY_VERSION EAST_C_CLI_VERSION) -t test-east-py-$$ . --progress=plain
 runs test-east-py-$$ east-py version
+runs_default_tasks test-east-py-$$
 as_node test-east-py-$$
 runs test-east-py-$$ python3 -c "import east, east_py_std, east_py_io"
 # Its tier manifest names what it holds, for an environment built over it
@@ -139,7 +151,7 @@ runs test-east-py-$$ uv pip install --reinstall-package six six
 # user, not under /opt/python, which is root's
 runs test-east-py-$$ sh -c 'UV_PYTHON_DOWNLOADS=never uv venv -q --python 3.12 /tmp/v && test "$(uv python dir)" != /opt/python'
 holds_pins test-east-py-$$
-echo "[OK] Dockerfile.east-py (builds + east-py runs + tier manifest)"
+echo "[OK] Dockerfile.east-py (builds + east-py and east-c run + tier manifest)"
 
 # Test 4: east-py-datascience FROM the image test 3 just built (BASE_IMAGE
 # override — the ghcr base doesn't exist for unpublished versions). Proves
@@ -150,6 +162,7 @@ docker build -f docker/images/Dockerfile.east-py-datascience \
     --build-arg BASE_IMAGE=test-east-py-$$ $(pin EAST_PY_VERSION) \
     -t test-east-py-ds-$$ . --progress=plain
 runs test-east-py-ds-$$ east-py version
+runs_default_tasks test-east-py-ds-$$
 as_node test-east-py-ds-$$
 runs test-east-py-ds-$$ python3 -c "import east, east_py_datascience, east_py_llm"
 # torch and xgboost load in one process, over the one NCCL library they share
@@ -163,7 +176,7 @@ if [ -n "${EAST_RELEASE_VERSION:-}" ]; then
     runs test-east-py-ds-$$ python3 -c "from importlib.metadata import requires, version; pins = [r.split(';')[0].replace(' ', '') for r in requires('elaraai-east-py-datascience') if r.replace(' ', '').startswith('torch')]; assert pins and all(pin == 'torch==' + version('torch') for pin in pins), (pins, version('torch'))"
 fi
 docker rmi test-east-py-ds-$$ test-east-py-$$ > /dev/null
-echo "[OK] Dockerfile.east-py-datascience (builds + its platform imports + tier manifest)"
+echo "[OK] Dockerfile.east-py-datascience (builds + its platform imports + east-c runs + tier manifest)"
 
 # Test 5: e3 image (the everything / local-dev image)
 echo "[5/5] Building Dockerfile.e3..."
