@@ -16,7 +16,7 @@ import { encodeRebuilt, isDirectory, transpile, transpileDir } from './transpile
 import { exportFunctionsFromModule } from './export-functions.js';
 import { serve as serveLsp } from './lsp.js';
 import { checkModule, formatFinding } from './check.js';
-import { East, FunctionExportBatchType, UnitResultType, decodeBeast2For, encodeBeast2For, unitExitCode, unitOutcomeReport, variant, type FunctionExportBatchEntry, type UnitDecode, type UnitResult } from '@elaraai/east';
+import { East, FunctionExportBatchType, UNIT_LOST_EXIT_CODE, UnitResultType, decodeBeast2For, encodeBeast2For, unitExitCode, unitOutcomeReport, variant, type FunctionExportBatchEntry, type UnitDecode, type UnitResult } from '@elaraai/east';
 
 const require = createRequire(import.meta.url);
 const pkg = require('../package.json') as { version: string; name: string };
@@ -201,7 +201,8 @@ async function cmdRun(irFile: string | undefined, options: RunOptions): Promise<
  * failure's after `Error: `, a conflict's after `Conflict: job <n>: `, the job
  * whose ops its base refused, and a refusal's after `Refused: <case>: `, the
  * case of the delta that refuses the write. A unit that cannot be read, or a
- * result that cannot be written, leaves no result: exit 2.
+ * result that cannot be written, leaves no result: exit 2
+ * (`UNIT_LOST_EXIT_CODE`).
  */
 async function cmdExec(unitPath: string, options: { verbose?: boolean; exitWithParent?: boolean }): Promise<void> {
     startLifeline(options);
@@ -211,7 +212,7 @@ async function cmdExec(unitPath: string, options: { verbose?: boolean; exitWithP
         result = await execUnit(unit, options.verbose ?? false);
         writeFileSync(unit.result, encodeBeast2For(UnitResultType)(result));
     } catch (err) {
-        return fail(`Error: exec ${unitPath}: ${(err as Error).message ?? String(err)}`, 2);
+        return fail(`Error: exec ${unitPath}: ${(err as Error).message ?? String(err)}`, UNIT_LOST_EXIT_CODE);
     }
     if (options.verbose) printResult(result.steps.map((step) => step.timings), result.peakBytes);
     const report = unitOutcomeReport(result.outcome);

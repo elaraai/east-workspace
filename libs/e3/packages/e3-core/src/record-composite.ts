@@ -402,24 +402,19 @@ async function endOf(
   if (result.handedBack !== undefined) return { handedBack: result.handedBack };
   const at = { taskHash, inputsHash: inHash, executionId: result.executionId };
   if (result.cancelled) return { cancelled: true, ...at };
-  if (result.state === 'failed') {
-    let stderr = '';
-    if (result.executionId !== '') {
-      try {
-        const { totalSize } = await storage.logs.read(repo, taskHash, at.inputsHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
-        const offset = Math.max(0, totalSize - FAILURE_LOG_BYTES);
-        stderr = (await storage.logs.read(repo, taskHash, at.inputsHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
-      } catch {
-        // Ignore missing log; fall back to result.error
-      }
+  if (result.state === 'success' && result.outputHash !== undefined) return null;
+  let stderr = '';
+  if (result.executionId !== '') {
+    try {
+      const { totalSize } = await storage.logs.read(repo, taskHash, at.inputsHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
+      const offset = Math.max(0, totalSize - FAILURE_LOG_BYTES);
+      stderr = (await storage.logs.read(repo, taskHash, at.inputsHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
+    } catch {
+      // Ignore missing log; fall back to result.error
     }
-    const detail = stderr !== '' ? stderr : (result.error ?? `exit code ${result.exitCode}`);
-    return { failure: { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `merging summary index: ${detail}`, ...at } };
   }
-  if (result.state !== 'success' || result.outputHash === undefined) {
-    return { failure: { kind: 'invalid', message: `merging summary index: ${result.error ?? 'the merge wrote no output'}` } };
-  }
-  return null;
+  const why = result.error ?? (result.exitCode === undefined ? 'the merge wrote no output' : `exit code ${result.exitCode}`);
+  return { failure: { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `merging summary index: ${stderr !== '' ? stderr : why}`, ...at } };
 }
 
 /**

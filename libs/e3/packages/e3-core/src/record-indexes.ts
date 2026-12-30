@@ -141,10 +141,9 @@ export async function buildRecordIndexes(
       const result = await runner.execute(storage, taskHash, [sources.get(source)!], run);
       const what = `building index '${name}'${source === PLAIN_SOURCE ? '' : ` for source '${source}'`}`;
       if (result.cancelled) failure ??= { kind: 'failed', exitCode: -1, stderr: 'aborted' };
-      else if (result.state === 'failed') {
-        failure ??= { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `${what}: ${result.error ?? `exit code ${result.exitCode}`}` };
-      } else if (result.state !== 'success' || result.outputHash === undefined) {
-        failure ??= { kind: 'invalid', message: `${what}: ${result.error ?? 'the build wrote no output'}` };
+      else if (result.state !== 'success' || result.outputHash === undefined) {
+        const why = result.error ?? (result.exitCode === undefined ? 'the build wrote no output' : `exit code ${result.exitCode}`);
+        failure ??= { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `${what}: ${why}` };
       } else manifests.set(source, result.outputHash);
     });
     if (failure !== undefined) return { failure };

@@ -559,9 +559,8 @@ function printFailedTasks(tasks: TaskCompletedCallback[]): void {
   console.error('Failed tasks:');
   for (const task of tasks) {
     if (task.state === 'failed') {
-      const exitInfo = task.exitCode != null ? `exit code ${task.exitCode}` : 'spawn failed';
-      const errorInfo = task.error ? ` - ${task.error}` : '';
-      console.error(`  ${task.name}: ${exitInfo}${errorInfo}`);
+      const exitInfo = task.exitCode != null ? [`exit code ${task.exitCode}`] : [];
+      console.error(`  ${task.name}: ${[...exitInfo, ...(task.error ? [task.error] : [])].join(' - ')}`);
     } else if (task.state === 'error') {
       console.error(`  ${task.name}: ${task.error}`);
     }

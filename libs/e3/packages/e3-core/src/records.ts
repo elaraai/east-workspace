@@ -431,7 +431,8 @@ export type MutationOutcome =
   | { kind: 'committed'; commitHash: string; stateHash: string }
   /** Lookup/arity error — nothing ran. */
   | { kind: 'invalid'; message: string }
-  /** The program failed (incl. a body's `$.error`), or the call was aborted. */
+  /** The program, or the launch that ran it, failed (incl. a body's `$.error`),
+   *  or the call was aborted. */
   | { kind: 'failed'; exitCode: number; stderr: string }
   /** The program exceeded its time budget: the request had not landed when it
    *  was answered. */
