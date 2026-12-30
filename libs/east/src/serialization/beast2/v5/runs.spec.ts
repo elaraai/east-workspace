@@ -22,6 +22,7 @@ import { SortedMap, SortedSet } from "../../../index.js";
 import {
   Beast2RunSorter,
   type Beast2RunSorterOptions,
+  ELEMENT_MAX_BYTES,
   FOLD_TABLE_MAX_KEY_BYTES,
   FOLD_TABLE_MAX_KEYS,
   RUN_MAX_BYTES,
@@ -34,6 +35,7 @@ import {
   openBeast2PagesFor,
   spliceBeast2,
 } from "../index.js";
+import { tooLong, wideCases } from "./segmented.spec.fixtures.js";
 
 /** Sorts `elements` through a run sorter and returns each run's bytes. */
 function sortInto<T>(type: Parameters<typeof encodeBeast2PagedFor>[0], elements: Iterable<T>, options?: Beast2RunSorterOptions): Uint8Array[] {
@@ -503,6 +505,92 @@ describe("beast2 v5 sorted runs, folded as added", () => {
     const runs = sortInto(type, elements, { merge: (_key: string, acc: number, value: number) => acc + value, codec: "none" });
     assert.deepEqual(runs.map((run) => openBeast2PagesFor(type)(run).elementCount), [10_000, 3_647]);
     assert.equal(parityDigestOf(runs), "d5b51e634f965575");
+  });
+});
+
+describe("beast2 v5 sorted runs: how long an element may be", () => {
+  type Root = Parameters<typeof encodeBeast2PagedFor>[0];
+  /** A sorter, its runs' bytes as they are written, and what it comes to. */
+  function sorting(type: Root, options: Beast2RunSorterOptions): { sorter: Beast2RunSorter; finish: () => Uint8Array[] } {
+    const runs: Uint8Array[][] = [];
+    const sorter = new Beast2RunSorter(type, () => {
+      const chunks: Uint8Array[] = [];
+      runs.push(chunks);
+      return { write: (bytes) => chunks.push(bytes), close: () => {} };
+    }, options);
+    return { sorter, finish: () => { sorter.finish(); return runs.map((chunks) => new Uint8Array(Buffer.concat(chunks))); } };
+  }
+  const sameRuns = (actual: readonly Uint8Array[], expected: readonly Uint8Array[]): void => {
+    assert.equal(actual.length, expected.length, "runs");
+    actual.forEach((run, i) => assert.ok(Buffer.compare(run, expected[i]!) === 0, `run ${i}`));
+  };
+  const counts = (type: Root, runs: readonly Uint8Array[]): number[] => runs.map((run) => openBeast2PagesFor(type)(run).elementCount);
+
+  for (const c of wideCases.filter(({ type }) => type.type !== "Array")) {
+    test(`takes ${c.name} of the limit into the open run, and refuses one a byte longer`, () => {
+      // The element that takes a run to its cap is the run's last.
+      assert.deepEqual(counts(c.type, sortInto(c.type, [c.at(2, 8), c.at(1, ELEMENT_MAX_BYTES), c.at(0, 8)], { codec: "none" })), [2, 1]);
+
+      const { sorter, finish } = sorting(c.type, { codec: "none" });
+      assert.equal(sorter.foldTableState().on, false);
+      const refuses = (): void => assert.throws(() => sorter.add(c.at(1, ELEMENT_MAX_BYTES + 1) as never), tooLong(c.named(1), ELEMENT_MAX_BYTES + 1));
+      refuses();
+      sorter.add(c.at(2, 8) as never);
+      refuses();
+      refuses();
+      sorter.add(c.at(1, 200) as never);
+      sorter.add(c.at(0, 8) as never);
+      sameRuns(finish(), sortInto(c.type, [c.at(2, 8), c.at(1, 200), c.at(0, 8)], { codec: "none" }));
+
+      assert.deepEqual(counts(c.type, sortInto(c.type, [c.at(2, 8), c.at(1, ELEMENT_MAX_BYTES + 1), c.at(0, 8)], { codec: "none", anyLength: true })), [2, 1]);
+    });
+  }
+
+  // What the fold table holds is short but for its key, so a longer element
+  // there is a longer key: four bytes for its length, and a Dict's value.
+  const tables: [string, Root, (key: string) => unknown, number, Beast2RunSorterOptions][] = [
+    ["a Set's element", SetType(StringType), (k) => k, 4, { union: true }],
+    ["a Dict's pair", DictType(StringType, IntegerType), (k) => [k, 1n], 5, { merge: (_key: string, acc: bigint, value: bigint) => acc + value }],
+  ];
+  for (const [name, type, element, beside, fold] of tables) {
+    test(`takes ${name} of the limit into the fold table, and refuses one a byte longer`, () => {
+      const options = { codec: "none", ...fold } as const;
+      const long = (bytes: number): never => element("b".repeat(bytes - beside)) as never;
+      const taken = sorting(type, options);
+      taken.sorter.add(long(ELEMENT_MAX_BYTES));
+      taken.sorter.add(long(ELEMENT_MAX_BYTES));
+      assert.deepEqual([taken.sorter.foldTableState().on, taken.sorter.foldTableState().keys], [true, 1]);
+      assert.deepEqual(counts(type, taken.finish()), [1]);
+
+      const { sorter, finish } = sorting(type, options);
+      const refuses = (): void => {
+        const before = sorter.foldTableState();
+        assert.throws(() => sorter.add(long(ELEMENT_MAX_BYTES + 1)), tooLong("an element", ELEMENT_MAX_BYTES + 1));
+        assert.deepEqual(sorter.foldTableState(), before);
+      };
+      refuses();
+      sorter.add(element("c") as never);
+      refuses();
+      refuses();
+      sorter.add(element("a") as never);
+      sorter.add(element("c") as never);
+      assert.equal(sorter.foldTableState().on, true);
+      sameRuns(finish(), sortInto(type, ["c", "a", "c"].map(element), options));
+
+      assert.deepEqual(counts(type, sortInto(type, [long(ELEMENT_MAX_BYTES + 1)], { ...options, anyLength: true })), [1]);
+    });
+  }
+
+  test("refuses an entry its merge made too long as the run is written, and fails", () => {
+    const [, , dict] = wideCases;
+    const [, value] = dict!.at(1, ELEMENT_MAX_BYTES + 1) as [string, Uint8Array];
+    const merge = { merge: () => value, codec: "none" } as const;
+    const added = [dict!.at(1, 8), dict!.at(1, 8)];
+    const { sorter, finish } = sorting(dict!.type as Root, merge);
+    for (const element of added) sorter.add(element as never);
+    assert.throws(finish, tooLong(dict!.named(1), ELEMENT_MAX_BYTES + 1));
+    assert.throws(finish, /the sorter failed/);
+    assert.deepEqual(counts(dict!.type as Root, sortInto(dict!.type as Root, added, { ...merge, anyLength: true })), [1]);
   });
 });
 

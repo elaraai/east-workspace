@@ -26,11 +26,16 @@
  *   dict   entries emitted in any order, written like a set's, equal keys
  *          folded with the merge function in the order they were emitted, or
  *          without one refused;
+ *   changes entries that are no table's rows: changes to one, or what a later
+ *          step of the unit makes one of. Sorted and written as a dict's are, of
+ *          any length, where an element of the kinds above, or of a value that is
+ *          a collection, is refused past EAST_BEAST2_ELEMENT_MAX_BYTES;
  *   fold   every emitted value folded into an accumulator that starts at
  *          zero, written as a value is.
  *
  * Every kind but a value is emitted through the program's trailing parameter,
- * whose type the kind fixes: (T) -> Null, or (K, V) -> Null for a dict.
+ * whose type the kind fixes: (T) -> Null, or (K, V) -> Null for a dict and for
+ * changes.
  *
  * A collection that holds functions is written under the program's source
  * map — a merge unit's, under its first part's, which a unit wrote so — so the
@@ -80,6 +85,7 @@ typedef enum {
 /* Where a unit's output goes. Paths are resolved: see east_unit_read. */
 typedef struct {
     EastUnitOutputKind kind;
+    bool changes;  /* dict: a `changes` output, whose entries are of any length */
     char *path;    /* value and fold: the file; array, set and dict: the directory */
     char *merge;   /* dict: the (K, V, V) -> V function's IR file, or NULL */
     char *zero;    /* fold: the file holding the accumulator's start */

@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import { IntegerType, StringType, ArrayType, SetType, DictType, StructType, BlobType } from "../../../types.js";
 import { compareFor } from "../../../comparison.js";
 import { SortedMap, SortedSet } from "../../../index.js";
+import { BufferWriter } from "../../binary-utils.js";
 import {
   Beast2ElementWriter,
   encodeBeast2PagedFor,
@@ -42,6 +43,8 @@ import {
   SEGMENT_MIN_BYTES,
   SEGMENT_TARGET_BYTES,
   SEGMENT_MAX_BYTES,
+  ELEMENT_MAX_BYTES,
+  SEGMENT_READ_MAX_BYTES,
   SEGMENT_RULE_KEYED,
   SEGMENT_RULE_ARRAY,
   type Beast2Segment,
@@ -277,6 +280,21 @@ describe("beast2 v5 content-defined boundaries", () => {
       assert.equal(cutter.startsSegment(SEGMENT_MAX_BYTES + 1, never), false);
       assert.equal(cutter.startsSegment(1, never), true, "an element wider than the maximum is a segment of its own");
       assert.equal(cutter.openBytes, 1);
+    });
+
+    test("makes no segment longer than one is read in, of elements as long as one may be", () => {
+      // 1,024 elements of 8 KiB, less one byte: one element more joins them,
+      // however long, and closes the segment.
+      const cutter = new SegmentCutter();
+      const never = new Uint8Array(0);
+      for (let i = 0; i < 1_024; i++) assert.equal(cutter.startsSegment(i === 0 ? 8_191 : 8_192, never), false);
+      assert.equal(cutter.openBytes, SEGMENT_MAX_BYTES - 1);
+      assert.equal(cutter.startsSegment(ELEMENT_MAX_BYTES, never), false);
+      const count = new BufferWriter();
+      count.writeVarint(SEGMENT_MAX_COUNT);
+      assert.equal(count.size + cutter.openBytes, SEGMENT_READ_MAX_BYTES);
+      assert.equal(SEGMENT_READ_MAX_BYTES, 75_497_473);
+      assert.equal(cutter.startsSegment(1, never), true);
     });
 
     test("ignores a boundary hash below the minimum", () => {

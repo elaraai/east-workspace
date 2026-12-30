@@ -247,6 +247,11 @@ export type TaskInput = ValueTypeOf<typeof TaskInputType>;
  *   key is a change `A` the value there is folded with, in place of an operation.
  *   An execution whose operations the collection refuses fails with an exit code
  *   of its own (`UNIT_REFUSED_EXIT_CODE` in `@elaraai/east`).
+ * - `changes`: emitted changes to a table's rows, by key, in any order, folded
+ *   with `merge` and kept as a `dict` is. An entry says what was and what is to
+ *   be, so it may be of any length, where every other kind refuses an element
+ *   longer than a row may be (`ELEMENT_MAX_BYTES` in `@elaraai/east`). e3 makes
+ *   such tasks itself: the program of a mutation, and of a load.
  */
 export const TaskOutputKindType = VariantType({
   value: NullType,
@@ -255,13 +260,14 @@ export const TaskOutputKindType = VariantType({
   dict: StructType({ merge: OptionType(StringType) }),
   fold: StructType({ zero: StringType, combine: StringType }),
   patch: StructType({ fold: OptionType(StringType) }),
+  changes: StructType({ merge: OptionType(StringType) }),
 });
 export type TaskOutputKindType = typeof TaskOutputKindType;
 export type TaskOutputKind = ValueTypeOf<typeof TaskOutputKindType>;
 
 /**
  * The programs an output of a kind is made with, beside the task's own: a
- * `dict`'s merge, a `fold`'s combine, a `patch`'s fold.
+ * `dict`'s merge and a `changes`', a `fold`'s combine, a `patch`'s fold.
  *
  * @param kind - The output kind
  * @returns Their hashes
@@ -276,7 +282,8 @@ export function outputPrograms(kind: TaskOutputKind): string[] {
     case 'value':
     case 'array':
     case 'set': return [];
-    case 'dict': return kind.value.merge.type === 'some' ? [kind.value.merge.value] : [];
+    case 'dict':
+    case 'changes': return kind.value.merge.type === 'some' ? [kind.value.merge.value] : [];
     case 'fold': return [kind.value.combine];
     case 'patch': return kind.value.fold.type === 'some' ? [kind.value.fold.value] : [];
   }

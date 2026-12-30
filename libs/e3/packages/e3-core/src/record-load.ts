@@ -283,7 +283,7 @@ export function buildLoadDeltaTaskObject(
     body: variant('east', { program: load.deltaIr, before: load.deltaBefore }),
     runner: load.runner,
     inputs: loadTaskInputs(sourceName, mode === 'replace' ? none : load.partition, mode),
-    output: { path: [], kind: variant('dict', { merge: merge === null ? none : some(merge) }) },
+    output: { path: [], kind: variant('changes', { merge: merge === null ? none : some(merge) }) },
     role: variant('data', null),
     environment: none,
   };

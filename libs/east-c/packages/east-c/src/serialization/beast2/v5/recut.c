@@ -456,6 +456,10 @@ B2V5Recutter *b2v5_recutter_new(EastType *type, const B2V5RecutSink *sink, bool 
         return NULL;
     }
     east_beast2_element_writer_set_parallel(r->writer, parallel);
+    /* The writer asks no element: one the re-cut is given is asked as it is
+     * taken (b2v5_recutter_element), and one it moves is written as it is
+     * stored. */
+    b2v5_element_writer_set_any_length(r->writer, true);
     /* As the Writer encodes an element: the root is definition 0, and
      * aliasing is scoped to the element. */
     b2v5_enc_ctx_init(&r->enc, NULL, true);
@@ -698,6 +702,8 @@ B2V5RecutStatus b2v5_recutter_element(B2V5Recutter *r, EastValue *head, EastValu
                                   : "beast2 v5: recut: an element does not encode");
         return B2V5_RECUT_FAILED;
     }
+    if (!b2v5_element_asked(r->type, scratch->data, scratch->len, key_len))
+        return B2V5_RECUT_FAILED;
     return b2v5_recutter_encoded(r, scratch->data, scratch->len, key_len);
 }
 

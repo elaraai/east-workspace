@@ -78,8 +78,8 @@ export const FETCH_SEGMENTS_ENV = "E3_FETCH_SEGMENTS";
  * @remarks
  * A `value` is what a program returns. Every other kind is emitted: the
  * program's trailing parameter is `emit`, whose signature the kind fixes — `(T)
- * -> Null`, or `(K, V) -> Null` for a dict — and the parts it emits combine the
- * way the kind says, whichever unit emitted them.
+ * -> Null`, or `(K, V) -> Null` for a dict and for changes — and the parts it
+ * emits combine the way the kind says, whichever unit emitted them.
  */
 export const UnitOutputType = VariantType({
   /** The program's result, written to this file: a collection as a manifest
@@ -101,6 +101,11 @@ export const UnitOutputType = VariantType({
    *  runs in run order, so it must be associative; without it a repeated key is
    *  refused. */
   dict: StructType({ dir: StringType, merge: OptionType(StringType) }),
+  /** Entries that are no table's rows: changes to one, or what a later step of
+   *  the unit makes one of. Sorted and written as a dict's are, of any length:
+   *  every other collection a unit writes refuses an element of more than
+   *  `ELEMENT_MAX_BYTES`. */
+  changes: StructType({ dir: StringType, merge: OptionType(StringType) }),
   /** Emitted values folded with `combine`, an IR file of a `(T, T) -> T`
    *  function, starting at `zero`, a file holding a value; the result is
    *  written to `path` as a `value` is. */
@@ -190,8 +195,8 @@ export const UnitStepType = VariantType({
     decode: UnitDecodeType,
   }),
   /**
-   * Assemble `parts` of one output kind into one: sorted set or dict parts
-   * merged into one, `<dir>/0.beast2`, with a key that several parts hold
+   * Assemble `parts` of one output kind into one: sorted set, dict or changes
+   * parts merged into one, `<dir>/0.beast2`, with a key that several parts hold
    * collapsed or folded in part order, in rounds kept in `<dir>.runs/` where
    * there are more than are read at once; or fold partials folded in order,
    * starting at `zero`. `range` is a file holding `{from: Option<K>, to:

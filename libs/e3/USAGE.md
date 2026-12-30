@@ -160,12 +160,14 @@ read. A collection is then taken in on east-c, in pieces of its segments, as
 many at once as the budget allows. Each row is walked by its type: the bytes the Writer writes for it are
 kept as they stand, and any other row is written again, so whichever writer
 wrote the delivery, it is stored as the Writer's value. A deploy or an upload
-stopped part way takes up again from the pieces it finished. A delivery may
-hold no segment larger than a collection is read in at once (64 MiB). A value encoded whole is
-one such segment, and so can be a segment of wide rows from an older Writer,
-which bounded a segment by its element count alone; either is refused with a
-message saying to write it again with a current Writer, whose segments stay
-under 8 MiB. Either way the store holds its own segments, so a new delivery
+stopped part way takes up again from the pieces it finished. A row is at most
+64 MiB before compression, a Dict's key and value together, wherever it is
+made: a delivery that holds a longer one is refused, by its key in a Dict. And a
+delivery may hold no segment of more than 72 MiB, the most the Writer makes of
+such rows. A value encoded whole is one segment, however large, and a segment
+of wide rows from an older Writer, which bounded a segment by its element count
+alone, can be as long; either is refused with a message saying to write it again
+with a current Writer. The store holds its own segments, so a new delivery
 that differs from the last in a few rows stores only the segments around them.
 Any other value is stored as a copy of the file, so a later write into the file
 leaves the stored value alone.

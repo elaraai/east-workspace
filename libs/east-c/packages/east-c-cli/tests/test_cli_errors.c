@@ -157,7 +157,8 @@ static char *expected_signature(const char *path)
 }
 
 /* Writes a run unit: `program` with no inputs, its output of kind `kind`
- * (value, array or set) at `output`, its result to `result`. */
+ * (value, array or set, or dict or changes with no merge) at `output`, its
+ * result to `result`. */
 static bool write_unit(const char *unit_path, const char *program, const char *kind,
                        const char *output, const char *result)
 {
@@ -170,9 +171,17 @@ static bool write_unit(const char *unit_path, const char *program, const char *k
     EastType *output_type = run_type->data.struct_.fields[2].type;
     EastType *decode_type = run_type->data.struct_.fields[3].type;
 
-    EastValue *path = east_string(output);
-    EastValue *out = east_variant_new(kind, path, output_type);
-    east_value_release(path);
+    EastType *to_type =
+        output_type->data.variant.cases[east_variant_type_case_idx(output_type, kind)].type;
+    EastValue *to = east_string(output);
+    if (to_type->kind == EAST_TYPE_STRUCT) {
+        static const char *to_names[2] = {"dir", "merge"};
+        EastType *merge_type = to_type->data.struct_.fields[1].type;
+        EastValue *to_fields[2] = {to, east_variant_new("none", east_null(), merge_type)};
+        to = east_struct_new_owned(to_names, to_fields, 2, to_type);
+    }
+    EastValue *out = east_variant_new(kind, to, output_type);
+    east_value_release(to);
     EastValue *run_fields[4] = {east_string(program), east_array_new(&east_string_type), out,
                                 east_variant_new("lazy", east_null(), decode_type)};
     EastValue *run_value = east_struct_new_owned(run_names, run_fields, 4, run_type);
@@ -231,16 +240,20 @@ static void test_wide_signature(const char *cli, const char *fixtures)
 
 static void test_emitted_output_without_parameters(const char *cli, const char *fixtures)
 {
-    char program[1024], cmd[4096];
+    static const char *const kinds[3] = {"set", "dict", "changes"};
+    char program[1024], cmd[4096], refusal[64];
     snprintf(program, sizeof(program), "%s/zero_param.beast2", fixtures);
-    CHECK(write_unit("cli_errors_unit.beast2", program, "set", "cli_errors_set",
-                     "cli_errors_result.beast2"),
-          "emitted output: the unit could not be written");
     snprintf(cmd, sizeof(cmd), "\"%s\" exec cli_errors_unit.beast2", cli);
-    CHECK(run(cmd) == 1, "emitted output: exec must exit 1 with a result");
-    CHECK(output_has("a set output is emitted"), "emitted output: the refusal");
-    remove("cli_errors_unit.beast2");
-    remove("cli_errors_result.beast2");
+    for (size_t i = 0; i < 3; i++) {
+        CHECK(write_unit("cli_errors_unit.beast2", program, kinds[i], "cli_errors_emitted",
+                         "cli_errors_result.beast2"),
+              "emitted output: the unit of %s could not be written", kinds[i]);
+        CHECK(run(cmd) == 1, "emitted output: exec of %s must exit 1 with a result", kinds[i]);
+        snprintf(refusal, sizeof(refusal), "a %s output is emitted", kinds[i]);
+        CHECK(output_has(refusal), "emitted output: the refusal of %s", kinds[i]);
+        remove("cli_errors_unit.beast2");
+        remove("cli_errors_result.beast2");
+    }
 }
 
 #ifndef _WIN32

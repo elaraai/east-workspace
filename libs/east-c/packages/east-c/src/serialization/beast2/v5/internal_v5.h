@@ -100,6 +100,14 @@ Beast2ElementWriter *b2v5_element_writer_new_segments(EastType *type, int32_t co
                                                       const Beast2SegmentSink *sink,
                                                       EastSourceMap *sm);
 
+/* Lets a writer or a sorter take an element of any length, where it would
+ * refuse one longer than EAST_BEAST2_ELEMENT_MAX_BYTES: what is written are
+ * changes to a table's rows rather than rows, or elements asked already
+ * (b2v5_element_asked). Off until it is set, before the first element. */
+void b2v5_element_writer_set_any_length(Beast2ElementWriter *w, bool any_length);
+void b2v5_manifest_writer_set_any_length(Beast2ManifestWriter *w, bool any_length);
+void b2v5_run_sorter_set_any_length(Beast2RunSorter *s, bool any_length);
+
 /* What a re-cut asks of the writer it writes through (v5/recut.c), beside
  * east_beast2_element_writer_add_encoded.
  *
@@ -371,6 +379,19 @@ typedef struct {
  * collection's first element, which opens segment 0. */
 bool b2v5_cutter_starts_segment(B2V5Cutter *cut, size_t element_bytes, const uint8_t *hash_input,
                                 size_t hash_len);
+
+/* Asks whether an element somebody makes is short enough to be read back: true
+ * for one of at most EAST_BEAST2_ELEMENT_MAX_BYTES, and false for a longer one,
+ * the refusal posted — a Dict's pair by its key, where the key is short enough
+ * to show. `type` is the collection's, `element` the element's `len` canonical
+ * bytes, and `key_len` the length of the key at their front (a Dict pair's;
+ * unused for an Array's or a Set's element).
+ *
+ * The element writer and the run sorter ask it of each element they are given,
+ * and a re-cut of each one that is made, not of those it copies as they are
+ * stored. The refusal is an error like any a program meets, so a try around what
+ * emitted the element catches it. */
+bool b2v5_element_asked(EastType *type, const uint8_t *element, size_t len, size_t key_len);
 
 typedef struct {
     EastValue **defs; /* decoded containers in definition order (borrowed) */

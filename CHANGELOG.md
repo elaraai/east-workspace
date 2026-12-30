@@ -119,6 +119,55 @@ requests; this file is the record of behaviour. Changes land under
   - `east_json_reader_more` (the C API) takes a `char **error_out`, and is true
     with a message where something follows.
 
+### Rows of at most 64 MiB (breaking: a longer one is refused where it is made)
+
+- **A row of a collection is at most 64 MiB, and whoever makes a longer one is
+  refused then, by its key, on every runner** (#2142): its beast2 bytes before
+  compression, a Dict's key and value together. `beast2: the element at key "k"
+  holds 69206038 bytes, more than the 67108864 one may`. A longer one was
+  stored, and what goes through a collection a row at a time then failed, and
+  blamed an older writer. So a task, a Save, a load or a `dataset set` that makes
+  a longer row fails, and what was there stays as it was; so does the export of
+  a package whose default or initial value holds one. It is an East error like
+  any other, which `$.try` catches around the `emit`. *Wire:* a task's output
+  kind and a unit's each gain `changes`, which e3 alone writes
+  (`docs/conventions/WIRE_MIGRATION.md`); no stored form changes. What a caller
+  may notice:
+  - An index's entry is a row of the index. An area's and a series' entry
+    carries the whole row and its key, so a row a few bytes short of the limit
+    is saved without such an index and refused with one.
+  - East by itself refuses a longer row too: `east-c run -o`,
+    `east-node run -o`, `encodeBeast2PagedFor` and python's
+    `Beast2FileWriter`.
+  - A task whose `merge` would make a long value short is refused at the long
+    value.
+- **A change is not held to it.** A Save or a load whose rows are within the
+  limit commits however long its change is, up to the 1 GiB a frame holds; and a
+  `source.load` with `partition` replaces a text of 40 MiB, which failed where a
+  piece ended with it.
+- **A longer row that an earlier release stored stays where it is**, can be read
+  whole, made short and removed, and a Save or a small load beside it commits.
+  What gives it out again as a row worked, and is refused now, by its key:
+  - an index that carries the long field, built over it: by `e3 reindex`, by a
+    deploy that adds such an index or changes it, and by a rollback to a commit
+    from before the index;
+  - a `source.load` that writes its source anew (one delivered more than 4,096
+    rows, and more than a quarter of the rows its source holds), though its
+    delivery does not hold the row;
+  - a migration that gives the row back, a Save that changes another field of
+    it, a task that emits it, a dataset set again with it, and a
+    `source.loadDiff` that still holds it;
+  - every Save of a record that is an Array with such a row in it, but one that
+    removes it or makes it short; the words name no position there.
+
+  *Migration:* make the row short, or remove it, once. In a record, or a source
+  its mutations write: by a Save, of a mutation given the key alone where a
+  client's patch would be more than 64 MiB to send, or by a migration. In a
+  source a load writes: by a delivery that brings the row short or takes it
+  away, or by a migration, which is what is left where a `source.load` with
+  `partition` is cut inside the row's segment. A dataset that is set is set
+  again. A task's output is mended in the task, or in what it reads.
+
 ### east-py-datascience and east-c-datascience (XGBoost; breaking for pre-UBJSON blobs)
 
 - **A model blob from before the UBJSON form (a cloudpickle) is refused by

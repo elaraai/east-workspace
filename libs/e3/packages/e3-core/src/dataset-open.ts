@@ -30,10 +30,10 @@
 import {
   Beast2LimitError,
   decodeBeast2For,
-  decodeBeast2ElementsFor,
   compareFor,
   decodeBeast2FenceFor,
   none,
+  openBeast2PagesFor,
   readBeast2Extents,
   readBeast2LogicalBytes,
   readBeast2Type,
@@ -43,6 +43,7 @@ import {
   spliceBeast2Tail,
   type EastTypeValue,
 } from '@elaraai/east';
+import { beast2SegmentRowsFor } from '@elaraai/east/internal';
 import {
   COLLECTION_MANIFEST_KIND,
   COMPOSITE_RECORD_STATE_KIND,
@@ -226,8 +227,9 @@ export class DatasetSegments {
    *
    * @remarks
    * The one bound a manifest does not store: a segment's keys end before the
-   * next segment's fence, and the last segment has no next. Costs a read and a
-   * decode of the segment.
+   * next segment's fence, and the last segment has no next. Costs a read of the
+   * segment, whose rows are gone over for their keys with no Dict value built,
+   * so a segment of any length answers it.
    *
    * @param i - zero-based segment index
    * @returns the decoded key
@@ -238,9 +240,8 @@ export class DatasetSegments {
     if (segmentKeyTypeOf(this.typeValue) === null) {
       throw new Error('beast2 v5: a last key addresses Set and Dict roots; this holds Array');
     }
-    let last: unknown;
-    for await (const element of decodeBeast2ElementsFor(this.typeValue)([await this.segment(i)])) last = element;
-    return this.typeValue.type === 'Dict' ? (last as [unknown, unknown])[0] : last;
+    const pages = openBeast2PagesFor(this.typeValue)(await this.segment(i));
+    return beast2SegmentRowsFor(this.typeValue)(pages, 0).key(this.counts[i]! - 1);
   }
 
   /**

@@ -144,11 +144,14 @@ A `file` source:
   stopped part way takes up again from the pieces it finished. Any other value
   is taken in as a copy, unless the store holds it already, so the file stays
   its user's to write again;
-- may hold no segment of more than 64 MiB, the most a collection is read in at
-  once. A value encoded whole is one such segment, and so can be a segment of
+- may hold no row of more than 64 MiB before compression, a Dict's key and value
+  together. The limit is every collection's: a task, a Save, a load or a
+  `dataset set` that makes a longer row is refused, by its key in a Dict;
+- may hold no segment of more than 72 MiB, the most the Writer makes of such
+  rows. A value encoded whole is one segment, however large, and a segment of
   wide rows from an older Writer, which bounded a segment by its element count
-  alone; either is refused, naming the fix: write it again with a current
-  Writer, whose segments stay under 8 MiB;
+  alone, can be as long; either is refused, naming the fix: write it again with
+  a current Writer;
 - is read on the machine that runs `e3 workspace deploy`, local repository or
   not: against a server the CLI checks every delivery first, then streams each
   after the deploy. A deploy made through the API leaves it unset;

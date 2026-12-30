@@ -64,8 +64,8 @@ export const UNIT_FILE = 'unit.beast2';
 /** The file a unit's result is recorded in, beside the unit. */
 export const UNIT_RESULT_FILE = 'result.beast2';
 
-/** The directory a unit's emitted output is written to: an array's, a set's or
- *  a dict's one manifest directory, `<dir>/0.beast2`. */
+/** The directory a unit's emitted output is written to: an array's, a set's, a
+ *  dict's or a changes' one manifest directory, `<dir>/0.beast2`. */
 export const UNIT_OUTPUT_DIR = 'output';
 
 /** The manifest of a unit's emitted output. */
@@ -105,30 +105,32 @@ export type UnitStage = (name: string, hash: string) => Promise<void>;
 type UnitObject = readonly [name: string, hash: string];
 
 /** Where a program's unit writes what it makes for an output of a kind, and the
- *  files the kind folds with: a dict's `merge` function, a fold's `zero` and
- *  `combine`. For a patch it is the operations, which the patch after it takes
- *  with its own files ({@link PatchPlan}). */
+ *  files the kind folds with: a dict's `merge` function and a changes', a
+ *  fold's `zero` and `combine`. For a patch it is the operations, which the
+ *  patch after it takes with its own files ({@link PatchPlan}). */
 function outputOf(kind: TaskOutputKind): { output: UnitOutput; files: UnitObject[] } {
   switch (kind.type) {
     case 'value': return { output: variant('value', OUTPUT_FILE), files: [] };
     case 'array': return { output: variant('array', UNIT_OUTPUT_DIR), files: [] };
     case 'set': return { output: variant('set', UNIT_OUTPUT_DIR), files: [] };
-    case 'dict': return dictInto(UNIT_OUTPUT_DIR, 'merge.beast2', kind.value.merge);
+    case 'dict':
+    case 'changes': return entriesInto(kind.type, UNIT_OUTPUT_DIR, 'merge.beast2', kind.value.merge);
     case 'fold':
       return {
         output: variant('fold', { path: OUTPUT_FILE, zero: 'zero.beast2', combine: 'combine.beast2' }),
         files: [['zero.beast2', kind.value.zero], ['combine.beast2', kind.value.combine]],
       };
-    case 'patch': return dictInto(UNIT_OUTPUT_DIR, 'merge.beast2', none);
+    case 'patch': return entriesInto('changes', UNIT_OUTPUT_DIR, 'merge.beast2', none);
   }
 }
 
-/** A Dict emitted into a directory, and the file of the function that makes one
- *  of a repeated key, where there is one. */
-function dictInto(dir: string, file: string, merge: Before[number]['merge']): { output: UnitOutput; files: UnitObject[] } {
+/** Entries emitted into a directory — a table's rows, or changes to one's, which
+ *  may be of any length — and the file of the function that makes one of a
+ *  repeated key, where there is one. */
+function entriesInto(as: 'dict' | 'changes', dir: string, file: string, merge: Before[number]['merge']): { output: UnitOutput; files: UnitObject[] } {
   return merge.type === 'some'
-    ? { output: variant('dict', { dir, merge: some(file) }), files: [[file, merge.value]] }
-    : { output: variant('dict', { dir, merge: none }), files: [] };
+    ? { output: variant(as, { dir, merge: some(file) }), files: [[file, merge.value]] }
+    : { output: variant(as, { dir, merge: none }), files: [] };
 }
 
 /** Places files side by side. A host removes the unit's directory where one
@@ -183,7 +185,8 @@ export async function runUnitOf(
   let given: string[] = [];
   for (const [at, { program, merge }] of body.value.before.entries()) {
     const dir = `before-${at}`;
-    const emitted = dictInto(dir, `${dir}-merge.beast2`, merge);
+    // No table's rows: what comes after it makes the rows of what it emitted.
+    const emitted = entriesInto('changes', dir, `${dir}-merge.beast2`, merge);
     files.push([`${dir}.beast2`, program], ...emitted.files);
     steps.push(variant('run', { program: `${dir}.beast2`, inputs: [...given, ...inputs], output: emitted.output, decode }));
     given = [outputFileOf(emitted.output)];
@@ -202,11 +205,11 @@ export async function runUnitOf(
 
 /**
  * A `merge` unit of a split task: parts its pieces wrote, assembled as its
- * output kind says — a set's or a dict's merged into one run, over the key
- * range when one is given, or a fold's partials folded in order, starting at
- * its `zero` — and the files the kind folds with, placed by `stage`.
+ * output kind says — a set's, a dict's or a changes' merged into one run, over
+ * the key range when one is given, or a fold's partials folded in order,
+ * starting at its `zero` — and the files the kind folds with, placed by `stage`.
  *
- * @param task - The task object, with a set, dict or fold output
+ * @param task - The task object, with a set, dict, changes or fold output
  * @param loads - What the unit loads ({@link unitLoadsOf} the task's runner)
  * @param parts - The staged parts, in piece order, relative to the unit's
  *   directory
@@ -411,7 +414,8 @@ function outputFileOf(output: UnitOutput): string {
     case 'fold': return output.value.path;
     case 'array':
     case 'set': return `${output.value}/0.beast2`;
-    case 'dict': return `${output.value.dir}/0.beast2`;
+    case 'dict':
+    case 'changes': return `${output.value.dir}/0.beast2`;
   }
 }
 
@@ -461,7 +465,8 @@ export function unitWritesOf(unit: Unit): string[] {
       case 'fold': return file(output.value.path);
       case 'array':
       case 'set': return dir(output.value);
-      case 'dict': return dir(output.value.dir);
+      case 'dict':
+      case 'changes': return dir(output.value.dir);
     }
   });
   return [...written, unit.result];

@@ -29,8 +29,8 @@
  * meet.
  *
  * Memory is one segment of the delivery and the Writer's open segment. A
- * version 4 delivery has no segments, so it is read whole, within the limit a
- * segment is read in.
+ * version 4 delivery has no segments, so it is read whole, within
+ * {@link RUN_MAX_BYTES}.
  */
 
 import { type EastTypeValue, EastTypeValueType, isDataTypeValue, isTypeValueEqual } from "../../../type_of_type.js";
@@ -47,7 +47,7 @@ import { asTypeValue, readTypeSection } from "./type-section.js";
 import { FOOTER_MAGIC_V5, MAGIC_BYTES_V5, TAG_NEW, type V5DecodeContext, buildV5Decoder, readSourceMapSectionV5 } from "./codec.js";
 import { CODEC_DEFLATE, CODEC_NONE, FRAME_HEADER_MAX, inflateRawSync } from "./frames.js";
 import { RUN_MAX_BYTES } from "./runs.js";
-import { SEGMENT_MAX_BYTES, decodeBeast2FenceFor } from "./boundary.js";
+import { ELEMENT_MAX_BYTES, SEGMENT_READ_MAX_BYTES, decodeBeast2FenceFor } from "./boundary.js";
 import { type Beast2SyncRangeReader, readBeast2ExtentsSync, readExact } from "./range.js";
 import { elementEncoderFor } from "./stream.js";
 import { Beast2ManifestWriter, type Beast2ManifestSink } from "./manifest-writer.js";
@@ -113,8 +113,10 @@ function malformed(n: number, reason: string): never {
  * @remarks
  * The returned function throws a {@link Beast2IntakeError} when the delivery is
  * refused: not a beast2 blob of version 4 or 5, another type, a segment larger
- * than {@link RUN_MAX_BYTES}, a malformed frame, a row the decoder cannot read,
- * or keys that do not strictly ascend. What it wrote to the sink before then
+ * than {@link SEGMENT_READ_MAX_BYTES}, a malformed frame, a row the decoder
+ * cannot read, or keys that do not strictly ascend. A row longer than one may be
+ * ({@link ELEMENT_MAX_BYTES}) in a segment that is read is refused by the
+ * Writer, with its `EastError`. What the intake wrote to the sink before then
  * has no manifest, so no reader takes it as complete.
  *
  * @example
@@ -265,11 +267,11 @@ export function intakeBeast2For<T extends EastType>(
       } catch {
         malformed(n, "its frame runs past the end of the delivery");
       }
-      if (logicalBytes > RUN_MAX_BYTES) {
+      if (logicalBytes > SEGMENT_READ_MAX_BYTES) {
         refuse(
-          `segment ${n} of the delivery, at offset ${at}, holds ${logicalBytes} bytes, more than the ${RUN_MAX_BYTES} a ` +
-          `segment is read in — write it again with a current Writer, whose segments stay under ${SEGMENT_MAX_BYTES} ` +
-          `bytes: it was encoded whole, or cut by an older Writer that bounded a segment by its element count alone`
+          `segment ${n} of the delivery, at offset ${at}, holds ${logicalBytes} bytes, more than the ${SEGMENT_READ_MAX_BYTES} a ` +
+          `segment is read in — it was encoded whole, or cut by an older Writer that bounded a segment by its element count ` +
+          `alone: write it again with a current Writer. Or an element in it holds more than the ${ELEMENT_MAX_BYTES} bytes one may`
         );
       }
       if (codec !== CODEC_NONE && codec !== CODEC_DEFLATE) malformed(n, `its frame's codec, ${codec}, is not one every runner reads`);
@@ -310,8 +312,8 @@ export function intakeBeast2For<T extends EastType>(
     };
 
     if (magic[7] === MAGIC_BYTES[7]) {
-      // Version 4 has no segments: the delivery is read whole, within the
-      // limit a segment is read in.
+      // Version 4 has no segments: the delivery is read whole, within a limit
+      // of its own.
       if (options?.segments !== undefined) refuse("the delivery is a version 4 blob, which has no segments to take a range of");
       if (size > RUN_MAX_BYTES) {
         refuse(`the delivery is a version 4 blob longer than ${RUN_MAX_BYTES} bytes, which has no segments to read it in — write it again with a current Writer`);

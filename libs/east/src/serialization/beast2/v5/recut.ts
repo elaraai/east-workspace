@@ -31,7 +31,7 @@ import { asTypeValue, readTypeSection } from "./type-section.js";
 import { MAGIC_BYTES_V5, type V5DecodeContext, type V5Decoder, buildV5Decoder, isSegmentedRoot, readSourceMapSectionV5 } from "./codec.js";
 import { FrameReader } from "./frames.js";
 import { readBeast2Extents } from "./geometry.js";
-import { startsSegmentAfter } from "./boundary.js";
+import { askElement, startsSegmentAfter } from "./boundary.js";
 import { canonicalElementWalkerFor } from "./canonical.js";
 import {
   Beast2ElementWriter,
@@ -458,7 +458,9 @@ export class Recutter<R extends Beast2SegmentRef> {
     options: Beast2RecutOptions | undefined,
   ) {
     this.keyed = typeValue.type !== "Array";
-    this.writer = new Beast2ElementWriter(typeValue, { segment: (segment) => { this.queue.push(segment); } }, options);
+    // The writer asks no element: one the re-cut is given is asked as it is
+    // taken ({@link element}), and one it moves is written as it is stored.
+    this.writer = new Beast2ElementWriter(typeValue, { segment: (segment) => { this.queue.push(segment); } }, { ...options, anyLength: true });
     this.encodeElement = elementEncoderFor(typeValue, options?.sourceMap ?? null);
   }
 
@@ -502,20 +504,24 @@ export class Recutter<R extends Beast2SegmentRef> {
   }
 
   /**
-   * Takes the next element.
+   * Takes the next element, one that is made and not one a segment holds.
    *
    * @param element - an Array or Set element, or a Dict's `[key, value]` pair
+   * @throws {EastError} When the element is longer than one may be
+   *   (`ELEMENT_MAX_BYTES`), which leaves the re-cut as it was.
    */
   async element(element: unknown): Promise<void> {
     // An encode that threw left its bytes behind; this one starts clean.
     this.scratch.pop();
     const keyLength = this.encodeElement(element, this.scratch);
+    askElement(this.typeValue, this.scratch.toUint8Array(), keyLength);
     await this.encoded(this.scratch.toUint8Array(), keyLength);
   }
 
   /**
    * Takes the next element, already in its canonical bytes: encoded with
-   * aliasing scoped to itself, as {@link element} encodes one.
+   * aliasing scoped to itself, as {@link element} encodes one. It is moved as
+   * a segment holds it, so its length is not asked.
    *
    * @param bytes - the element's canonical bytes (a Dict pair's key, then its
    *   value), which the re-cut copies
@@ -635,7 +641,10 @@ export class Recutter<R extends Beast2SegmentRef> {
  * order (a Set's elements, a Dict's keys), which the re-cut checks; the order
  * across pieces is the caller's. The returned function rejects, having written
  * part of the whole, when a piece is out of order, a segment's blob is not the
- * one segment its reference describes, or the sink rejects.
+ * one segment its reference describes, or the sink rejects; and, with an
+ * `EastError`, when an element of a piece given as elements is longer than one
+ * may be (`ELEMENT_MAX_BYTES`). A longer element a segment holds already is
+ * moved with the rest.
  *
  * @example
  * ```ts

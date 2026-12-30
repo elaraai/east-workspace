@@ -330,6 +330,10 @@ export function patchBeast2LandingFor<T extends EastType>(
  * `applyFor` raises for the whole collection. With a fold, whatever the fold
  * throws rejects the patch.
  *
+ * **Length.** An operation that leaves an element longer than one may be
+ * (`ELEMENT_MAX_BYTES`, in `boundary.ts`) rejects with an `EastError` that
+ * names its key. A longer element no operation names passes on as it is stored.
+ *
  * **Bad input.** The returned function rejects when the operations' keys do
  * not ascend strictly in East order, or an operation is none of the
  * collection's; when the collection's fences do not ascend; and, with a

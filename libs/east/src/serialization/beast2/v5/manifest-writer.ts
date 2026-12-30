@@ -115,6 +115,9 @@ export class Beast2ManifestWriter<T extends EastType = EastType> {
    * @throws {Error} When called after {@link finish}, when a Set element or
    *   Dict key does not ascend strictly from the last in East order, or when
    *   the element cannot be encoded — which leaves the writer as it was.
+   * @throws {EastError} When the element is longer than one may be
+   *   (`ELEMENT_MAX_BYTES`, in `boundary.ts`), which leaves the writer as it
+   *   was.
    */
   add(element: Beast2ElementOf<T>): void {
     this.writer.add(element);
@@ -129,6 +132,8 @@ export class Beast2ManifestWriter<T extends EastType = EastType> {
    * @param keyLength - the length of the key at the front of `element`: a Set
    *   element's whole length, a Dict pair's key; ignored for an Array
    * @throws {Error} When called after {@link finish}.
+   * @throws {EastError} When the element is longer than one may be, as
+   *   {@link add} refuses it.
    */
   addEncoded(element: Uint8Array, keyLength: number): void {
     this.writer.addEncoded(element, keyLength);

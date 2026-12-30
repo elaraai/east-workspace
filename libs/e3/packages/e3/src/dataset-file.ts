@@ -84,9 +84,10 @@ function fileRangeReader(fd: number, size: number): Beast2SyncRangeReader {
  * The check a delivery gets before anything reads its body. The store takes
  * one in through its door, which reads a collection a frame at a time in
  * whatever layout it was written — indexed or not, cut by the rule or batched
- * by its writer — but refuses a frame over `@elaraai/east`'s `RUN_MAX_BYTES`,
- * or a v4 blob over it, which is what a whole-value encode of a large
- * collection writes. This check cannot see that: the refusal comes when the
+ * by its writer — but refuses a frame over `@elaraai/east`'s
+ * `SEGMENT_READ_MAX_BYTES`, or a v4 blob over its `RUN_MAX_BYTES`, which is
+ * what a whole-value encode of a large collection writes, and a row over its
+ * `ELEMENT_MAX_BYTES`. This check cannot see that: the refusal comes when the
  * door reads the file, after a local adoption has hashed it or a remote set
  * has uploaded it.
  *

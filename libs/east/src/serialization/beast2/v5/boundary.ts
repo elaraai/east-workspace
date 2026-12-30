@@ -40,6 +40,8 @@
 import { BufferWriter, BufferReader } from "../../binary-utils.js";
 import { type EastTypeValue } from "../../../type_of_type.js";
 import type { EastType } from "../../../types.js";
+import { EastError } from "../../../error.js";
+import { printFor } from "../../east.js";
 import { asTypeValue } from "./type-section.js";
 import {
   buildV5Encoder,
@@ -76,9 +78,25 @@ export const SEGMENT_MIN_BYTES = 64 * 1024;
 export const SEGMENT_TARGET_BYTES = 1024 * 1024;
 
 /** Most logical bytes a segment holds before the next element is forced to
- *  start a new one. An element is never split, so one wider than this is a
- *  segment of its own. */
+ *  start a new one. An element is never split, so one wider than this joins the
+ *  open segment, or opens one, and closes it. */
 export const SEGMENT_MAX_BYTES = 8 * 1024 * 1024;
+
+/** The longest an element of a collection may be, in its canonical bytes (a
+ *  Dict's pair: its key and its value). Whoever makes a longer one is told so
+ *  as it is made ({@link askElement}). */
+export const ELEMENT_MAX_BYTES = 64 * 1024 * 1024;
+
+/** The most logical bytes a segment the cut rule makes of such elements holds:
+ *  its count, fewer than {@link SEGMENT_MAX_BYTES} before its last element, and
+ *  that element. A count is at most {@link SEGMENT_MAX_COUNT}, whose varint is
+ *  two bytes. What reads a segment's elements one at a time reads one of this
+ *  many bytes, and refuses a longer one. */
+export const SEGMENT_READ_MAX_BYTES = 2 + (SEGMENT_MAX_BYTES - 1) + ELEMENT_MAX_BYTES;
+
+/** The longest key, in its canonical bytes, that {@link askElement} shows: a
+ *  key can be many MiB itself. */
+const KEY_SHOWN_MAX_BYTES = 200;
 
 /**
  * The rule id Set and Dict segments are cut under, stamped into every
@@ -262,6 +280,35 @@ export function decodeBeast2FenceFor<T extends EastType>(type: T | EastTypeValue
     }
     return value;
   };
+}
+
+/**
+ * Asks whether an element somebody makes is short enough to be read back, and
+ * refuses one longer than {@link ELEMENT_MAX_BYTES}: a Dict's pair by its key,
+ * where the key is short enough to show.
+ *
+ * @remarks
+ * The element writer and the run sorter ask it of each element they are given,
+ * and a re-cut of each one that is made, not of those it copies as they are
+ * stored. The refusal is an East error, like any a program meets, so a `$.try`
+ * around what emitted the element catches it.
+ *
+ * @param typeValue - the collection type (Array/Set/Dict)
+ * @param element - the element's canonical bytes (a Dict pair's key, then its
+ *   value)
+ * @param keyLength - the length of the key at the front of `element`: a Dict
+ *   pair's key; unused for an Array's or a Set's element
+ * @throws {EastError} When the element is longer.
+ * @internal
+ */
+export function askElement(typeValue: EastTypeValue, element: Uint8Array, keyLength: number): void {
+  if (element.length <= ELEMENT_MAX_BYTES) return;
+  let which = "an element";
+  if (typeValue.type === "Dict" && keyLength <= KEY_SHOWN_MAX_BYTES) {
+    const keyType = typeValue.value.key;
+    which = `the element at key ${printFor(keyType)(decodeBeast2FenceFor(keyType)(element.subarray(0, keyLength)))}`;
+  }
+  throw new EastError(`beast2: ${which} holds ${element.length} bytes, more than the ${ELEMENT_MAX_BYTES} one may`);
 }
 
 /**

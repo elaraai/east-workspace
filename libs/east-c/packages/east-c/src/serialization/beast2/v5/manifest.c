@@ -513,6 +513,11 @@ void east_beast2_manifest_writer_set_parallel(Beast2ManifestWriter *w, bool para
     if (w) east_beast2_element_writer_set_parallel(w->writer, parallel);
 }
 
+void b2v5_manifest_writer_set_any_length(Beast2ManifestWriter *w, bool any_length)
+{
+    if (w) b2v5_element_writer_set_any_length(w->writer, any_length);
+}
+
 bool east_beast2_manifest_writer_add(Beast2ManifestWriter *w, EastValue *element)
 {
     return w && east_beast2_element_writer_add(w->writer, element);

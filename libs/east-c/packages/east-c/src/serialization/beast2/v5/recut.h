@@ -180,11 +180,14 @@ B2V5Recutter *b2v5_recutter_new(EastType *type, const B2V5RecutSink *sink, bool 
 /* Takes the next segment of a piece. `continues`: the segment before it came
  * from the same piece, whose writer cut between them. */
 B2V5RecutStatus b2v5_recutter_segment(B2V5Recutter *r, const B2V5SegmentRef *ref, bool continues);
-/* Takes the next element: an Array or Set element in `head`, or a Dict's key
- * in `head` and its value in `value`. */
+/* Takes the next element, one that is made and not one a segment holds: an
+ * Array or Set element in `head`, or a Dict's key in `head` and its value in
+ * `value`. FAILED for one longer than EAST_BEAST2_ELEMENT_MAX_BYTES, which
+ * leaves the re-cut as it was. */
 B2V5RecutStatus b2v5_recutter_element(B2V5Recutter *r, EastValue *head, EastValue *value);
 /* Takes the next element already in its canonical bytes, encoded with
- * aliasing scoped to itself, which are copied. `key_len` is the length of the
+ * aliasing scoped to itself, which are copied. It is moved as a segment holds
+ * it, so its length is not asked. `key_len` is the length of the
  * key at their front: a Dict pair's key; ignored for a Set and an Array. */
 B2V5RecutStatus b2v5_recutter_encoded(B2V5Recutter *r, const uint8_t *bytes, size_t len,
                                       size_t key_len);
@@ -205,7 +208,10 @@ typedef struct {
 } B2V5RecutPiece;
 
 /* Writes the canonical whole of a collection given as pieces in order
- * (TypeScript's recutBeast2For). The order across pieces is the caller's. */
+ * (TypeScript's recutBeast2For). The order across pieces is the caller's. FAILED
+ * when an element of a piece given as `elements` is longer than one may be
+ * (EAST_BEAST2_ELEMENT_MAX_BYTES); a longer one a segment holds already is moved
+ * with the rest. */
 B2V5RecutStatus b2v5_recut(EastType *type, const B2V5RecutPiece *pieces, size_t num_pieces,
                            const B2V5RecutSink *sink, bool parallel, B2V5RecutStats *stats);
 
@@ -267,8 +273,10 @@ B2V5RecutStatus b2v5_patch_landing(EastType *type, const B2V5SegmentRef *base, s
  * segment beside one is read only where the cut rule must look inside it;
  * every other goes to the sink's carried() unread. The operations are applied
  * in key order, so the patch ends with whichever comes first in that order: an
- * operation refused (CONFLICT) or a segment that is not the one its reference
- * describes (SEGMENT). */
+ * operation refused (CONFLICT), a segment that is not the one its reference
+ * describes (SEGMENT), or an operation that leaves an element longer than one
+ * may be (FAILED, naming its key). A longer element no operation names passes on
+ * as it is stored. */
 B2V5RecutStatus b2v5_patch(EastType *type, const B2V5SegmentRef *base, size_t num_base,
                            const B2V5PatchOps *ops, const B2V5PatchFold *fold,
                            const B2V5RecutSink *sink, bool parallel, B2V5PatchStats *stats);
