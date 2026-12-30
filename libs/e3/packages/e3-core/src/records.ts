@@ -52,7 +52,7 @@ import {
 } from '@elaraai/e3-types';
 import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult } from './record-apply.js';
 import { deltaMerge, emittedTypeOf, summaryNet } from './record-delta-programs.js';
-import { appliedDelta, executeLaunch, executePatch, type WrittenOf } from './record-launch.js';
+import { appliedDelta, executeLaunch, executePatch, failureOf, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
 import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOutcome } from './record-composite.js';
 import { buildRecordIndexes, owedIndexes, reconciledIndexes } from './record-indexes.js';
@@ -174,7 +174,8 @@ export interface RecordMutateLimits {
    *  (`TaskRunner.executeMutation`), in a launch of its own where the
    *  program's left it. */
   timeoutMs: number;
-  /** The most of the launch's stderr, in bytes, a failure returns: its tail. */
+  /** The most of the launch's stderr log, in bytes, a failure returns: its tail.
+   *  An error of the launch's own, which comes before it, is returned whole. */
   maxLogBytes: number;
 }
 
@@ -980,8 +981,9 @@ async function withinLimit<T>(run: RunContext, launch: (options: TaskExecuteOpti
 
 /**
  * What a record's program came to, read from its execution. One that did not
- * succeed answers the tail of its stderr log, so a human debugging a
- * hand-written body sees its diagnostics.
+ * succeed answers why ({@link failureOf}): the tail of its stderr log where the
+ * program failed, so a human debugging a hand-written body sees its
+ * diagnostics, and what went wrong before it where the launch did.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -1002,16 +1004,7 @@ async function unitAnswer(
 ): Promise<{ output: string } | UnitFailure> {
   if (result.state === 'success' && result.outputHash !== undefined) return { output: result.outputHash };
   if (result.cancelled && run.signal?.aborted) return { failure: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
-  let stderr = '';
-  let stderrCut = false;
-  if (result.executionId !== undefined) {
-    const inHash = inputsHash([...inputs]);
-    const { totalSize } = await storage.logs.read(repo, taskHash, inHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
-    const offset = Math.max(0, totalSize - run.limits.maxLogBytes);
-    stderrCut = offset > 0;
-    stderr = (await storage.logs.read(repo, taskHash, inHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
-  }
-  if (stderr === '') stderr = result.error ?? '';
+  const { stderr, cut: stderrCut } = await failureOf(storage, repo, taskHash, inputsHash([...inputs]), result, run.limits.maxLogBytes);
   if (result.cancelled) return { failure: { kind: 'timed_out', ms: run.limits.timeoutMs, stderr }, stderrCut };
   return { failure: { kind: 'failed', exitCode: result.exitCode ?? -1, stderr }, stderrCut };
 }

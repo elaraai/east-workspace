@@ -492,8 +492,10 @@ export type UnitStepResult = ValueTypeOf<typeof UnitStepResultType>;
  * {@link UNIT_REFUSED_EXIT_CODE} when it is `conflict` or `refused`
  * ({@link unitExitCode}). It exits {@link UNIT_LOST_EXIT_CODE}, leaving no
  * result, when the unit cannot be read or its result cannot be written: the unit
- * has not failed, and its host records an error of its own. Any other exit, or
- * an exit of 0, 1 or {@link UNIT_REFUSED_EXIT_CODE} with no result, is a crash.
+ * has not failed, and a task's execution is recorded as an error. A function call
+ * that runs whole has no such answer, and is told as failed, with that exit code.
+ * Any other exit, or an exit of 0, 1 or {@link UNIT_REFUSED_EXIT_CODE} with no
+ * result, is a crash.
  * Two runners agree on a unit when their outcomes are equal, they began as many
  * steps, and each step's `unchanged` are equal: `peakBytes` and `timings` are
  * measurements.

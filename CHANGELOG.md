@@ -422,10 +422,13 @@ requests; this file is the record of behaviour. Changes land under
   it was taken for the task's own failure. *Wire:* none. What a caller may
   notice:
   - A Save, a load, a reindex and a piece of a function call that end so are
-    `failed` as before, in the runner's words, with exit code -1 in place of 2,
-    since an error has none. A deploy that builds an index throws as before, and
-    says before the runner's words that it exited 2 without recording how its
-    unit ended.
+    `failed` as before, with exit code -1 in place of 2, since an error has none,
+    and a deploy that builds an index throws as before. Each says before the
+    runner's words that it exited 2 without recording how its unit ended. A
+    function call that runs whole is told as before, with exit code 2.
+  - A Save or a load whose launch ends in any error, such as a full disk, says
+    that error first. It gave the launch's log alone, which may say no more than
+    how long the launch took.
   - A program that ends its runner by itself with exit code 2 (`os._exit(2)` in a
     python function) ends in an error too, and over a rack runs once more
     elsewhere. A command of `e3.customTask` that exits 2 has failed, as before.

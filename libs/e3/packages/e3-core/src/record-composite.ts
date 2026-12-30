@@ -58,7 +58,7 @@ import type { TaskExecuteOptions, TaskResult, TaskRunner } from './execution/int
 import { ranTogether, type WorkRan } from './execution/together.js';
 import { inputsHash } from './executions.js';
 import { computeHash, isObjectHash } from './objects.js';
-import { executeWhole } from './record-launch.js';
+import { executeWhole, failureOf } from './record-launch.js';
 import { patchMoved } from './record-patch.js';
 import { storeCollection, type CollectionSource } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
@@ -395,7 +395,7 @@ export async function mergeSummaryManifests(
 const FAILURE_LOG_BYTES = 64 * 1024;
 
 /** How a launch over a summary's totals ended where it did not succeed: handed
- *  back, cancelled, or failed, with what its log says; `null` where it did. */
+ *  back, cancelled, or failed, with why ({@link failureOf}); `null` where it did. */
 async function endOf(
   storage: StorageBackend, repo: string, taskHash: string, inHash: string, result: TaskResult,
 ): Promise<Exclude<SummaryMergeOutcome, { merged: string }> | null> {
@@ -403,18 +403,9 @@ async function endOf(
   const at = { taskHash, inputsHash: inHash, executionId: result.executionId };
   if (result.cancelled) return { cancelled: true, ...at };
   if (result.state === 'success' && result.outputHash !== undefined) return null;
-  let stderr = '';
-  if (result.executionId !== '') {
-    try {
-      const { totalSize } = await storage.logs.read(repo, taskHash, at.inputsHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
-      const offset = Math.max(0, totalSize - FAILURE_LOG_BYTES);
-      stderr = (await storage.logs.read(repo, taskHash, at.inputsHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
-    } catch {
-      // Ignore missing log; fall back to result.error
-    }
-  }
-  const why = result.error ?? (result.exitCode === undefined ? 'the merge wrote no output' : `exit code ${result.exitCode}`);
-  return { failure: { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `merging summary index: ${stderr !== '' ? stderr : why}`, ...at } };
+  const { stderr } = await failureOf(storage, repo, taskHash, inHash, result, FAILURE_LOG_BYTES);
+  const unsaid = result.exitCode === undefined ? 'the merge wrote no output' : `exit code ${result.exitCode}`;
+  return { failure: { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `merging summary index: ${stderr !== '' ? stderr : unsaid}`, ...at } };
 }
 
 /**
