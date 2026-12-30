@@ -1,13 +1,14 @@
 # East Python Runtime (BUSL-1.1 + AGPL-3.0)
-# Python runtime for East programs — east-py + std + io, NO datascience.
+# Python runtime for East programs — east-py + std + io, NO datascience — and
+# east-c, which a task that names no runner runs on.
 #
 # This is the slim python cloud tier (elaraai/east-workspace#299): the
 # datascience stack (torch, sklearn, pymc, …) is what makes the `e3`
 # everything-image multi-GB, so it lives in the east-py-datascience image
 # (FROM this one) and is only pulled when a task actually uses it. The node
 # base provides the runtime shims cloud runners layer on top (aws-lambda-ric
-# et al); no node East packages are installed — an east_py task needs only
-# the python runtime.
+# et al), and the npm that installs east-c; no node East packages are
+# installed.
 #
 # License: Contains BUSL-1.1 components - production use requires commercial license
 # See: https://github.com/elaraai/e3/blob/main/LICENSE.md
@@ -33,21 +34,26 @@ FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 FROM node:22-slim AS base
 
 LABEL org.opencontainers.image.source="https://github.com/elaraai/east-workspace"
-LABEL org.opencontainers.image.description="East Python Runtime (no datascience): east-py, east-py-std, east-py-io and east-py-cli on Python 3.12"
+LABEL org.opencontainers.image.description="East Python Runtime (no datascience): east-py, east-py-std, east-py-io and east-py-cli on Python 3.12, and east-c"
 LABEL org.opencontainers.image.licenses="BUSL-1.1 AND AGPL-3.0-or-later"
 
 # Python east-py (PyPI), pinned to the lockstep release so the runtime
-# evaluates the same-version IR the release's compiler emits.
+# evaluates the same-version IR the release's compiler emits. So is the native
+# east-c (npm @elaraai/east-c-cli).
 ARG EAST_PY_VERSION
+ARG EAST_C_CLI_VERSION
 ENV EAST_PY_VERSION=${EAST_PY_VERSION:-latest}
+ENV EAST_C_CLI_VERSION=${EAST_C_CLI_VERSION:-latest}
 
 # System dependencies: gcc for an extension that builds from source (Cython,
-# numba). Python is not the system's (below). The base's own packages are
-# brought up to date first.
+# numba), and libcurl4, which east-c opens at a program's first fetch and
+# node:22-slim does not ship (see Dockerfile.east-c). Python is not the
+# system's (below). The base's own packages are brought up to date first.
 RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \
     ca-certificates \
     git \
     gcc \
+    libcurl4 \
     && rm -rf /var/lib/apt/lists/*
 
 # uv, for Python and its packages, on every user's PATH
@@ -79,9 +85,10 @@ WORKDIR /workspace
 # (see Dockerfile.e3).
 ARG EAST_PY_CACHEBUST=0
 
-# Copy and run install script (python packages minus datascience). A named
-# release is installed under its pins: the east-py workspace's lock, exported,
-# with its overrides, as the release's published @elaraai/e3-core ships them
+# Copy and run install script (python packages minus datascience, and east-c).
+# A named release's python packages are installed under its pins: the east-py
+# workspace's lock, exported, with its overrides, as the release's published
+# @elaraai/e3-core ships them
 # (e3: a project and its tier resolve the same torch). The script fetches
 # them into /opt/e3, where they stay: the image then holds the build of
 # everything the release was tested with. `latest` is unconstrained, and

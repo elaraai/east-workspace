@@ -257,13 +257,14 @@ is called again over the same drafts, there is no launch: it gives the answer
 again, and re-references what that launch wrote (`touchReachable`). A backend
 that carries a launch to another host carries what it is applied to
 (`MutationTargets`) and its answer (`MutationWritten`). A launch there must be let
-read the collections the delta may change, whole, beside its program's closure,
+read, beside its program's closure, the collections the delta may change, whole,
 since which segments its changes land in is known only once the program has
-run: e3-rack's `mutationClosure` says which those are, and its runner event's
-`mutation` mode carries the launch, though nothing sends that mode yet and a rack
-refuses it by name. A runner's behaviour is e3-web's runner cases and e3-core's
-`execution/mutation-launch.spec.ts`; a record's, the record oracle run over the
-runner (`verify/record-oracle.ts`).
+run, and the object of each index, which says how the launch changes the index.
+What a host sends its containers is `@elaraai/e3-rack/launch`: `mutationClosure`
+lists those objects, and the runner event's `mutation` mode carries the launch,
+which a rack refuses by name. A runner's behaviour is e3-web's runner cases and
+e3-core's `execution/mutation-launch.spec.ts`; a record's, the record oracle run
+over the runner (`verify/record-oracle.ts`).
 
 **A stored change to one collection is a task, whose output is its first input
 changed.** What a load changes of a record's rows, of an index or of a summary

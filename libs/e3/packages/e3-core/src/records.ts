@@ -53,7 +53,7 @@ import {
 } from '@elaraai/e3-types';
 import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult } from './record-apply.js';
 import { deltaMerge, emittedTypeOf, summaryNet } from './record-delta-programs.js';
-import { appliedDelta, executeLaunch, executePatch, type WrittenOf } from './record-launch.js';
+import { appliedDelta, executeLaunch, executePatch, failureOf, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
 import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOutcome } from './record-composite.js';
 import { buildRecordIndexes, owedIndexes, reconciledIndexes } from './record-indexes.js';
@@ -166,16 +166,17 @@ async function readBoundedCommit(storage: StorageBackend, repo: string, hash: st
   }
 }
 
-/** How long a mutation's launch may take, and how much of its stderr a failure
- *  returns. Its program's output is stored as segments and never read whole,
- *  so it has no size cap. */
+/** How long a mutation's launch may take, and how much of its stderr log a
+ *  failure returns. Its program's output is stored as segments and never read
+ *  whole, so it has no size cap. */
 export interface RecordMutateLimits {
   /** The longest the launch may take, in ms: the program, and the apply of the
    *  delta it emits to the record and its indexes, which runs after it
    *  (`TaskRunner.executeMutation`), in a launch of its own where the
    *  program's left it. */
   timeoutMs: number;
-  /** The most of the launch's stderr, in bytes, a failure returns: its tail. */
+  /** The most of the launch's stderr log, in bytes, a failure returns: its tail.
+   *  An error of the launch's own, which comes before it, is returned whole. */
   maxLogBytes: number;
 }
 
@@ -464,7 +465,8 @@ export type MutationOutcome =
   | { kind: 'committed'; commitHash: string; stateHash: string }
   /** Lookup/arity error — nothing ran. */
   | { kind: 'invalid'; message: string }
-  /** The program failed (incl. a body's `$.error`), or the call was aborted. */
+  /** The program, or the launch that ran it, failed (incl. a body's `$.error`),
+   *  or the call was aborted. */
   | { kind: 'failed'; exitCode: number; stderr: string }
   /** The program exceeded its time budget. */
   | { kind: 'timed_out'; ms: number; stderr: string }
@@ -476,7 +478,7 @@ export interface RecordMutateOptions {
   /** Caller identity recorded on the commit (auth principal / `cli:<user>`). */
   actor: string;
   /** How long each launch may take, its program and the apply beside it, and
-   *  how much of its stderr a failure returns; record defaults apply when
+   *  how much of its stderr log a failure returns; record defaults apply when
    *  omitted. */
   limits?: RecordMutateLimits;
   /** Wall-clock budget for CAS retries (default 30s); on expiry returns conflict. */
@@ -984,7 +986,7 @@ async function storeProgram(storage: StorageBackend, repo: string, mutObj: Mutat
  * @param inputs - The unit's input hashes, in the program's parameter order
  * @param run - The time limit, cancellation and verbosity
  * @returns The unit's output hash, or the mutation's outcome when it did not
- *   succeed, with whether the stderr it returns is the tail of a longer log
+ *   succeed, with whether its stderr log is longer than the tail returned
  */
 async function runUnit(
   storage: StorageBackend,
@@ -1057,8 +1059,9 @@ async function withinLimit<T>(run: RunContext, launch: (options: TaskExecuteOpti
 
 /**
  * What a record's program came to, read from its execution. One that did not
- * succeed answers the tail of its stderr log, so a human debugging a
- * hand-written body sees its diagnostics.
+ * succeed answers why ({@link failureOf}): the tail of its stderr log where the
+ * program failed, so a human debugging a hand-written body sees its
+ * diagnostics, and what went wrong before it where the launch did.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -1067,7 +1070,7 @@ async function withinLimit<T>(run: RunContext, launch: (options: TaskExecuteOpti
  * @param result - The execution
  * @param run - The limits and the cancellation it ran under
  * @returns The output's hash, or the mutation's outcome when it did not
- *   succeed, with whether the stderr it returns is the tail of a longer log
+ *   succeed, with whether its stderr log is longer than the tail returned
  */
 async function unitAnswer(
   storage: StorageBackend,
@@ -1079,16 +1082,7 @@ async function unitAnswer(
 ): Promise<{ output: string } | UnitFailure> {
   if (result.state === 'success' && result.outputHash !== undefined) return { output: result.outputHash };
   if (result.cancelled && run.signal?.aborted) return { failure: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
-  let stderr = '';
-  let stderrCut = false;
-  if (result.executionId !== undefined) {
-    const inHash = inputsHash([...inputs]);
-    const { totalSize } = await storage.logs.read(repo, taskHash, inHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
-    const offset = Math.max(0, totalSize - run.limits.maxLogBytes);
-    stderrCut = offset > 0;
-    stderr = (await storage.logs.read(repo, taskHash, inHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
-  }
-  if (stderr === '') stderr = result.error ?? '';
+  const { stderr, cut: stderrCut } = await failureOf(storage, repo, taskHash, inputsHash([...inputs]), result, run.limits.maxLogBytes);
   if (result.cancelled) return { failure: { kind: 'timed_out', ms: run.limits.timeoutMs, stderr }, stderrCut };
   return { failure: { kind: 'failed', exitCode: result.exitCode ?? -1, stderr }, stderrCut };
 }
@@ -1454,7 +1448,7 @@ export function nextVersions(
 }
 
 /** A program's run that did not succeed: the mutation's outcome, and whether
- *  the stderr it returns is the tail of a longer log, cut at the run's log
+ *  its stderr log is longer than the tail returned, cut at the run's log
  *  limit. */
 interface UnitFailure {
   failure: MutationOutcome;
@@ -1858,8 +1852,8 @@ export type RecordDraftLaid =
   /** The draft is invalid against the record (for example, attempting to mutate
    *  an external source of a composite record). */
   | { kind: 'invalid'; message: string }
-  /** The mutation's program failed. `stderrTruncated` says whether `stderr`
-   *  is the tail of a longer log, cut at the run's log limit. */
+  /** The mutation's program failed. `stderrTruncated` says whether its stderr
+   *  log is longer than the tail `stderr` holds, cut at the run's log limit. */
   | { kind: 'failed'; exitCode: number; stderr: string; stderrTruncated: boolean }
   /** The mutation's program was still running when its time ended. */
   | { kind: 'timed_out'; stderr: string; stderrTruncated: boolean }
@@ -1900,7 +1894,7 @@ export type RecordDraftLaid =
  * @param draft - The hash of the mutation's object, as
  *   {@link recordDraftMutation} checked it, and its arguments, each as beast2
  * @param run - How long the program may run and how much of a failure's
- *   stderr is returned, with the caller's cancellation and verbosity
+ *   stderr log is returned, with the caller's cancellation and verbosity
  * @returns The state the draft leaves, or how the draft ended otherwise
  * @throws {Error} When an object the draft names cannot be read
  *

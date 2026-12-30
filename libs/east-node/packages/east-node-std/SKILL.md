@@ -272,8 +272,10 @@ const total = East.function([StringType], IntegerType, ($, path) => {
   construct it, but a fault inside it (`[1,,2]`, `trux`, `"a\q"`) is refused
   at open with the text a read would give. A document nested deeper than 2048
   is refused on every runtime, on the value being read and on junk being
-  skipped past alike — JSON is an untrusted-input boundary. Nothing after the
-  container being iterated is examined.
+  skipped past alike — JSON is an untrusted-input boundary. Opened at `""`,
+  the document must end where its container closes: `more` and `next` refuse
+  anything but white space after it (`expected end of document`). What follows
+  a container at a pointer such as `/data` is not examined.
 - **Strings are validated UTF-8.** A malformed byte sequence (an overlong
   encoding, an encoded surrogate, a byte past U+10FFFF) is `invalid UTF-8 in
   string` — never repaired to U+FFFD, never passed through — and a

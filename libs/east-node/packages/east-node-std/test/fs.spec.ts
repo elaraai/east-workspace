@@ -23,6 +23,7 @@ const TABLE_BLOB = encodeBeast2SegmentsFor(TableType)([0, 10, 20].map((at) => ne
 
 const KEPT_PATH = join(tmpdir(), "kept.txt");
 const KEPT_PATH_AND_NUL = `${KEPT_PATH}\0.tmp`;
+const LINES_PATH = join(tmpdir(), "line-endings.txt");
 
 describeEast("FileSystem platform functions", (test) => {
     Assert.examples(test, { fsWriteAndReadFile: ex.fsWriteAndReadFile, fsAppendFile: ex.fsAppendFile, fsExists: ex.fsExists, fsIsFile: ex.fsIsFile, fsIsDirectory: ex.fsIsDirectory, fsCreateDirectory: ex.fsCreateDirectory, fsReadDirectory: ex.fsReadDirectory, fsDeleteFile: ex.fsDeleteFile, fsWriteAndReadFileBytes: ex.fsWriteAndReadFileBytes, fsOpenBeastDict: ex.fsOpenBeastDict, fsOpenBeastDictForLoop: ex.fsOpenBeastDictForLoop, fsOpenBeastArray: ex.fsOpenBeastArray, fsOpenBeastSet: ex.fsOpenBeastSet, fsOpenBeastIndexless: ex.fsOpenBeastIndexless });
@@ -45,6 +46,19 @@ describeEast("FileSystem platform functions", (test) => {
 
         const content = $.let(FileSystem.readFile(path));
         $(Assert.equal(content, "Line 1\nLine 2\n"));
+    });
+
+    // No runner changes a line ending, whatever the system (python's text files
+    // change both ways unless told not to)
+    test("text keeps its line endings, written, appended and read", $ => {
+        const path = $.const(LINES_PATH);
+        const text = $.const("a\r\nb\rc\nd\r\ne\n");
+
+        $(FileSystem.writeFile(path, "a\r\nb\rc\n"));
+        $(FileSystem.appendFile(path, "d\r\ne\n"));
+
+        $(Assert.equal(FileSystem.readFileBytes(path), text.encodeUtf8()));
+        $(Assert.equal(FileSystem.readFile(path), text));
     });
 
     test("exists returns true for existing files", $ => {
