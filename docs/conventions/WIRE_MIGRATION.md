@@ -2958,9 +2958,10 @@ Each wire changed under this rule, with the kind it is.
   - It gains `changes`, whose program emits changes to a collection's rows, by
     key, which its `merge` folds: they are kept as a `dict`'s entries are, and
     are of any length, where a row is at most 64 MiB. e3 makes these tasks
-    itself too, where it wrote `dict`: a mutation's program, a load's changes,
-    and the launch that applies a delta its program's left. The SDK exports
-    none.
+    itself too, where it wrote `dict`: a mutation's program, the program that
+    works out a load's changes, and the program that hands on a stored delta, in
+    a launch that applies it, where the launch that made the delta did not. The
+    SDK exports none.
   - A task object an earlier SDK exported lacks a case alone, so it reads, and
     runs as it did. An earlier release's gc would take a task object of this one
     for a leaf, and `two-pass-programs-gate` (above), released with it, has every

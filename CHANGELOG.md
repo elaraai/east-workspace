@@ -141,6 +141,10 @@ requests; this file is the record of behaviour. Changes land under
     `Beast2FileWriter`.
   - A task whose `merge` would make a long value short is refused at the long
     value.
+  - A delivery from a file or over a server is read a segment at a time, and a
+    segment of more than 72 MiB is refused before it is read. So a row that
+    makes its segment longer than that is refused by the segment's place in the
+    delivery, and no key is named.
 - **A change is not held to it.** A Save or a load whose rows are within the
   limit commits however long its change is, up to the 1 GiB a frame holds; and a
   `source.load` with `partition` replaces a text of 40 MiB, which failed where a

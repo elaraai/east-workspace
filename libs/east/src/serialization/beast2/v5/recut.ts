@@ -514,8 +514,9 @@ export class Recutter<R extends Beast2SegmentRef> {
     // An encode that threw left its bytes behind; this one starts clean.
     this.scratch.pop();
     const keyLength = this.encodeElement(element, this.scratch);
-    askElement(this.typeValue, this.scratch.toUint8Array(), keyLength);
-    await this.encoded(this.scratch.toUint8Array(), keyLength);
+    const bytes = this.scratch.toUint8Array();
+    askElement(this.typeValue, bytes, keyLength);
+    await this.encoded(bytes, keyLength);
   }
 
   /**

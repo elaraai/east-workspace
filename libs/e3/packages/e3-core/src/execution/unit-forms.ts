@@ -233,7 +233,7 @@ export async function mergeUnitOf(
 ): Promise<Unit> {
   const kind = task.output.kind;
   if (kind.type === 'value' || kind.type === 'array' || kind.type === 'patch') {
-    throw new Error(`a merge unit assembles a set, dict or fold output, and this task's output is ${kind.type}, whose parts no unit merges`);
+    throw new Error(`a merge unit assembles a set, dict, changes or fold output, and this task's output is ${kind.type}, whose parts no unit merges`);
   }
   const { output, files } = outputOf(kind);
   await place(files, stage);

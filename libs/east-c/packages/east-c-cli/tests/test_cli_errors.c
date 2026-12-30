@@ -8,10 +8,11 @@
  *      inputs: the count message with the whole signature, by `run` and by
  *      `exec`;
  *   2. a unit whose output is emitted, around a program with no parameters;
- *   3. (POSIX) a program read from a pipe, whose size cannot be told;
- *   4. (Linux) an output written to a device that is always full, by `-o` or
+ *   3. a merge unit of an array's parts or a value's, which no unit merges;
+ *   4. (POSIX) a program read from a pipe, whose size cannot be told;
+ *   5. (Linux) an output written to a device that is always full, by `-o` or
  *      on stdout — which exited 0 (#2109);
- *   5. a result nested too deeply for the format it is written in, to a file
+ *   6. a result nested too deeply for the format it is written in, to a file
  *      or to stdout — which exited 0, having written nothing (#2106).
  *
  * And (POSIX) the output `-o` creates is no one else's to write: under
@@ -156,21 +157,17 @@ static char *expected_signature(const char *path)
     return sig;
 }
 
-/* Writes a run unit: `program` with no inputs, its output of kind `kind`
- * (value, array or set, or dict or changes with no merge) at `output`, its
- * result to `result`. */
-static bool write_unit(const char *unit_path, const char *program, const char *kind,
-                       const char *output, const char *result)
+/* The type of a unit's work of kind `kind`. */
+static EastType *work_type_of(const char *kind)
 {
-    static const char *unit_names[5] = {"work", "platforms", "threads", "fetch", "result"};
-    static const char *run_names[4] = {"program", "inputs", "output", "decode"};
-    EastType *unit_type = east_unit_type();
-    EastType *work_type = unit_type->data.struct_.fields[0].type;
-    EastType *run_type =
-        work_type->data.variant.cases[east_variant_type_case_idx(work_type, "run")].type;
-    EastType *output_type = run_type->data.struct_.fields[2].type;
-    EastType *decode_type = run_type->data.struct_.fields[3].type;
+    EastType *work_type = east_unit_type()->data.struct_.fields[0].type;
+    return work_type->data.variant.cases[east_variant_type_case_idx(work_type, kind)].type;
+}
 
+/* An output of kind `kind` (value, array or set, or dict or changes with no
+ * merge) at `output`. */
+static EastValue *output_at(const char *kind, const char *output, EastType *output_type)
+{
     EastType *to_type =
         output_type->data.variant.cases[east_variant_type_case_idx(output_type, kind)].type;
     EastValue *to = east_string(output);
@@ -182,11 +179,17 @@ static bool write_unit(const char *unit_path, const char *program, const char *k
     }
     EastValue *out = east_variant_new(kind, to, output_type);
     east_value_release(to);
-    EastValue *run_fields[4] = {east_string(program), east_array_new(&east_string_type), out,
-                                east_variant_new("lazy", east_null(), decode_type)};
-    EastValue *run_value = east_struct_new_owned(run_names, run_fields, 4, run_type);
-    EastValue *work = east_variant_new("run", run_value, work_type);
-    east_value_release(run_value);
+    return out;
+}
+
+/* Writes a unit whose work is `body`, of kind `kind` and taken here, its
+ * result to `result`. */
+static bool write_work(const char *unit_path, const char *kind, EastValue *body, const char *result)
+{
+    static const char *unit_names[5] = {"work", "platforms", "threads", "fetch", "result"};
+    EastType *unit_type = east_unit_type();
+    EastValue *work = east_variant_new(kind, body, unit_type->data.struct_.fields[0].type);
+    east_value_release(body);
     EastValue *fields[5] = {work, east_array_new(&east_string_type), east_integer(1),
                             east_boolean(false), east_string(result)};
     EastValue *unit = east_struct_new_owned(unit_names, fields, 5, unit_type);
@@ -198,6 +201,34 @@ static bool write_unit(const char *unit_path, const char *program, const char *k
     if (f) ok = fclose(f) == 0 && ok;
     byte_buffer_free(bytes);
     return ok;
+}
+
+/* Writes a run unit: `program` with no inputs, its output of kind `kind` at
+ * `output` (output_at), its result to `result`. */
+static bool write_unit(const char *unit_path, const char *program, const char *kind,
+                       const char *output, const char *result)
+{
+    static const char *names[4] = {"program", "inputs", "output", "decode"};
+    EastType *type = work_type_of("run");
+    EastValue *fields[4] = {
+        east_string(program), east_array_new(&east_string_type),
+        output_at(kind, output, type->data.struct_.fields[2].type),
+        east_variant_new("lazy", east_null(), type->data.struct_.fields[3].type)};
+    return write_work(unit_path, "run", east_struct_new_owned(names, fields, 4, type), result);
+}
+
+/* Writes a merge unit of no parts, its output of kind `kind` at `output`
+ * (output_at), its result to `result`. */
+static bool write_merge_unit(const char *unit_path, const char *kind, const char *output,
+                             const char *result)
+{
+    static const char *names[3] = {"parts", "range", "output"};
+    EastType *type = work_type_of("merge");
+    EastValue *fields[3] = {
+        east_array_new(&east_string_type),
+        east_variant_new("none", east_null(), type->data.struct_.fields[1].type),
+        output_at(kind, output, type->data.struct_.fields[2].type)};
+    return write_work(unit_path, "merge", east_struct_new_owned(names, fields, 3, type), result);
 }
 
 static void test_wide_signature(const char *cli, const char *fixtures)
@@ -251,6 +282,26 @@ static void test_emitted_output_without_parameters(const char *cli, const char *
         CHECK(run(cmd) == 1, "emitted output: exec of %s must exit 1 with a result", kinds[i]);
         snprintf(refusal, sizeof(refusal), "a %s output is emitted", kinds[i]);
         CHECK(output_has(refusal), "emitted output: the refusal of %s", kinds[i]);
+        remove("cli_errors_unit.beast2");
+        remove("cli_errors_result.beast2");
+    }
+}
+
+static void test_merge_of_parts_that_do_not_merge(const char *cli)
+{
+    static const char *const refusals[2][2] = {
+        {"array", "exec: an array's parts are concatenated, never merged: a merge unit takes set, "
+                  "dict, changes or fold parts"},
+        {"value", "exec: a value has no parts: a merge unit takes set, dict, changes or fold "
+                  "parts"}};
+    char cmd[4096];
+    snprintf(cmd, sizeof(cmd), "\"%s\" exec cli_errors_unit.beast2", cli);
+    for (size_t i = 0; i < 2; i++) {
+        CHECK(write_merge_unit("cli_errors_unit.beast2", refusals[i][0], "cli_errors_merged",
+                               "cli_errors_result.beast2"),
+              "merge: the unit of %s could not be written", refusals[i][0]);
+        CHECK(run(cmd) == 1, "merge: exec of %s must exit 1 with a result", refusals[i][0]);
+        CHECK(output_has(refusals[i][1]), "merge: the refusal of %s", refusals[i][0]);
         remove("cli_errors_unit.beast2");
         remove("cli_errors_result.beast2");
     }
@@ -381,6 +432,7 @@ int main(int argc, char **argv)
 
     test_wide_signature(cli, fixtures);
     test_emitted_output_without_parameters(cli, fixtures);
+    test_merge_of_parts_that_do_not_merge(cli);
     test_deep_results(cli, fixtures);
 #ifndef _WIN32
     test_program_from_a_pipe(cli, fixtures);

@@ -119,16 +119,27 @@ describe("a task's program as one unit", () => {
     }
   });
 
+  /** The unit that merges two parts of a task whose output is of `kind`. */
+  const mergeOf = (kind: TaskObject['output']['kind']): Promise<Unit> => mergeUnitOf({
+    kind: TASK_OBJECT_KIND, body: variant('east', { program: hashOf('c'), before: [] }), runner: variant('default', null),
+    inputs: [], output: { path: [], kind }, role: variant('data', null), environment: none,
+  }, { platforms: [], decode }, ['part-0.beast2', 'part-1.beast2'], 'range.beast2', 2, false, stage);
+
   it('merges the parts of a split changes task as changes', async () => {
-    const task: TaskObject = {
-      kind: TASK_OBJECT_KIND, body: variant('east', { program: hashOf('c'), before: [] }), runner: variant('default', null),
-      inputs: [], output: { path: [], kind: variant('changes', { merge: some(hashOf('d')) }) }, role: variant('data', null), environment: none,
-    };
-    const unit = await mergeUnitOf(task, { platforms: [], decode }, ['part-0.beast2', 'part-1.beast2'], 'range.beast2', 2, false, stage);
+    const unit = await mergeOf(variant('changes', { merge: some(hashOf('d')) }));
     assert.deepEqual(unit.work, variant('merge', {
       parts: ['part-0.beast2', 'part-1.beast2'], range: some('range.beast2'), output: variant('changes', { dir: 'output', merge: some('merge.beast2') }),
     }));
     assert.deepEqual(placed, new Map([['merge.beast2', hashOf('d')]]));
+  });
+
+  it('merges no parts of a value, an array or a patch, and names the outputs whose parts it does', async () => {
+    for (const kind of [variant('value', null), variant('array', null), variant('patch', { fold: none })]) {
+      await assert.rejects(mergeOf(kind), {
+        message: `a merge unit assembles a set, dict, changes or fold output, and this task's output is ${kind.type}, whose parts no unit merges`,
+      });
+    }
+    assert.equal(placed.size, 0, 'nothing is placed for one');
   });
 });
 

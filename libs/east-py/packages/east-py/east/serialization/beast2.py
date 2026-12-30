@@ -180,6 +180,11 @@ class Beast2ElementWriter:
     write the same bytes for it, however its elements were produced. Memory
     is one open segment. The blob is always self-contained and indexed.
 
+    An element is at most 64 MiB (67,108,864 bytes) of that encoding, before
+    compression, a Dict's key and value together. A longer one is refused by
+    every runtime's writer, by its key in a Dict, and the writer goes on as if
+    it had not been given.
+
     East-c's writer (the east-c CLI's and the emit sink's) does every byte of
     it. Usable as a context manager; :meth:`close` is idempotent.
     """
@@ -205,8 +210,8 @@ class Beast2ElementWriter:
     def add(self, element) -> None:
         """Add one element — for a Dict, a ``(key, value)`` pair. A Set
         element or Dict key that does not ascend strictly from the last is
-        refused, and an element that fails to encode leaves the writer as it
-        was."""
+        refused, and an element that fails to encode, or is longer than 64 MiB,
+        leaves the writer as it was."""
         if self._closed:
             raise ValueError("add() after close()")
         self._core.add(element)
@@ -287,6 +292,10 @@ class Beast2RunSorter:
     key as one element, and at the first spill a table that absorbed fewer
     than two elements a key steps aside.
 
+    An element is at most 64 MiB, as :class:`Beast2ElementWriter`'s is: a
+    longer one is refused as it is added, by its key in a Dict, and values that
+    ``merge`` makes too long together as their run is written.
+
     East-c's sorter does every byte of it, so the runs are the ones east-c
     and TypeScript write for the same elements.
     """
@@ -307,10 +316,11 @@ class Beast2RunSorter:
 
     def add(self, element) -> None:
         """Add one element — for a Dict, a ``(key, value)`` pair. An element
-        that fails to encode, or whose fold in the fold table fails, leaves the
-        sorter as it was; a spill or a run that fails as it is written — a key
-        added twice without a fold, the merge function's error, the sink's —
-        ends the sorter."""
+        that fails to encode, is longer than 64 MiB, or whose fold in the fold
+        table fails, leaves the sorter as it was; a spill or a run that fails
+        as it is written — a key added twice without a fold, the merge
+        function's error, values folded into an element of more than 64 MiB,
+        the sink's error — ends the sorter."""
         self._core.add(element)
 
     def finish(self) -> None:
@@ -391,7 +401,8 @@ def encode_beast2_paged_for(collection_type, *, codec: str = "deflate"):
     rule places them, so the bytes are a function of the value: this runtime,
     east-c and TypeScript write the same blob for it — which is what makes two
     equal values share their segment objects, and a one-row edit re-cut the
-    segments around it. East-c's writer does the whole encode.
+    segments around it. East-c's writer does the whole encode, and refuses an
+    element of more than 64 MiB, as :class:`Beast2ElementWriter` does.
     """
     _check_segmented(collection_type)
 
@@ -3513,8 +3524,9 @@ class Beast2FileWriter:
     the canonical blob for the value its batches add up to — byte-identical
     to :func:`encode_beast2_paged_for` of that value, whatever the batching —
     and segment size is bounded by the cut rule's byte bounds, however wide
-    the rows. Set and Dict batches must continue strictly ascending from the
-    last element written.
+    the rows. A row is at most 64 MiB, and a longer one is refused, as
+    :class:`Beast2ElementWriter` refuses it. Set and Dict batches must continue
+    strictly ascending from the last element written.
 
     Opened by ``open_beast2_file(path, T, mode="w")`` (or use
     :func:`write_beast2_file` for a value you already hold whole). Writer
@@ -3645,7 +3657,8 @@ def write_beast2_file(path, collection_type, value, *, codec: str = "deflate") -
     """Write ``value`` (a collection of the declared type, of any size) to
     ``path`` as one indexed v5 file — the canonical blob for the value, so the
     result pages well and is byte-identical to what every runtime writes for
-    it. One call, no knobs needed.
+    it. One call, no knobs needed. An element of more than 64 MiB is refused,
+    as :class:`Beast2ElementWriter` refuses it.
 
     Args:
         path: The file to create (overwritten if present).
@@ -3697,8 +3710,9 @@ class Beast2ManifestWriter:
     def add(self, element) -> None:
         """Add one element — for a Dict, a ``(key, value)`` pair. A Set
         element or Dict key that does not ascend strictly from the last is
-        refused; an element that fails to encode leaves the writer as it was,
-        and a segment that cannot be written ends it."""
+        refused; an element that fails to encode, or is longer than 64 MiB,
+        leaves the writer as it was, and a segment that cannot be written ends
+        it."""
         if self._closed:
             raise ValueError("add() after close()")
         self._core.add(element)

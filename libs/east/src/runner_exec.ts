@@ -434,9 +434,9 @@ function mergeWork(work: MergeWork, host: Host): void {
       return;
     }
     case "array":
-      throw new Error("exec: an array's parts are concatenated, never merged: a merge unit takes set, dict or fold parts");
+      throw new Error("exec: an array's parts are concatenated, never merged: a merge unit takes set, dict, changes or fold parts");
     case "value":
-      throw new Error("exec: a value has no parts: a merge unit takes set, dict or fold parts");
+      throw new Error("exec: a value has no parts: a merge unit takes set, dict, changes or fold parts");
   }
 }
 

@@ -531,9 +531,10 @@ def _merge_work(step: dict[str, Any], platform_fns: list[PlatformFunction],
     if kind == "array":
         raise ValueError(
             "exec: an array's parts are concatenated, never merged: a merge unit takes set, "
-            "dict or fold parts")
+            "dict, changes or fold parts")
     if kind == "value":
-        raise ValueError("exec: a value has no parts: a merge unit takes set, dict or fold parts")
+        raise ValueError(
+            "exec: a value has no parts: a merge unit takes set, dict, changes or fold parts")
     if kind in ("set", "dict", "changes"):
         merge = None
         if kind != "set" and output["merge"] is not None:

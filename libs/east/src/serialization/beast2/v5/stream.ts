@@ -57,7 +57,7 @@ import {
   type Beast2Index,
 } from "./codec.js";
 import { type Beast2SyncRangeReader, TAG_OR_TERMINATOR_FRAME, bytesReader, isBeast2SyncRangeReader, readExact, readU64LE, readBeast2ExtentsSync } from "./range.js";
-import { SegmentCutter, askElement, decodeBeast2FenceFor } from "./boundary.js";
+import { ELEMENT_MAX_BYTES, SegmentCutter, askElement, decodeBeast2FenceFor } from "./boundary.js";
 import { isBeast2ManifestSource, type Beast2ManifestSource } from "./manifest.js";
 import { decodedWeightFor } from "./weight.js";
 
@@ -663,8 +663,11 @@ export function elementEncoderFor(typeValue: EastTypeValue, sourceMap: SourceMap
 export class Beast2ElementWriter<T extends EastType = EastType> {
   private readonly typeValue: EastTypeValue;
   private readonly kind: SegmentedKind;
-  /** Whether an element may be of any length. */
-  private readonly anyLength: boolean;
+  /** The longest an element may be: any length, where the options say so. What
+   *  is added is compared with it before a view of its bytes is made to ask of
+   *  ({@link askElement}): a view for each small element is a good part of what
+   *  adding one costs. */
+  private readonly longest: number;
   /** The writer of the one blob, when that is the output. */
   private readonly blob: Beast2Writer<T> | null;
   /** The framing of the segment blobs, when those are the output. */
@@ -696,7 +699,7 @@ export class Beast2ElementWriter<T extends EastType = EastType> {
     const typeValue = asTypeValue(type);
     this.typeValue = typeValue;
     this.kind = checkSegmented(typeValue);
-    this.anyLength = options?.anyLength ?? false;
+    this.longest = options?.anyLength ? Infinity : ELEMENT_MAX_BYTES;
     this.orderCmp = orderCmpFor(typeValue, this.kind);
     this.encodeElement = elementEncoderFor(typeValue, options?.sourceMap ?? null);
     const head = headerFor(typeValue, options?.sourceMap ?? null, options?.headerPrefix);
@@ -749,7 +752,7 @@ export class Beast2ElementWriter<T extends EastType = EastType> {
     let keyLength: number;
     try {
       keyLength = this.encodeElement(element, this.open);
-      if (!this.anyLength) askElement(this.typeValue, this.open.toUint8Array().subarray(start), keyLength);
+      if (this.open.size - start > this.longest) askElement(this.typeValue, this.open.toUint8Array().subarray(start), keyLength);
     } catch (err) {
       const kept = this.open.toUint8Array().slice(0, start);
       this.open.pop();
@@ -781,7 +784,7 @@ export class Beast2ElementWriter<T extends EastType = EastType> {
    */
   addEncoded(element: Uint8Array, keyLength: number): void {
     if (this.finished) throw new Error("add() after finish()");
-    if (!this.anyLength) askElement(this.typeValue, element, keyLength);
+    if (element.length > this.longest) askElement(this.typeValue, element, keyLength);
     const start = this.open.size;
     this.open.writeBytes(element);
     this.place(start, keyLength);

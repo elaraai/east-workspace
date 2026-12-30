@@ -1514,9 +1514,10 @@ static EvalResult exec_merge(Exec *exec, const EastUnitStep *step, EastUnitStepR
 {
     if (step->output.kind == EAST_UNIT_ARRAY)
         return eval_error("exec: an array's parts are concatenated, never merged: a merge unit "
-                          "takes set, dict or fold parts");
+                          "takes set, dict, changes or fold parts");
     if (step->output.kind == EAST_UNIT_VALUE)
-        return eval_error("exec: a value has no parts: a merge unit takes set, dict or fold parts");
+        return eval_error("exec: a value has no parts: a merge unit takes set, dict, changes or "
+                          "fold parts");
     char msg[1024];
     EvalResult r = eval_ok(east_null());
     UnitFunction fold = {NULL, NULL};
