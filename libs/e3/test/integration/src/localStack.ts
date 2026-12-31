@@ -325,6 +325,13 @@ export async function ensureLocalStack(): Promise<LocalStack | null> {
   return cached;
 }
 
+/** The npm half alone, which builds no wheel: the registry's address. A step that fails, fails. */
+export async function startNpmStack(): Promise<string> {
+  buildNpmTarballs();
+  await packEastC();
+  return startNpmRegistry();
+}
+
 /**
  * Why the local stack is unavailable — a skip reason, never an empty string.
  *

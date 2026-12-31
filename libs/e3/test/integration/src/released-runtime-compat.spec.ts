@@ -66,6 +66,7 @@ import {
 import { runnerFile } from '@elaraai/e3-core/test';
 import { compareReleases } from '@elaraai/e3-types';
 import { createTestDir, removeTestDir } from './helpers.js';
+import { startNpmStack, stopLocalStack } from './localStack.js';
 
 const WORKSPACE_LIBS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 
@@ -186,7 +187,10 @@ describe('beast2 wire versions — the released @elaraai/east', () => {
 /** The last release whose runners are promised nothing. A bump of
  *  `BEAST2_WRITE_VERSION` ends the promise for each release that does not read
  *  what it writes, and this is then the last of those. */
-const UNPROMISED = '1.0.147';
+const UNPROMISED = '1.0.146';
+
+// For one run of CI: this tree's own packages, under its own version, from the stand-in registry
+process.env['npm_config_@elaraai:registry'] = await startNpmStack();
 
 /** The releases to run: the first whose runners are promised to go on, and the
  *  last, which are one while there is only one, or while npm's list has none
@@ -233,6 +237,7 @@ const OUTPUTS: Readonly<Record<string, readonly [EastType, unknown]>> = {
 describe('a project whose own runners are of a published release, under this e3', {
   skip: PROMISED.length > 0 ? false : `the last release is ${RELEASED_VERSION}, and those after ${UNPROMISED} are promised`,
 }, () => {
+  after(stopLocalStack);
   for (const release of PROMISED) {
     describe(`of ${release}`, () => {
       const home = process.cwd();
