@@ -452,7 +452,7 @@ describe("the store's door", () => {
       assert.equal(writes, 0);
     });
 
-    it('is refused where it describes a segment of its base otherwise, or is cut under another rule, or holds another type', async () => {
+    it('is refused where it describes a segment of its base otherwise, or is cut under another rule, or is of another type or level', async () => {
       const base = await storedTable(tableOf(20_000));
       const manifest = decodeCollectionManifest(readFileSync(await runPatch(base, opsOf(), [])));
       const placed = (): Promise<boolean> => Promise.resolve(true);
@@ -465,9 +465,9 @@ describe("the store's door", () => {
         storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, rule: 'test/as-encoded' }), placed),
         { message: `${patch} was cut under test/as-encoded, not the current ${SEGMENT_RULE_KEYED}` });
       const names = await DatasetSegments.open(storage, repo, await storeCollection(storage, repo, SetType(StringType), [{ elements: ['a'] }]));
-      await assert.rejects(
-        storePatchOutput(storage, repo, base, await storage.objects.read(repo, names.hash), placed),
-        /store: manifest [0-9a-f]{8} holds \.Set .*, not \.Dict /);
+      const another = { message: `${patch} is of another type or level than its base` };
+      await assert.rejects(storePatchOutput(storage, repo, base, await storage.objects.read(repo, names.hash), placed), another);
+      await assert.rejects(storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, level: 1n }), placed), another);
     });
   });
 });

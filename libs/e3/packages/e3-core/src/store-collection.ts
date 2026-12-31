@@ -38,7 +38,8 @@
  * one anew, in a runner's `patch` unit: the segments its operations land in are
  * read, changed and cut again, and the manifest is the one the Writer writes for
  * the value after. What the unit wrote is stored so ({@link storePatchOutput}):
- * the segments it made are placed, and every other is the base's, named again.
+ * the segments it made are placed, every other is the base's, named again, and
+ * the manifest is stored as the runner wrote it.
  *
  * No source is decoded whole: a foreign source is read front to back, and a
  * segment of it larger than the platform's limit is refused before it is read.
@@ -371,7 +372,8 @@ const sameEntry = equalFor(CollectionManifestEntryType);
  * names is carried by reference, with no read and no write, and every other
  * must have been written: one that was not is refused here, before anything
  * names it. The runner's cut is taken as the Writer's, as any stock runner's
- * output is.
+ * output is, and its manifest is stored as the bytes it is, never encoded
+ * again. The header it names is the base's, which the store holds.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -381,9 +383,9 @@ const sameEntry = equalFor(CollectionManifestEntryType);
  * @param place - Stores a segment the job made under the hash it is given,
  *   answering whether the job wrote it
  * @returns The manifest object's hash
- * @throws {Error} When the output is no manifest of the base's type as the
- *   Writer cuts it, it names a segment neither the base nor the job holds, or
- *   it describes a segment of the base otherwise than the base does.
+ * @throws {Error} When the output is no manifest of the base's type and level as
+ *   the Writer cuts it, it names a segment neither the base nor the job holds,
+ *   or it describes a segment of the base otherwise than the base does.
  *
  * @example
  * ```ts
@@ -405,6 +407,10 @@ export async function storePatchOutput(
   const manifest = decodeCollectionManifest(output);
   const cut = manifestCutElsewhere(manifest);
   if (cut !== null) throw new Error(`${patch} was cut ${cut}`);
+  // Its header is its own type's, by the check above: so one header is one type
+  if (manifest.header !== base.manifest.header || manifest.level !== 0n) {
+    throw new Error(`${patch} is of another type or level than its base`);
+  }
   const held = new Map(base.manifest.entries.map((entry) => [entry.hash, entry]));
   const made = new Set<string>();
   for (const entry of manifest.entries) {
@@ -415,7 +421,7 @@ export async function storePatchOutput(
   await eachAtMost([...made], OBJECT_CONCURRENCY, async (hash) => {
     if (!await place(hash)) throw new Error(`${patch} names segment ${hash.slice(0, 8)}, which it did not write and its base does not hold`);
   });
-  return storeCollection(storage, repo, base.manifest.type, [{ stored: computeHash(output), manifest }]);
+  return storage.objects.write(repo, output);
 }
 
 /**

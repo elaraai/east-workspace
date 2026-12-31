@@ -386,6 +386,13 @@ requests; this file is the record of behaviour. Changes land under
   protocol's unit gains a `patch` work and its result a `conflict` outcome,
   neither package-borne nor stored, so a runner of an earlier release refuses
   this release's units.
+- **A Save of a few rows into a large record is faster** (#2161): one row of
+  1,000,000, with nine indexes, took 118 ms on a desktop where it took 170. The
+  runner writes the list of each changed collection's segments, and e3 encoded
+  each a second time, to the same bytes; it stores the runner's now. A load
+  gains where it changes what the record holds. On a store that is not this
+  machine's, a Save makes one call less for each collection it changes.
+  *Wire:* none.
 - **A deploy that stops part way no longer loses the workspace's records**
   (#1998). A deploy removed every dataset ref and then wrote them again, so
   one whose process was killed, whose host ran out of time, or whose store

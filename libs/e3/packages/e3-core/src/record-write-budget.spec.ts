@@ -69,10 +69,11 @@ const timed = process.env.E3_WRITE_ROUNDS === '1';
 
 /** The most calls the write may make: 94 before #1573, 61 since, +1 for
  *  post-commit durable wake, 81 with the delta applied in its program's launch
- *  (#1990), and 78 with the program and the patch one unit's steps (#2100). The
- *  runner leaves each segment it wrote as a file, and each is stored by a call
- *  of its own, 24 of them side by side, where the process stored the same
- *  segments by a few calls of many. */
+ *  (#1990), 78 with the program and the patch one unit's steps (#2100), and 76
+ *  with each manifest the patch wrote stored as it is (#2161). The runner leaves
+ *  each segment it wrote as a file, and each is stored by a call of its own, 24
+ *  of them side by side, where the process stored the same segments by a few
+ *  calls of many. */
 const CALL_BUDGET = 80;
 
 /** The most rounds the write may take: 56 before #1573, 23 since, +1 for
