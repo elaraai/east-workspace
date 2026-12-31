@@ -146,12 +146,12 @@ jobs:
           EAST_SCALE_TESTS: "1"
         run: node --enable-source-maps --test-reporter=spec --test dist/exec-memory.spec.js
 
-  # A record's Saves, each on east-c, on east-node and from a delta kept: one
-  # row of a million read and written in as many segments as one of ten
-  # thousand, and every state held to a rebuild. Then the same record size
-  # loaded, from each kind of source. No runner on east-c holds more for more
-  # rows. The log has each write's time and its launch's memory, by size and by
-  # way.
+  # A record's Saves, each made by one launch, from the delta that launch left,
+  # and by none: one row of a million read and written in as many segments as
+  # one of ten thousand, and every state held to a rebuild. Then the same record
+  # size loaded, from each kind of source. The runner of each Save and of each
+  # load is held to one bound of memory, whatever the size. The log has each
+  # write's time and its launch's memory, by size and by way.
   records:
     name: records
     runs-on: ubuntu-latest

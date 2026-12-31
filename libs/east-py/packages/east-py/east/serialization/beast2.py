@@ -675,9 +675,10 @@ class Beast2File:
     segments are. A scan holds the one it walks. Keyed and row reads keep
     theirs in a cache of up to 256 MiB of decoded weight per file
     (``EAST_PAGED_CACHE_BYTES`` tunes it), which a scan never evicts, and
-    reads in key order keep about two; what they return is frozen, since the
-    cache serves the same segment to the reads after them (#1129;
-    ``v5/SPEC.md``, "The pager's cache").
+    reads in key order keep about two, where none lands more than two segments
+    past the last; what they return is frozen, since the cache serves the same
+    segment to the reads after them (#1129; ``v5/SPEC.md``, "The pager's
+    cache").
 
     Every access decodes at most one segment unless documented otherwise
     (``load()`` decodes them all — into one collection, still one segment of
