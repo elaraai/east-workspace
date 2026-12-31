@@ -2821,6 +2821,11 @@ Each wire changed under this rule, with the kind it is.
   - A set's and a dict's output is always the one manifest directory
     `<dir>/0.beast2`, where it was a directory for each run the runner closed,
     which the host merged with a unit of its own.
+  - `UnitOutputType` gains `changes`, a directory and a merge as a `dict` has
+    (#2142): entries that are no table's rows, but changes to one, or what a
+    later step of the unit makes one of. They are sorted, folded and written as
+    a `dict`'s are, and are of any length, where a row is at most 64 MiB. It
+    sorts after `array`.
   - `UnitOutcomeType` gains `refused`, a delta that says why its write is not
     made, which sorts last; and `UnitResultType` trades `timings` for `steps`:
     for each step begun its timings and the patch jobs that had nothing to
@@ -2963,14 +2968,22 @@ Each wire changed under this rule, with the kind it is.
   between a launcher and the container it starts (e3-rack's `runner-event.ts`),
   loses `fallback`, which said that it had; a launcher of either release reads
   the other's answer.
-- **A task's output can be its first input changed: `TaskOutputKindType` gains
-  `patch` (#2141)** — package-borne, and a task's details; the runner protocol's
-  exit codes, and JSON between a launcher and the container it starts.
+- **A task's output can be its first input changed, or changes to a collection:
+  `TaskOutputKindType` gains `patch` (#2141) and `changes` (#2142)** —
+  package-borne, and a task's details; the runner protocol's exit codes, and JSON
+  between a launcher and the container it starts.
   - `TaskOutputKindType` gains `patch`, whose program emits operations by key: the
     output is the task's first input, a Set or a Dict, as they leave it. Its
     `fold` is the merge its emitted changes are folded into a value with, where
     they are not operations. e3 makes these tasks itself, for what a load and a
     Save's rebase change of a stored collection, and the SDK exports none.
+  - It gains `changes`, whose program emits changes to a collection's rows, by
+    key, which its `merge` folds: they are kept as a `dict`'s entries are, and
+    are of any length, where a row is at most 64 MiB. e3 makes these tasks
+    itself too, where it wrote `dict`: a mutation's program, the program that
+    works out a load's changes, and the program that hands on a stored delta, in
+    a launch that applies it, where the launch that made the delta did not. The
+    SDK exports none.
   - A task object an earlier SDK exported lacks a case alone, so it reads, and
     runs as it did. An earlier release's gc would take a task object of this one
     for a leaf, and `two-pass-programs-gate` (above), released with it, has every

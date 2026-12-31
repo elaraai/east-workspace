@@ -76,6 +76,8 @@ describe('TaskObjectType', () => {
       // A change applied to its first input, and one whose changes are folded with what is there
       { ...base, output: { path: totals, kind: variant('patch', { fold: none }) } },
       { ...base, output: { path: totals, kind: variant('patch', { fold: some('9'.repeat(64)) }) } },
+      // Changes to a table's rows, a mutation's or a load's
+      { ...base, output: { path: totals, kind: variant('changes', { merge: some('d'.repeat(64)) }) } },
       // Functions that run before its program
       {
         ...base,
@@ -229,6 +231,8 @@ describe('TaskObjectType', () => {
       [variant('fold', { zero: 'zero', combine: 'combine' }), ['zero', 'combine'], ['combine']],
       [variant('patch', { fold: none }), [], []],
       [variant('patch', { fold: some('fold') }), ['fold'], ['fold']],
+      [variant('changes', { merge: none }), [], []],
+      [variant('changes', { merge: some('merge') }), ['merge'], ['merge']],
     ];
     for (const [kind, objects, programs] of kinds) {
       assert.deepEqual(outputObjects(kind), objects, kind.type);
@@ -238,8 +242,8 @@ describe('TaskObjectType', () => {
     assert.deepEqual([...new Set(kinds.map(([kind]) => kind.type))].sort(), Object.keys(TaskOutputKindType.cases).sort());
   });
 
-  it('reads a task object exported before an output could be a change to the first input', () => {
-    const { patch: _patch, ...before } = TaskOutputKindType.cases;
+  it('reads a task object exported before an output could be a change to the first input, or changes to rows', () => {
+    const { patch: _patch, changes: _changes, ...before } = TaskOutputKindType.cases;
     const older = encodeBeast2For(StructType({
       ...TaskObjectType.fields, output: StructType({ path: TreePathType, kind: VariantType(before) }),
     }))({ ...base, output: { path: totals, kind: variant('dict', { merge: some('d'.repeat(64)) }) } });

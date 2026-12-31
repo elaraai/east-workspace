@@ -567,7 +567,7 @@ describe('recordLoad, the composite load engine', () => {
       const rows = next();
       await load('plain', ...rows, { on: heard(), ends: 'fenced', beforeCommit: () => Promise.resolve(false) });
       const { asked, inputs, kind, result } = ran[of]!;
-      assert.equal(kind, of === 0 ? 'dict' : 'patch');
+      assert.equal(kind, of === 0 ? 'changes' : 'patch');
       const held = await reached(inputs[0]!);
       const gone = segment ? [...await reached(result.outputHash!)].find((hash) => !held.has(hash) && hash !== result.outputHash) : result.outputHash;
       rmSync(objectPath(repo, gone!));

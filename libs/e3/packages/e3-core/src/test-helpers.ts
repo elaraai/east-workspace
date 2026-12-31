@@ -19,9 +19,9 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { pack as tarPack } from 'tar-stream';
 import {
-  DateTimeType, StringType, carveBeast2, compareFor, encodeBeast2For, encodeBeast2FenceFor, encodeBeast2SegmentsFor, isVariant, openBeast2PagesFor,
-  parseFor, printType, readBeast2Extents, readBeast2Type, segmentKeyTypeOf, toEastTypeValue, variant, type EastType, type EastTypeValue,
-  type ValueTypeOf,
+  Beast2ManifestWriter, DateTimeType, StringType, carveBeast2, compareFor, encodeBeast2For, encodeBeast2FenceFor, encodeBeast2SegmentsFor, isVariant,
+  openBeast2PagesFor, parseFor, printType, readBeast2Extents, readBeast2Type, segmentKeyTypeOf, toEastTypeValue, variant, type EastType,
+  type EastTypeValue, type ValueTypeOf,
 } from '@elaraai/east';
 import type { PartRunner } from '@elaraai/e3';
 import {
@@ -126,6 +126,35 @@ export async function storeSegmentsOf(storage: StorageBackend, repo: string, blo
     header: await storage.objects.write(repo, blob.subarray(0, extents.prefixEnd)),
     entries,
   }));
+}
+
+/**
+ * Stores a collection as the Writer cuts it, with no element asked how long it
+ * is: one that holds a longer row than a row may be, as an e3 from before the
+ * limit stored it, or changes to a table's rows.
+ *
+ * @remarks
+ * The manifest is the one the store's door writes for the same value, where the
+ * door takes it: every element within the limit.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param type - the collection type (Array, Set or Dict)
+ * @param elements - its elements in canonical order (`[key, value]` pairs, for a
+ *   Dict)
+ * @returns the manifest's hash
+ */
+export async function storeOfAnyLength(storage: StorageBackend, repo: string, type: EastType | EastTypeValue, elements: Iterable<unknown>): Promise<string> {
+  const objects: Uint8Array[] = [];
+  let manifest!: Uint8Array;
+  const writer = new Beast2ManifestWriter(type, {
+    object: (_hash, bytes) => { objects.push(bytes); },
+    manifest: (bytes) => { manifest = bytes; },
+  }, { anyLength: true });
+  for (const element of elements) writer.add(element as never);
+  writer.finish();
+  await storage.objects.writeMany(repo, objects);
+  return storage.objects.write(repo, manifest);
 }
 
 /** The key an attempt's log is held under. */

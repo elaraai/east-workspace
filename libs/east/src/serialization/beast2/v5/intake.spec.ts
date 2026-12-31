@@ -25,8 +25,9 @@ import { readBeast2Extents } from "./geometry.js";
 import { Beast2ElementWriter, elementEncoderFor, encodeBeast2PagedFor, encodeBeast2SegmentsFor } from "./stream.js";
 import { Beast2ManifestWriter } from "./manifest-writer.js";
 import { decodeCollectionManifest } from "./manifest.js";
-import { RUN_MAX_BYTES } from "./runs.js";
+import { ELEMENT_MAX_BYTES, SEGMENT_READ_MAX_BYTES } from "./boundary.js";
 import { Beast2IntakeError, intakeBeast2For, type Beast2IntakeOptions } from "./intake.js";
+import { longestSegment, segmented, tooLong, wideCases } from "./segmented.spec.fixtures.js";
 
 /** A manifest directory: the manifest, and the objects it names. */
 type Directory = { manifest: Uint8Array | null; objects: Map<string, Uint8Array> };
@@ -201,11 +202,41 @@ describe("intakeBeast2For", () => {
   test("refuses a segment larger than one is read in, before reading it", () => {
     const Names = ArrayType(StringType);
     const head = new Beast2ElementWriter(Names, { segment: () => {} }).header;
-    const blob = new Uint8Array([...head, ...bytesOf((w) => { w.writeVarint(1); w.writeVarint(RUN_MAX_BYTES + 1); w.writeVarint(1); w.writeUint8(0); })]);
-    refused(Names, blob,
-      `intake: segment 0 of the delivery, at offset ${head.length}, holds ${RUN_MAX_BYTES + 1} bytes, more than the ${RUN_MAX_BYTES} a segment is read in — ` +
-      "write it again with a current Writer, whose segments stay under 8388608 bytes: it was encoded whole, or cut by an older Writer that bounded a segment by its element count alone");
+    const blob = new Uint8Array([...head, ...bytesOf((w) => { w.writeVarint(1); w.writeVarint(SEGMENT_READ_MAX_BYTES + 1); w.writeVarint(1); w.writeUint8(0); })]);
+    refused(Names, blob, segmentTooLong(0, head.length));
   });
+
+  /** The refusal of segment `n`, at `offset`, that is a byte longer than one is
+   *  read in. */
+  const segmentTooLong = (n: number, offset: number): string =>
+    `intake: segment ${n} of the delivery, at offset ${offset}, holds 75497474 bytes, more than the 75497473 a segment is read in — ` +
+    "it was encoded whole, or cut by an older Writer that bounded a segment by its element count alone: write it again with a current Writer. " +
+    "Or an element in it holds more than the 67108864 bytes one may";
+
+  for (const c of wideCases) {
+    test(`takes a segment as long as the cut rule makes one, ending with ${c.name} of the limit, and refuses one a byte longer`, () => {
+      const longest = longestSegment(c, ELEMENT_MAX_BYTES);
+      const taken = take(c.type, segmented(c.type, longest, 128, "none"));
+      const expected = writersDirectory(c.type, longest);
+      assert.equal(taken.rows, 128);
+      assert.equal(taken.rewritten, 0);
+      assert.ok(Buffer.compare(taken.manifest!, expected.manifest!) === 0, "the Writer's manifest, which names each object by its hash");
+      assert.deepEqual([...taken.objects.keys()], [...expected.objects.keys()]);
+
+      const over = segmented(c.type, longestSegment(c, ELEMENT_MAX_BYTES + 1), 128, "none");
+      refused(c.type, over, segmentTooLong(0, readBeast2Extents(over).offsets[0]!));
+    });
+
+    test(`refuses ${c.name} longer than one may be in a segment that is read, as the Writer does`, () => {
+      const delivery = segmented(c.type, [c.at(0, 8), c.at(1, ELEMENT_MAX_BYTES + 1), c.at(2, 8)], 128, "none");
+      let manifest: Uint8Array | null = null;
+      assert.throws(() => intakeBeast2For(c.type)({ size: delivery.length, read: (offset, length) => delivery.subarray(offset, offset + length) }, {
+        object: () => {},
+        manifest: (bytes) => { manifest = bytes; },
+      }), tooLong(c.named(1), ELEMENT_MAX_BYTES + 1));
+      assert.equal(manifest, null);
+    });
+  }
 
   test("refuses a delivery that is not a collection of the declared type", () => {
     refused(Table, new Uint8Array([1, 2, 3]), "intake: the delivery is not a beast2 blob of version 4 or 5");

@@ -887,8 +887,11 @@ cdef extern from "east/unit.h":
         EAST_UNIT_DICT
         EAST_UNIT_FOLD
 
+    # `changes` marks a dict whose entries are no table's rows, and may be of
+    # any length.
     ctypedef struct EastUnitOutput:
         EastUnitOutputKind kind
+        bint changes
         char *path
         char *merge
         char *zero

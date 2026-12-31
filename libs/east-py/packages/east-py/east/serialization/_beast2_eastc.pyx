@@ -1470,7 +1470,8 @@ cdef dict _py_unit_step(const _eastc.EastUnitStep* step):
         "type": _py_path(step.type),
         "segments": (step.segments_from, step.segments_to) if step.has_segments else None,
         "output": {
-            "kind": _UNIT_OUTPUT_KINDS[<int>step.output.kind],
+            # east-c reads a changes output as a dict's, marked.
+            "kind": "changes" if step.output.changes else _UNIT_OUTPUT_KINDS[<int>step.output.kind],
             "path": _py_path(step.output.path),
             "merge": _py_path(step.output.merge),
             "zero": _py_path(step.output.zero),
@@ -1679,10 +1680,11 @@ cdef class _UnitSinkCore:
     """Owner of one east-c unit sink (east/unit.h): where a running program's
     emitted output goes.
 
-    ``kind`` is the output's kind — ``array``, ``set``, ``dict`` or ``fold``;
-    ``emit_types`` the emit parameter's argument types; ``path`` the output's
-    directory, or a fold's file. A dict's equal keys fold with ``merge``, a
-    compiled ``(K, V, V) -> V``; a fold folds every emitted value into an
+    ``kind`` is the output's kind — ``array``, ``set``, ``dict``, ``changes`` or
+    ``fold``; ``emit_types`` the emit parameter's argument types; ``path`` the
+    output's directory, or a fold's file. A dict's equal keys fold with
+    ``merge``, a compiled ``(K, V, V) -> V``, and so do changes', which are
+    written as a dict is, of any length; a fold folds every emitted value into an
     accumulator with ``combine``, a compiled ``(T, T) -> T``, starting at
     ``zero``. A collection that holds functions is written under
     ``program``'s source map, the compiled program emitting it, so its
@@ -1706,7 +1708,8 @@ cdef class _UnitSinkCore:
         cdef bytes c_path = _c_path(path)
         cdef _eastc.EastUnitOutput output
         memset(&output, 0, sizeof(output))
-        cdef int kind_index = _UNIT_OUTPUT_KINDS.index(kind)
+        output.changes = kind == "changes"
+        cdef int kind_index = _UNIT_OUTPUT_KINDS.index("dict" if output.changes else kind)
         output.kind = <_eastc.EastUnitOutputKind>kind_index
         output.path = <char*>c_path
         cdef _eastc.EastCompiledFn* merge_fn = NULL
@@ -1788,10 +1791,10 @@ cdef class _UnitSinkCore:
 
 def _unit_merge_parts(object parts, object path, str kind, object range_path=None,
                       object merge=None):
-    """A merge's set or dict ``parts`` merged into one,
+    """A merge's set, dict or changes ``parts`` merged into one,
     ``<path>/0.beast2`` — east-c's ``east_unit_merge_parts``: a key several
     parts hold collapses (a set) or folds with ``merge``, a compiled
-    ``(K, V, V) -> V`` (a dict), in part order, over the keys in the
+    ``(K, V, V) -> V`` (a dict and changes), in part order, over the keys in the
     ``range_path`` file's ``[from, to)`` when there is one. Raises ValueError
     with east-c's message."""
     _ensure_eastc_runtime()
@@ -1812,6 +1815,7 @@ def _unit_merge_parts(object parts, object path, str kind, object range_path=Non
     step.num_inputs = n
     step.range = <char*>c_range if range_path is not None else NULL
     step.output.kind = _eastc.EAST_UNIT_SET if kind == "set" else _eastc.EAST_UNIT_DICT
+    step.output.changes = kind == "changes"
     step.output.path = <char*>c_dir
     cdef _eastc.EastCompiledFn* merge_fn = NULL
     if merge is not None:

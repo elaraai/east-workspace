@@ -108,7 +108,7 @@ ByteBuffer *east_beast2_encode_v5(EastValue *value, EastType *type, int32_t code
 // self-contained, INDEXED blob out, written through the element writer below
 // — so its segments fall where the content-defined cut rule places them, and
 // the bytes are a function of the value. Returns NULL on failure (message via
-// east_builtin_get_error).
+// east_builtin_get_error), an element longer than one may be among them.
 ByteBuffer *east_beast2_encode_paged(EastValue *value, EastType *type, int32_t codec_id);
 
 // The content-defined cut rule's pinned bounds (v5/SPEC.md, "Segmentation
@@ -124,6 +124,18 @@ ByteBuffer *east_beast2_encode_paged(EastValue *value, EastType *type, int32_t c
 #define EAST_BEAST2_SEGMENT_MIN_BYTES (64u * 1024u)
 #define EAST_BEAST2_SEGMENT_TARGET_BYTES (1024u * 1024u)
 #define EAST_BEAST2_SEGMENT_MAX_BYTES (8u * 1024u * 1024u)
+
+// The longest an element of a collection may be, in its canonical bytes (a
+// Dict's pair: its key and its value). Whoever makes a longer one is told so as
+// it is made: the element writer and the run sorter below refuse it.
+#define EAST_BEAST2_ELEMENT_MAX_BYTES (64u * 1024u * 1024u)
+// The most logical bytes a segment the cut rule makes of such elements holds:
+// its count, fewer than SEGMENT_MAX_BYTES before its last element, and that
+// element. A count is at most SEGMENT_MAX_COUNT, whose varint is two bytes. What
+// reads a segment's elements one at a time (east_beast2_intake) reads one of
+// this many bytes, and refuses a longer one.
+#define EAST_BEAST2_SEGMENT_READ_MAX_BYTES                                                         \
+    (2u + (EAST_BEAST2_SEGMENT_MAX_BYTES - 1u) + EAST_BEAST2_ELEMENT_MAX_BYTES)
 
 // The rule ids a manifest records for the segments it names: the hash, the
 // bounds, and the version of the table above. A change to any of them is a
@@ -174,7 +186,10 @@ size_t east_beast2_segment_starts(EastValue *collection, EastType *type, size_t 
 // aliasing per root element, so the output is pageable and an element's
 // bytes depend on the element alone (the default for paging). Where the
 // segments fall is the caller's choice here; a stored collection is written
-// through the element writer below, which cuts where the rule says.
+// through the element writer below, which cuts where the rule says. Nor is an
+// element's length asked: a segment of more than
+// EAST_BEAST2_SEGMENT_READ_MAX_BYTES, whatever it holds, decodes whole only, and
+// cannot be read a row at a time, nor taken in by e3.
 typedef struct Beast2StreamWriter Beast2StreamWriter;
 Beast2StreamWriter *east_beast2_writer_new(EastType *type, int32_t codec_id, bool self_contained,
                                            bool with_index);
@@ -212,7 +227,9 @@ void east_beast2_writer_set_parallel(Beast2StreamWriter *w, bool parallel);
 // add_encoded() takes an element already in its canonical bytes — for a Dict
 // the key's bytes then the value's, `key_len` the key's length; for a Set the
 // whole element; ignored for an Array — whose order is the caller's to keep.
-// An add that fails leaves the writer as it was, with the message posted.
+// Each refuses an element longer than EAST_BEAST2_ELEMENT_MAX_BYTES, naming a
+// Dict's pair by its key. An add that fails leaves the writer as it was, with
+// the message posted.
 typedef struct Beast2ElementWriter Beast2ElementWriter;
 Beast2ElementWriter *east_beast2_element_writer_new(EastType *type, int32_t codec_id);
 // The same, the header holding `source_map` (the writer takes a reference;
@@ -340,10 +357,11 @@ void east_beast2_run_sorter_set_parallel(Beast2RunSorter *s, bool parallel);
 // program's, so they keep their lines. Only before the first element.
 void east_beast2_run_sorter_set_source_map(Beast2RunSorter *s, EastSourceMap *source_map);
 // add() takes a Set element, add_pair() a Dict's key and value. An element
-// that fails to encode, or whose fold in the fold table fails, leaves the
-// sorter as it was; a spill or a run that fails as it is written — a key added
-// twice without a fold, the merge function's error, the sink's — ends the
-// sorter. False with the message posted.
+// that fails to encode or is longer than EAST_BEAST2_ELEMENT_MAX_BYTES, or whose
+// fold in the fold table fails, leaves the sorter as it was; a spill or a run
+// that fails as it is written — a key added twice without a fold, the merge
+// function's error, an entry it made longer than one may be, the sink's — ends
+// the sorter. False with the message posted.
 bool east_beast2_run_sorter_add(Beast2RunSorter *s, EastValue *element);
 bool east_beast2_run_sorter_add_pair(Beast2RunSorter *s, EastValue *key, EastValue *value);
 // Spills the fold table, and writes the open run, if it holds anything.
@@ -700,8 +718,10 @@ bool east_beast2_write_manifest_dir_with_source_map(EastValue *value, EastType *
 // assembler's to check. Each segment's rows are walked by their type without a
 // decode: a segment whose rows are the Writer's bytes is carried as they
 // stand; one the decoder reads is decoded and written again row by row; any
-// other is refused. False with the refusal posted, in the words every runner
-// uses, leaving no manifest. `parallel` frames on a pool. `stats`, when given,
+// other is refused, and so is one of more than
+// EAST_BEAST2_SEGMENT_READ_MAX_BYTES, before it is read, and a row longer than
+// EAST_BEAST2_ELEMENT_MAX_BYTES. False with the refusal posted, in the words
+// every runner uses, leaving no manifest. `parallel` frames on a pool. `stats`, when given,
 // says what it came to.
 typedef struct {
     size_t rows;      // rows taken in: elements, or a Dict's pairs

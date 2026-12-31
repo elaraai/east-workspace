@@ -169,6 +169,9 @@ export interface UnitMergeOptions {
    *  parts than are read at once: made then, and removed once the merge is
    *  done. It must hold nothing. */
   runs?: string;
+  /** The entries are no table's rows, and may be of any length: a `changes`
+   *  output's. */
+  anyLength?: boolean;
 }
 
 /** One of what a merge reads: a part it was given, or what it, or the sorter
@@ -257,7 +260,7 @@ export interface UnitPart {
   finish(): void;
 }
 
-/** How a part folds equal keys, and what it is written under. */
+/** How a part folds equal keys, what it is written under, and what it takes. */
 export interface UnitPartOptions {
   /** A Dict's: equal keys fold with it, in the order they were added. */
   merge?: UnitMergeFunction;
@@ -265,12 +268,16 @@ export interface UnitPartOptions {
   union?: boolean;
   /** The source map a collection holding functions is written under. */
   sourceMap?: SourceMap | null;
+  /** The entries are no table's rows, and may be of any length: a `changes`
+   *  output's. */
+  anyLength?: boolean;
 }
 
 /**
- * Opens the one part a set or a dict output is written as, the manifest
- * directory `<dir>/0.beast2`: elements go in in any order, and out comes the
- * sorted collection, its equal keys folded — the empty one when none went in.
+ * Opens the one part a set, a dict or a changes output is written as, the
+ * manifest directory `<dir>/0.beast2`: elements go in in any order, and out
+ * comes the sorted collection, its equal keys folded — the empty one when none
+ * went in.
  *
  * @remarks
  * A RunSorter takes the elements, and what it holds is bounded: it closes a run
@@ -284,18 +291,22 @@ export interface UnitPartOptions {
  * @param io - the unit's files
  * @param dir - the output's directory, which must hold nothing
  * @param type - the collection's type
- * @param options - the fold and the source map
+ * @param options - the fold, the source map, and whether an element may be of
+ *   any length
  * @returns the part
  * @throws {Error} When either directory holds anything already; as an element
  *   goes in, or as the part is written, when it cannot be encoded, a key
  *   repeats without a fold, or the fold throws.
+ * @throws {EastError} When an element is longer than `ELEMENT_MAX_BYTES`, as it
+ *   goes in or as the fold made it, unless the part takes any length. The part
+ *   is as it was before an element refused as it went in.
  */
 export function openUnitPart(io: UnitIO, dir: string, type: EastTypeValue, options: UnitPartOptions): UnitPart {
   const part = `${outputDirectory(io, dir)}/0.beast2`;
   const runs = `${dir}.runs`;
-  const { merge, union, sourceMap } = options;
+  const { merge, union, sourceMap, anyLength = false } = options;
   const fold = { ...(merge !== undefined && { merge }), ...(union !== undefined && { union }) };
-  const written = { parallel: true, sourceMap: isDataTypeValue(type) ? null : sourceMap ?? null };
+  const written = { parallel: true, sourceMap: isDataTypeValue(type) ? null : sourceMap ?? null, anyLength };
   const kept: string[] = [];
   const sorter = new Beast2RunSorter(type, (run, last) => {
     if (run === 0 && last) return manifestDirectory(io, part);
@@ -475,6 +486,7 @@ export function mergeUnitParts(
     to: range.to,
     // Frames deflate on worker threads, where the host has them (#763).
     parallel: true,
+    anyLength: options.anyLength ?? false,
     ...(!isDataTypeValue(type) && { sourceMap: loadUnitPartSourceMap(io, parts[0]!) }),
   }, runs);
 }

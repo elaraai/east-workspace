@@ -40,7 +40,7 @@ of `run`. The unit file names the work — a program to run over its inputs,
 the parts of an output to merge, a delivered collection to take in, or stored
 collections to patch — with the platforms, the threads the runner
 may use, the output's kind (a value the program returns, or an array, set,
-dict or fold it emits into), and where to write the output and a typed
+dict, changes or fold it emits into), and where to write the output and a typed
 result: the outcome (`ok`, `failed` with the message and its source
 locations, `conflict` for a patch whose operations its base refuses, or
 `refused` for one whose delta says why its write is not to be made), the
@@ -64,7 +64,9 @@ An array, a set and a dict are each written as the one manifest directory
 `<dir>/0.beast2`, the empty one when nothing was emitted. A set's or a dict's
 entries may be emitted in any order: they are sorted within a fixed share of
 memory, and what is past it is kept as sorted runs in `<dir>.runs/`, at most 32
-of them read at once as they are merged, and removed.
+of them read at once as they are merged, and removed. Changes are written as a
+dict is, and are of any length, where an element of any other output that is a
+collection is at most 64 MiB.
 
 A **patch** unit changes stored Sets and Dicts, a job each: a job names the
 collection's manifest, the operations by key — what a patch of the collection

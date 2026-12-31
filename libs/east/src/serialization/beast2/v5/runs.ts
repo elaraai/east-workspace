@@ -43,6 +43,7 @@ import { SourceMap } from "../../../location.js";
 import { buildPlatformContext } from "../shared.js";
 import { asTypeValue } from "./type-section.js";
 import { type V5EncodeContext, buildV5Decoder, buildV5Encoder, createV5EncodeContext } from "./codec.js";
+import { ELEMENT_MAX_BYTES, askElement } from "./boundary.js";
 import { Beast2ElementWriter, type Beast2ElementOf, type Beast2ElementWriterOptions } from "./stream.js";
 import { Beast2ManifestWriter, type Beast2ManifestSink } from "./manifest-writer.js";
 
@@ -200,6 +201,8 @@ export class Beast2RunSorter<T extends EastType = EastType> {
   private readonly kind: "Set" | "Dict";
   private readonly openRun: (run: number, last: boolean) => Beast2RunSink | Beast2ManifestSink;
   private readonly writerOptions: Beast2ElementWriterOptions;
+  /** The longest an element may be, as {@link Beast2ElementWriter} holds it. */
+  private readonly longest: number;
   private readonly merge: ((key: any, acc: any, value: any) => any) | null;
   private readonly union: boolean;
   private readonly cmp: (a: unknown, b: unknown) => number;
@@ -268,6 +271,7 @@ export class Beast2RunSorter<T extends EastType = EastType> {
     this.kind = typeValue.type;
     this.openRun = openRun;
     this.writerOptions = writerOptions;
+    this.longest = writerOptions.anyLength ? Infinity : ELEMENT_MAX_BYTES;
     this.merge = merge ?? null;
     this.union = union ?? false;
     this.ctx = createV5EncodeContext(writerOptions.sourceMap ?? null, true);
@@ -336,6 +340,10 @@ export class Beast2RunSorter<T extends EastType = EastType> {
    *   a key repeats without a fold or the merge function throws, and as the
    *   table spills, when the merge function throws, each of which leaves the
    *   sorter failed; and once it has failed.
+   * @throws {EastError} When the element is longer than one may be
+   *   (`ELEMENT_MAX_BYTES`, in `boundary.ts`), which leaves the sorter as it
+   *   was; and as a run is written, when a merge made an entry so, which leaves
+   *   it failed.
    */
   add(element: Beast2ElementOf<T>): void {
     if (this.failed) throw new Error(FAILED);
@@ -352,6 +360,7 @@ export class Beast2RunSorter<T extends EastType = EastType> {
     let keyLength: number;
     try {
       keyLength = this.encodeElement(element, this.buffer);
+      if (this.buffer.size - start > this.longest) askElement(this.typeValue, this.buffer.toUint8Array().subarray(start), keyLength);
     } catch (err) {
       const kept = this.buffer.toUint8Array().slice(0, start);
       this.buffer.pop();
@@ -405,7 +414,8 @@ export class Beast2RunSorter<T extends EastType = EastType> {
   /** Folds one element into the fold table — first spilling it when the
    *  element's key is new and would take it past a bound — or, once the table
    *  has stepped aside, adds it to the open run. An element that fails to
-   *  encode, or whose fold throws, leaves the sorter as it was. */
+   *  encode or is longer than one may be, or whose fold throws, leaves the
+   *  sorter as it was. */
   private addToTable(element: unknown): void {
     const scratch = this.scratch;
     scratch.pop();
@@ -414,6 +424,7 @@ export class Beast2RunSorter<T extends EastType = EastType> {
     let keyLength: number;
     try {
       keyLength = this.encodeElement(element, scratch);
+      if (scratch.size > this.longest) askElement(this.typeValue, scratch.toUint8Array(), keyLength);
     } catch (err) {
       scratch.pop();
       throw err;

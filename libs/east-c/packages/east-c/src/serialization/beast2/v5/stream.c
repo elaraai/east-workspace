@@ -616,6 +616,7 @@ struct Beast2ElementWriter {
     B2V5Cutter cutter;
     EastValue *last_key; /* retained; the last Set element / Dict key added */
     bool finished;
+    bool any_length; /* an element may be of any length */
     /* Segment output: each segment goes to `sink` as a standalone blob under
      * `header` rather than into the stream's one blob. sink.segment is NULL
      * for a blob writer. */
@@ -712,6 +713,11 @@ void east_beast2_element_writer_set_parallel(Beast2ElementWriter *w, bool parall
         east_beast2_writer_set_parallel(w->stream, parallel);
     else if (!w->pool)
         w->parallel = parallel;
+}
+
+void b2v5_element_writer_set_any_length(Beast2ElementWriter *w, bool any_length)
+{
+    if (w) w->any_length = any_length;
 }
 
 size_t b2v5_element_writer_peak_inflight(const Beast2ElementWriter *w)
@@ -945,9 +951,6 @@ static bool element_writer_ascends(Beast2ElementWriter *w, EastValue *key)
     return false;
 }
 
-/* Encodes `head` (an Array/Set element or a Dict key) and, for a Dict,
- * `value` as one element of the open segment. A failed encode takes its
- * partial bytes back, leaving the writer as it was. */
 /* Whether the writer takes another element: not once finished, and not once a
  * segment has failed to write. */
 static bool element_writer_open(Beast2ElementWriter *w)
@@ -963,6 +966,9 @@ static bool element_writer_open(Beast2ElementWriter *w)
     return true;
 }
 
+/* Encodes `head` (an Array/Set element or a Dict key) and, for a Dict,
+ * `value` as one element of the open segment. A failed encode, or an element
+ * longer than one may be, takes its bytes back, leaving the writer as it was. */
 static bool element_writer_encode(Beast2ElementWriter *w, EastValue *head, EastValue *value)
 {
     if (!element_writer_open(w)) return false;
@@ -987,6 +993,11 @@ static bool element_writer_encode(Beast2ElementWriter *w, EastValue *head, EastV
     if (w->ctx.failed) {
         w->open->len = start;
         w->ctx.failed = false;
+        return false;
+    }
+    if (!w->any_length &&
+        !b2v5_element_asked(w->type, w->open->data + start, w->open->len - start, key_len)) {
+        w->open->len = start;
         return false;
     }
     if (w->type->kind != EAST_TYPE_ARRAY) {
@@ -1022,6 +1033,7 @@ bool east_beast2_element_writer_add_encoded(Beast2ElementWriter *w, const uint8_
 {
     if (!w || (!element && len > 0)) return false;
     if (!element_writer_open(w)) return false;
+    if (!w->any_length && !b2v5_element_asked(w->type, element, len, key_len)) return false;
     size_t start = w->open->len;
     byte_buffer_write_bytes(w->open, element, len);
     if (byte_buffer_failed(w->open)) {

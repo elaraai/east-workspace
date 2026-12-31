@@ -927,8 +927,8 @@ async function resolveMutation(
 
 /**
  * The task object a mutation's program runs as: the delta program, into a
- * `dict` output — or, for a record whose collection has no delta addressed by
- * key, the reducer, into the new state. Its inputs are the state and each
+ * `changes` output — or, for a record whose collection has no delta addressed
+ * by key, the reducer, into the new state. Its inputs are the state and each
  * argument, unnamed, so it is the same object for every attempt.
  *
  * @param mutObj - The mutation
@@ -944,7 +944,7 @@ function programTask(mutObj: MutationObject, argCount: number, merge: option<str
     body: variant('east', { program: whole ? mutObj.bodyIr : mutObj.programIr, before: mutObj.before }),
     runner: mutObj.runner,
     inputs: Array.from({ length: 1 + argCount }, () => ({ path: [], index: none, source: none, partition: none })),
-    output: { path: [], kind: whole ? variant('value', null) : variant('dict', { merge }) },
+    output: { path: [], kind: whole ? variant('value', null) : variant('changes', { merge }) },
     role: variant('data', null),
     environment: none,
   });

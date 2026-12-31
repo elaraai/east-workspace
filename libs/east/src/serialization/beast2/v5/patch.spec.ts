@@ -41,6 +41,7 @@ import { buildV5Encoder, createV5EncodeContext } from "./codec.js";
 import {
   Beast2ElementWriter,
   Beast2SegmentError,
+  ELEMENT_MAX_BYTES,
   SEGMENT_MAX_BYTES,
   SEGMENT_MAX_COUNT,
   SEGMENT_MIN_BYTES,
@@ -65,6 +66,7 @@ import {
   type Beast2Segment,
   type Beast2SegmentRef,
 } from "../index.js";
+import { tooLong, wideCases } from "./segmented.spec.fixtures.js";
 
 // =============================================================================
 // The harness
@@ -556,6 +558,80 @@ describe("beast2 v5 patch: a collection that changes shape", () => {
     ], stringOrder);
     const { expected } = await check(WideType, before, ops, { codec: "none" });
     assert.ok(expected.some((segment) => segment.logicalBytes > SEGMENT_MAX_BYTES), "a segment that holds it is past the rule's most bytes");
+  });
+});
+
+describe("beast2 v5 patch: a collection that holds an element longer than one may be", () => {
+  const LONGER = ELEMENT_MAX_BYTES + 1;
+  const blobDiff = diffFor(BlobType) as (a: Uint8Array, b: Uint8Array) => unknown;
+  type Entry = readonly [key: unknown, op: unknown];
+
+  for (const c of wideCases.filter(({ type }) => type.type !== "Array")) {
+    const dict = c.type.type === "Dict";
+    const keyOf = (element: unknown): unknown => dict ? (element as [string, Uint8Array])[0] : element;
+    const compare = compareFor(segmentKeyTypeOf(c.type)!) as (a: unknown, b: unknown) => number;
+    const valueOf = (elements: readonly unknown[]): unknown =>
+      dict ? new SortedMap(elements as [string, Uint8Array][], compare) : new SortedSet(elements, compare);
+    /** Nine elements of 200 KiB, the longer one, and seven more. */
+    const LONG = 9;
+    const elements = (): unknown[] => Array.from({ length: 17 }, (_, i) => c.at(2 * i, i === LONG ? LONGER : 200 * 1024));
+
+    const removal = (element: unknown): Entry => [keyOf(element), variant("delete", dict ? (element as [string, Uint8Array])[1] : null)];
+    const insertion = (element: unknown): Entry => [keyOf(element), variant("insert", dict ? (element as [string, Uint8Array])[1] : null)];
+    const change = (from: unknown, to: unknown): Entry =>
+      [keyOf(from), variant("update", blobDiff((from as [string, Uint8Array])[1], (to as [string, Uint8Array])[1]))];
+    const patchOf = (entries: readonly Entry[]): SortedMap<unknown, unknown> => new SortedMap(entries as [unknown, unknown][], compare);
+
+    test(`writes what the Writer writes for each operation in its segment and in the one before: ${c.name}`, async () => {
+      const held = elements();
+      const before = valueOf(held);
+      const { segments: base } = segmentsOf(c.type, before, { codec: "none", anyLength: true });
+      const at = base.findIndex((segment) => segment.logicalBytes > ELEMENT_MAX_BYTES);
+      const starts = base.map((_, s) => base.slice(0, s).reduce((sum, segment) => sum + segment.count, 0));
+      assert.ok(at >= 1 && base[at]!.count >= 2 && at + 1 < base.length, `a segment before it, elements beside it, and a segment after: ${base.map(({ count }) => count).join(", ")}`);
+      assert.equal(starts[at + 1], LONG + 1, "it is its segment's last");
+
+      for (let i = starts[at - 1]!; i <= LONG; i++) {
+        const element = held[i]!;
+        const entries: [string, Entry][] = [
+          [i === LONG ? "removed" : "a neighbour removed", removal(element)],
+          ["one put after it", insertion(c.at(2 * i + 1, 300))],
+          ...(dict ? [[i === LONG ? "made short" : "a neighbour changed", change(element, c.at(2 * i, 300))] as [string, Entry]] : []),
+        ];
+        for (const [name, entry] of entries) {
+          const what = `element ${i} of ${held.length}, ${name}`;
+          const ops = patchOf([entry]);
+          const after = (applyFor(c.type) as (base: unknown, patch: unknown) => unknown)(before, variant("patch", ops));
+          const r = await run(c.type, base, ops, { codec: "none" });
+          assertSegments(r.out, segmentsOf(c.type, after, { codec: "none", anyLength: true }).segments, what);
+        }
+      }
+    });
+
+    test(`refuses an operation that makes one, by its key: ${c.name}`, async () => {
+      const held = elements();
+      const { segments: base } = segmentsOf(c.type, valueOf(held), { codec: "none", anyLength: true });
+      const refused = (entry: Entry, i: number, bytes: number): Promise<void> =>
+        assert.rejects(run(c.type, base, patchOf([entry]), { codec: "none" }), tooLong(c.named(i), bytes));
+      for (const i of [1, 2 * LONG - 1, 2 * LONG + 1, 33]) await refused(insertion(c.at(i, LONGER)), i, LONGER);
+      if (dict) {
+        await refused(change(held[3], c.at(6, LONGER)), 6, LONGER);
+        // One that is there already, changed and no shorter than one may be.
+        await refused(change(held[LONG], c.at(2 * LONG, LONGER + 1)), 2 * LONG, LONGER + 1);
+      }
+      // One of the limit is made.
+      const ops = patchOf([insertion(c.at(1, ELEMENT_MAX_BYTES))]);
+      const after = valueOf([held[0], c.at(1, ELEMENT_MAX_BYTES), ...held.slice(1)]);
+      assertSegments((await run(c.type, base, ops, { codec: "none" })).out, segmentsOf(c.type, after, { codec: "none", anyLength: true }).segments, "one of the limit");
+    });
+  }
+
+  test("refuses one that a fold makes, by its key", async () => {
+    const before = new SortedMap([[key(1), Uint8Array.of(1)]], stringOrder);
+    const { segments: base } = segmentsOf(WideType, before);
+    const long = new Uint8Array(ELEMENT_MAX_BYTES);
+    await assert.rejects(run(WideType, base, new SortedMap([[key(1), null]], stringOrder), { fold: () => some(long) }),
+      tooLong(`the element at key "${key(1)}"`, ELEMENT_MAX_BYTES + 4 + 9));
   });
 });
 

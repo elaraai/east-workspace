@@ -22,8 +22,11 @@ import {
   encodeBeast2PagedFor,
   encodeBeast2SegmentsFor,
   readBeast2Extents,
+  ELEMENT_MAX_BYTES,
   RUN_MAX_BYTES,
+  SEGMENT_READ_MAX_BYTES,
 } from "../index.js";
+import { longestSegment, segmented, wideCases } from "./segmented.spec.fixtures.js";
 
 const RowType = StructType({ id: IntegerType, name: StringType });
 const TableType = DictType(StringType, RowType);
@@ -157,12 +160,44 @@ describe("decodeBeast2ElementsFor", () => {
       frameHeader[at++] = v;
     };
     varint(0);
-    varint(RUN_MAX_BYTES + 1);
-    varint(RUN_MAX_BYTES + 1);
+    varint(SEGMENT_READ_MAX_BYTES + 1);
+    varint(SEGMENT_READ_MAX_BYTES + 1);
     await assert.rejects(
       readAll(decodeBeast2ElementsFor(type)([header, frameHeader.subarray(0, at)])),
-      /holds 67108865 bytes, more than the 67108864 a collection is read in at once — write it again with a current Writer, whose segments stay under 8388608 bytes/,
+      { message: refusalOf(0, header.length, SEGMENT_READ_MAX_BYTES + 1) },
     );
+  });
+
+  /** The refusal of a frame longer than one is read in, in its words. */
+  const refusalOf = (frame: number, offset: number, bytes: number): string =>
+    `beast2: frame ${frame} at offset ${offset} holds ${bytes} bytes, more than the 75497473 a collection is read in at once — ` +
+    "it was encoded whole, or cut by an older Writer that bounded a segment by its element count alone: write it again with a current Writer. " +
+    "Or an element in it holds more than the 67108864 bytes one may";
+
+  for (const c of wideCases) {
+    test(`reads a segment as long as the cut rule makes one, ending with ${c.name} of the limit, and refuses one a byte longer`, async () => {
+      const longest = segmented(c.type, longestSegment(c, ELEMENT_MAX_BYTES), 128, "none");
+      const expected = longestSegment(c, ELEMENT_MAX_BYTES);
+      let read = 0;
+      for await (const element of decodeBeast2ElementsFor(c.type)([longest])) {
+        const [at, held] = [expected[read]!, element as unknown].map((e) => (c.type.type === "Dict" ? (e as [string, Uint8Array])[1] : e as Uint8Array));
+        assert.ok(Buffer.compare(held!, at!) === 0, `element ${read}`);
+        read++;
+      }
+      assert.equal(read, expected.length);
+
+      const over = segmented(c.type, longestSegment(c, ELEMENT_MAX_BYTES + 1), 128, "none");
+      const { offsets } = readBeast2Extents(over);
+      assert.equal(offsets.length, 1);
+      await assert.rejects(readAll(decodeBeast2ElementsFor(c.type)([over])), { message: refusalOf(1, offsets[0]!, SEGMENT_READ_MAX_BYTES + 1) });
+    });
+  }
+
+  test("refuses a v4 blob longer than one is read whole in, a limit of its own", async () => {
+    const type = ArrayType(StringType);
+    const whole = encodeBeast2For(type, { version: 4 })([]);
+    await assert.rejects(readAll(decodeBeast2ElementsFor(type)([whole.subarray(0, 8), new Uint8Array(RUN_MAX_BYTES - 7)])),
+      /a v4 blob longer than 67108864 bytes has no segments to read it in/);
   });
 
   test("refuses a segment that aliases a container in an earlier one", async () => {

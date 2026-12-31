@@ -36,7 +36,7 @@ import {
   DictType,
   East,
   IntegerType,
-  RUN_MAX_BYTES,
+  SEGMENT_READ_MAX_BYTES,
   StringType,
   StructType,
   encodeBeast2For,
@@ -330,7 +330,7 @@ describe('path-initialised inputs', () => {
       const head = encodeBeast2For(TableType, { codec: 'none' })([]);
       const frameHeader = new Uint8Array(21);
       let at = 0;
-      for (const n of [0, RUN_MAX_BYTES + 1, RUN_MAX_BYTES + 1]) {
+      for (const n of [0, SEGMENT_READ_MAX_BYTES + 1, SEGMENT_READ_MAX_BYTES + 1]) {
         let v = n;
         for (; v >= 0x80; v = Math.floor(v / 128)) frameHeader[at++] = (v & 0x7f) | 0x80;
         frameHeader[at++] = v;
@@ -346,7 +346,7 @@ describe('path-initialised inputs', () => {
         (err: unknown) => {
           assert.ok(err instanceof DeliveryRefusedError, String(err));
           assert.ok(err.message.includes(file), 'the refusal names the delivery');
-          assert.match(err.refusal, /^intake: segment 0 of the delivery, at offset \d+, holds 67108865 bytes, more than the 67108864 a segment is read in — write it again with a current Writer/);
+          assert.match(err.refusal, /^intake: segment 0 of the delivery, at offset \d+, holds 75497474 bytes, more than the 75497473 a segment is read in — it was encoded whole, .+: write it again with a current Writer\. Or an element in it holds more than the 67108864 bytes one may$/);
           return true;
         }
       );

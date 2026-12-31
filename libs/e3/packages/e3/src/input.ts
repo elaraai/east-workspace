@@ -34,8 +34,9 @@ export const inputsTree: DataTreeDef = {
  * content-addressed dataset — in the inputs hash, paged by every runner,
  * split by `e3.partition` — instead of a String input plus a
  * `FileSystem.openBeast` inside a task body. A file holding a frame over
- * `@elaraai/east`'s `RUN_MAX_BYTES` — a whole-value encode of a large
- * collection — or a v4 blob that long is refused when deploy reads it.
+ * `@elaraai/east`'s `SEGMENT_READ_MAX_BYTES` — a whole-value encode of a large
+ * collection — a row over its `ELEMENT_MAX_BYTES`, or a v4 blob over its
+ * `RUN_MAX_BYTES`, is refused when deploy reads it.
  *
  * @typeParam T - The East type of the input value
  */

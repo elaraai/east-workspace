@@ -81,6 +81,7 @@ struct Beast2RunSorter {
     EastSourceMap *sm; /* one reference: the runs' header map, or NULL */
     int32_t codec;
     bool parallel;
+    bool any_length;          /* an element may be of any length */
     Beast2RunSink sink;       /* where a blob sorter's runs go */
     Beast2RunPlaces places;   /* where a sorter of manifest directories writes each run; its path()
                                  NULL for a blob sorter */
@@ -248,6 +249,11 @@ Beast2RunSorter *east_beast2_run_sorter_new_dirs(EastType *type, int32_t codec_i
 void east_beast2_run_sorter_set_parallel(Beast2RunSorter *s, bool parallel)
 {
     if (s) s->parallel = parallel;
+}
+
+void b2v5_run_sorter_set_any_length(Beast2RunSorter *s, bool any_length)
+{
+    if (s) s->any_length = any_length;
 }
 
 void east_beast2_run_sorter_set_source_map(Beast2RunSorter *s, EastSourceMap *source_map)
@@ -481,11 +487,13 @@ static bool run_sorter_open_run(Beast2RunSorter *s, bool last)
         free(path);
         if (!s->out.dir) return false;
         east_beast2_manifest_writer_set_parallel(s->out.dir, s->parallel);
+        b2v5_manifest_writer_set_any_length(s->out.dir, s->any_length);
         return true;
     }
     s->out.blob = b2v5_element_writer_new(s->type, s->codec, s->sm);
     if (!s->out.blob) return false;
     east_beast2_element_writer_set_parallel(s->out.blob, s->parallel);
+    b2v5_element_writer_set_any_length(s->out.blob, s->any_length);
     return s->sink.open(s->sink.ctx, run);
 }
 
@@ -709,7 +717,8 @@ static bool fold_entry_add(Beast2RunSorter *s, B2V5FoldEntry *e, EastValue *valu
 /* Folds one element into the fold table — first spilling it when the
  * element's key is new and would take it past a bound — or, when that spill
  * steps the table aside, adds it to the open run. An element that fails to
- * encode, or whose fold fails, leaves the sorter as it was. */
+ * encode or is longer than one may be, or whose fold fails, leaves the sorter as
+ * it was. */
 static bool run_sorter_table_add(Beast2RunSorter *s, EastValue *head, EastValue *value)
 {
     if (!fold_table_ready(s)) return false;
@@ -726,6 +735,8 @@ static bool run_sorter_table_add(Beast2RunSorter *s, EastValue *head, EastValue 
         s->ctx.failed = false;
         return false;
     }
+    if (!s->any_length && !b2v5_element_asked(s->type, scratch->data, scratch->len, key_len))
+        return false;
     /* Keys are held by their canonical bytes, which are equal exactly when
      * the keys are. */
     const size_t mask = B2V5_FOLD_SLOTS - 1;
@@ -812,6 +823,11 @@ static bool run_sorter_encode(Beast2RunSorter *s, EastValue *head, EastValue *va
     if (s->ctx.failed) {
         s->arena->len = start;
         s->ctx.failed = false;
+        return false;
+    }
+    if (!s->any_length &&
+        !b2v5_element_asked(s->type, s->arena->data + start, s->arena->len - start, key_len)) {
+        s->arena->len = start;
         return false;
     }
     return run_sorter_take(s, start, key_len, head);

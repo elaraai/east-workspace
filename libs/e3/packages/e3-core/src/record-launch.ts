@@ -456,7 +456,7 @@ export async function relayDelta(
 ): Promise<LaunchAnswer> {
   const { typeValue } = await DatasetSegments.open(storage, repo, delta);
   const program = storedRelay(typeValue);
-  const [, taskHash] = await storage.objects.writeMany(repo, [program, storedTask(program, [none], variant('dict', { merge: none }))]);
+  const [, taskHash] = await storage.objects.writeMany(repo, [program, storedTask(program, [none], variant('changes', { merge: none }))]);
   const spec = { taskHash: taskHash!, inputHashes: [delta] };
   return { ...spec, ...await runner.executeMutation(storage, { ...spec, targets }, { ...options, force: true }) };
 }

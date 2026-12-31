@@ -17,7 +17,9 @@ import { compareFor } from "../../../comparison.js";
 import { toEastTypeValue } from "../../../type_of_type.js";
 import { SortedMap, SortedSet } from "../../../index.js";
 import {
+  Beast2ElementWriter,
   COLLECTION_MANIFEST_KIND,
+  ELEMENT_MAX_BYTES,
   type Beast2ManifestSource,
   type Beast2MergeOptions,
   type Beast2MergeSource,
@@ -32,6 +34,7 @@ import {
   readBeast2Extents,
   segmentRuleFor,
 } from "../index.js";
+import { tooLong, wideCases } from "./segmented.spec.fixtures.js";
 
 const DictSS = DictType(StringType, StringType);
 const DictSI = DictType(StringType, IntegerType);
@@ -141,6 +144,29 @@ describe("beast2 v5 merge of sorted collections", () => {
       () => mergeInto(DictSS, [whole]),
       { message: "merge: input 0: beast2 v5: blob carries no index — carve/splice need one (write with the index enabled, the default)" },
     );
+  });
+
+  test("refuses an entry longer than one may be, folded so or held so, and takes it where it is made for any length", () => {
+    const [, , wide] = wideCases;
+    const type = wide!.type as Parameters<typeof mergeBeast2For>[0];
+    const inputOf = (...elements: unknown[]): Uint8Array => {
+      const chunks: Uint8Array[] = [];
+      const writer = new Beast2ElementWriter(type, (bytes) => chunks.push(bytes.slice()), { codec: "none", anyLength: true });
+      for (const element of elements) writer.add(element as never);
+      writer.finish();
+      return new Uint8Array(Buffer.concat(chunks));
+    };
+    const [, long] = wide!.at(1, ELEMENT_MAX_BYTES + 1) as [string, Uint8Array];
+    const folding = { codec: "none", merge: () => long } as const;
+    const shorts = [inputOf(wide!.at(0, 8), wide!.at(1, 8)), inputOf(wide!.at(1, 8), wide!.at(2, 8))];
+    assert.throws(() => mergeInto(type, shorts, folding), tooLong(wide!.named(1), ELEMENT_MAX_BYTES + 1));
+
+    const expected = inputOf(wide!.at(0, 8), wide!.at(1, ELEMENT_MAX_BYTES + 1), wide!.at(2, 8));
+    assert.ok(Buffer.compare(mergeInto(type, shorts, { ...folding, anyLength: true }).blob, expected) === 0, "folded");
+
+    const holding = [inputOf(wide!.at(0, 8), wide!.at(2, 8)), inputOf(wide!.at(1, ELEMENT_MAX_BYTES + 1))];
+    assert.throws(() => mergeInto(type, holding, { codec: "none" }), tooLong(wide!.named(1), ELEMENT_MAX_BYTES + 1));
+    assert.ok(Buffer.compare(mergeInto(type, holding, { codec: "none", anyLength: true }).blob, expected) === 0, "held");
   });
 
   test("refuses no inputs, a root it cannot merge, and a fold that does not fit the root", () => {

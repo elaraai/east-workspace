@@ -45,6 +45,18 @@ const plans = e3.record('plans', PlansType, {
 const pkg = e3.package('planning', '1.0.0', plans);   // the record whole: its indexes and mutations with it
 ```
 
+An index's entry is a row of the index, so it is at most 64 MiB before
+compression, its key and what it carries together, as a record's row is. An
+area's and a series' entry carries the whole row beside a key of its own, so a
+row a few bytes short of the limit is saved without such an index, and refused
+with one, by the entry's key. An earlier release stored longer rows, and an index
+that carries the long field of one cannot be built: `e3 reindex`, a deploy that
+adds such an index or changes it, and a rollback to a commit from before the
+index are refused by the entry's key, and the record stays as it was, where Saves
+go on. Make the row short or remove it first, once: by a Save, by a delivery of
+the source that holds it, or by a migration
+([composite-records.md](composite-records.md)).
+
 ## Interval and area indexes — `index.interval`, `index.area`
 
 These indexes answer more than an order — as do the series, summary and totals

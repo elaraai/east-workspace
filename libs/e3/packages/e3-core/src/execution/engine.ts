@@ -14,8 +14,8 @@
  *
  * - an array's are concatenated through the store's door, which re-cuts the
  *   seams between them;
- * - a set's or a dict's are grouped where their key ranges overlap. A group of
- *   one is its own result; a larger one is merged by `merge` units over key
+ * - a set's, a dict's or a changes' are grouped where their key ranges overlap.
+ *   A group of one is its own result; a larger one is merged by `merge` units over key
  *   ranges of about the pieces' middle size, each range through a tree of units
  *   of a fixed fan-in. The results, disjoint and in key order, are
  *   concatenated;
@@ -153,8 +153,8 @@ const SAMPLE_SEGMENTS = 3;
  *  of a piece: its runtime and the threads it frames on. */
 const RUNNER_BYTES = 64 * 2 ** 20;
 
-/** What a piece whose output is a Set or a Dict buffers of what it emits, in a
- *  first run's estimate: the most a runner's run sorter holds before it
+/** What a piece whose output is a Set, a Dict or changes buffers of what it
+ *  emits, in a first run's estimate: the most a runner's run sorter holds before it
  *  writes a run (`v5/runs.ts`). */
 const SORTER_BYTES = 64 * 2 ** 20;
 
@@ -710,7 +710,8 @@ export async function piecesWeight(
   };
   const partitioned: { index: number; read: InputRead; weight: CollectionWeight }[] = [];
   const eachInputs: { index: number; read: InputRead }[] = [];
-  let shared = RUNNER_BYTES + (task.output.kind.type === 'set' || task.output.kind.type === 'dict' ? SORTER_BYTES : 0);
+  const { kind } = task.output;
+  let shared = RUNNER_BYTES + (kind.type === 'set' || kind.type === 'dict' || kind.type === 'changes' ? SORTER_BYTES : 0);
   for (const [index, input] of task.inputs.entries()) {
     const { read } = uses[index]!;
     if (read === 'none') continue;
@@ -1303,7 +1304,9 @@ export class SplitTask {
     if (kind.type === 'value' || kind.type === 'patch') return this.errorResult(`a task whose output kind is '${kind.type}' runs as one unit, and is never split`);
     if (task.body.type === 'collect') return storeCollection(storage, repo, task.body.value.type, []);
     if (task.body.type !== 'east') return this.errorResult('a split task runs an East program');
-    return storeCollection(storage, repo, emittedCollectionType(await storage.objects.read(repo, task.body.value.program), kind.type), []);
+    // Changes are emitted into a Dict
+    const into = kind.type === 'changes' ? 'dict' : kind.type;
+    return storeCollection(storage, repo, emittedCollectionType(await storage.objects.read(repo, task.body.value.program), into), []);
   }
 
   /**
@@ -1430,9 +1433,9 @@ export class SplitTask {
 
   /**
    * Assembles outputs by the task's output kind — its pieces', or the parts it
-   * was given: an array's are concatenated, which ends the task; a set's or a
-   * dict's are grouped where their key ranges overlap, and a fold's are one
-   * group, which the first level of merges then takes up.
+   * was given: an array's are concatenated, which ends the task; a set's, a
+   * dict's or a changes' are grouped where their key ranges overlap, and a
+   * fold's are one group, which the first level of merges then takes up.
    *
    * @param outputs - The outputs, in piece order: one at least
    * @param previous - The plan of the stage that wrote them, which the first
@@ -1456,7 +1459,7 @@ export class SplitTask {
     const groups: UnitPlanGroup[] = [];
     if (kind === 'fold') {
       groups.push({ range: none, entries: outputs });
-    } else if (kind === 'set' || kind === 'dict') {
+    } else if (kind === 'set' || kind === 'dict' || kind === 'changes') {
       // The outputs whose key ranges overlap merge over key ranges; one whose
       // range overlaps none is its own result.
       try {

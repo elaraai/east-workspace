@@ -150,6 +150,7 @@ typedef struct {
     EastType *value_type; /* Dict inputs; NULL for a Set */
     EastCompiledFn *merge_fn;
     bool union_mode;
+    bool any_length;      /* an entry written may be of any length */
     EastValue *from, *to; /* owned; the key range's bounds, NULL when open */
     EmitWriter out;       /* the output's writer; it holds the last entry merged */
     EastMergeStats stats;
@@ -670,6 +671,9 @@ static bool merge_group(Merge *m, MergeInput *inputs, size_t n, size_t first,
     if (ok &&
         (output->manifest ? emit_writer_open_manifest(&m->out, m->type, output->path, output->sm)
                           : emit_writer_open(&m->out, m->type, output->path, output->sm))) {
+        /* The output is one of the two, and the other is NULL. */
+        b2v5_manifest_writer_set_any_length(m->out.manifest, m->any_length);
+        b2v5_element_writer_set_any_length(m->out.writer, m->any_length);
         ok = merge_sources(m, cur, n) && emit_writer_finish(&m->out);
         emit_writer_close(&m->out);
     } else {
@@ -820,6 +824,7 @@ bool east_merge_blobs(const EastMergeConfig *cfg, EastMergeStats *stats_out)
     m.value_type = type->kind == EAST_TYPE_DICT ? type->data.dict.value : NULL;
     m.merge_fn = cfg->merge_fn;
     m.union_mode = cfg->union_mode;
+    m.any_length = cfg->any_length;
     if (m.merge_fn && !merge_fn_matches(m.merge_fn, m.key_type, m.value_type)) {
         char *ks = east_print_type(m.key_type);
         char *vs = east_print_type(m.value_type);

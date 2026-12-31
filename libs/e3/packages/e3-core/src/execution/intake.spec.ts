@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  ArrayType, IntegerType, RUN_MAX_BYTES, StringType, StructType, encodeBeast2PagedFor, readBeast2Extents, spliceBeast2Tail, toEastTypeValue,
+  ArrayType, IntegerType, SEGMENT_READ_MAX_BYTES, StringType, StructType, encodeBeast2PagedFor, readBeast2Extents, spliceBeast2Tail, toEastTypeValue,
 } from '@elaraai/east';
 import { eastCBinary } from '@elaraai/east-c-cli/binary';
 import { DatasetSegments } from '../dataset-open.js';
@@ -206,7 +206,7 @@ describe('a local intake', () => {
     const counts = [...extents.counts];
     // Segment 3 declares more than a segment is read in, and segment 6 holds
     // one String that is not UTF-8.
-    frames[3] = new Uint8Array([...varint(1), ...varint(RUN_MAX_BYTES + 1), ...varint(1), 0]);
+    frames[3] = new Uint8Array([...varint(1), ...varint(SEGMENT_READ_MAX_BYTES + 1), ...varint(1), 0]);
     frames[6] = new Uint8Array([...varint(0), ...varint(3), ...varint(3), 0x01, 0x01, 0x80]);
     counts[6] = 1;
     const table: Array<{ offset: number; count: number }> = [];
@@ -232,7 +232,7 @@ describe('a local intake', () => {
       return assert.fail(`segments [${segments.from}, ${segments.to}) were taken in`);
     };
     const oversized = await refusal({ object }, { from: 2, to: 5 });
-    assert.match(oversized, new RegExp(`^intake: segment 3 of the delivery, at offset ${table[3]!.offset}, holds ${RUN_MAX_BYTES + 1} bytes, more than the ${RUN_MAX_BYTES} a segment is read in — `));
+    assert.match(oversized, new RegExp(`^intake: segment 3 of the delivery, at offset ${table[3]!.offset}, holds ${SEGMENT_READ_MAX_BYTES + 1} bytes, more than the ${SEGMENT_READ_MAX_BYTES} a segment is read in — `));
     assert.equal(oversized, await refusal({ file }, { from: 2, to: 5 }), 'as the runner words it reading the delivery where it lies');
     const undecodable = await refusal({ object }, { from: 5, to: 8 });
     assert.equal(undecodable, 'intake: segment 6 of the delivery holds a row that does not decode: a String is not well-formed UTF-8');
