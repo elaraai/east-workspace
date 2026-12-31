@@ -15,15 +15,15 @@ import assert from 'node:assert';
 import { dirname } from 'node:path';
 import {
   DictType, IntegerType, SetType, StringType, StructType, ArrayType,
-  SortedMap, SortedSet, compareFor, decodeBeast2For, encodeBeast2PagedFor, openBeast2PagesFor,
-  SEGMENT_MAX_COUNT, SEGMENT_MIN_COUNT, SEGMENT_RULE_ARRAY, SEGMENT_RULE_KEYED,
+  SortedMap, SortedSet, compareFor, decodeBeast2ElementsFor, decodeBeast2For, encodeBeast2PagedFor, openBeast2PagesFor,
+  ELEMENT_MAX_BYTES, SEGMENT_MAX_COUNT, SEGMENT_MIN_COUNT, SEGMENT_RULE_ARRAY, SEGMENT_RULE_KEYED,
   toEastTypeValue,
 } from '@elaraai/east';
 import { COLLECTION_MANIFEST_KIND, decodeCollectionManifest, manifestElementCount } from '@elaraai/e3-types';
 import { DatasetSegments, readDatasetWhole, readManifest } from './dataset-open.js';
 import { storeDatasetBytes } from './store-collection.js';
 import { datasetWrite } from './trees.js';
-import { createTestRepo, removeTestRepo, encodeInSegmentsOf } from './test-helpers.js';
+import { createTestRepo, removeTestRepo, encodeInSegmentsOf, storeOfAnyLength } from './test-helpers.js';
 import { LocalStorage } from './storage/local/index.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
@@ -221,6 +221,39 @@ describe('the segment-object layout', () => {
         const row = i === 0 ? 0 : segments.cumulative[i - 1]!;
         assert.equal(await segments.fence(i), keys[row]);
       }
+    });
+
+    it('gives the last key of each segment of a Dict and of a Set', async () => {
+      const dict = table(20_000);
+      const set = new SortedSet([...dict.keys()], compareFor(StringType));
+      for (const [type, value] of [[TableType, dict], [SetType(StringType), set]] as const) {
+        const segments = await DatasetSegments.open(storage, repo, await datasetWrite(storage, repo, value, type));
+        assert.ok(segments.segmentCount > 1, `a 20k-row ${segments.typeValue.type} must hold more than one segment`);
+        const keys = [...dict.keys()];
+        for (let i = 0; i < segments.segmentCount; i++) {
+          assert.equal(await segments.lastKey(i), keys[segments.cumulative[i]! - 1]);
+        }
+        await assert.rejects(segments.lastKey(segments.segmentCount), /out of range/);
+      }
+    });
+
+    it('gives the last key of a segment longer than a table is read in by its rows', async () => {
+      // Changes to a table's rows may be longer than a row: a row replaced is
+      // what it was and what it is to be
+      const long = 'w'.repeat(ELEMENT_MAX_BYTES);
+      const rows: [string, { id: bigint; name: string }][] = [['a', { id: 1n, name: 'first' }], ['b', { id: 2n, name: long + long }], ['c', { id: 3n, name: long }]];
+      const segments = await DatasetSegments.open(storage, repo, await storeOfAnyLength(storage, repo, TableType, rows));
+      assert.deepEqual(segments.counts, [2, 1]);
+      await assert.rejects(async () => {
+        for await (const _row of decodeBeast2ElementsFor(TableType)([await segments.segment(0)])) { /* refused as it is read */ }
+      }, /bytes, more than the 75497473 a collection is read in at once/);
+      assert.equal(await segments.lastKey(0), 'b');
+      assert.equal(await segments.lastKey(1), 'c');
+    });
+
+    it('refuses the last key of an Array, which has none', async () => {
+      const segments = await DatasetSegments.open(storage, repo, await datasetWrite(storage, repo, [{ id: 1n, name: 'one' }], ArrayType(RowType)));
+      await assert.rejects(segments.lastKey(0), { message: 'beast2 v5: a last key addresses Set and Dict roots; this holds Array' });
     });
 
     it('refuses a collection stored as one blob, naming the fix', async () => {

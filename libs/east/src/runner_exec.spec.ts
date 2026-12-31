@@ -295,4 +295,16 @@ describe("executeUnit", () => {
       printOutcome(result.outcome));
     assert.deepEqual([...io.files.keys()], ["out/stale.beast2"], "nothing is written");
   });
+
+  it("refuses to merge an array's parts, or a value's, naming the outputs whose parts merge", async () => {
+    for (const [output, why] of [
+      [variant("array", "out"), "an array's parts are concatenated, never merged"],
+      [variant("value", "out.beast2"), "a value has no parts"],
+    ] as const) {
+      const unit: Unit = { ...runUnit([]), work: variant("merge", { parts: ["part.beast2"], range: none, output }) };
+      const result = await executeUnit(unit, new InMemoryUnitIO(), { platforms: noPackages });
+      assert.ok(equalFor(UnitOutcomeType)(result.outcome, variant("failed", { message: `exec: ${why}: a merge unit takes set, dict, changes or fold parts`, locations: [] })),
+        printOutcome(result.outcome));
+    }
+  });
 });

@@ -17,11 +17,13 @@ import {
   ArrayType, BlobType, DateTimeType, DictType, FloatType, FunctionType, IntegerType, SetType, StringType, StructType, type EastType,
 } from "../../../types.js";
 import { compareFor } from "../../../comparison.js";
+import { toEastTypeValue } from "../../../type_of_type.js";
 import { East, SortedMap, SortedSet } from "../../../index.js";
 import { BufferWriter } from "../../binary-utils.js";
 import {
   Beast2ElementWriter,
   Beast2SegmentError,
+  ELEMENT_MAX_BYTES,
   carveBeast2,
   encodeBeast2FenceFor,
   encodeBeast2PagedFor,
@@ -37,6 +39,8 @@ import {
   type Beast2Segment,
   type Beast2SegmentRef,
 } from "../index.js";
+import { Recutter, elementReaderFor } from "./recut.js";
+import { tooLong, wideCases } from "./segmented.spec.fixtures.js";
 
 const RowType = StructType({ id: IntegerType, name: StringType });
 const TableType = DictType(StringType, RowType);
@@ -263,6 +267,50 @@ describe("beast2 v5 recut", () => {
 
   test("refuses a type that is not a collection", () => {
     assert.throws(() => recutBeast2For(IntegerType), /Array, Set or Dict/);
+  });
+
+  describe("how long an element may be", () => {
+    /** The Writer's segments of elements of any length, as references. */
+    const segmentsOf = (type: EastType, elements: readonly unknown[]): Ref[] => {
+      const segments: Beast2Segment[] = [];
+      const writer = new Beast2ElementWriter(type, { segment: (segment) => { segments.push(segment); } }, { codec: "none", anyLength: true });
+      for (const element of elements) writer.add(element as never);
+      writer.finish();
+      return segments.map((segment) => ({ count: segment.count, fence: segment.fence, read: () => segment.blob, carve: () => segment.blob }));
+    };
+    const wholeOf = (type: EastType, elements: readonly unknown[]): Uint8Array => spliceBeast2(segmentsOf(type, elements).map((ref) => ref.carve()));
+
+    for (const c of wideCases) {
+      test(`takes ${c.name} of the limit, and refuses one a byte longer and goes on`, async () => {
+        const { blob } = await recut(c.type, [{ elements: [c.at(0, 8), c.at(1, ELEMENT_MAX_BYTES)] }, { elements: [c.at(2, 8)] }], { codec: "none" });
+        assert.ok(Buffer.compare(blob, wholeOf(c.type, [c.at(0, 8), c.at(1, ELEMENT_MAX_BYTES), c.at(2, 8)])) === 0);
+        await assert.rejects(recut(c.type, [{ elements: [c.at(0, 8), c.at(1, ELEMENT_MAX_BYTES + 1)] }], { codec: "none" }), tooLong(c.named(1), ELEMENT_MAX_BYTES + 1));
+
+        const typeValue = toEastTypeValue(c.type);
+        const parts: Uint8Array[] = [];
+        const recutter = new Recutter<Ref>(typeValue, elementReaderFor(typeValue), {
+          written: (segment) => { parts.push(segment.blob); },
+          carried: (segment) => { parts.push(segment.carve()); },
+        }, { codec: "none" });
+        const refuses = (): Promise<void> => assert.rejects(recutter.element(c.at(1, ELEMENT_MAX_BYTES + 1)), tooLong(c.named(1), ELEMENT_MAX_BYTES + 1));
+        await refuses();
+        await recutter.element(c.at(0, 8));
+        await refuses();
+        await refuses();
+        await recutter.element(c.at(1, 200));
+        await recutter.element(c.at(2, 8));
+        await recutter.finish();
+        assert.ok(Buffer.compare(spliceBeast2(parts), wholeOf(c.type, [c.at(0, 8), c.at(1, 200), c.at(2, 8)])) === 0);
+      });
+
+      test(`moves ${c.name} longer than one may be, which a segment holds`, async () => {
+        const held = [c.at(1, 8), c.at(2, ELEMENT_MAX_BYTES + 1), c.at(3, 8)];
+        const { blob, stats } = await recut(c.type, [{ elements: [c.at(0, 8)] }, { segments: segmentsOf(c.type, held) }], { codec: "none" });
+        assert.ok(Buffer.compare(blob, wholeOf(c.type, [c.at(0, 8), ...held])) === 0);
+        assert.equal(stats.written, 1, "the segment that holds it is cut again, with the element before it");
+        assert.equal(stats.carried, 1);
+      });
+    }
   });
 
   describe("a segment it reads", () => {

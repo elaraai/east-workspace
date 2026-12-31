@@ -37,7 +37,7 @@ from east.serialization.beast2 import (
     write_beast2_file,
 )
 from east.types.coercion import coerce_to
-from east.types.construct import variant
+from east.types.construct import none, variant
 
 from east_py_cli.runner import run_program
 
@@ -340,6 +340,26 @@ def test_exec_verbose_times_each_step_and_opens_once_an_input_two_steps_read(tmp
     assert two.count("input 0: opened lazily") == 1, two
     assert two.count("segments decoded, ") == 2, two
     assert re.findall(r"^Timing.*$", exec_steps(1), re.M) == ["Timing:"]
+
+
+def test_exec_refuses_to_merge_an_arrays_parts_or_a_values(tmp_path):
+    # In east-c's and east-node's words, which name the outputs whose parts a
+    # merge unit takes.
+    data = (FIXTURES / "paged_has_unit.beast2").read_bytes()
+    unit_type = read_beast2_type(data)
+    for output, why in (
+        (variant("array", "out"), "an array's parts are concatenated, never merged"),
+        (variant("value", "out.beast2"), "a value has no parts"),
+    ):
+        path = tmp_path / "unit.beast2"
+        path.write_bytes(encode_beast2_v5_for(unit_type)(coerce_to({
+            "work": variant("merge", {"parts": ["part.beast2"], "range": none, "output": output}),
+            "platforms": [], "threads": 1, "fetch": False, "result": "result.beast2",
+        }, unit_type)))
+        proc = subprocess.run(
+            [sys.executable, "-m", "east_py_cli", "exec", str(path)], capture_output=True, encoding="utf-8")
+        assert proc.returncode == 1, proc.stderr
+        assert f"exec: {why}: a merge unit takes set, dict, changes or fold parts" in proc.stderr
 
 
 def test_a_runner_given_the_stdin_lifeline_exits_once_stdin_closes(tmp_path):

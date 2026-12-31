@@ -11,7 +11,7 @@ import {
   IntegerType,
   NullType,
   OptionType,
-  RUN_MAX_BYTES,
+  SEGMENT_READ_MAX_BYTES,
   SetType,
   SortedMap,
   StringType,
@@ -426,7 +426,7 @@ describe('setDataset (an upload, read as it arrives)', () => {
     const head = encodeBeast2For(RowsType, { codec: 'none' })([]);
     const frameHeader = new Uint8Array(21);
     let at = 0;
-    for (const n of [0, RUN_MAX_BYTES + 1, RUN_MAX_BYTES + 1]) {
+    for (const n of [0, SEGMENT_READ_MAX_BYTES + 1, SEGMENT_READ_MAX_BYTES + 1]) {
       let v = n;
       for (; v >= 0x80; v = Math.floor(v / 128)) frameHeader[at++] = (v & 0x7f) | 0x80;
       frameHeader[at++] = v;
@@ -434,7 +434,7 @@ describe('setDataset (an upload, read as it arrives)', () => {
     const oversized = await setDataset(storage, REPO, WS, rowsPath, [head.subarray(0, head.length - 5), frameHeader.subarray(0, at)]);
     const cap = decodeBeast2For(ResponseType(NullType))(new Uint8Array(await oversized.arrayBuffer()));
     assert.ok(cap.type === 'error' && cap.value.type === 'internal'
-      && /more than the 67108864 a collection is read in at once/.test(cap.value.value.message),
+      && /more than the 75497473 a collection is read in at once/.test(cap.value.value.message),
       printFor(ResponseType(NullType))(cap));
 
     assert.equal(await rowsHash(storage), seeded, 'the dataset keeps its value');

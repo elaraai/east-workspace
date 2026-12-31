@@ -17,11 +17,12 @@
  *
  * No index is needed, so the bytes can be a stream with nothing ahead of it. A
  * segment is the unit of memory, and the one limit is on it: a frame whose
- * logical bytes exceed {@link RUN_MAX_BYTES} is refused before it is read. That
- * is what refuses a large value encoded whole — one frame holding everything —
- * a writer that batched segments too big to decode at once, and an older Writer
- * that bounded a segment by its element count alone, whose segments of wide
- * elements grew past it.
+ * logical bytes exceed {@link SEGMENT_READ_MAX_BYTES}, the most a segment of the
+ * Writer's holds, is refused before it is read. That is what refuses a large
+ * value encoded whole — one frame holding everything — a writer that batched
+ * segments too big to decode at once, an older Writer that bounded a segment by
+ * its element count alone, whose segments of wide elements grew past it, and an
+ * element longer than one may be.
  */
 
 import { type EastTypeValue, EastTypeValueType, isTypeValueEqual } from "../../../type_of_type.js";
@@ -37,7 +38,7 @@ import { asTypeValue, readTypeSection } from "./type-section.js";
 import { MAGIC_BYTES_V5, TAG_NEW, type V5DecodeContext, buildV5Decoder, isSegmentedRoot, readSourceMapSectionV5 } from "./codec.js";
 import { CODEC_DEFLATE, CODEC_NONE, CODEC_ZSTD, FRAME_HEADER_MAX, inflateRawSync } from "./frames.js";
 import { RUN_MAX_BYTES } from "./runs.js";
-import { SEGMENT_MAX_BYTES } from "./boundary.js";
+import { ELEMENT_MAX_BYTES, SEGMENT_READ_MAX_BYTES } from "./boundary.js";
 import type { Beast2ElementOf } from "./stream.js";
 
 /** Head reads the header sections are parsed from, in order: neither section
@@ -151,9 +152,9 @@ class ChunkQueue {
  * definition table of its own, which is what a self-contained blob — every
  * writer's default — promises; a segment that aliases a container defined in
  * an earlier one is refused, naming it. A frame whose logical bytes exceed
- * {@link RUN_MAX_BYTES} is refused before it is read, and so is a v4 blob
- * longer than that, since v4 has no segments: the fix is to write the value
- * segmented. The generator rejects on the first such refusal, on bytes that
+ * {@link SEGMENT_READ_MAX_BYTES} is refused before it is read, and so is a v4
+ * blob longer than {@link RUN_MAX_BYTES}, since v4 has no segments: the fix is
+ * to write the value segmented. The generator rejects on the first such refusal, on bytes that
  * hold another type, and on a malformed container; what it yielded before
  * stands. The stream is read no further than the value's last segment, and is
  * closed however the reading ends.
@@ -196,7 +197,7 @@ export function decodeBeast2ElementsFor<T extends EastType>(
   };
 
   /** A v4 blob's elements: v4 has no segments, so the blob is read whole —
-   *  within the same limit as a frame. */
+   *  within {@link RUN_MAX_BYTES}. */
   async function* legacyElements(queue: ChunkQueue): AsyncGenerator<unknown> {
     if (await queue.fill(RUN_MAX_BYTES + 1)) {
       throw new Error(
@@ -238,12 +239,12 @@ export function decodeBeast2ElementsFor<T extends EastType>(
           ? `beast2 v5: frame uses codec 2 (zstd), which this runtime does not support`
           : `beast2 v5: unknown frame codec ${codec}`);
       }
-      if (logicalBytes > RUN_MAX_BYTES) {
+      if (logicalBytes > SEGMENT_READ_MAX_BYTES) {
         throw new Error(
-          `beast2: frame ${frames} at offset ${at} holds ${logicalBytes} bytes, more than the ${RUN_MAX_BYTES} a ` +
-          `collection is read in at once — write it again with a current Writer, whose segments stay under ` +
-          `${SEGMENT_MAX_BYTES} bytes: it was encoded whole, or cut by an older Writer that bounded a segment by ` +
-          `its element count alone`
+          `beast2: frame ${frames} at offset ${at} holds ${logicalBytes} bytes, more than the ${SEGMENT_READ_MAX_BYTES} a ` +
+          `collection is read in at once — it was encoded whole, or cut by an older Writer that bounded a segment by its ` +
+          `element count alone: write it again with a current Writer. Or an element in it holds more than the ` +
+          `${ELEMENT_MAX_BYTES} bytes one may`
         );
       }
       if (codec === CODEC_NONE && payloadBytes !== logicalBytes) {

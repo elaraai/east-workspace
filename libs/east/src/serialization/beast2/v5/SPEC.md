@@ -514,8 +514,22 @@ which has no key.
   edit or insert still rewrites one segment.
 - So every segment but the last holds at least 256 elements or at least
   64 KiB, and at most 4096 elements. A segment closes once it holds 8 MiB, so
-  it passes that by at most its last element, and an element wider than
-  8 MiB is a segment of its own. The last segment holds what is left.
+  it passes that by at most its last element: an element wider than 8 MiB that
+  the rule starts no segment at joins the open one, and closes it. The last
+  segment holds what is left.
+- An **element's length** is at most 64 MiB, 67108864 logical bytes, a Dict's
+  key and value together: a constant of the format. Whatever makes an element
+  is asked as it does: a writer that cuts by the rule, a run sorter, in its
+  open run and in its fold table, and a re-cut, of an element it is given. Each
+  refuses a longer one, by its key in a Dict, and goes on as if it had not been
+  given it. So a segment the rule makes holds at most 75497473 logical bytes:
+  its count, which is two bytes at most, fewer than 8 MiB before its last
+  element, and that element. A reader that takes a segment an element at a time
+  reads one so long, and refuses a longer one before it reads it. Not asked are
+  an element a re-cut moves by byte copy, so a longer one stored before the
+  limit stays where it is and what lies beside it can change; the entries of a
+  collection that are changes to another's elements, which say what was and
+  what is to be; and the batches a caller cuts for itself.
 - A cut falls *before* the deciding element, so a keyed segment's first key
   is the key that decided its boundary, and a keyed segmentation can be
   checked from its fences, counts and logical sizes alone. An Array

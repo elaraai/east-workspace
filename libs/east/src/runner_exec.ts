@@ -15,7 +15,7 @@
  * - a value as one blob, or as a manifest directory when it is a collection;
  * - an array through the Writer;
  * - a set or a dict through the RunSorter, its runs merged into one part
- *   (`openUnitPart`);
+ *   (`openUnitPart`), and changes as a dict is, of any length;
  * - a fold by folding every emitted value into an accumulator.
  *
  * A delivery taken in is read a segment at a time from its file, and written
@@ -353,7 +353,7 @@ function openOutput(output: UnitOutput, type: EastTypeValue, host: Host, sourceM
     const path = output.value;
     return { finish: (result) => writeValue(io, path, type, result, sourceMap) };
   }
-  const arity = output.type === "dict" ? 2 : 1;
+  const arity = output.type === "dict" || output.type === "changes" ? 2 : 1;
   const emitInputs = type.type === "Function" ? (type.value as { inputs: EastTypeValue[] }).inputs : null;
   if (emitInputs === null || emitInputs.length !== arity) {
     throw new Error(`exec: a ${output.type} output is emitted: the program's trailing parameter must be emit, a function of ${arity} argument${arity === 1 ? "" : "s"}, got ${printTypeValue(type)}`);
@@ -375,12 +375,13 @@ function openOutput(output: UnitOutput, type: EastTypeValue, host: Host, sourceM
         finish: () => part.finish(),
       };
     }
-    case "dict": {
+    case "dict":
+    case "changes": {
       const value = emitInputs[1]!;
       const merge = output.value.merge.type === "some"
         ? loadUnitMergeFunction(io, output.value.merge.value, element, value, platforms, "the emit parameter")
         : undefined;
-      const part = openUnitPart(io, output.value.dir, variant("Dict", { key: element, value }) as EastTypeValue, { ...(merge !== undefined && { merge }), sourceMap });
+      const part = openUnitPart(io, output.value.dir, variant("Dict", { key: element, value }) as EastTypeValue, { ...(merge !== undefined && { merge }), sourceMap, anyLength: output.type === "changes" });
       return {
         emit: (key, entry) => { part.add([key, entry]); return null; },
         finish: () => part.finish(),
@@ -404,12 +405,14 @@ function mergeWork(work: MergeWork, host: Host): void {
   const output = work.output;
   switch (output.type) {
     case "set":
-    case "dict": {
+    case "dict":
+    case "changes": {
       const dir = outputDirectory(io, output.type === "set" ? output.value : output.value.dir);
       lap("load");
       mergeUnitParts(io, work.parts, manifestDirectory(io, `${dir}/0.beast2`), {
         union: output.type === "set",
-        ...(output.type === "dict" && output.value.merge.type === "some" && { merge: output.value.merge.value }),
+        anyLength: output.type === "changes",
+        ...(output.type !== "set" && output.value.merge.type === "some" && { merge: output.value.merge.value }),
         ...(work.range.type === "some" && { range: work.range.value }),
         platforms,
         fetch: host.fetch,
@@ -431,9 +434,9 @@ function mergeWork(work: MergeWork, host: Host): void {
       return;
     }
     case "array":
-      throw new Error("exec: an array's parts are concatenated, never merged: a merge unit takes set, dict or fold parts");
+      throw new Error("exec: an array's parts are concatenated, never merged: a merge unit takes set, dict, changes or fold parts");
     case "value":
-      throw new Error("exec: a value has no parts: a merge unit takes set, dict or fold parts");
+      throw new Error("exec: a value has no parts: a merge unit takes set, dict, changes or fold parts");
   }
 }
 

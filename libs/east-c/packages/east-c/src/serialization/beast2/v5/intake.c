@@ -292,14 +292,14 @@ static bool intake_frame(Intake *in, const uint8_t *data, size_t n, size_t at, s
         !intake_varint(data, head_end, &p, &logical_bytes) ||
         !intake_varint(data, head_end, &p, &payload_bytes))
         return intake_malformed(n, "its frame runs past the end of the delivery");
-    if (logical_bytes > EAST_BEAST2_RUN_MAX_BYTES)
+    if (logical_bytes > EAST_BEAST2_SEGMENT_READ_MAX_BYTES)
         return intake_refuse(
             "segment %zu of the delivery, at offset %zu, holds %llu bytes, more than the %u a "
-            "segment is read in — write it again with a current Writer, whose segments stay "
-            "under %u bytes: it was encoded whole, or cut by an older Writer that bounded a "
-            "segment by its element count alone",
-            n, at, (unsigned long long)logical_bytes, (unsigned)EAST_BEAST2_RUN_MAX_BYTES,
-            (unsigned)EAST_BEAST2_SEGMENT_MAX_BYTES);
+            "segment is read in — it was encoded whole, or cut by an older Writer that bounded "
+            "a segment by its element count alone: write it again with a current Writer. Or an "
+            "element in it holds more than the %u bytes one may",
+            n, at, (unsigned long long)logical_bytes, (unsigned)EAST_BEAST2_SEGMENT_READ_MAX_BYTES,
+            (unsigned)EAST_BEAST2_ELEMENT_MAX_BYTES);
     if (codec != EAST_BEAST2_CODEC_NONE && codec != EAST_BEAST2_CODEC_DEFLATE)
         return intake_refuse(
             "segment %zu of the delivery is malformed: its frame's codec, %llu, is not one every "
@@ -328,8 +328,8 @@ static bool intake_frame(Intake *in, const uint8_t *data, size_t n, size_t at, s
     return true;
 }
 
-/* A version 4 delivery: no segments, so it is read whole, within the limit a
- * segment is read in, and every row written again. */
+/* A version 4 delivery: no segments, so it is read whole, within a limit of its
+ * own, and every row written again. */
 static bool intake_v4(Intake *in, const uint8_t *data, size_t len, bool ranged)
 {
     if (ranged)

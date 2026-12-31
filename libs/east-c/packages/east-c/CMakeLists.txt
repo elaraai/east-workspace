@@ -984,6 +984,19 @@ add_test(NAME beast2_recut COMMAND test_beast2_recut)
 set_tests_properties(beast2_recut PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
+# How long an element of a collection may be (EAST_BEAST2_ELEMENT_MAX_BYTES),
+# wherever one is made: the element writer, the run sorter's open run and its
+# fold table, a run's and a merge's fold, a re-cut and a patch each take one of
+# the limit and refuse one a byte longer by its key, in TypeScript's words, the
+# writer and the sorter going on as if they had not been given it; one that is
+# stored already is moved, removed and made short; and an intake reads a segment
+# as long as the cut rule makes one of such elements, and no longer.
+add_executable(test_beast2_element_limit tests/test_beast2_element_limit.c)
+target_link_libraries(test_beast2_element_limit east-c)
+add_test(NAME beast2_element_limit COMMAND test_beast2_element_limit)
+set_tests_properties(beast2_element_limit PROPERTIES TIMEOUT 600
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
 # A patch unit's memory (east_unit_patch): the same few megabytes whatever the
 # collection holds and however many operations it applies. Collections of a
 # thousand rows to a million, a hundred operations to a hundred thousand over

@@ -374,15 +374,17 @@ export class InMemoryUnitIO implements UnitIO {
  * ```
  */
 export function resolveUnitPaths(unit: Unit, resolve: (path: string) => string): Unit {
+  const entries = ({ dir, merge }: Extract<UnitOutput, { type: "dict" }>["value"]) => ({
+    dir: resolve(dir),
+    merge: merge.type === "some" ? some(resolve(merge.value)) : none,
+  });
   const output = (out: UnitOutput): UnitOutput => {
     switch (out.type) {
       case "value": return variant("value", resolve(out.value));
       case "array": return variant("array", resolve(out.value));
       case "set": return variant("set", resolve(out.value));
-      case "dict": return variant("dict", {
-        dir: resolve(out.value.dir),
-        merge: out.value.merge.type === "some" ? some(resolve(out.value.merge.value)) : none,
-      });
+      case "dict": return variant("dict", entries(out.value));
+      case "changes": return variant("changes", entries(out.value));
       case "fold": return variant("fold", {
         path: resolve(out.value.path),
         zero: resolve(out.value.zero),

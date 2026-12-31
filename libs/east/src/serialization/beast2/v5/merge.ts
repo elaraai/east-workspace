@@ -102,8 +102,9 @@ export type Beast2MergeStats = {
  * @remarks
  * The returned function throws, before writing anything, when no source is
  * given or a source is not a canonical collection of `type`; while merging,
- * when an input's keys do not ascend, a key repeats without a fold, or the
- * merge function throws. A failed merge leaves its output without the
+ * when an input's keys do not ascend, a key repeats without a fold, the merge
+ * function throws, or an entry it writes is longer than one may be
+ * (`ELEMENT_MAX_BYTES`, in `boundary.ts`). A failed merge leaves its output without the
  * terminator and index, or a manifest directory without its manifest, so
  * nothing reads it as complete. Messages name the input:
  * `merge: input 2 (<label>): …`.

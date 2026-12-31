@@ -15,6 +15,8 @@
 #include <east/type_of_type.h>
 
 #include "unit_files.h"
+/* The run sorter's any-length switch, which a `changes` output turns on. */
+#include "serialization/beast2/v5/internal_v5.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -53,11 +55,16 @@ static EastType *unit_output_type(void)
     EastType *dict_types[2] = {&east_string_type, option_of(&east_string_type)};
     const char *fold_names[3] = {"path", "zero", "combine"};
     EastType *fold_types[3] = {&east_string_type, &east_string_type, &east_string_type};
-    const char *names[5] = {"array", "dict", "fold", "set", "value"};
-    EastType *types[5] = {&east_string_type, east_struct_type(dict_names, dict_types, 2),
-                          east_struct_type(fold_names, fold_types, 3), &east_string_type,
+    /* A `changes` output is a dict's fields, its entries of any length. */
+    EastType *dict = east_struct_type(dict_names, dict_types, 2);
+    const char *names[6] = {"array", "changes", "dict", "fold", "set", "value"};
+    EastType *types[6] = {&east_string_type,
+                          dict,
+                          dict,
+                          east_struct_type(fold_names, fold_types, 3),
+                          &east_string_type,
                           &east_string_type};
-    return east_variant_type(names, types, 5);
+    return east_variant_type(names, types, 6);
 }
 
 /* How a run unit's collection inputs are read. */
@@ -436,8 +443,10 @@ static bool program_fields(EastUnitStep *step, EastValue *body, const char *base
     EastValue *output = east_struct_get_field_idx(body, 2);
     const char *kind = east_variant_case_name(output);
     EastValue *payload = output->data.variant.value;
-    if (strcmp(kind, "dict") == 0) {
+    bool changes = strcmp(kind, "changes") == 0;
+    if (changes || strcmp(kind, "dict") == 0) {
         step->output.kind = EAST_UNIT_DICT;
+        step->output.changes = changes;
         step->output.path = resolve_path(base, east_struct_get_field_idx(payload, 0));
         step->output.merge = resolve_option(base, east_struct_get_field_idx(payload, 1), &oom);
     } else if (strcmp(kind, "fold") == 0) {
@@ -715,6 +724,7 @@ struct EastUnitSink {
     Beast2RunSorter *sorter;     /* set and dict */
     size_t kept;                 /* set and dict: the runs kept in <dir>.runs/ */
     EastCompiledFn *merge;       /* dict: borrowed; NULL refuses a key emitted again */
+    bool changes;                /* dict: its entries are of any length */
     EastCompiledFn *combine;     /* fold: borrowed */
     EastValue *acc;              /* fold: owned */
 };
@@ -801,7 +811,7 @@ EastUnitSink *east_unit_sink_new(const EastUnitOutput *output, EastType *type,
     }
     size_t arity = output->kind == EAST_UNIT_DICT ? 2 : 1;
     if (!type || type->kind != EAST_TYPE_FUNCTION || type->data.function.num_inputs != arity) {
-        emit_parameter_error(kinds[output->kind], arity, type);
+        emit_parameter_error(output->changes ? "changes" : kinds[output->kind], arity, type);
         east_unit_sink_free(s);
         return NULL;
     }
@@ -830,6 +840,7 @@ EastUnitSink *east_unit_sink_new(const EastUnitOutput *output, EastType *type,
                       ? east_set_type(element)
                       : east_dict_type(element, type->data.function.inputs[1]);
         s->merge = merge_fn;
+        s->changes = output->changes;
         Beast2RunPlaces places = {s, run_place};
         s->sorter =
             east_unit_output_directory(s->path)
@@ -841,6 +852,7 @@ EastUnitSink *east_unit_sink_new(const EastUnitOutput *output, EastType *type,
             return NULL;
         }
         east_beast2_run_sorter_set_parallel(s->sorter, true);
+        b2v5_run_sorter_set_any_length(s->sorter, s->changes);
         if (east_type_holds_function(s->type))
             east_beast2_run_sorter_set_source_map(s->sorter, source_map);
         return s;
@@ -954,6 +966,7 @@ static bool merge_kept_runs(EastUnitSink *s)
             .union_mode = s->kind == EAST_UNIT_SET,
             .runs_dir = runs_dir,
             .own_inputs = true,
+            .any_length = s->changes,
         };
         ok = east_merge_blobs(&cfg, NULL);
     }
@@ -1013,6 +1026,7 @@ bool east_unit_merge_parts(const EastUnitStep *step, EastCompiledFn *merge_fn)
             .union_mode = step->output.kind == EAST_UNIT_SET,
             .range_path = step->range,
             .runs_dir = runs_dir,
+            .any_length = step->output.changes,
         };
         ok = east_merge_blobs(&cfg, NULL);
     }

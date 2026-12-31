@@ -34,8 +34,13 @@
 #include <east/serialization.h>
 #include <east/values.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The longest key, in its canonical bytes, that a refusal shows
+ * (b2v5_element_asked): a key can be many MiB itself. */
+#define B2V5_KEY_SHOWN_MAX_BYTES 200
 
 /* FNV-1a 64-bit. One multiply and one xor per byte with no state beyond a
  * 64-bit accumulator, so every runtime reproduces it in a few lines. It
@@ -126,6 +131,38 @@ bool b2v5_cutter_starts_segment(B2V5Cutter *cut, size_t element_bytes, const uin
     }
     cut->count++;
     cut->bytes += element_bytes;
+    return false;
+}
+
+/* A Dict pair's key as a refusal shows it, from the canonical bytes at the
+ * pair's front. Allocated; NULL when it cannot be shown. */
+static char *shown_key(EastType *key_type, const uint8_t *element, size_t key_len)
+{
+    if (key_len > B2V5_KEY_SHOWN_MAX_BYTES) return NULL;
+    EastValue *key = b2v5_walk_decode_key(element, key_len, key_type);
+    if (!key) return NULL;
+    char *printed = east_print_value(key, key_type);
+    east_value_release(key);
+    return printed;
+}
+
+bool b2v5_element_asked(EastType *type, const uint8_t *element, size_t len, size_t key_len)
+{
+    if (len <= EAST_BEAST2_ELEMENT_MAX_BYTES) return true;
+    char *key =
+        type->kind == EAST_TYPE_DICT ? shown_key(type->data.dict.key, element, key_len) : NULL;
+    size_t cap = (key ? strlen(key) : 0) + 160;
+    char *msg = malloc(cap);
+    if (msg) {
+        snprintf(msg, cap, "beast2: %s%s holds %zu bytes, more than the %u one may",
+                 key ? "the element at key " : "an element", key ? key : "", len,
+                 EAST_BEAST2_ELEMENT_MAX_BYTES);
+        east_builtin_error(msg);
+    } else {
+        east_builtin_error("beast2: an element holds more bytes than one may");
+    }
+    free(msg);
+    free(key);
     return false;
 }
 

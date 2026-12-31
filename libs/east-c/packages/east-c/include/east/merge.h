@@ -24,7 +24,8 @@
  * inputs) `acc = merge(key, acc, value)`; in union mode (Set inputs) the
  * first element stands. Without a fold, an equal key is the library's
  * duplicate error. An input whose keys do not ascend, an input whose type is
- * not input 0's, and an Array input are refused.
+ * not input 0's, an Array input, and an entry longer than one may be (unless
+ * they are changes: `any_length`) are refused.
  *
  * With a key range (`range_path`, a blob of `Struct{from: Option<K>, to:
  * Option<K>}` over the inputs' key type) only the keys in `[from, to)`
@@ -89,6 +90,10 @@ typedef struct {
      * keys, is the output already, and is moved there unread: it was written
      * under the codec and the source map the output is to have. */
     bool own_inputs;
+    /* The entries are changes to a table's rows rather than rows, and may be of
+     * any length. Otherwise one longer than EAST_BEAST2_ELEMENT_MAX_BYTES as it
+     * is written is refused by its key. */
+    bool any_length;
 } EastMergeConfig;
 
 typedef struct {

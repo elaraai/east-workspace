@@ -9,8 +9,8 @@ import { dirname, join } from "node:path";
 import {
     ArrayType, BlobType, BooleanType, DateTimeType, DictType, FloatType, FunctionType, IntegerType, NullType, OptionType, SetType, StringType, StructType, VariantType,
     ConflictError, East, EastError, EastTypeValueType, SortedMap, SortedSet, applyFor, compareFor, dictPatchOpsType, diffFor, equalFor, none, printFor, setPatchOpsType, some, toEastTypeValue, variant,
-    Beast2ElementWriter, Beast2ManifestWriter, Beast2RunSorter, RUN_MAX_BYTES, RUN_MAX_COUNT, RUN_MERGE_FAN_IN, UnitOutcomeType, UnitType, InMemoryUnitIO, executeUnit, unitSteps,
-    SEGMENT_MAX_BYTES, SEGMENT_MAX_COUNT, SEGMENT_MIN_BYTES, SEGMENT_MIN_COUNT, SEGMENT_TARGET_BYTES, SEGMENT_TARGET_COUNT, segmentBoundaryHash, sha256Hex,
+    Beast2ElementWriter, Beast2ManifestWriter, Beast2RunSorter, RUN_MAX_COUNT, RUN_MERGE_FAN_IN, UnitOutcomeType, UnitType, InMemoryUnitIO, executeUnit, unitSteps,
+    ELEMENT_MAX_BYTES, SEGMENT_MAX_BYTES, SEGMENT_MAX_COUNT, SEGMENT_MIN_BYTES, SEGMENT_MIN_COUNT, SEGMENT_READ_MAX_BYTES, SEGMENT_TARGET_BYTES, SEGMENT_TARGET_COUNT, segmentBoundaryHash, sha256Hex,
     decodeBeast2FenceFor, decodeBeast2For, decodeCollectionManifest, encodeBeast2FenceFor, encodeBeast2For, encodeBeast2PagedFor, encodeBeast2SegmentsFor, encodeCollectionManifest, encodeEastIR,
     intakeBeast2For, mergeBeast2For, openBeast2LazyFor, readBeast2Extents, spliceBeast2, spliceBeast2Tail,
     type AsyncEastIR, type Beast2ManifestSink, type Beast2ManifestSource, type Beast2MergeOptions, type Beast2RunSorterOptions, type CollectionManifest, type EastIR, type EastType, type EastTypeValue,
@@ -1268,6 +1268,260 @@ describe("runner protocol corpus", () => {
         });
     });
 
+    describe("an element longer than one may be", () => {
+        // Each element a unit makes is asked its length, but where its output is
+        // `changes`. A long text is made as the program runs, and compresses, so
+        // a case's files stay small.
+        const EmitTexts = FunctionType([StringType, StringType], NullType);
+        const TextsType = DictType(StringType, StringType);
+        const CountsType = DictType(StringType, IntegerType);
+        /** Joins a key's texts in the order they were emitted. */
+        const join = East.function([StringType, StringType, StringType], StringType, (_$, _key, held, more) => held.concat(more)).toIR();
+        const sum = East.function([StringType, IntegerType, IntegerType], IntegerType, (_$, _key, held, more) => held.add(more)).toIR();
+        const merging = (program: Program): Beast2RunSorterOptions => ({ merge: program.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown });
+        const functions: [string, Uint8Array][] = [["join.beast2", encodeEastIR(join)], ["sum.beast2", encodeEastIR(sum)]];
+
+        /** The characters of a text that makes its element a byte longer than one
+         *  may be: the text's length takes four bytes of it, and what is beside
+         *  the text takes `beside`. */
+        const longer = (beside: number): bigint => BigInt(ELEMENT_MAX_BYTES + 1 - 4 - beside);
+        /** Two texts this long come to more than an element may be. */
+        const HALF = 40n * 1024n * 1024n;
+
+        /** A run unit of `program` with no input, and the functions an output
+         *  folds with. */
+        const emittingFiles = (program: Program, output: UnitOutput): Map<string, Uint8Array> => new Map([
+            ...functions,
+            ["program.beast2", encodeEastIR(program)],
+            ["unit.beast2", encodeBeast2For(UnitType)({
+                work: variant("run", { program: "program.beast2", inputs: [], output, decode: variant("lazy", null) }),
+                platforms: [],
+                threads: 1n,
+                fetch: false,
+                result: "result.beast2",
+            })],
+        ]);
+        /** What a program emits as TypeScript's own Writer or RunSorter takes it:
+         *  the files of the one run it comes to. */
+        const written = (program: Program, type: EastType, options: Beast2RunSorterOptions): Map<string, Uint8Array> => {
+            const out = new Map<string, Uint8Array>();
+            const taker = type.type === "Array" ? new Beast2ManifestWriter(type, sinkTo(out, "out/0.beast2"))
+                : new Beast2RunSorter(type, (run) => {
+                    assert.equal(run, 0, "one run");
+                    return sinkTo(out, "out/0.beast2");
+                }, options);
+            program.compile([])(type.type === "Dict"
+                ? (key: unknown, value: unknown) => { taker.add([key, value] as never); return null; }
+                : (value: unknown) => { taker.add(value as never); return null; });
+            taker.finish();
+            return out;
+        };
+        /** The East error `work` raises. */
+        const refusalIn = (work: () => unknown): EastError => {
+            try {
+                work();
+            } catch (err) {
+                if (err instanceof EastError) return err;
+                throw err;
+            }
+            throw new Error("nothing was refused");
+        };
+        /** A case that fails as TypeScript's own writer does, in `words`. */
+        const failing = (dir: string, name: string, files: Map<string, Uint8Array>, words: string, work: () => unknown): void => {
+            const err = refusalIn(work);
+            assert.equal(err.eastMessage, words, name);
+            cases.push({ dir, files, expected: { name, outcome: variant("failed", { message: err.eastMessage, locations: err.location }), outputs: [], absent: [] } });
+        };
+        const element = "beast2: an element holds 67108865 bytes, more than the 67108864 one may";
+        const pairAt = (key: string, bytes: number): string => `beast2: the element at key ${printFor(StringType)(key)} holds ${bytes} bytes, more than the 67108864 one may`;
+
+        /** Each output that is rows: how it is written, what is said of a longer
+         *  element, a program that emits one, and one that does so in a `$.try`,
+         *  emits what was said in its place and goes on. */
+        const outputs = (): [tag: string, named: string, output: UnitOutput, type: EastType, options: Beast2RunSorterOptions, words: string, emits: Program, tries: Program][] => {
+            const emitsText = East.function([EmitString], NullType, ($, emit) => {
+                $(emit("a"));
+                $(emit(East.value("x").repeat(longer(0))));
+                $(emit("b"));
+            }).toIR();
+            const triesText = East.function([EmitString], NullType, ($, emit) => {
+                $(emit("b"));
+                $.try(($) => {
+                    $(emit(East.value("x").repeat(longer(0))));
+                }).catch(($, message, _stack) => {
+                    $(emit(message));
+                });
+                $(emit("a"));
+            }).toIR();
+            const emitsPair = East.function([EmitTexts], NullType, ($, emit) => {
+                $(emit("a", "1"));
+                $(emit("k", East.value("x").repeat(longer(2))));
+                $(emit("b", "2"));
+            }).toIR();
+            const triesPair = East.function([EmitTexts], NullType, ($, emit) => {
+                $(emit("b", "2"));
+                $.try(($) => {
+                    $(emit("k", East.value("x").repeat(longer(2))));
+                }).catch(($, message, _stack) => {
+                    $(emit("k", message));
+                });
+                $(emit("a", "1"));
+            }).toIR();
+            const joinsPair = East.function([EmitTexts], NullType, ($, emit) => {
+                $(emit("k", "held, then "));
+                $.try(($) => {
+                    $(emit("k", East.value("x").repeat(longer(2))));
+                }).catch(($, message, _stack) => {
+                    $(emit("k", message));
+                });
+                $(emit("a", "1"));
+                $(emit("k", ", and more"));
+            }).toIR();
+            // What the fold table holds is short but for its key.
+            const emitsCount = East.function([EmitStringInteger], NullType, ($, emit) => {
+                $(emit("a", 1n));
+                $(emit(East.value("x").repeat(longer(1)), 1n));
+            }).toIR();
+            const triesCount = East.function([EmitStringInteger], NullType, ($, emit) => {
+                $(emit("b", 1n));
+                $.try(($) => {
+                    $(emit(East.value("x").repeat(longer(1)), 1n));
+                }).catch(($, message, _stack) => {
+                    $(emit(message, 5n));
+                });
+                $(emit("a", 2n));
+                $(emit("b", 3n));
+            }).toIR();
+            return [
+                ["array", "an Array's", variant("array", "out"), ArrayType(StringType), {}, element, emitsText, triesText],
+                ["set", "a Set's", variant("set", "out"), SetType(StringType), { union: true }, element, emitsText, triesText],
+                ["dict", "a Dict's", variant("dict", { dir: "out", merge: none }), TextsType, {}, pairAt("k", 67108865), emitsPair, triesPair],
+                ["dict-merge", "a Dict's with a merge", variant("dict", { dir: "out", merge: some("join.beast2") }), TextsType, merging(join), pairAt("k", 67108865), emitsPair, joinsPair],
+                ["dict-table", "a Dict's whose small values are folded in a table", variant("dict", { dir: "out", merge: some("sum.beast2") }), CountsType, merging(sum), element, emitsCount, triesCount],
+            ];
+        };
+
+        test("an element of every output refused, by its key, and one in a $.try, which goes on", () => {
+            for (const [tag, named, output, type, options, words, emits, tries] of outputs()) {
+                failing(`longer-${tag}`, `${named} element longer than one may be fails the unit`, emittingFiles(emits, output), words, () => written(emits, type, options));
+                const out = written(tries, type, options);
+                const manifest = decodeCollectionManifest(out.get("out/0.beast2")!);
+                const held = printFor(type)(decodeBeast2For(type)(out.get(`out/0.beast2.segments/${manifest.entries[0]!.hash}.beast2`)!) as never);
+                assert.ok(held.includes(printFor(StringType)(words).slice(1, -1)), `${named}: what was said is in ${held}`);
+                cases.push({
+                    dir: `longer-${tag}-tried`,
+                    files: emittingFiles(tries, output),
+                    expected: { name: `${named} element longer than one may be, in a $.try: what is around it is kept`, outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2"] },
+                });
+            }
+        });
+
+        test("one a merge makes, and one a program returns", () => {
+            const halves = East.function([EmitTexts], NullType, ($, emit) => {
+                $(emit("k", East.value("x").repeat(HALF)));
+                $(emit("k", East.value("y").repeat(HALF)));
+            }).toIR();
+            failing("longer-dict-merged", "a Dict's element its merge makes longer than one may be fails the unit", emittingFiles(halves, variant("dict", { dir: "out", merge: some("join.beast2") })), pairAt("k", 83886086),
+                () => written(halves, TextsType, merging(join)));
+
+            const array = East.function([], ArrayType(StringType), ($) => {
+                const texts = $.let([], ArrayType(StringType));
+                $(texts.pushLast("a"));
+                $(texts.pushLast(East.value("x").repeat(longer(0))));
+                return texts;
+            }).toIR();
+            const dict = East.function([], TextsType, ($) => {
+                const texts = $.let(new Map(), TextsType);
+                $(texts.insert("k", East.value("x").repeat(longer(2))));
+                return texts;
+            }).toIR();
+            for (const [tag, named, program, type, words] of [["array", "an Array", array, ArrayType(StringType), element], ["dict", "a Dict", dict, TextsType, pairAt("k", 67108865)]] as const) {
+                failing(`longer-value-${tag}`, `${named} returned with an element longer than one may be fails the unit`, emittingFiles(program, variant("value", "output.beast2")), words,
+                    () => addValue(new Map(), "output.beast2", type, program.compile([])()));
+            }
+        });
+
+        /** The files of a Dict of texts whose pairs may be of any length, as the
+         *  Writer writes it. */
+        const ofAnyLength = (path: string, texts: Iterable<[string, string]>): Map<string, Uint8Array> => {
+            const files = new Map<string, Uint8Array>();
+            const writer = new Beast2ManifestWriter(TextsType, sinkTo(files, path), { anyLength: true });
+            for (const pair of new SortedMap<string, string>(texts, compareFor(StringType))) writer.add(pair as never);
+            writer.finish();
+            return files;
+        };
+        const LONG = Number(longer(2));
+
+        test("changes of any length, folded and not, of one run and merged from several", () => {
+            const programs: [dir: string, name: string, program: Program, folded: boolean, runs: number, comesTo: [string, string][]][] = [
+                ["changes", "changes, one longer than an element may be", East.function([EmitTexts], NullType, ($, emit) => {
+                    $(emit("a", "1"));
+                    $(emit("k", East.value("x").repeat(longer(2))));
+                }).toIR(), false, 1, [["a", "1"], ["k", "x".repeat(LONG)]]],
+                ["changes-folded", "changes, one folded to longer than an element may be", East.function([EmitTexts], NullType, ($, emit) => {
+                    $(emit("k", East.value("x").repeat(HALF)));
+                    $(emit("k", East.value("y").repeat(HALF)));
+                }).toIR(), true, 1, [["k", "x".repeat(Number(HALF)) + "y".repeat(Number(HALF))]]],
+                ["changes-runs", "changes emitted against key order, two longer than an element may be, their runs merged", East.function([EmitTexts], NullType, ($, emit) => {
+                    $(emit("k", East.value("x").repeat(longer(2))));
+                    $(emit("j", East.value("y").repeat(longer(1))));
+                    $(emit("a", "1"));
+                }).toIR(), false, 3, [["a", "1"], ["j", "y".repeat(LONG + 1)], ["k", "x".repeat(LONG)]]],
+                ["changes-runs-folded", "changes whose runs fold to one longer than an element may be", East.function([EmitTexts], NullType, ($, emit) => {
+                    $(emit("k", East.value("x").repeat(longer(2))));
+                    $(emit("k", East.value("y").repeat(HALF)));
+                    $(emit("a", "1"));
+                    $(emit("k", "z"));
+                }).toIR(), true, 2, [["a", "1"], ["k", `${"x".repeat(LONG)}${"y".repeat(Number(HALF))}z`]]],
+                ["changes-empty", "changes that are none", East.function([EmitTexts], NullType, (_$, _emit) => null).toIR(), false, 0, []],
+            ];
+            for (const [dir, name, program, folded, runs, comesTo] of programs) {
+                const out = new Map<string, Uint8Array>();
+                assert.equal(addPart(out, "out", TextsType, emissionsOf(program, [], true), { anyLength: true, ...(folded && merging(join)) }), runs, `${name}: ${runs} runs`);
+                assert.deepEqual(out, ofAnyLength("out/0.beast2", comesTo), `${name}: the Writer's directory of them`);
+                cases.push({
+                    dir,
+                    files: emittingFiles(program, variant("changes", { dir: "out", merge: folded ? some("join.beast2") : none })),
+                    expected: { name, outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2", "out.runs/0-0.beast2"] },
+                });
+            }
+        });
+
+        test("parts of changes merged, and the same parts as a Dict's", () => {
+            const mergeUnit = (parts: Map<string, Uint8Array>[], output: UnitOutput): Map<string, Uint8Array> => new Map([
+                ...functions,
+                ...parts.flatMap((part) => [...part]),
+                ["unit.beast2", encodeBeast2For(UnitType)({
+                    work: variant("merge", { parts: parts.map((_, j) => `part-${j}.beast2`), range: none, output }),
+                    platforms: [],
+                    threads: 1n,
+                    fetch: false,
+                    result: "result.beast2",
+                })],
+            ]);
+            const long = "x".repeat(LONG);
+            const other = "y".repeat(LONG);
+            const apart = [ofAnyLength("part-0.beast2", [["a", "1"], ["k", long]]), ofAnyLength("part-1.beast2", [["b", other], ["m", "2"]])];
+            const shared = [ofAnyLength("part-0.beast2", [["a", "1"], ["k", long]]), ofAnyLength("part-1.beast2", [["k", other], ["m", "2"]])];
+            const merges: [dir: string, name: string, parts: Map<string, Uint8Array>[], folded: boolean, comesTo: [string, string][]][] = [
+                ["merge-changes", "parts of changes, two longer than an element may be, merged", apart, false, [["a", "1"], ["b", other], ["k", long], ["m", "2"]]],
+                ["merge-changes-folded", "parts of changes that fold to one longer than an element may be", shared, true, [["a", "1"], ["k", long + other], ["m", "2"]]],
+            ];
+            for (const [dir, name, parts, folded, comesTo] of merges) {
+                const out = new Map<string, Uint8Array>();
+                addMerged(out, "out/0.beast2", TextsType, parts.map((part, j) => manifestSource(part, `part-${j}.beast2`)), { anyLength: true, ...(folded && merging(join)) });
+                assert.deepEqual(out, ofAnyLength("out/0.beast2", comesTo), `${name}: the Writer's directory of them`);
+                cases.push({
+                    dir,
+                    files: mergeUnit(parts, variant("changes", { dir: "out", merge: folded ? some("join.beast2") : none })),
+                    expected: { name, outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2"] },
+                });
+            }
+            failing("longer-merge-dicts", "Dict parts that hold an element longer than one may be: the merge fails", mergeUnit(apart, variant("dict", { dir: "out", merge: none })), pairAt("b", 67108865),
+                () => addMerged(new Map(), "out/0.beast2", TextsType, apart.map((part, j) => manifestSource(part, `part-${j}.beast2`)), {}));
+        });
+    });
+
     describe("intake", () => {
         /** The intake unit a case holds: `delivery.beast2` taken in as
          *  `type.beast2` says, into the manifest directory `output.beast2`. */
@@ -1426,9 +1680,14 @@ describe("runner protocol corpus", () => {
                 "intake: segment 1 of the delivery holds a row that does not decode: a String is not well-formed UTF-8");
             const header = new Beast2ElementWriter(Lines, { segment: () => {} }).header;
             refused("intake-oversized", "a delivery with a segment larger than one is read in", Lines,
-                new Uint8Array(Buffer.concat([header, varint(1), varint(RUN_MAX_BYTES + 1), varint(1), new Uint8Array([0])])),
-                `intake: segment 0 of the delivery, at offset ${header.length}, holds ${RUN_MAX_BYTES + 1} bytes, more than the ${RUN_MAX_BYTES} a segment is read in — ` +
-                "write it again with a current Writer, whose segments stay under 8388608 bytes: it was encoded whole, or cut by an older Writer that bounded a segment by its element count alone");
+                new Uint8Array(Buffer.concat([header, varint(1), varint(SEGMENT_READ_MAX_BYTES + 1), varint(1), new Uint8Array([0])])),
+                `intake: segment 0 of the delivery, at offset ${header.length}, holds 75497474 bytes, more than the 75497473 a segment is read in — ` +
+                "it was encoded whole, or cut by an older Writer that bounded a segment by its element count alone: write it again with a current Writer. " +
+                "Or an element in it holds more than the 67108864 bytes one may");
+            // Its segment is short enough to be read, and its String is too long
+            // to be written: the Writer's own refusal.
+            refused("intake-longer-element", "a delivery with an element longer than one may be", Lines, encodeBeast2SegmentsFor(Lines)([["a", "x".repeat(ELEMENT_MAX_BYTES - 3)]]),
+                "beast2: an element holds 67108865 bytes, more than the 67108864 one may");
             const delivery = encodeBeast2PagedFor(TableType)(table);
             const extents = readBeast2Extents(delivery);
             refused("intake-truncated", "a delivery that ends inside a segment", TableType, delivery.subarray(0, extents.offsets[2]! + 10),
@@ -2709,6 +2968,56 @@ describe("runner protocol corpus", () => {
                 variant("failed", { message: "exec: patch: a patch calls no platform function, and its unit names platforms", locations: [] }));
             // Refused before its step is begun.
             cases.at(-1)!.unchanged = [];
+        });
+
+        test("an operation that makes an element longer than one may be, and a longer change that makes none", () => {
+            const TextsType = DictType(StringType, StringType);
+            const TextOp = dictPatchOpsType(StringType);
+            const textDiff = diffFor(StringType) as (x: string, y: string) => unknown;
+            // With its key's two bytes and its length's four, a byte too many.
+            const longer = "x".repeat(ELEMENT_MAX_BYTES + 1 - 6);
+            const refusal = `beast2: the element at key "k" holds 67108865 bytes, more than the 67108864 one may`;
+            const short = new SortedMap([["a", "1"], ["k", "2"]] as [string, string][], stringOrder);
+            refusedPatch("patch-longer-update", "an update that makes a row longer than one may be", whole(TextsType, short, new SortedMap([["k", variant("update", textDiff("2", longer))]], stringOrder)), refusal);
+            refusedPatch("patch-longer-insert", "an insert of a row longer than one may be", whole(TextsType, new SortedMap([["a", "1"]] as [string, string][], stringOrder), new SortedMap([["k", variant("insert", longer)]], stringOrder)), refusal);
+
+            // Both rows are within the limit, and the change that says both is
+            // not: the program that makes it says that it emits changes.
+            const half = 40 * 1024 * 1024;
+            const before = new SortedMap([["a", "1"], ["k", "x".repeat(half)], ["m", "3"]] as [string, string][], stringOrder);
+            const replacing = East.function([TextsType, FunctionType([StringType, TextOp], NullType)], NullType, ($, texts, emit) => {
+                $(emit("k", variant("update", variant("replace", { before: texts.get("k"), after: East.value("y").repeat(BigInt(half)) }))));
+            }).toIR();
+            const files = new Map<string, Uint8Array>([["program.beast2", encodeEastIR(replacing)]]);
+            const base = addBase(files, ONE.base, TextsType, before);
+            files.set("unit.beast2", encodeBeast2For(UnitType)({
+                work: variant("steps", [
+                    variant("run", { program: "program.beast2", inputs: [ONE.base], output: variant("changes", { dir: "ops", merge: none }), decode: variant("lazy", null) }),
+                    patchStep([{ ...ONE, ops: "ops/0.beast2" }]),
+                ]),
+                platforms: [],
+                threads: 1n,
+                fetch: false,
+                result: "result.beast2",
+            }));
+            const emitted = emissionsOf(replacing, [before], true) as [string, unknown][];
+            assert.ok(encodeBeast2FenceFor(TextOp)(emitted[0]![1] as never).length > ELEMENT_MAX_BYTES, "the change is longer than an element may be");
+            const out = new Map<string, Uint8Array>();
+            addPart(out, "ops", opsTypeOf(TextsType), emitted, { anyLength: true });
+            const after = new Map<string, Uint8Array>();
+            addManifest(after, ONE.output, TextsType, new SortedMap([...before, ["k", "y".repeat(half)]] as [string, string][], stringOrder).entries());
+            const held = new Set([base.header, ...base.entries.map((entry) => entry.hash)].map((hash) => `${ONE.output}.segments/${hash}.beast2`));
+            cases.push({
+                dir: "steps-patch-longer-change",
+                files,
+                expected: {
+                    name: "a change longer than an element may be, emitted and applied by the step after it",
+                    outcome: variant("ok", null),
+                    outputs: [...out, ...[...after].filter(([path]) => !held.has(path))].map(([path, bytes]) => ({ path, bytes })),
+                    absent: [...held],
+                },
+                unchanged: [[], []],
+            });
         });
 
         describe("an arm of a delta", () => {

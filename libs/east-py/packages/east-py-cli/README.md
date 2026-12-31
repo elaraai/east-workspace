@@ -44,7 +44,7 @@ of `run`. The unit file names the work — a program to run over its inputs,
 the parts of an output to merge, a delivered collection to take in, or stored
 collections to patch — with the platforms, the threads the runner
 may use, the output's kind (a value the program returns, or an array, set,
-dict or fold it emits into), and where to write the output and a typed
+dict, changes or fold it emits into), and where to write the output and a typed
 result: the outcome (`ok`, `failed` with the message and its source
 locations, `conflict` for a patch whose operations its base refuses, or
 `refused` for one whose delta says why its write is not to be made), the

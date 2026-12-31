@@ -57,7 +57,7 @@ import {
   type Beast2Index,
 } from "./codec.js";
 import { type Beast2SyncRangeReader, TAG_OR_TERMINATOR_FRAME, bytesReader, isBeast2SyncRangeReader, readExact, readU64LE, readBeast2ExtentsSync } from "./range.js";
-import { SegmentCutter, decodeBeast2FenceFor } from "./boundary.js";
+import { ELEMENT_MAX_BYTES, SegmentCutter, askElement, decodeBeast2FenceFor } from "./boundary.js";
 import { isBeast2ManifestSource, type Beast2ManifestSource } from "./manifest.js";
 import { decodedWeightFor } from "./weight.js";
 
@@ -260,6 +260,9 @@ function segmentBlob(head: Uint8Array, frame: Uint8Array, count: number): Uint8A
  * Where the segments fall is the caller's choice here. A collection that is
  * stored is written through {@link Beast2ElementWriter} instead, which cuts
  * where the content-defined rule says, so equal values store as equal bytes.
+ * Nor is an element's length asked: a segment of more than
+ * `SEGMENT_READ_MAX_BYTES` (`boundary.ts`), whatever it holds, decodes whole
+ * only, and cannot be read a row at a time, nor taken in by e3.
  *
  * @example
  * ```ts
@@ -534,7 +537,14 @@ export type Beast2ElementOf<T> =
 
 /** Options accepted by {@link Beast2ElementWriter}. Its blobs are always
  *  indexed and self-contained, so neither is an option here. */
-export type Beast2ElementWriterOptions = Omit<Beast2WriterOptions, "selfContained" | "index">;
+export type Beast2ElementWriterOptions = Omit<Beast2WriterOptions, "selfContained" | "index"> & {
+  /** Takes an element of any length: what is written are changes to a table's
+   *  rows rather than rows, or elements asked already (`askElement`, in
+   *  `boundary.ts`). Defaults to `false`: a longer element than one may be is
+   *  refused.
+   *  @internal */
+  anyLength?: boolean;
+};
 
 /**
  * One segment of a collection as a store keeps it: a standalone blob, and what
@@ -625,6 +635,11 @@ export function elementEncoderFor(typeValue: EastTypeValue, sourceMap: SourceMap
  * content-addressed store keep an equal value once and diff two values by
  * segment.
  *
+ * An element is at most `ELEMENT_MAX_BYTES` long (`boundary.ts`), so a segment
+ * can be read back a row at a time: a longer one is refused as it is added,
+ * with an East error that names a Dict's pair by its key, and the writer goes
+ * on as it was before it.
+ *
  * Memory is one open segment. Elements that are already encoded — sorted runs,
  * a merge, a re-cut — go in through {@link addEncoded}, without a decode.
  *
@@ -646,7 +661,13 @@ export function elementEncoderFor(typeValue: EastTypeValue, sourceMap: SourceMap
  * ```
  */
 export class Beast2ElementWriter<T extends EastType = EastType> {
+  private readonly typeValue: EastTypeValue;
   private readonly kind: SegmentedKind;
+  /** The longest an element may be: any length, where the options say so. What
+   *  is added is compared with it before a view of its bytes is made to ask of
+   *  ({@link askElement}): a view for each small element is a good part of what
+   *  adding one costs. */
+  private readonly longest: number;
   /** The writer of the one blob, when that is the output. */
   private readonly blob: Beast2Writer<T> | null;
   /** The framing of the segment blobs, when those are the output. */
@@ -676,7 +697,9 @@ export class Beast2ElementWriter<T extends EastType = EastType> {
    */
   constructor(type: T | EastTypeValue, sink: ((bytes: Uint8Array) => void) | Beast2SegmentSink, options?: Beast2ElementWriterOptions) {
     const typeValue = asTypeValue(type);
+    this.typeValue = typeValue;
     this.kind = checkSegmented(typeValue);
+    this.longest = options?.anyLength ? Infinity : ELEMENT_MAX_BYTES;
     this.orderCmp = orderCmpFor(typeValue, this.kind);
     this.encodeElement = elementEncoderFor(typeValue, options?.sourceMap ?? null);
     const head = headerFor(typeValue, options?.sourceMap ?? null, options?.headerPrefix);
@@ -710,6 +733,8 @@ export class Beast2ElementWriter<T extends EastType = EastType> {
    * @throws {Error} When called after {@link finish}, when a Set element or
    *   Dict key does not ascend strictly from the last in East order, or when
    *   the element cannot be encoded — which leaves the writer as it was.
+   * @throws {EastError} When the element is longer than one may be
+   *   (`ELEMENT_MAX_BYTES`), which leaves the writer as it was.
    */
   add(element: Beast2ElementOf<T>): void {
     if (this.finished) throw new Error("add() after finish()");
@@ -727,6 +752,7 @@ export class Beast2ElementWriter<T extends EastType = EastType> {
     let keyLength: number;
     try {
       keyLength = this.encodeElement(element, this.open);
+      if (this.open.size - start > this.longest) askElement(this.typeValue, this.open.toUint8Array().subarray(start), keyLength);
     } catch (err) {
       const kept = this.open.toUint8Array().slice(0, start);
       this.open.pop();
@@ -753,9 +779,12 @@ export class Beast2ElementWriter<T extends EastType = EastType> {
    * @param keyLength - the length of the key at the front of `element`: a Set
    *   element's whole length, a Dict pair's key; ignored for an Array
    * @throws {Error} When called after {@link finish}.
+   * @throws {EastError} When the element is longer than one may be
+   *   (`ELEMENT_MAX_BYTES`), which leaves the writer as it was.
    */
   addEncoded(element: Uint8Array, keyLength: number): void {
     if (this.finished) throw new Error("add() after finish()");
+    if (element.length > this.longest) askElement(this.typeValue, element, keyLength);
     const start = this.open.size;
     this.open.writeBytes(element);
     this.place(start, keyLength);
@@ -881,7 +910,9 @@ export type Beast2PagedEncodeOptions = {
  *
  * @param type - the collection type (Array/Set/Dict)
  * @param options - codec and source map options
- * @returns a function encoding a collection value to an indexed v5 blob
+ * @returns a function encoding a collection value to an indexed v5 blob, which
+ *   throws an `EastError` for an element longer than one may be
+ *   (`ELEMENT_MAX_BYTES`)
  * @throws {TypeError} When `type` is not an Array, Set or Dict type.
  */
 export function encodeBeast2PagedFor<T extends EastType>(type: T | EastTypeValue, options?: Beast2PagedEncodeOptions): (value: ValueTypeOf<T>) => Uint8Array {

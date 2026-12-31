@@ -181,16 +181,16 @@ export async function stageRunUnit(
 
 /**
  * Stages a `merge` unit of a split task in `dir` ({@link mergeUnitOf}): parts
- * its pieces wrote, assembled as its output kind says — a set's or a dict's
- * merged into one run, over the key range when one is given, or a fold's
- * partials folded in order, starting at its `zero` — and the files the kind
- * folds with.
+ * its pieces wrote, assembled as its output kind says — a set's, a dict's or a
+ * changes' merged into one run, over the key range when one is given, or a
+ * fold's partials folded in order, starting at its `zero` — and the files the
+ * kind folds with.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param dir - The execution's scratch directory, holding the staged parts
- * @param task - The task object: on a stock runner, with a set, dict or fold
- *   output
+ * @param task - The task object: on a stock runner, with a set, dict, changes
+ *   or fold output
  * @param parts - The staged parts, in piece order
  * @param range - The staged key range, or `null` to merge the parts whole
  * @param threads - The threads the runner may use (`unitThreads`)

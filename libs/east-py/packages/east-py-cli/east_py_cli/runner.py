@@ -427,8 +427,9 @@ def execute_unit(unit_path: Path, verbose: bool = False, profile: bool = False) 
 
 def _emit_parameter(kind: str, emit_type: Any) -> list[Any]:
     """The emit parameter's argument types, checked against the output's kind:
-    one for an array, a set or a fold, a key and a value for a dict."""
-    arity = 2 if kind == "dict" else 1
+    one for an array, a set or a fold, a key and a value for a dict and for
+    changes."""
+    arity = 2 if kind in ("dict", "changes") else 1
     if getattr(emit_type, "type", None) != "Function" or len(emit_type.value["inputs"]) != arity:
         raise ValueError(
             f"exec: a {kind} output is emitted: the program's trailing parameter must be emit, "
@@ -465,7 +466,7 @@ def _run_work(step: dict[str, Any], platform_fns: list[PlatformFunction], held: 
     if emitted:
         emit_types = _emit_parameter(output["kind"], input_types[-1])
         merge = combine = zero = None
-        if output["kind"] == "dict" and output["merge"] is not None:
+        if output["kind"] in ("dict", "changes") and output["merge"] is not None:
             merge = _compile_ir_file(Path(output["merge"]), platform_fns)[0]
         if output["kind"] == "fold":
             combine = _compile_ir_file(Path(output["combine"]), platform_fns)[0]
@@ -521,8 +522,8 @@ def _run_work(step: dict[str, Any], platform_fns: list[PlatformFunction], held: 
 
 def _merge_work(step: dict[str, Any], platform_fns: list[PlatformFunction],
                 lap: Callable[[str], None]) -> None:
-    """A merge step: set or dict parts merged into one, or fold partials
-    folded in order, starting at zero."""
+    """A merge step: set, dict or changes parts merged into one, or fold
+    partials folded in order, starting at zero."""
     from east.serialization._beast2_eastc import _unit_merge_parts, _write_unit_value
 
     output = step["output"]
@@ -530,12 +531,13 @@ def _merge_work(step: dict[str, Any], platform_fns: list[PlatformFunction],
     if kind == "array":
         raise ValueError(
             "exec: an array's parts are concatenated, never merged: a merge unit takes set, "
-            "dict or fold parts")
+            "dict, changes or fold parts")
     if kind == "value":
-        raise ValueError("exec: a value has no parts: a merge unit takes set, dict or fold parts")
-    if kind in ("set", "dict"):
+        raise ValueError(
+            "exec: a value has no parts: a merge unit takes set, dict, changes or fold parts")
+    if kind in ("set", "dict", "changes"):
         merge = None
-        if kind == "dict" and output["merge"] is not None:
+        if kind != "set" and output["merge"] is not None:
             merge = _compile_ir_file(Path(output["merge"]), platform_fns)[0]
         lap("load")
         _unit_merge_parts(step["inputs"], output["path"], kind, step["range"], merge)

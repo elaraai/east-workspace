@@ -8,6 +8,7 @@ record without overwriting each other. Part of the `e3` skill.
 - Sources — `source.loadDiff`, `source.load`, `source.mutations`
 - Reading a composite record (full record, indexes, UI)
 - Fed sources (dataflow) vs manual sources (`e3 load` and HTTP FIFO queue)
+- How long a row may be, and a longer one stored before
 - Rolling back — `$rollback`
 - Integrity verification — `e3 verify`
 - Migrations and schema evolution
@@ -130,6 +131,26 @@ e3 load ./repo orders.wms -w main --hash <sha256> --no-wait
 e3 task logs ./repo main.orders.wms
 e3 dataset get ./repo main.orders -o ./orders.beast2
 ```
+
+## How long a row may be, and a longer one stored before
+
+A row is at most 64 MiB (67,108,864 bytes) before compression, its key, which holds the source's name, and its value together. A load or a Save that makes a longer one fails, naming it by its key (`beast2: the element at key .erp "k" holds … bytes, more than the 67108864 one may`), and the record stays as it was. In a delivery given with `e3 load --from-file`, a longer row is refused by its key where its segment is at most 72 MiB. A longer segment is refused before it is read: the message gives its place, and no key. What a load or a Save changes is not held to that: replacing one text of 40 MiB by another commits.
+
+An earlier release stored longer rows. Such a row stays where it is, can be read whole, and a load or a Save beside it commits. What gives it out again as a row is refused, naming it:
+
+- a `source.load` that writes its source anew — one delivered more than 4,096 rows, and more than a quarter of the rows its source holds — though its delivery does not hold the row: every such load, until the row is gone;
+- a `source.loadDiff` whose delivery still holds it;
+- a Save that changes another field of it, and a migration that gives it back;
+- the build of an index that carries its long field ([record-indexes.md](record-indexes.md)).
+
+To make the row short, or to remove it, once:
+
+| The row's source | The way out |
+|---|---|
+| `source.loadDiff`, `source.load` | a delivery that brings the row short, or takes it away, of any size; or a migration. A `source.load` with `partition` that is cut inside the row's segment is refused, and the migration is left |
+| `source.mutations` | a Save by a mutation that is given the key, and the new value if there is one; or a migration. A `patch` says the row as it was, so over a server it is refused where the request comes to more than 64 MiB |
+
+A plain `e3.record` is held to the same, and its way out is that of `source.mutations`. One that is an Array writes itself whole at each Save, so with a longer row in it every Save is refused but one that removes the row or makes it short, and the words name no position.
 
 ## Rolling back
 
