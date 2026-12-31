@@ -375,6 +375,10 @@ const sameEntry = equalFor(CollectionManifestEntryType);
  * output is, and its manifest is stored as the bytes it is, never encoded
  * again. The header it names is the base's, which the store holds.
  *
+ * A manifest in other bytes than the Writer's is stored as it came: that each
+ * runner writes the Writer's is held by the runner protocol's corpus, which
+ * compares every file a unit writes, byte for byte, on all three runners.
+ *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param base - The collection the job patched: its manifest's hash, and the
@@ -385,7 +389,8 @@ const sameEntry = equalFor(CollectionManifestEntryType);
  * @returns The manifest object's hash
  * @throws {Error} When the output is no manifest of the base's type and level as
  *   the Writer cuts it, it names a segment neither the base nor the job holds,
- *   or it describes a segment of the base otherwise than the base does.
+ *   or one that it says holds no element, or it describes a segment of the base
+ *   otherwise than the base does.
  *
  * @example
  * ```ts
@@ -415,8 +420,13 @@ export async function storePatchOutput(
   const made = new Set<string>();
   for (const entry of manifest.entries) {
     const carried = held.get(entry.hash);
-    if (carried === undefined) made.add(entry.hash);
-    else if (!sameEntry(carried, entry)) throw new Error(`${patch} describes segment ${entry.hash.slice(0, 8)} otherwise than its base does`);
+    if (carried === undefined) {
+      // No reader opens a manifest that names a segment of no element
+      if (entry.count < 1n) throw new Error(`${patch} says segment ${entry.hash.slice(0, 8)} holds ${entry.count} elements, and a segment holds at least one`);
+      made.add(entry.hash);
+    } else if (!sameEntry(carried, entry)) {
+      throw new Error(`${patch} describes segment ${entry.hash.slice(0, 8)} otherwise than its base does`);
+    }
   }
   await eachAtMost([...made], OBJECT_CONCURRENCY, async (hash) => {
     if (!await place(hash)) throw new Error(`${patch} names segment ${hash.slice(0, 8)}, which it did not write and its base does not hold`);

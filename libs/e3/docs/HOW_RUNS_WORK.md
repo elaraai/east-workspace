@@ -269,8 +269,11 @@ so on a busy server a call waits its turn.
 ## Memory
 
 - **e3 itself** holds manifests and plans, never a whole collection.
-- **A runner** holds one segment at a time of what it streams, the sort buffer
-  and its compression threads, plus whatever the program builds.
+- **A runner** holds one segment at a time of what it streams, the segments that
+  its keyed reads keep, the sort buffer and its compression threads, plus
+  whatever the program builds. Keyed reads keep the segments they decoded, up to
+  256 MiB of each input, whatever the input's size; in key order they keep about
+  two, where none lands more than two segments past the last.
 - **Three things bring a whole collection into a runner's memory:**
   - an `e3.task` that returns one (an `e3.streamTask` emits it instead);
   - using a lazily opened input in any way but a loop or a key lookup, which

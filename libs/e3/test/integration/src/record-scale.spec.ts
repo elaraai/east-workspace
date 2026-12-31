@@ -25,9 +25,10 @@
  *   may differ: an index of few entries is one segment, which holds more of
  *   them in a larger record. The manifests, which grow with a record, are
  *   measured beside them.
- * - **Bounded memory:** no runner holds more than {@link RUNNER_PEAK_MB} MiB of
- *   a Save or a load at the sizes run here, and the largest Saves are made by
- *   `e3 mutate` under a heap of {@link E3_HEAP_MB} MiB.
+ * - **Bounded memory:** no runner of a launch or a load holds more than
+ *   {@link RUNNER_PEAK_MB} MiB at the sizes run here. The largest Saves are also
+ *   made by `e3 mutate`, itself under a heap of {@link E3_HEAP_MB} MiB, which
+ *   does not say what its runner held.
  * - **Times** are printed by size, by Save and by way. None is asserted.
  *
  * And one composite record at each size is loaded: from a source of each kind,
@@ -63,6 +64,7 @@ import {
   storeCollection, workspaceCreate, workspaceDeploy,
   type MutationOutcome, type RecordLoadOutcome, type StorageBackend, type TaskRunner,
 } from '@elaraai/e3-core';
+import { PAGER_CACHE_BYTES, RUNNER_BYTES, SORTER_BYTES } from '@elaraai/e3-core/test';
 import { createTestDir, removeTestDir, runE3Command } from './helpers.js';
 
 /** The sizes the record is seeded at, in rows, smallest first. */
@@ -81,14 +83,13 @@ const E3_HEAP_MB = 256;
  * of what e3 reckons for a runner that reads one collection by key, the rows,
  * and writes a Dict (`piecesWeight` in e3-core's `execution/engine.ts`).
  *
- * - 64 for the runner itself (`RUNNER_BYTES`). One row's Save holds 14 to 18 in
- *   all.
- * - 64 for its sorter's open run (`SORTER_BYTES`): what a program writes sorts in
- *   runs of `RUN_MAX_BYTES` at most (East's `v5/runs.ts`).
- * - 256 for the segments its reader keeps (`PAGER_CACHE_BYTES`; "The budget" in
- *   East's `v5/SPEC.md`). It keeps those it looked rows up in, though it is done
- *   with them, up to this much of them whatever the record's size: 300 rows
- *   spread over 1,000,000 held 298 in all.
+ * - The runner itself (`RUNNER_BYTES`). One row's Save holds 14 to 18 MiB in all.
+ * - Its sorter's open run (`SORTER_BYTES`): what a program writes sorts in runs
+ *   of `RUN_MAX_BYTES` at most (East's `v5/runs.ts`).
+ * - The segments its reader keeps (`PAGER_CACHE_BYTES`; "The budget" in East's
+ *   `v5/SPEC.md`). It keeps those it looked rows up in, though it is done with
+ *   them, up to this much of them whatever the record's size: 300 rows spread
+ *   over 1,000,000 held 298 MiB in all.
  *
  * It is an estimate and no proven ceiling. The reader's part is what its rows
  * weigh decoded, which takes a little more of the process, and two smaller parts
@@ -97,7 +98,7 @@ const E3_HEAP_MB = 256;
  * here fills them all, as one that writes very many rows reads in key order. A
  * runner that held every row would pass it from some 400,000 rows on.
  */
-const RUNNER_PEAK_MB = 64 + 64 + 256;
+const RUNNER_PEAK_MB = (RUNNER_BYTES + SORTER_BYTES + PAGER_CACHE_BYTES) / 2 ** 20;
 
 // =============================================================================
 // The records
@@ -437,7 +438,8 @@ describe('a record\'s Saves at scale', { concurrency: false }, () => {
         const states = new Set<string>();
         let stateHash = '';
         /** Makes the Save one way, over the state every way makes it over, by
-         *  launches that come to `expected`. */
+         *  launches that come to `expected`. The one that applied the delta is
+         *  the last, and its runner's peak is held to the bound. */
         const makeBy = async (way: string, expected: readonly string[], make: () => Promise<string>): Promise<void> => {
           if (states.size > 0) {
             committed(await recordSystemCommit(storage, runner, repo, 'ws', 'jobs', { name: '$rollback', target: { commit: before.hash }, actor: 'scale' }));
@@ -448,12 +450,12 @@ describe('a record\'s Saves at scale', { concurrency: false }, () => {
           stateHash = await make();
           said.push(`${way} ${seconds(Date.now() - started)}${peak === undefined ? '' : ` (${Math.round(peak / MiB)} MiB)`}`);
           assert.deepEqual(launches, expected, `${save.name}, ${way}: its launches`);
+          if (expected.at(-1) === 'applied') await bounded(t, peak, `${save.name}, ${way}`);
           states.add(stateHash);
         };
 
         const first = argsOf(save);
         await makeBy('one launch', ['applied'], async () => committed(await mutate(save, storage, first)).stateHash);
-        await bounded(t, peak, save.name);
         // The first Save made again: the cache answers for its program. A store
         // of its own stands for another process, which applies its delta in a
         // launch, and this one has what that delta came to
