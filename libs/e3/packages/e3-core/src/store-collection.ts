@@ -377,7 +377,8 @@ const sameEntry = equalFor(CollectionManifestEntryType);
  *
  * A manifest in other bytes than the Writer's is stored as it came: that each
  * runner writes the Writer's is held by the runner protocol's corpus, which
- * compares every file a unit writes, byte for byte, on all three runners.
+ * compares every file a unit writes besides its result, byte for byte, on all
+ * three runners.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -421,7 +422,7 @@ export async function storePatchOutput(
   for (const entry of manifest.entries) {
     const carried = held.get(entry.hash);
     if (carried === undefined) {
-      // No reader opens a manifest that names a segment of no element
+      // A runner refuses a manifest that names one, so no Save could follow
       if (entry.count < 1n) throw new Error(`${patch} says segment ${entry.hash.slice(0, 8)} holds ${entry.count} elements, and a segment holds at least one`);
       made.add(entry.hash);
     } else if (!sameEntry(carried, entry)) {
