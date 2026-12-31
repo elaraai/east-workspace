@@ -246,8 +246,6 @@ function startNpmRegistry(): Promise<string> {
       child.kill();
       reject(new Error('stand-in npm registry did not start within 30s'));
     }, 30_000);
-    let words = '';
-    child.stderr?.on('data', (chunk: Buffer) => { words += chunk.toString('utf-8'); });
     child.stdout?.on('data', (chunk: Buffer) => {
       out += chunk.toString('utf-8');
       const line = out.split('\n')[0];
@@ -267,7 +265,7 @@ function startNpmRegistry(): Promise<string> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      reject(new Error(`stand-in npm registry exited early (code ${code}): ${words}`));
+      reject(new Error(`stand-in npm registry exited early (code ${code})`));
     });
   });
 }
@@ -325,13 +323,6 @@ export async function ensureLocalStack(): Promise<LocalStack | null> {
     cached = null;
   }
   return cached;
-}
-
-/** The npm half alone, which builds no wheel: the registry's address. A step that fails, fails. */
-export async function startNpmStack(): Promise<string> {
-  buildNpmTarballs();
-  await packEastC();
-  return startNpmRegistry();
 }
 
 /**
