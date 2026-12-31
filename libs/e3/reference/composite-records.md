@@ -134,7 +134,7 @@ e3 dataset get ./repo main.orders -o ./orders.beast2
 
 ## How long a row may be, and a longer one stored before
 
-A row is at most 64 MiB (67,108,864 bytes) before compression, its key, which holds the source's name, and its value together. A load or a Save that makes a longer one fails, naming it by its key (`beast2: the element at key .erp "k" holds … bytes, more than the 67108864 one may`), and the record stays as it was. What a load or a Save changes is not held to that: replacing one text of 40 MiB by another commits.
+A row is at most 64 MiB (67,108,864 bytes) before compression, its key, which holds the source's name, and its value together. A load or a Save that makes a longer one fails, naming it by its key (`beast2: the element at key .erp "k" holds … bytes, more than the 67108864 one may`), and the record stays as it was. In a delivery given with `e3 load --from-file`, a longer row is refused by its key where its segment is at most 72 MiB. A longer segment is refused before it is read: the message gives its place, and no key. What a load or a Save changes is not held to that: replacing one text of 40 MiB by another commits.
 
 An earlier release stored longer rows. Such a row stays where it is, can be read whole, and a load or a Save beside it commits. What gives it out again as a row is refused, naming it:
 

@@ -12,6 +12,11 @@ canonical writers — the managed file writer, `Beast2ElementWriter`,
 TypeScript and east-c, so a value's bytes are its own whoever writes them;
 `Beast2Writer` makes each batch you give it a segment instead.
 
+An element is at most 64 MiB before compression, a Dict's key and value
+together. A longer one raises, by its key in a Dict, and leaves the writer or
+the sorter as it was; values that `merge` makes longer raise as their run is
+written.
+
 **Managed files — start here (`open_beast2_file` / `write_beast2_file`).** Path
 in, East values out. The file is self-describing, so a read needs no declared
 type (a write does; a type declared on a read is validated at open). The file

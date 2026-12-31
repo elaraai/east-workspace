@@ -146,12 +146,15 @@ A `file` source:
   its user's to write again;
 - may hold no row of more than 64 MiB before compression, a Dict's key and value
   together. The limit is every collection's: a task, a Save, a load or a
-  `dataset set` that makes a longer row is refused, by its key in a Dict;
+  `dataset set` that makes a longer row is refused, by its key in a Dict. In a
+  delivery, a longer row is refused by its key where its segment is at most
+  72 MiB;
 - may hold no segment of more than 72 MiB, the most the Writer makes of such
   rows. A value encoded whole is one segment, however large, and a segment of
   wide rows from an older Writer, which bounded a segment by its element count
-  alone, can be as long; either is refused, naming the fix: write it again with
-  a current Writer;
+  alone, can be as long. Either is refused before it is read: the message gives
+  the segment's place, and no key, and names the fix: write it again with a
+  current Writer;
 - is read on the machine that runs `e3 workspace deploy`, local repository or
   not: against a server the CLI checks every delivery first, then streams each
   after the deploy. A deploy made through the API leaves it unset;

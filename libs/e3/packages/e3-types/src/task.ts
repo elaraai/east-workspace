@@ -251,7 +251,8 @@ export type TaskInput = ValueTypeOf<typeof TaskInputType>;
  *   with `merge` and kept as a `dict` is. An entry says what was and what is to
  *   be, so it may be of any length, where every other kind refuses an element
  *   longer than a row may be (`ELEMENT_MAX_BYTES` in `@elaraai/east`). e3 makes
- *   such tasks itself: the program of a mutation, and of a load.
+ *   such tasks itself: the program of a mutation, that of a load, and the one
+ *   that hands on changes stored before.
  */
 export const TaskOutputKindType = VariantType({
   value: NullType,
