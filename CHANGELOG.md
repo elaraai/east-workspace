@@ -517,6 +517,26 @@ requests; this file is the record of behaviour. Changes land under
   - `e3 dataflow run` lists a task that has no exit code by its error alone,
     where it said "spawn failed" of a runner that had run.
   - `@elaraai/east` exports the exit code, `UNIT_LOST_EXIT_CODE`.
+- **A lock whose holder died is given to one at a time in a local repository**
+  (#2154). Two that found it dead at once could both be given it, and so could
+  two where its holder let go and ended as one of them read it. Then a write
+  could be lost, though its writer was told that it was made, and a deploy, a
+  workspace's removal or a garbage collection could run beside a write. Now one
+  process at a time removes a dead lock, in a turn that is a file beside it
+  (`exclusive.beast2.stale`), and only the one it found dead. *Wire:* none. What
+  a caller may notice:
+  - Every process on a repository must run this release: an earlier e3 beside it
+    still removes a lock that somebody holds.
+  - Who only looks at a lock, as a status does, removes nothing. A dead one's
+    file stays until somebody asks for the lock, or its workspace is removed.
+  - The first lock after a death takes a few milliseconds longer. Where several
+    want it at once, one that is refused asks again after about 100 ms, as for
+    any lock.
+  - A refusal (`WorkspaceLockError`) names no holder that has died.
+  - A garbage collection asked for just as a workspace is removed can be told
+    that a dataflow runs there. Sent again, it goes through.
+  - On Windows a dead lock can seem held once another process has its holder's
+    process number. A look may have removed it before that, and no longer does.
 
 ### east-node-io and the agent plugins (libraries off vulnerable releases)
 

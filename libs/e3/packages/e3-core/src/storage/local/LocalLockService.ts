@@ -21,13 +21,15 @@
  *   turn (`readReplacedFile`), so a poll in the reporting process never holds
  *   it open across a report's rename;
  * - Stale detection: the holder's process is gone (pid, start time and boot);
+ *   an exclusive lock's file is then removed by one process at a time, whose
+ *   turn is a lock's file too, `exclusive.beast2.stale`;
  * - Release: unlink the file, and the directory once it is empty.
  */
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
-import { DateTimeType, StructType, decodeBeast2For, encodeBeast2For, equalFor, none, variant } from '@elaraai/east';
+import { BlobType, DateTimeType, StructType, decodeBeast2For, encodeBeast2For, equalFor, none, variant } from '@elaraai/east';
 import {
   LockHolderVariantType, LockProgressType, LockStateType,
   type LockHolderVariant, type LockOperation, type LockProgress, type LockState,
@@ -35,7 +37,7 @@ import {
 import { WorkspaceLockError, checkName, lockStateToHolderInfo, type LockHolderInfo } from '../../errors.js';
 import { getBootId, getPidStartTime, isProcessAlive } from '../../execution/processHelpers.js';
 import { withKeyedLock } from '../../keyed-mutex.js';
-import { atomicWriteFile, isTransientFsError, readReplacedFile } from './localHelpers.js';
+import { atomicWriteFile, isTransientFsError, readReplacedFile, unlinkWithRetry as unlinkOrThrow } from './localHelpers.js';
 import type { LockAcquireOptions, LockHandle, LockService } from '../interfaces.js';
 
 /** Sleep helper for bounded filesystem-operation backoff. */
@@ -96,6 +98,7 @@ const decodeLockState = decodeBeast2For(LockStateType);
  *  holder's, left behind. */
 const HolderStampType = StructType({ holder: LockHolderVariantType, acquiredAt: DateTimeType });
 const sameHolder = equalFor(HolderStampType);
+const sameBytes = equalFor(BlobType);
 
 /**
  * A progress report as a resource's `progress.beast2` holds it: what the
@@ -116,18 +119,7 @@ const decodeProgressRecord = decodeBeast2For(LockProgressRecordType);
  * just-released lock doesn't stall the next acquirer to the 30s timeout.
  */
 async function unlinkWithRetry(targetPath: string): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await fs.unlink(targetPath);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT') return; // already gone
-      // Non-transient, or budget spent: give up (stale-detection will reclaim).
-      if (!isTransientFsError(err) || attempt >= UNLINK_MAX_ATTEMPTS - 1) return;
-      await sleep(Math.min(2 ** attempt, 100));
-    }
-  }
+  await unlinkOrThrow(targetPath, UNLINK_MAX_ATTEMPTS).catch(() => { /* gone already, or left as said above */ });
 }
 
 /** Removes a resource's directory once its last lock has gone; one still in
@@ -235,11 +227,18 @@ function isSharedLock(name: string): boolean {
 // Lock File I/O
 // =============================================================================
 
+/** What a lock file's bytes say, or `null` where they do not read. */
+function lockStateOf(bytes: Uint8Array): LockState | null {
+  try {
+    return decodeLockState(bytes);
+  } catch {
+    return null;
+  }
+}
+
 async function readLockState(lockPath: string): Promise<LockState | null> {
   try {
-    const data = await fs.readFile(lockPath);
-    if (data.length === 0) return null;
-    return decodeLockState(data);
+    return lockStateOf(await fs.readFile(lockPath));
   } catch {
     return null;
   }
@@ -280,25 +279,55 @@ export async function isLockHolderAlive(holder: LockHolderVariant): Promise<bool
   return true;
 }
 
-/** Delete a lock file if its holder process is no longer alive. */
-async function cleanIfStale(lockPath: string): Promise<void> {
-  const state = await readLockState(lockPath);
-  if (!state) {
+/** What a lock's file holds where its holder has died with it, or `null`. A
+ *  file that cannot be read is nobody's to call dead. */
+async function deadLock(lockPath: string): Promise<Uint8Array | null> {
+  try {
+    const bytes = await fs.readFile(lockPath);
+    const state = lockStateOf(bytes);
+    if (state !== null) return await isLockHolderAlive(state.holder) ? null : bytes;
     // Present-but-empty/undecodable. Only the O_EXCL fallback leaves a lock
-    // file empty, until its write lands, so it is reclaimed as a crashed
-    // remnant only once it has sat unfilled past the grace.
-    try {
-      const st = await fs.stat(lockPath);
-      if (Date.now() - st.mtimeMs < EMPTY_LOCK_GRACE_MS) return;
-    } catch {
-      return; // vanished already — nothing to clean
-    }
-    try { await fs.unlink(lockPath); } catch {}
-    return;
+    // file empty, until its write lands, so it is a crashed remnant only once
+    // it has sat unfilled past the grace.
+    return Date.now() - (await fs.stat(lockPath)).mtimeMs >= EMPTY_LOCK_GRACE_MS ? bytes : null;
+  } catch {
+    return null;
   }
-  if (!(await isLockHolderAlive(state.holder))) {
-    try { await fs.unlink(lockPath); } catch {}
-  }
+}
+
+/**
+ * Removes an exclusive lock's file if its holder has died.
+ *
+ * @remarks
+ * The next holder's file has the same name, so what was found dead may be
+ * another's lock by the time it is removed. So one process at a time removes
+ * it, in a turn, and only while the file is dead still and holds the bytes
+ * that were found so: they name a process, when it began and when it took the
+ * lock, and never come back once it has died. The turn is a file beside the
+ * lock's, made as an exclusive lock is, and tried once: where another has it,
+ * that one is removing the dead lock. A turn whose holder died is removed the
+ * same way before it is taken, in a turn of its own. Nothing throws once the
+ * turn is taken, so only a death, or a refused removal, leaves one.
+ *
+ * @param lockPath - The lock's file
+ * @param operation - What the caller asks for the lock for
+ * @throws What keeps the turn's file from being made
+ */
+async function removeIfDead(lockPath: string, operation: LockOperation): Promise<void> {
+  const dead = await deadLock(lockPath);
+  if (dead === null) return;
+  const turn = `${lockPath}.stale`;
+  await removeIfDead(turn, operation);
+  if (!(await atomicCreateLockFile(turn, encodeLockState(await buildLockState(operation))))) return;
+  const still = await deadLock(lockPath);
+  if (still !== null && sameBytes(still, dead)) await unlinkWithRetry(lockPath);
+  await unlinkWithRetry(turn);
+}
+
+/** Removes a shared lock's file if its holder has died: its name is that
+ *  holder's alone, and nobody else's after it. */
+async function removeDeadShared(file: string): Promise<void> {
+  if (await deadLock(file) !== null) await unlinkWithRetry(file);
 }
 
 /** Return paths of all live shared lock files for a resource, cleaning the
@@ -312,7 +341,7 @@ async function liveSharedLocks(repoPath: string, resource: string): Promise<stri
     return [];
   }
   const shared = entries.filter(isSharedLock).map((name) => path.join(dir, name));
-  await Promise.all(shared.map((file) => cleanIfStale(file)));
+  await Promise.all(shared.map(removeDeadShared));
   const live: string[] = [];
   for (const file of shared) {
     try {
@@ -328,37 +357,33 @@ async function liveSharedLocks(repoPath: string, resource: string): Promise<stri
 /**
  * Removes the locks their holders left when they exited, of every resource
  * `owns` picks, and each resource's directory once it is empty. A lock a live
- * process holds is left for it to release.
+ * process holds is left for it to release, and one that cannot be removed is
+ * left too.
  *
  * @param repoPath - Path to the e3 repository
  * @param owns - Whether a resource, by its name, is one to sweep
  */
 export async function removeStaleLocks(repoPath: string, owns: (resource: string) => boolean): Promise<void> {
-  const locksDir = path.join(repoPath, 'locks');
   let resources: string[];
   try {
-    resources = await fs.readdir(locksDir);
+    resources = await fs.readdir(path.join(repoPath, 'locks'));
   } catch {
     return; // No lock was ever taken
   }
+  const removal = variant('removal', null);
   for (const resource of resources.filter(owns)) {
-    const dir = path.join(locksDir, resource);
-    let files: string[];
     try {
-      files = await fs.readdir(dir);
-    } catch {
-      continue; // Released meanwhile
-    }
-    await Promise.all(files.filter((file) => file === EXCLUSIVE || isSharedLock(file)).map((file) => cleanIfStale(path.join(dir, file))));
-    // A report outlives its holder only when the holder did not release.
-    if (files.includes(PROGRESS)) {
-      try {
-        await fs.access(path.join(dir, EXCLUSIVE));
-      } catch {
-        await unlinkWithRetry(path.join(dir, PROGRESS));
+      // First a turn that a killed remover left, over a dead lock or alone.
+      // Then the lock is taken, which removes what else the dead left of it,
+      // and let go, which removes the report and the directory.
+      const dir = lockDir(repoPath, resource);
+      for (const file of await fs.readdir(dir)) {
+        if (file.endsWith('.stale')) await removeIfDead(path.join(dir, file), removal);
       }
+      await (await acquireWorkspaceLock(repoPath, resource, removal)).release();
+    } catch {
+      // Held by a live process, released meanwhile, or not to be removed.
     }
-    await removeIfEmpty(dir);
   }
 }
 
@@ -424,7 +449,7 @@ async function atomicCreateLockFile(lockPath: string, data: Uint8Array): Promise
       }
     }
     // O_EXCL + write fallback. The brief empty window is covered by
-    // EMPTY_LOCK_GRACE_MS in cleanIfStale (and, on hardlink-less volumes, is the
+    // EMPTY_LOCK_GRACE_MS in deadLock (and, on hardlink-less volumes, is the
     // only available create primitive).
     try {
       const fd = await fs.open(lockPath, 'wx');
@@ -451,8 +476,7 @@ interface Held {
 async function tryExclusiveOnce(repoPath: string, resource: string, operation: LockOperation): Promise<Held | null> {
   const lockPath = workspaceLockPath(repoPath, resource);
 
-  // Clean stale exclusive lock
-  await cleanIfStale(lockPath);
+  await removeIfDead(lockPath, operation);
 
   // Fail if any live shared locks exist
   if ((await liveSharedLocks(repoPath, resource)).length > 0) return null;
@@ -474,16 +498,13 @@ async function tryExclusiveOnce(repoPath: string, resource: string, operation: L
 
 /** Try once to acquire a shared lock. Returns what was taken, or null. */
 async function trySharedOnce(repoPath: string, resource: string, operation: LockOperation): Promise<Held | null> {
-  const exclusivePath = workspaceLockPath(repoPath, resource);
-
-  // Clean stale exclusive lock
-  await cleanIfStale(exclusivePath);
+  // A share is given beside a dead lock too, which is removed all the same: on
+  // Windows its holder's pid can be used again, and from then on the lock would
+  // seem held, and refuse every share.
+  await removeIfDead(workspaceLockPath(repoPath, resource), operation);
 
   // Fail if a live exclusive lock exists
-  const exclusiveState = await readLockState(exclusivePath);
-  if (exclusiveState && (await isLockHolderAlive(exclusiveState.holder))) {
-    return null;
-  }
+  if (await getWorkspaceLockState(repoPath, resource) !== null) return null;
 
   // Create our shared lock file, whole the moment it exists
   const sharedPath = path.join(lockDir(repoPath, resource), `shared.${process.pid}.${randomBytes(4).toString('hex')}.beast2`);
@@ -491,8 +512,7 @@ async function trySharedOnce(repoPath: string, resource: string, operation: Lock
   await writeInto(path.dirname(sharedPath), () => atomicWriteFile(sharedPath, data));
 
   // Re-check that no exclusive lock appeared between our check and our write
-  const recheckState = await readLockState(exclusivePath);
-  if (recheckState && (await isLockHolderAlive(recheckState.holder))) {
+  if (await getWorkspaceLockState(repoPath, resource) !== null) {
     try { await fs.unlink(sharedPath); } catch {}
     return null;
   }
@@ -553,7 +573,7 @@ export async function acquireWorkspaceLock(
 
   if (taken === null) {
     if (signal?.aborted) throw lockAbortReason(signal);
-    const existingState = await readLockState(workspaceLockPath(repoPath, resource));
+    const existingState = await getWorkspaceLockState(repoPath, resource);
     const holderInfo = existingState ? lockStateToHolderInfo(existingState) : undefined;
     throw new WorkspaceLockError(resource, holderInfo);
   }
@@ -624,21 +644,16 @@ export async function inWriteTurn<T>(repoPath: string, resource: string, write: 
 // =============================================================================
 
 /**
- * The state of a resource's exclusive lock, or `null` when none is held; a
- * stale one is cleaned.
+ * The state of a resource's exclusive lock, or `null` when none is held or its
+ * holder has died. A look removes nothing: a dead lock's file stays until
+ * somebody asks for the lock.
  */
 export async function getWorkspaceLockState(
   repoPath: string,
   resource: string
 ): Promise<LockState | null> {
-  const lockPath = workspaceLockPath(repoPath, resource);
-  const state = await readLockState(lockPath);
-  if (!state) return null;
-  if (!(await isLockHolderAlive(state.holder))) {
-    try { await fs.unlink(lockPath); } catch {}
-    return null;
-  }
-  return state;
+  const state = await readLockState(workspaceLockPath(repoPath, resource));
+  return state !== null && await isLockHolderAlive(state.holder) ? state : null;
 }
 
 /** The holder of a resource's exclusive lock, or `null` when none is held. */
