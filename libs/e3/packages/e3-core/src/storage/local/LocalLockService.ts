@@ -303,11 +303,15 @@ async function deadLock(lockPath: string): Promise<Uint8Array | null> {
  * another's lock by the time it is removed. So one process at a time removes
  * it, in a turn, and only while the file is dead still and holds the bytes
  * that were found so: they name a process, when it began and when it took the
- * lock, and never come back once it has died. The turn is a file beside the
- * lock's, made as an exclusive lock is, and tried once: where another has it,
- * that one is removing the dead lock. A turn whose holder died is removed the
- * same way before it is taken, in a turn of its own. Nothing throws once the
- * turn is taken, so only a death, or a refused removal, leaves one.
+ * lock, and never come back once it has died. Where they name nobody, it is the
+ * file's age that tells it from the next one.
+ *
+ * The turn is a file beside the lock's, made as an exclusive lock is, and
+ * tried once: where another has it, that one is removing the dead lock. A turn
+ * whose holder died is removed the same way before it is taken, in a turn of
+ * its own. Nothing throws once the turn is taken, so what leaves one is a death
+ * or a refused removal; or, on a volume without hard links, the write of its
+ * own file that failed, and then it is dead once it is old enough.
  *
  * @param lockPath - The lock's file
  * @param operation - What the caller asks for the lock for

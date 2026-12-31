@@ -529,9 +529,11 @@ requests; this file is the record of behaviour. Changes land under
     still removes a lock that somebody holds.
   - Who only looks at a lock, as a status does, removes nothing. A dead one's
     file stays until somebody asks for the lock, or its workspace is removed.
-  - The first lock after a death takes a few milliseconds longer. Where several
-    want it at once, one that is refused asks again after about 100 ms, as for
-    any lock.
+  - The first lock after a death takes a few milliseconds longer. On a volume
+    that refuses hard links it takes some 2 s longer, and so does a shared one,
+    which made no link before. Where several want it at once, one that waits asks
+    again after about 100 ms, as for any lock, and one that asks once, as a
+    deploy from the command line does, is told that the workspace is locked.
   - A refusal (`WorkspaceLockError`) names no holder that has died.
   - A garbage collection asked for just as a workspace is removed can be told
     that a dataflow runs there. Sent again, it goes through.

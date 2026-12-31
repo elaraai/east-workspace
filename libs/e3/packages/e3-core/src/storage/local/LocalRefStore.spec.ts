@@ -412,12 +412,14 @@ describe('LocalRefStore records and names', () => {
       expiresAt: none,
     });
     // A lock's file, the turn to remove it, and the turn to remove that one,
-    // each as a killed process leaves it: over the one before, or alone
+    // each as a killed process leaves it, over the one before or alone; and a
+    // share's file
     const left = {
       'main': ['exclusive.beast2.stale'],
       'main#dataflow': ['exclusive.beast2', 'exclusive.beast2.stale', 'progress.beast2'],
       'main~a': ['exclusive.beast2.stale'],
       'main~b': ['exclusive.beast2.stale.stale'],
+      'main~c': ['shared.99999999.0badc0de.beast2'],
       'main~held': ['exclusive.beast2.stale'],
       'mainland': ['exclusive.beast2'],
     };

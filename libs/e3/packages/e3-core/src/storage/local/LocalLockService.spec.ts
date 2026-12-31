@@ -534,7 +534,7 @@ describe('LocalLockService', () => {
     };
 
     /** Leaves a file as a process does that died a while ago: the lock's own,
-     *  or a turn beside it. */
+     *  a turn beside it, or a share's. */
     const leave = async (bytes: Uint8Array, name = LOCK, resource = 'test-ws'): Promise<void> => {
       const file = path.join(path.dirname(workspaceLockPath(repoPath, resource)), name);
       await fs.mkdir(path.dirname(file), { recursive: true });
@@ -566,6 +566,40 @@ describe('LocalLockService', () => {
         assert.strictEqual((await getWorkspaceLockHolder(repoPath, 'test-ws'))?.pid, process.pid);
       });
     }
+
+    it('is told by its age from the next one, where neither file holds anything', async (t) => {
+      await leave(new Uint8Array());
+      const other = await startOther(t, repoPath, 'test-ws');
+      assert.ok(BEFORE_ITS_TURN.includes(await other.tell({ does: 'ask', until: BEFORE_ITS_TURN })));
+
+      // This process clears it and makes its own, as on a volume without hard
+      // links: first the file, and then what it holds. In between the other goes
+      // on, and the file it finds is young, however long it takes to look.
+      const fsPromises = process.getBuiltinModule('node:fs/promises');
+      const open = fsPromises.open;
+      let theirs: string | undefined;
+      const mockedLink = mock.method(fsPromises, 'link', async (from: string, to: string) => {
+        throw Object.assign(new Error(`ENOSYS: function not implemented, link '${from}' -> '${to}'`), { code: 'ENOSYS', syscall: 'link', path: from, dest: to });
+      });
+      const mockedOpen = mock.method(fsPromises, 'open', async (file: string, flags: string) => {
+        const made = await open(file, flags);
+        if (path.basename(file) === LOCK) {
+          const young = new Date(Date.now() + 60_000);
+          await made.utimes(young, young);
+          theirs = await other.tell({ does: 'go' });
+        }
+        return made;
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.deepStrictEqual([await ask(), theirs], ['has it', 'refused']);
+      } finally {
+        mockedLink.mock.restore();
+        mockedOpen.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.strictEqual((await getWorkspaceLockHolder(repoPath, 'test-ws'))?.pid, process.pid);
+    });
 
     // Each says what this process is told as the other waits, then the other as
     // it goes on, then this one again
@@ -645,6 +679,9 @@ describe('LocalLockService', () => {
       await leave(DEAD_LOCK);
       const other = await startOther(t, repoPath, 'test-ws');
       assert.ok(IN_ITS_TURN.includes(await other.tell({ does: 'ask', until: IN_ITS_TURN })));
+      // Its turn names it, so however long that has lasted it is not a dead one's
+      const long = new Date(Date.now() - EMPTY_LOCK_GRACE_MS - 5_000);
+      await fs.utimes(path.join(path.dirname(workspaceLockPath(repoPath, 'test-ws')), TURN), long, long);
       await assert.rejects(acquireWorkspaceLock(repoPath, 'test-ws', variant('deployment', null)), (err: Error) => {
         assert.ok(err instanceof WorkspaceLockError);
         assert.strictEqual(err.holder, undefined, 'the one that died holds nothing');
@@ -666,6 +703,12 @@ describe('LocalLockService', () => {
       const shared = await acquireWorkspaceLock(repoPath, 'test-ws', variant('dataset_write', null), { mode: 'shared' });
       assert.deepStrictEqual(await left(), [path.basename(shared.lockPath)]);
       await shared.release();
+    });
+
+    it('goes where it is a share, and who asks alone has the lock', async () => {
+      await leave(DEAD_LOCK, 'shared.99999999.0badc0de.beast2');
+      assert.strictEqual(await ask(), 'has it');
+      assert.deepStrictEqual(await left(), [LOCK]);
     });
 
     it('is passed over by a sweep that cannot remove it, and whoever asks for it, alone or to share, is told why', async () => {
