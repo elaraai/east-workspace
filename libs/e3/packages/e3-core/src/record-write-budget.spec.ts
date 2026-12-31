@@ -23,17 +23,21 @@
  *
  * `E3_MEASURE=1` prints the calls the write made, by store and method, and by
  * round.
+ *
+ * A small write is held to what it reads and writes of the objects and the
+ * record's ref. A key, and a sender's name beside it, add no call to any store
+ * (#2143): the ref it reads and writes holds both.
  */
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import { dirname, join } from 'node:path';
 import {
-  DateTimeType, DictType, OptionType, PatchType, SortedMap, StringType, StructType, compareFor, diffFor, encodeBeast2For, some,
+  DateTimeType, DictType, East, IntegerType, OptionType, PatchType, SortedMap, StringType, StructType, compareFor, diffFor, encodeBeast2For, some,
   type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import { recordMutate } from './records.js';
+import { recordMutate, type RecordMutateOptions } from './records.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
@@ -95,6 +99,24 @@ const entries = e3.record('entries', EntriesType, {
   indexes: (index) => ({ entries_by_time: index.interval({ from: 'start', to: 'end' }) }),
   mutations: (mutation) => ({ patch: mutation.patch() }),
 });
+
+/** A record of one number, which a write adds to: as small a write as one is. */
+const total = e3.record('total', IntegerType, {
+  initial: 0n,
+  mutations: (mutation) => ({
+    add: mutation.reduce(East.function([IntegerType, IntegerType], IntegerType, (_$, held, more) => held.add(more))),
+  }),
+});
+
+/** The calls that read, and those that write, objects and dataset refs. */
+const READS: ReadonlySet<string> = new Set(['objects.read', 'objects.readRange', 'objects.stat', 'objects.exists', 'datasets.read', 'datasets.readVersioned']);
+const WRITES: ReadonlySet<string> = new Set(['objects.write', 'objects.writeMany', 'objects.adoptFile', 'datasets.write', 'datasets.writeIf']);
+
+/** The most a write of {@link total} may read and write: its ref, and the state,
+ *  the task, the arguments, the commit and the new state, some of them read by
+ *  their heads alone or stored in one call. */
+const SMALL_READS = 5;
+const SMALL_WRITES = 4;
 
 /** One call to the store: which, when it started and when it settled, in ms. */
 interface Call { readonly name: string; readonly at: number; settled: number }
@@ -165,7 +187,7 @@ describe('the storage calls a record write makes', () => {
     storage = new LocalStorage(dirname(repo));
     runner = new LocalTaskRunner(repo);
     const zip = join(tempDir, 'entries.zip');
-    await e3.export(e3.package('entries', '1.0.0', entries), zip);
+    await e3.export(e3.package('entries', '1.0.0', entries, total), zip);
     await packageImport(storage, repo, zip);
     await workspaceCreate(storage, repo, 'main');
     await workspaceDeploy(storage, repo, 'main', 'entries', '1.0.0', { runner });
@@ -224,5 +246,30 @@ describe('the storage calls a record write makes', () => {
   it('and in a budget of rounds', { skip: timed ? false : 'the rounds are read off the clock: set E3_WRITE_ROUNDS=1' }, async () => {
     const calls = await measure();
     assert.ok(rounds(calls) <= ROUND_BUDGET, `the write took ${rounds(calls)} rounds, over its budget of ${ROUND_BUDGET}`);
+  });
+
+  it('makes the same calls for a small write with a key, and for one that names its sender too, as for one with neither', async () => {
+    const calls: Call[] = [];
+    const on = counted(storage, calls, () => 0, () => true);
+    let sent = 0;
+    let after: string | null = null;
+    /** Every call a write makes, by store and method. */
+    const asked = async (kind: 'neither' | 'a key' | 'a sender'): Promise<string[]> => {
+      calls.length = 0;
+      const idempotencyKey = `write ${++sent}`;
+      const options: Partial<RecordMutateOptions> = kind === 'neither' ? {} : { idempotencyKey, ...(kind === 'a sender' && { sender: { name: 'feed', after } }) };
+      const outcome = await recordMutate(on, runner, repo, 'main', 'total', 'add', [encodeBeast2For(IntegerType)(BigInt(sent))], { actor: 'cli:test', ...options });
+      assert.ok(outcome.kind === 'committed', JSON.stringify(outcome));
+      if (kind === 'a sender') after = outcome.commitHash;
+      return calls.map(({ name }) => name).sort();
+    };
+    // A first write, so what the process keeps of the package is kept
+    await asked('neither');
+    const plain = await asked('neither');
+    const reads = plain.filter((name) => READS.has(name));
+    const writes = plain.filter((name) => WRITES.has(name));
+    assert.ok(reads.length <= SMALL_READS, `it read ${reads.join(', ')}, over its budget of ${SMALL_READS}`);
+    assert.ok(writes.length <= SMALL_WRITES, `it wrote ${writes.join(', ')}, over its budget of ${SMALL_WRITES}`);
+    for (const kind of ['a key', 'a sender', 'a key', 'a sender'] as const) assert.deepEqual(await asked(kind), plain, kind);
   });
 });

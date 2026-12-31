@@ -199,7 +199,8 @@ export type RecordBindingType = typeof RecordBindingType;
  * Only `committed` wrote anything. `transport` is the one outcome that leaves
  * it unknown whether the write committed — it may have reached the server
  * before its answer was lost — which is what the write's request id is for: a
- * retry with the same id resolves to that commit instead of writing twice.
+ * retry with the same id resolves to that commit instead of writing twice,
+ * while the record remembers the id: it remembers its last 16 requests with one.
  *
  * @property committed - The new commit, and the record state it wrote
  * @property invalid - A lookup, arity or signature error; nothing ran
@@ -253,8 +254,9 @@ export type RecordOutcomeType = typeof RecordOutcomeType;
  * @property commit - The writes awaited: one async closure per mutation,
  *   taking a request id before the mutation's own arguments and resolving to
  *   its {@link RecordOutcomeType}. The id makes a retry after an unanswered
- *   call resolve to the first call's commit rather than writing twice; `""`
- *   is a write without one. It runs on `mutate`'s channel, so `pending` /
+ *   call resolve to the first call's commit rather than writing twice, while
+ *   the record remembers the id: it remembers its last 16 requests with one.
+ *   `""` is a write without one. It runs on `mutate`'s channel, so `pending` /
  *   `status` / `error` show it too, and a conflict reads the record and its
  *   history again before the outcome settles — `read` and `history` then show
  *   what the write lost to. A record also bound with `Data.bindPaged` is read
@@ -1039,7 +1041,8 @@ type RecordSaveOf<H, B extends EastType> =
  * conflict carries the issues naming what went stale; anything else refused
  * the write. A call that got no answer may have committed, so it throws: the
  * session keeps the request, and its retry sends the same request id, which
- * resolves to that commit rather than writing twice.
+ * resolves to that commit rather than writing twice, while the record remembers
+ * the id.
  */
 const settleWrite = East.function(
     [RecordOutcomeType, ArrayType(Editing.Types.Issue)], Editing.Types.ApplyResult,
@@ -1563,7 +1566,8 @@ type RecordDoors = {
  * revision and keeps those another write moved. A commit is `applied` at the
  * state it wrote; an invalid, failed or timed-out write is `rejected`. A write
  * that got no answer throws, and the session's retry resolves to its commit,
- * if it made one, through the batch's request id.
+ * if it made one, through the batch's request id, while the record remembers
+ * the id.
  *
  * The record must declare the patch mutation and the handle be bound with it —
  * `Record.bind(record)` binds every mutation the record declares — and the

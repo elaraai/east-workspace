@@ -138,7 +138,8 @@ export async function describeRecord(
  * wall-clock `budgetMs` (so the CAS loop returns a typed terminal before a
  * gateway timeout), an abort `signal` (e.g. client disconnect), and an
  * `idempotencyKey` (the `Idempotency-Key` header) so a retried call after a
- * gateway timeout does not double-apply.
+ * gateway timeout does not double-apply, while the record remembers the key: it
+ * remembers its last 16 keyed requests.
  *
  * @param controls - Optional per-call budget / abort signal / idempotency key.
  */

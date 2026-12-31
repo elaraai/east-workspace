@@ -144,7 +144,7 @@ export interface RecordMutateArgs {
     args: Uint8Array[];
     /** The write's idempotency key: a retry with the same key after an
      *  unanswered call resolves to the first call's commit instead of writing
-     *  twice. */
+     *  twice, while the record remembers the key. */
     idempotencyKey?: string;
 }
 

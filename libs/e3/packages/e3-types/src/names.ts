@@ -11,7 +11,7 @@
  */
 
 /** What a name names. */
-export type NamedKind = 'repository' | 'workspace' | 'package' | 'package version' | 'lock' | 'record' | 'source' | 'upload id';
+export type NamedKind = 'repository' | 'workspace' | 'package' | 'package version' | 'lock' | 'record' | 'source' | 'sender' | 'upload id';
 
 /** What a hash e3 makes a path or a key of names: an object, or an
  *  execution's task or inputs. */

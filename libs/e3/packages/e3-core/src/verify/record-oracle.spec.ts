@@ -574,6 +574,8 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     assert.ok(report.committedMutations > 90);
     assert.ok(report.conflictsVerified > 0);
     assert.ok(report.idempotentHitsVerified > 0);
+    assert.ok(report.lateRequestsAnswered > 0);
+    assert.ok(report.lateRequestsRefused > 0);
     assert.ok(report.compactions > 0);
     assert.ok(report.reindexes > 0);
     assert.ok(report.rollbacks > 0);

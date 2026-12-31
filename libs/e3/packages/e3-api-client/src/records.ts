@@ -94,7 +94,8 @@ export async function workspaceRecordDescribe(
 
 /**
  * Apply a mutation to a record synchronously, returning its terminal result.
- * @param idempotencyKey - Sent as the `Idempotency-Key` header so a retry after a gateway timeout cannot double-apply.
+ * @param idempotencyKey - Sent as the `Idempotency-Key` header so a retry after a gateway timeout cannot double-apply,
+ *   while the record remembers the key: it remembers its last 16 keyed requests.
  */
 export async function workspaceRecordMutate(
   url: string,

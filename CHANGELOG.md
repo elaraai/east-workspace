@@ -398,6 +398,20 @@ requests; this file is the record of behaviour. Changes land under
 - **A deploy refuses a record its workspace has lost**, naming it, where it
   made one from the package's initial value: one the deployed package declares
   and the workspace has no ref for. `--schema=reset` makes it anew.
+- **A program that sends a record one request after another can have each
+  applied once, however late it is sent again** (#2143). A record remembers its
+  last sixteen requests with a key (`idempotencyKey`), so one sent again after
+  sixteen others was applied again. `recordMutate` (`@elaraai/e3-core`) takes
+  `sender: { name, after }`: who sends, and the commit of its own request that
+  this one follows, `null` for its first. A request that does not follow the
+  last one the record took from that name applies nothing and throws
+  `RecordSenderError`. `recordSenders` gives the last request of each name, its
+  commit and its key, which a program that was stopped asks before it goes on:
+  the e3 skill's guide to driving e3 from code has the lines, and how a mutation
+  does the same by itself, over HTTP too. A request that gives no name is
+  answered as it was, and a Save reads and writes as often. *Wire:* none to
+  migrate; a record's ref gains one reserved slot for each name
+  (`$sender.<name>`), kept until the record is begun anew.
 - `STOCK_PLATFORMS_BY_RUNNER.east_c` lists `east-c-datascience`, and rack
   routing sends a runner listing it to the new `c-datascience` tier.
 - The export's check of an imported function's platform calls knows which of
