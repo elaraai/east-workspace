@@ -517,6 +517,24 @@ requests; this file is the record of behaviour. Changes land under
   - `e3 dataflow run` lists a task that has no exit code by its error alone,
     where it said "spawn failed" of a runner that had run.
   - `@elaraai/east` exports the exit code, `UNIT_LOST_EXIT_CODE`.
+- **A task or a call goes on, with the same result, on its project's own runner
+  of an earlier release** (#2162): of any release after 1.0.147, up to e3's own.
+  Many runners come from a project's `node_modules` or `.venv`, or from a task's
+  environment, and such a task stopped wherever a later e3 had changed its own
+  work. It may still stop where East itself gains a type or a file format.
+  Records are outside it: a Save (a call's drafts too), a load, an index, and the
+  program e3 writes to merge a summary, on a runner their author names, need a
+  runner of e3's own release. *Wire:* a unit names nothing that sorts after what
+  it holds, and a result is read in an earlier form; no stored form changes.
+  - *Migration:* a project whose runners are of 1.0.147 or earlier moves to this
+    release once: lock its East at it and install it, and export the package
+    again if a task has an environment, whose tasks are then computed once more.
+  - Below the words of a runner that did not come with e3, and may be of a
+    release that e3 does not run, e3 says what to do: where it exited 2, and
+    where its result does not read.
+  - `@elaraai/east` exports `encodeUnit`, which writes a unit's file. A host that
+    writes units of its own, and lets a project bring its runner, uses it in
+    place of `encodeBeast2For(UnitType)`.
 
 ### east-node-io and the agent plugins (libraries off vulnerable releases)
 

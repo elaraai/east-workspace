@@ -14,8 +14,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import {
-  ArrayType, East, FloatType, FunctionType, IntegerType, NullType, StringType, StructType, UnitType,
-  encodeBeast2For, encodeBeast2PagedFor, encodeEastIR, none, variant,
+  ArrayType, East, FloatType, FunctionType, IntegerType, NullType, StringType, StructType,
+  encodeBeast2PagedFor, encodeEastIR, encodeUnit, none, variant,
 } from '@elaraai/east';
 
 const out = process.argv[2] ?? 'bench_756';
@@ -62,7 +62,7 @@ for (let i = 0; i < NROWS; i++) {
   rows.push({ key: keys[i], label: `row-${i}`, parts });
 }
 writeFileSync(join(out, 'rows.beast2'), encodeBeast2PagedFor(ArrayType(RowT))(rows));
-writeFileSync(join(out, 'unit.beast2'), encodeBeast2For(UnitType)({
+writeFileSync(join(out, 'unit.beast2'), encodeUnit({
   work: variant('run', {
     program: 'ir.beast2',
     inputs: ['rows.beast2'],

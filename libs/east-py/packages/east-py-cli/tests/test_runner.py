@@ -54,6 +54,12 @@ def _peak_rss_mb(stderr: str) -> float | None:
     return None
 
 
+def _unit_type():
+    """A unit's whole type, the elements' of a TypeScript-written array: a
+    unit's own file names only what the unit holds."""
+    return read_beast2_type((FIXTURES / "unit_type.beast2").read_bytes()).value
+
+
 def _write_wide_table(path: Path, rows: int) -> None:
     """A Dict of ``rows`` 200-byte rows, keyed 0 to ``rows`` - 1, uncompressed —
     the wide table east-c's cli_paged gate writes."""
@@ -319,8 +325,8 @@ def test_exec_verbose_times_each_step_and_opens_once_an_input_two_steps_read(tmp
     shutil.copy(FIXTURES / "paged_has.beast2", tmp_path / "paged_has.beast2")
     with Beast2ManifestWriter(INT_STR_DICT, tmp_path / "paged_has_table.beast2") as writer:
         writer.add_all(EastDict(IntegerType, StringType, {i: f"row-{i}" for i in range(1_000)}))
+    unit_type = _unit_type()
     data = (FIXTURES / "paged_has_unit.beast2").read_bytes()
-    unit_type = read_beast2_type(data)
     one = decode_beast2_with_header_for(unit_type)(data)
 
     def exec_steps(count: int) -> str:
@@ -345,8 +351,7 @@ def test_exec_verbose_times_each_step_and_opens_once_an_input_two_steps_read(tmp
 def test_exec_refuses_to_merge_an_arrays_parts_or_a_values(tmp_path):
     # In east-c's and east-node's words, which name the outputs whose parts a
     # merge unit takes.
-    data = (FIXTURES / "paged_has_unit.beast2").read_bytes()
-    unit_type = read_beast2_type(data)
+    unit_type = _unit_type()
     for output, why in (
         (variant("array", "out"), "an array's parts are concatenated, never merged"),
         (variant("value", "out.beast2"), "a value has no parts"),

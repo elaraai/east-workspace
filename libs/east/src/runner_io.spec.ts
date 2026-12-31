@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import {
   AsyncEastIR, EastIR, InMemoryUnitIO, UnitType,
   DictType, IntegerType, StringType, IRType,
-  East, SortedMap, beast2LazyStats, compareFor, encodeBeast2For, encodeBeast2PagedFor, encodeEastIR, encodeEastFor, encodeJSONFor,
+  East, SortedMap, beast2LazyStats, compareFor, encodeBeast2For, encodeBeast2PagedFor, encodeEastIR, encodeEastFor, encodeJSONFor, encodeUnit,
   equalFor, isFrozenValue, none, printFor, some, toEastTypeValue, variant,
   Beast2ManifestWriter, decodeCollectionManifest,
   type Unit,
@@ -198,7 +198,7 @@ describe("resolveUnitPaths", () => {
       const got = resolveUnitPaths(unit, at);
       assert.ok(equalUnit(got, expected), `resolved to ${printUnit(got)}`);
       // What it resolves to is a unit, as its encoding says.
-      assert.deepEqual(encodeBeast2For(UnitType)(got), encodeBeast2For(UnitType)(expected));
+      assert.deepEqual(encodeUnit(got), encodeUnit(expected));
     });
   }
 });

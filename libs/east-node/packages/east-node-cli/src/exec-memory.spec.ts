@@ -31,11 +31,10 @@ import {
     StringType,
     StructType,
     UnitResultType,
-    UnitType,
     decodeBeast2For,
     decodeCollectionManifest,
     dictPatchOpsType,
-    encodeBeast2For,
+    encodeUnit,
     none,
     variant,
     type Beast2ManifestSink,
@@ -135,7 +134,7 @@ describe('exec: a patch unit\'s memory', () => {
     const patchPeak = (base: string, rows: number, count: number, width: number): number => {
         const name = `${base}-${count}`;
         const net = stageOps(`${name}-ops`, rows, count, width);
-        writeFileSync(join(dir, `${name}-unit.beast2`), encodeBeast2For(UnitType)({
+        writeFileSync(join(dir, `${name}-unit.beast2`), encodeUnit({
             work: variant('patch', { jobs: [{ base: `${base}.beast2`, ops: variant('file', `${name}-ops.beast2`), fold: none, output: `${name}-out.beast2` }] }),
             platforms: [],
             threads: 1n,

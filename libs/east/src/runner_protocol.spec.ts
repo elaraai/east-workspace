@@ -7,13 +7,17 @@
  * `unitOutcomeReport`: the lines a host writes to a unit's stderr for how the
  * unit ended. east-c and east-py write the same lines themselves, which the
  * runner corpus holds each to (`test/runner_corpus.spec.ts`), as it does to
- * the status `unitExitCode` gives. And `unitSteps`: a unit's work as the steps a
- * runner does.
+ * the status `unitExitCode` gives. `unitSteps`: a unit's work as the steps a
+ * runner does. And `encodeUnit`: the bytes of a task's and a call's units, which
+ * a runner of an earlier release reads too.
  */
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { none, unitExitCode, unitOutcomeReport, unitSteps, variant, type UnitOutcome, type UnitStep } from "./index.js";
+import {
+  StructType, UnitOutputType, UnitStepType, UnitType, VariantType, decodeBeast2For, encodeBeast2For, encodeUnit, equalFor, none, some,
+  unitExitCode, unitOutcomeReport, unitSteps, variant, type Unit, type UnitDecode, type UnitOutcome, type UnitOutput, type UnitStep, type UnitWork,
+} from "./index.js";
 
 const LOCATIONS = [
   { filename: "src/fold.ts", line: 12n, column: 7n },
@@ -28,6 +32,62 @@ describe("unitSteps", () => {
     assert.deepEqual(unitSteps(merge), [merge]);
     assert.deepEqual(unitSteps(variant("steps", [merge, patch])), [merge, patch]);
     assert.deepEqual(unitSteps(variant("steps", [])), []);
+  });
+});
+
+describe("encodeUnit", () => {
+  const unitOf = (work: UnitWork): Unit => ({ work, platforms: ["east-node-std"], threads: 1n, fetch: false, result: "result.beast2" });
+  const run = (output: UnitOutput, decode: UnitDecode = variant("lazy", null)): Unit =>
+    unitOf(variant("run", { program: "program.beast2", inputs: ["input.beast2"], output, decode }));
+  const merge = (output: UnitOutput, range: Extract<UnitStep, { type: "merge" }>["value"]["range"] = none): Unit =>
+    unitOf(variant("merge", { parts: ["a.beast2", "b.beast2"], range, output }));
+  const set: UnitOutput = variant("set", "out");
+  const dict: UnitOutput = variant("dict", { dir: "out", merge: some("merge.beast2") });
+  const fold: UnitOutput = variant("fold", { path: "out.beast2", zero: "zero.beast2", combine: "combine.beast2" });
+
+  // Every kind of unit a task or a call is, and the bytes of each. A runner of
+  // any release after 1.0.147 reads these, so none of them changes: *Frozen
+  // wires*, docs/conventions/WIRE_MIGRATION.md
+  const frozen: readonly (readonly [name: string, unit: Unit, base64: string])[] = [
+    ["a run that returns a value, its inputs decoded whole", run(variant("value", "out.beast2"), variant("whole", null)),
+      "iUVhc3QNCgUArQEKCwcBCgEIBgVhcnJheQAHY2hhbmdlcwAEZGljdAAEZm9sZAADc2V0AAV2YWx1ZQEACAIEbGF6eQAFd2hvbGUECQQHcHJvZ3JhbQEGaW5wdXRzAgZvdXRwdXQDBmRlY29kZQUIBAZpbnRha2UABW1lcmdlAAVwYXRjaAADcnVuBgIECQUEd29yawcJcGxhdGZvcm1zAgd0aHJlYWRzCAVmZXRjaAkGcmVzdWx0AQEAAU46Y+YrKMpPL0rM1UtKTSwuMWJg5MnMKygtgXFZufLhHEYGRl4QQzcvPyVVt7gkhYGJgbcotbg0B6YCAA=="],
+    ["a run that emits an array", run(variant("array", "out")),
+      "iUVhc3QNCgUAhQEKCwcBCgEIAQVhcnJheQEACAEEbGF6eQQJBAdwcm9ncmFtAQZpbnB1dHMCBm91dHB1dAMGZGVjb2RlBQgEBmludGFrZQAFbWVyZ2UABXBhdGNoAANydW4GAgQJBQR3b3JrBwlwbGF0Zm9ybXMCB3RocmVhZHMIBWZldGNoCQZyZXN1bHQBAQABRzpj5isoyk8vSszVS0pNLC4xYmDkycwrKC2BcRmY80tLGBgYeUFc3bz8lFTd4pIUBiYG3qLU4tIcmDoA"],
+    ["a run that emits a set", run(set),
+      "iUVhc3QNCgUAnwEKCwcBCgEIBQVhcnJheQAHY2hhbmdlcwAEZGljdAAEZm9sZAADc2V0AQAIAQRsYXp5BAkEB3Byb2dyYW0BBmlucHV0cwIGb3V0cHV0AwZkZWNvZGUFCAQGaW50YWtlAAVtZXJnZQAFcGF0Y2gAA3J1bgYCBAkFBHdvcmsHCXBsYXRmb3JtcwIHdGhyZWFkcwgFZmV0Y2gJBnJlc3VsdAEBAAFHOmPmKyjKTy9KzNVLSk0sLjFiYOTJzCsoLYFxWZjzS0sYGBh5QVzdvPyUVN3ikhQGJgbeotTi0hyYOgA="],
+    ["a run that emits a dict", run(dict),
+      "iUVhc3QNCgUAsAEMDQcBCgEIAgRub25lAARzb21lAQkCA2RpcgEFbWVyZ2UDCAMFYXJyYXkAB2NoYW5nZXMABGRpY3QEAAgBBGxhenkGCQQHcHJvZ3JhbQEGaW5wdXRzAgZvdXRwdXQFBmRlY29kZQcIBAZpbnRha2UABW1lcmdlAAVwYXRjaAADcnVuCAIECQUEd29yawkJcGxhdGZvcm1zAgd0aHJlYWRzCgVmZXRjaAsGcmVzdWx0AQEAAVVCY+YrKMpPL0rM1UtKTSwuMWJg5MnMKygtgXGZmPNLSxh5clOL0lNhYgyMvCCGbl5+SqpucUkKAxMDb1FqcWkOTBcA"],
+    ["a run that folds", run(fold),
+      "iUVhc3QNCgUAsQELDAcBCgEJAwRwYXRoAQR6ZXJvAQdjb21iaW5lAQgEBWFycmF5AAdjaGFuZ2VzAARkaWN0AARmb2xkAwAIAQRsYXp5BQkEB3Byb2dyYW0BBmlucHV0cwIGb3V0cHV0BAZkZWNvZGUGCAQGaW50YWtlAAVtZXJnZQAFcGF0Y2gAA3J1bgcCBAkFBHdvcmsICXBsYXRmb3JtcwIHdGhyZWFkcwkFZmV0Y2gKBnJlc3VsdAEBAAFpSmPmKyjKTy9KzNVLSk0sLjFiYOTJzCsoLYFxmbny4RzuqtSifCibLzk/NykzLxWmjoGRF8TQzctPSdUtLklhYGLgLUotLs2BaQYA"],
+    ["a merge of sets", merge(set),
+      "iUVhc3QNCgUAiAEKCwcBCgEACAEEbm9uZQMIBQVhcnJheQAHY2hhbmdlcwAEZGljdAAEZm9sZAADc2V0AQkDBXBhcnRzAgVyYW5nZQQGb3V0cHV0BQgCBmludGFrZQAFbWVyZ2UGAgQJBQR3b3JrBwlwbGF0Zm9ybXMCB3RocmVhZHMIBWZldGNoCQZyZXN1bHQBAQAAPT0BAAIIYS5iZWFzdDIIYi5iZWFzdDIAAAQDb3V0AAENZWFzdC1ub2RlLXN0ZAACAA1yZXN1bHQuYmVhc3Qy"],
+    ["a merge of dicts over a range", merge(dict, some("range.beast2")),
+      "iUVhc3QNCgUAkAEKCwcBCgEIAgRub25lAARzb21lAQkCA2RpcgEFbWVyZ2UDCAMFYXJyYXkAB2NoYW5nZXMABGRpY3QECQMFcGFydHMCBXJhbmdlAwZvdXRwdXQFCAIGaW50YWtlAAVtZXJnZQYCBAkFBHdvcmsHCXBsYXRmb3JtcwIHdGhyZWFkcwgFZmV0Y2gJBnJlc3VsdAEBAAFYQWNkYOJI1EtKTSwuMeJIgjIYGHmKEvPSU6FcJub80hJGntzUIrgQAyMviNbNy09J1S0uSWFgYuAtSi0uzSmBKgAA"],
+    ["a merge of folds", merge(fold),
+      "iUVhc3QNCgUAmgELDAcBCgEACAEEbm9uZQMJAwRwYXRoAQR6ZXJvAQdjb21iaW5lAQgEBWFycmF5AAdjaGFuZ2VzAARkaWN0AARmb2xkBQkDBXBhcnRzAgVyYW5nZQQGb3V0cHV0BggCBmludGFrZQAFbWVyZ2UHAgQJBQR3b3JrCAlwbGF0Zm9ybXMCB3RocmVhZHMJBWZldGNoCgZyZXN1bHQBAQABX0NjZGDiSNRLSk0sLjHiSIIyGBiYufJLS6A87qrUonwomy85PzcpMy8VppCRF0Tr5uWnpOoWl6QwMDHwFqUWl+bA9AIA"],
+  ];
+  for (const [name, unit, base64] of frozen) {
+    it(`writes ${name} as the bytes an earlier runner reads`, () => {
+      assert.equal(Buffer.from(encodeUnit(unit)).toString("base64"), base64,
+        "an earlier runner refuses the unit, or reads it otherwise (Frozen wires, docs/conventions/WIRE_MIGRATION.md)");
+    });
+  }
+
+  it("is read by a runner that lacks every name sorting after what the unit holds, which the whole type is not", () => {
+    // As if `value`, `whole` and `steps` had each come with a later release
+    const { value: _value, ...outputs } = UnitOutputType.cases;
+    const Output = VariantType(outputs);
+    const { run: { fields: ran }, merge: { fields: merged }, ...others } = UnitStepType.cases;
+    const Earlier = StructType({
+      ...UnitType.fields,
+      work: VariantType({ ...others, run: StructType({ ...ran, output: Output, decode: VariantType({ lazy: ran.decode.cases.lazy }) }), merge: StructType({ ...merged, output: Output }) }),
+    });
+    const decode = decodeBeast2For(Earlier);
+    for (const unit of [run(set), run(dict), run(fold), merge(set), merge(dict)]) {
+      assert.ok(equalFor(UnitType)(decode(encodeUnit(unit)), unit));
+      assert.throws(() => decode(encodeBeast2For(UnitType)(unit)), /cannot decode a blob of type/);
+    }
+    assert.throws(() => decode(encodeUnit(run(variant("value", "out.beast2")))), /cannot decode a blob of type/, "nor is a unit that holds one of them");
   });
 });
 

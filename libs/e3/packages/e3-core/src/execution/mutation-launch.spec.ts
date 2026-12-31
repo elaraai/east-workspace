@@ -42,6 +42,7 @@ import { datasetWrite } from '../trees.js';
 import { modelApplied } from '../verify/delta-model.js';
 import type { MutationResult, MutationTargets, TaskExecuteOptions } from './interfaces.js';
 import { LocalTaskRunner, type LocalTaskRunnerOptions } from './LocalTaskRunner.js';
+import { otherRelease } from './runner-program.js';
 import { scratchRoot } from './scratch.js';
 
 const JobType = StructType({ press: StringType, hours: IntegerType });
@@ -297,7 +298,7 @@ describe('a mutation\'s program and its apply in one launch', {
   const ranOver = (delta: string): string =>
     `it ran task ${emits} over ${delta}; job 0 is primary, ${targets.targets.get('primary')!}; job 1 is run_load, ${targets.targets.get('run_load')!}\n`;
 
-  it('ends in an error where its east-c cannot read the unit, in its words, the log saying what the launch ran over', async () => {
+  it('ends in an error where its east-c cannot read the unit, in its words and what to do, the log saying what the launch ran over', async () => {
     // As one of an earlier release refuses a unit of a type it does not know
     eastCScript('echo "Error: the unit is of another type" >&2; exit 2');
     const delta = await deltaOf(edited);
@@ -305,7 +306,7 @@ describe('a mutation\'s program and its apply in one launch', {
     assert.equal(result.execution.state, 'error');
     assert.equal(result.execution.exitCode, undefined, 'an error has none');
     assert.equal(result.execution.error,
-      'the runner exited 2 without recording how its unit ended\nExit code: 2\nstderr:\nError: the unit is of another type');
+      `the runner exited 2 without recording how its unit ended\nExit code: 2\nstderr:\nError: the unit is of another type\n${otherRelease(join(bin, 'east-c'), 2, false)}`);
     assert.deepEqual(result.apply, { kind: 'left', why: 'its program did not succeed' });
     assert.equal(result.log, `Error: the unit is of another type\ne3: ${ranOver(delta)}`);
     assert.equal(runs(), 1);

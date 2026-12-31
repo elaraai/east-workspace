@@ -23,7 +23,7 @@
  * @packageDocumentation
  */
 
-import { UnitResultType, UnitType, decodeBeast2For, encodeBeast2For, type Unit, type UnitResult } from '@elaraai/east';
+import { UnitResultType, decodeBeast2For, encodeUnit, type Unit, type UnitResult } from '@elaraai/east';
 import { watchLifeline } from '../bridge/protocol.js';
 import { transferOf, type UnitFile, type UnitWorker, type WorkerMessage } from './protocol.js';
 
@@ -355,7 +355,7 @@ export class UnitPool {
       }
       if (options.signal?.aborted) return { kind: 'aborted', started: false };
       await options.onStart?.();
-      return await worker.run(this.nextId++, encodeBeast2For(UnitType)(unit), [...files], options);
+      return await worker.run(this.nextId++, encodeUnit(unit), [...files], options);
     } finally {
       if (worker !== undefined && !worker.gone && !this.closed) this.idle.push(worker);
       this.leave();
