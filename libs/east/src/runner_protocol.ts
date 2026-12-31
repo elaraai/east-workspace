@@ -62,7 +62,8 @@
  * earlier release than its host: such a unit and its result are frozen, by the
  * rule under *Frozen wires* in `docs/conventions/WIRE_MIGRATION.md`. A host
  * writes every unit with {@link encodeUnit}, which names nothing an earlier
- * runner may lack unless the unit holds it.
+ * runner may lack unless the unit holds it, but for `steps`: that list names
+ * every kind of step, and only records write one.
  */
 
 import { ArrayType, BooleanType, FloatType, IntegerType, NeverType, NullType, OptionType, StringType, StructType, VariantType, variantCases, type EastType, type ValueTypeOf } from "./types.js";
@@ -384,7 +385,8 @@ export const UnitType = StructType({
 export type UnitType = typeof UnitType;
 export type Unit = ValueTypeOf<typeof UnitType>;
 
-/** `type` with the cases `value` needs: none after its own, and `Never` for those before. */
+/** `type` with the cases `value` needs: none after its own, and `Never` for those before. A list's
+ *  elements keep their whole type: of a unit's, that is `steps`, which only records write. */
 function cutTo(type: EastType, value: unknown): EastType {
   if (type.type === "Struct") {
     const held = value as Record<string, unknown>;
@@ -410,7 +412,8 @@ function cutTo(type: EastType, value: unknown): EastType {
  * its own, with `Never` for any of them (beast2's `SPEC.md`, *Decoding
  * algorithm*). Encoded under the whole of `UnitType` a unit would name every
  * kind of work and of output there is, and a runner that lacks one would refuse
- * it.
+ * it. A unit of several `steps` may still be refused so, since its list names
+ * every kind of step: only records write one, on a runner of the host's release.
  *
  * @example
  * ```ts

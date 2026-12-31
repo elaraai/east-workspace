@@ -3064,7 +3064,8 @@ Each wire changed under this rule, with the kind it is.
   unit's file named every kind of work and output its e3 knew, so a runner that
   lacked one refused each unit, whatever it held. `encodeUnit` (east's
   `runner_protocol.ts`) names none that sorts after what the unit holds, and
-  `Never` for those before it, which every reader takes; and e3-core reads a
+  `Never` for those before it, which every reader takes, but for `steps`: that
+  list names every kind of step, and only records write one. And e3-core reads a
   result by `readStored`, as it reads a package's objects. So from this release
   a task or a call goes on where its project's own runner is of an earlier one,
   under the rule in *Frozen wires*, above. The checked-in unit fixtures of

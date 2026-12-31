@@ -47,7 +47,8 @@ describe("encodeUnit", () => {
 
   // Every kind of unit a task or a call is, and the bytes of each. A runner of
   // any release after 1.0.147 reads these, so none of them changes: *Frozen
-  // wires*, docs/conventions/WIRE_MIGRATION.md
+  // wires*, docs/conventions/WIRE_MIGRATION.md. A bump of BEAST2_WRITE_VERSION
+  // alone changes the bytes of them all, and they are then taken anew
   const frozen: readonly (readonly [name: string, unit: Unit, base64: string])[] = [
     ["a run that returns a value, its inputs decoded whole", run(variant("value", "out.beast2"), variant("whole", null)),
       "iUVhc3QNCgUArQEKCwcBCgEIBgVhcnJheQAHY2hhbmdlcwAEZGljdAAEZm9sZAADc2V0AAV2YWx1ZQEACAIEbGF6eQAFd2hvbGUECQQHcHJvZ3JhbQEGaW5wdXRzAgZvdXRwdXQDBmRlY29kZQUIBAZpbnRha2UABW1lcmdlAAVwYXRjaAADcnVuBgIECQUEd29yawcJcGxhdGZvcm1zAgd0aHJlYWRzCAVmZXRjaAkGcmVzdWx0AQEAAU46Y+YrKMpPL0rM1UtKTSwuMWJg5MnMKygtgXFZufLhHEYGRl4QQzcvPyVVt7gkhYGJgbcotbg0B6YCAA=="],

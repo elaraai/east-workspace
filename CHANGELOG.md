@@ -525,7 +525,8 @@ requests; this file is the record of behaviour. Changes land under
   Records are outside it: a Save (a call's drafts too), a load, an index, and the
   program e3 writes to merge a summary, on a runner their author names, need a
   runner of e3's own release. *Wire:* a unit names nothing that sorts after what
-  it holds, and a result is read in an earlier form; no stored form changes.
+  it holds, but for `steps`, whose list names every kind of step and which only
+  records write; and a result is read in an earlier form. No stored form changes.
   - *Migration:* a project whose runners are of 1.0.147 or earlier moves to this
     release once: lock its East at it and install it, and export the package
     again if a task has an environment, whose tasks are then computed once more.

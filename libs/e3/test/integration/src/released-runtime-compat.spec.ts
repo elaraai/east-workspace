@@ -47,9 +47,9 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   ArrayType, BEAST2_READ_VERSIONS, BEAST2_WRITE_VERSION, DictType,
@@ -63,6 +63,7 @@ import {
   workspaceCreate, workspaceDeploy, workspaceGetDatasetHash, workspaceSetDataset,
   type StorageBackend, type TaskExecutionResult,
 } from '@elaraai/e3-core';
+import { runnerFile } from '@elaraai/e3-core/test';
 import { compareReleases } from '@elaraai/e3-types';
 import { createTestDir, removeTestDir } from './helpers.js';
 
@@ -182,18 +183,20 @@ describe('beast2 wire versions — the released @elaraai/east', () => {
 // Tasks and calls on a published release's own runners, under this e3
 // ===========================================================================
 
-/** The last release whose runners are promised nothing. */
+/** The last release whose runners are promised nothing. A bump of
+ *  `BEAST2_WRITE_VERSION` ends the promise for each release that does not read
+ *  what it writes, and this is then the last of those. */
 const UNPROMISED = '1.0.147';
 
 /** The releases to run: the first whose runners are promised to go on, and the
- *  last, which are one while there is only one, and none before there is one. */
+ *  last, which are one while there is only one, or while npm's list has none
+ *  of them yet; and none before there is one. */
 function promisedReleases(): string[] {
   if (compareReleases(RELEASED_VERSION, UNPROMISED) <= 0) return [];
   const listed = JSON.parse(run('npm', ['view', '@elaraai/e3', 'versions', '--json'], tmpdir())) as string | string[];
-  const [first] = [listed].flat()
+  const [first = RELEASED_VERSION] = [listed].flat()
     .filter((release) => !release.includes('-') && compareReleases(release, UNPROMISED) > 0)
     .sort(compareReleases);
-  assert.ok(first !== undefined, `npm lists no release after ${UNPROMISED}, and ${RELEASED_VERSION} is out`);
   return [...new Set([first, RELEASED_VERSION])];
 }
 
@@ -233,6 +236,7 @@ describe('a project whose own runners are of a published release, under this e3'
   for (const release of PROMISED) {
     describe(`of ${release}`, () => {
       const home = process.cwd();
+      const named = process.env['EAST_C_BINARY'];
       let project: string;
       let away: string;
       let repo: string;
@@ -260,11 +264,18 @@ describe('a project whose own runners are of a published release, under this e3'
         // e3 finds a project's east-node from where e3 is run, and has an
         // east-c of its own, so the project's is named to it
         process.chdir(project);
-        process.env['E3_TEST_PIECE_BYTES'] = '4096';
         const { eastCBinary } = await import(pathToFileURL(join(project, 'node_modules', '@elaraai', 'east-c-cli', 'bin', 'binary.mjs')).href) as { eastCBinary: () => string };
+        process.env['EAST_C_BINARY'] = eastCBinary();
+        process.env['E3_TEST_PIECE_BYTES'] = '4096';
         repo = join(away, 'repo');
         repoInit(repo);
-        runner = new LocalTaskRunner(repo, undefined, { env: { ...process.env, EAST_C_BINARY: eastCBinary() } });
+        runner = new LocalTaskRunner(repo);
+        // Any other would be this tree's, on which everything here passes
+        for (const runtime of ['east-node', 'east-c'] as const) {
+          const file = runnerFile(runtime, repo);
+          assert.ok(file !== null && realpathSync.native(file).startsWith(realpathSync.native(project) + sep),
+            `e3 runs ${release}'s own ${runtime}, which is in the project, and not ${file}`);
+        }
 
         // A store whose objects are downloaded, as a server's are, so a runner
         // asks for the segments it reads as well as reading them
@@ -282,6 +293,8 @@ describe('a project whose own runners are of a published release, under this e3'
       after(() => {
         process.chdir(home);
         delete process.env['E3_TEST_PIECE_BYTES'];
+        if (named === undefined) delete process.env['EAST_C_BINARY'];
+        else process.env['EAST_C_BINARY'] = named;
         for (const dir of [project, away]) removeTestDir(dir);
       });
 
