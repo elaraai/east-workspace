@@ -136,7 +136,7 @@ import {
   type SummaryTotals,
 } from './record-composite.js';
 import { indexBuildTask } from './record-indexes.js';
-import { executeWhole } from './record-launch.js';
+import { executeWhole, failureOf } from './record-launch.js';
 import { patchSource, type LaunchEnded } from './record-patch.js';
 import { assertStateDeclared, readRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
 import { keptObject } from './memo.js';
@@ -513,28 +513,6 @@ async function rewritesSource(storage: StorageBackend, repo: string, delivery: C
   if (delivery === null || manifestElementCount(delivery) <= SMALL_DELIVERY_MAX_ROWS) return false;
   const held = await readManifest(storage, repo, source);
   return held !== null && manifestElementCount(delivery) * REWRITE_SHARE > manifestElementCount(held);
-}
-
-async function readFailureStderr(
-  storage: StorageBackend,
-  repo: string,
-  taskHash: string,
-  inHash: string,
-  executionId: string | undefined,
-  fallbackError: string | undefined,
-  maxLogBytes: number,
-): Promise<string> {
-  let stderr = '';
-  if (executionId !== undefined) {
-    try {
-      const { totalSize } = await storage.logs.read(repo, taskHash, inHash, executionId, 'stderr', { offset: 0, limit: 0 });
-      const offset = Math.max(0, totalSize - maxLogBytes);
-      stderr = (await storage.logs.read(repo, taskHash, inHash, executionId, 'stderr', { offset, limit: totalSize - offset })).data;
-    } catch {
-      // Ignore missing log store entry; fall back to result.error
-    }
-  }
-  return stderr === '' ? (fallbackError ?? '') : stderr;
 }
 
 /** Builds a bounded AbortSignal clamped to `hardDeadline` if set, paired with
@@ -965,7 +943,7 @@ export async function recordLoad(
         const execution = { taskHash, inputsHash: inHash, executionId: result.executionId };
         if (result.cancelled) return timedOut() ? { kind: 'conflict', attempts: attempts.count } : { kind: 'cancelled', ...execution };
         if (result.state === 'success' && result.outputHash !== undefined) return null;
-        const stderr = await readFailureStderr(storage, repo, taskHash, inHash, result.executionId, result.error, maxLogBytes);
+        const { stderr } = await failureOf(storage, repo, taskHash, inHash, result, maxLogBytes);
         return { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `${doing}${stderr}`, ...execution };
       };
       /** How the load ends with a summary merge that gave no manifest. */
@@ -1103,7 +1081,7 @@ export async function recordLoad(
             if (answer?.kind !== 'ended') return answer;
             const { taskHash, inputsHash: inHash, execution } = answer as LaunchEnded;
             if (execution.cancelled === true || execution.handedBack !== undefined) return answer;
-            why = await readFailureStderr(storage, repo, taskHash, inHash, execution.executionId, execution.error, maxLogBytes);
+            why = (await failureOf(storage, repo, taskHash, inHash, execution, maxLogBytes)).stderr;
           } catch (err) {
             why = err instanceof Error ? err.message : String(err);
           }

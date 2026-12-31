@@ -2877,9 +2877,31 @@ Each wire changed under this rule, with the kind it is.
   record gain `indexes`, the hash of each index's object beside the manifests,
   since the launch itself applies what the program emitted and needs to know how
   each index changes. A container of an earlier release passes over the field;
-  one of this release refuses an event without it, naming it. So a launcher is
-  updated no later than its containers. A local hub leases no write of a record,
-  so nothing between e3, a hub and a rack changes.
+  one of this release refuses an event without it, naming it. A local hub leases
+  no write of a record, so nothing between e3, a hub and a rack changes.
+
+  A launcher and its containers are of one release, and a host takes the event
+  from `@elaraai/e3-rack/launch`. While a host moves to this release, what fails
+  from the time it updates one of the two until the other follows, by every
+  change the release makes (#2101 and #2141, below, among them):
+
+  | Updated first | What fails | What goes on |
+  |---|---|---|
+  | the containers | a write of a plain record that holds a `Dict` or a `Set`: its event names no index, and is refused. Only a patch by key to one that has no index goes on, since the older launcher applies that itself. A load made by its changes. A write of a composite record with an index, where a container may read the listed objects alone: the older launcher does not list the index's | everything else |
+  | the launcher | whatever e3 makes a task for: every write of a record, every load, every index build, a deploy's migrations, and a split function call. And every task of a package this release exported | a task of a package an earlier release exported, any other function call or one-shot call, and an intake |
+
+  A function call over unsaved edits lays each edit as a write of its record
+  does, so it fails where that write fails, and goes on where that write goes on.
+
+  So the containers go first, and a host stops its writes for that time where it
+  can. Two conditions go with it:
+
+  - **A container leaves opening the repository to its launcher.** One of this
+    release that opens a repository applies the upgrade steps, and every launcher
+    of an earlier release is refused that repository from then on. Running the
+    event opens none.
+  - **The older launchers are drained before one of this release opens the
+    repository**, as the entry above says of a host of several instances.
 - **e3-ui's `Allocation` payload says request, booking and allocations, and
   carries its booking kinds and its panels (#2090, #2091)** — package-borne.
   Its arrivals, bins and parts are `requests`, bookings and `allocations`, in
@@ -2993,3 +3015,19 @@ Each wire changed under this rule, with the kind it is.
     none of a load of many rows did. The commits a record has keep theirs.
   - A load is told by its body, its pieces and its runner, which are as they
     were, so no source is given its last delivery again.
+- **A record's ref names the last request of each program that gives its name
+  (#2143)** — stored state, and no type changes. Beside `$idem.log` (#1599,
+  above), a record's version vector, a `Dict<String, String>`, gains a reserved
+  entry for each sender, `$sender.<name>`: the commit its last request landed as
+  and that request's key, as East prints `Struct { commit: String, key: String }`
+  (e3-core's `records.ts`, `SENDER_SLOT`). The write that lands a request of the
+  sender writes its entry, and every other carries it, a deploy that keeps or
+  migrates the record among them; one that begins the record anew leaves it out.
+  A ref an earlier release wrote holds no such entry and reads as one that took
+  no request of any sender, so no repository upgrade step ships. An earlier
+  release carries the entry as it carries any reserved entry it does not know,
+  and does not write it: a request sent through it lands by its key alone, and
+  the entry names the sender's last before it. A sender's name is held to what
+  every stored name is (e3-types' `names.ts`, the kind `sender`). The API's types
+  do not change: no route takes a sender. A backend implements nothing for it,
+  since a ref store keeps a ref's version vector whole.

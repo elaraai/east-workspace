@@ -1,6 +1,11 @@
 # East Node Runtime (AGPL-3.0)
 # Node.js runtime for East programs with platform functions
 #
+# It has no east-c, which a task that names no runner runs on: east-c is
+# BUSL-1.1, and this image is AGPL-3.0 alone. An image built FROM this one that
+# runs such tasks adds npm's @elaraai/east-c-cli, at this image's version, and
+# Debian's libcurl4 itself.
+#
 # Usage:
 #   docker build -f Dockerfile.east-node -t ghcr.io/elaraai/east-node .
 #   docker run --rm -v $(pwd):/workspace ghcr.io/elaraai/east-node npx @elaraai/east-node-cli run program.east

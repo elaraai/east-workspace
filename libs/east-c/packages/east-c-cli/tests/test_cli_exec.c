@@ -33,7 +33,8 @@
  * and fails naming it (#1031). The program and its unit are TypeScript-written
  * fixtures (generate_fixtures.mjs) east-py-cli's tests run too. Then the same
  * program given its platform, whose line reaches stdout with no byte added, a
- * carriage return on Windows among them.
+ * carriage return on Windows among them. And the same unit cut short, which does
+ * not read: it exits 2 and leaves no result.
  *
  * Skips (exit 77) unless `make test-export` has produced the corpus. Run under
  * ASan/LSan the spawned CLI is itself instrumented, and its stderr is scanned
@@ -788,6 +789,34 @@ static void test_prints_its_own_bytes(const char *bin, const char *scratch)
     free(printed);
 }
 
+/* A unit that does not read, as one of another release may not, exits 2, says
+ * why, and leaves no result: e3 tells by that that the unit has not failed. */
+static void test_unread_unit(const char *bin, const char *scratch)
+{
+    char dir[4096], unit[8192], err[8192], result[8192];
+    if (!fmt_path(dir, sizeof(dir), "%s/unread", scratch)) return;
+    CHECK(copy_tree(EAST_CLI_FIXTURES, dir), "unread: cannot copy the fixtures to %s", dir);
+    if (!fmt_path(unit, sizeof(unit), "%s/platform_call_unit.beast2", dir) ||
+        !fmt_path(err, sizeof(err), "%s.stderr.txt", dir) ||
+        !fmt_path(result, sizeof(result), "%s/platform_call_result.beast2", dir))
+        return;
+    size_t len = 0;
+    uint8_t *bytes = read_file(unit, &len);
+    FILE *f = bytes ? east_fopen_write(unit, "wb") : NULL;
+    bool cut = f && fwrite(bytes, 1, len / 2, f) == len / 2;
+    if (f) cut = fclose(f) == 0 && cut;
+    free(bytes);
+    CHECK(cut, "unread: cannot cut %s short", unit);
+
+    int rc = run_exec(bin, unit, err);
+    CHECK(rc == 2, "unread: exit %d, expected 2", rc);
+    uint8_t *said = read_file(err, &len);
+    CHECK(said && strncmp((const char *)said, "Error: exec ", 12) == 0,
+          "unread: its stderr does not say why: %s", said ? (const char *)said : "?");
+    free(said);
+    CHECK(!file_exists(result), "unread: a result is left");
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 3) {
@@ -814,6 +843,7 @@ int main(int argc, char **argv)
     }
     test_no_platform(argv[1], scratch);
     test_prints_its_own_bytes(argv[1], scratch);
+    test_unread_unit(argv[1], scratch);
     /* A path under the corpus has room for the corpus itself and a name after it. */
     char index[8192];
     if (corpus && !fmt_path(index, sizeof(index), "%s/index.beast2", corpus)) return 2;

@@ -13,9 +13,10 @@
  *   time in minutes where 1.0.0 kept hours, at one type, so only the migrations
  *   the record has had say which its rows are in: a program of the one is
  *   refused over rows of the other.
- * - **Another sending of the same request** (#2086). One that landed is
- *   answered with the commit it landed as, whatever became of the sending that
- *   is answered; one that did not is answered as it ended.
+ * - **Another sending of the same request** (#2086). While the record remembers
+ *   its key, one that landed is answered with the commit it landed as, whatever
+ *   became of the sending that is answered; one that did not is answered as it
+ *   ended.
  *
  * What a deploy keeps of the others' writes is its contract beside another
  * writer (`contract/deploy-beside-writers.ts`), which every backend runs.

@@ -16,7 +16,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { UNIT_REFUSED_EXIT_CODE, unitExitCode, unitOutcomeReport, unitSteps, type UnitResult } from '@elaraai/east';
+import { UNIT_LOST_EXIT_CODE, UNIT_REFUSED_EXIT_CODE, unitExitCode, unitOutcomeReport, unitSteps, type UnitResult } from '@elaraai/east';
 import type { TaskObject } from '@elaraai/e3-types';
 import { RunnerNotFoundError } from '../errors.js';
 import { inputsHash, evaluateCommandIr } from '../executions.js';
@@ -1054,7 +1054,9 @@ export async function taskExecuteBody(
      *  or a signal ended it; at any other exit it failed, since what its program
      *  left running, a test of east-node's say, may fail after it returns, and
      *  the exit alone says so. A code that says a unit ended well, or was refused,
-     *  where nothing recorded says it too is an error. A mutation's unit ends well
+     *  where nothing recorded says it too is an error. So is one that says the
+     *  runner could not read its unit, or could not write its result, where
+     *  nothing is recorded: the unit has not failed. A mutation's unit ends well
      *  too where it recorded why the record refuses the write: its program ran,
      *  and its delta is the execution's output either way. */
     const spawnRunner = async (held: Attempt): Promise<ExecutionResult | Requeue | null> => {
@@ -1093,7 +1095,8 @@ export async function taskExecuteBody(
         return await attempt.recordFailed(code, `Exit code: ${code}\nstderr:\n${report}`, peakBytes);
       }
       if (result.exitCode === null && result.signal !== null) return await stoppedResult('failed', ended);
-      if (unit !== null && (result.exitCode === 0 || result.exitCode === UNIT_REFUSED_EXIT_CODE)) {
+      if (unit !== null && (result.exitCode === 0 || result.exitCode === UNIT_REFUSED_EXIT_CODE
+        || (recorded === null && result.exitCode === UNIT_LOST_EXIT_CODE))) {
         const unsaid = done ? 'that its unit was refused' : 'how its unit ended';
         return await errorResult(`${ended} without recording ${unsaid}${result.error === null ? '' : `\n${result.error}`}`, result.exitCode);
       }

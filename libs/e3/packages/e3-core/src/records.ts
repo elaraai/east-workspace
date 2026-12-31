@@ -17,7 +17,7 @@
  */
 
 import {
-  Beast2LimitError, variant, some, none, ArrayType, BlobType, DateTimeType, NullType, StringType, compareFor,
+  Beast2LimitError, variant, some, none, ArrayType, BlobType, DateTimeType, NullType, StringType, StructType, compareFor,
   decodeBeast2, encodeBeast2For, decodeBeast2For, fromEastTypeValue, isTypeValueStructurallyEqual, parseFor, printFor,
   printTypeValueSummary, readBeast2LogicalBytes, readBeast2Type, toEastTypeValue, type EastTypeValue, type option,
 } from '@elaraai/east';
@@ -39,6 +39,7 @@ import {
   indexCollectionType,
   indexWindowType,
   isCollectionRoot,
+  nameProblem,
   type MutationObject,
   type PackageObject,
   type RecordArgPreview,
@@ -52,7 +53,7 @@ import {
 } from '@elaraai/e3-types';
 import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError, type CompositeDeltaResult } from './record-apply.js';
 import { deltaMerge, emittedTypeOf, summaryNet } from './record-delta-programs.js';
-import { appliedDelta, executeLaunch, executePatch, type WrittenOf } from './record-launch.js';
+import { appliedDelta, executeLaunch, executePatch, failureOf, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
 import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOutcome } from './record-composite.js';
 import { buildRecordIndexes, owedIndexes, reconciledIndexes } from './record-indexes.js';
@@ -70,7 +71,7 @@ import { inputsHash } from './executions.js';
 import { workspaceGetPackage } from './workspaces.js';
 import { refPathToKeypath } from './dataset-refs.js';
 import type { DeployRefs } from './deploy-refs.js';
-import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, checkName, lockStateToHolderInfo } from './errors.js';
+import { DatasetRefConflictError, RecordHistoryDepthError, RecordSenderError, WorkspaceLockError, checkName, lockStateToHolderInfo } from './errors.js';
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
@@ -165,16 +166,17 @@ async function readBoundedCommit(storage: StorageBackend, repo: string, hash: st
   }
 }
 
-/** How long a mutation's launch may take, and how much of its stderr a failure
- *  returns. Its program's output is stored as segments and never read whole,
- *  so it has no size cap. */
+/** How long a mutation's launch may take, and how much of its stderr log a
+ *  failure returns. Its program's output is stored as segments and never read
+ *  whole, so it has no size cap. */
 export interface RecordMutateLimits {
   /** The longest the launch may take, in ms: the program, and the apply of the
    *  delta it emits to the record and its indexes, which runs after it
    *  (`TaskRunner.executeMutation`), in a launch of its own where the
    *  program's left it. */
   timeoutMs: number;
-  /** The most of the launch's stderr, in bytes, a failure returns: its tail. */
+  /** The most of the launch's stderr log, in bytes, a failure returns: its tail.
+   *  An error of the launch's own, which comes before it, is returned whole. */
   maxLogBytes: number;
 }
 
@@ -211,9 +213,9 @@ const IDEM_LOG_SLOT = '$idem.log';
  * A request repeated under one of their keys is answered with the commit that
  * answered it first, never applied again, whatever was written since — so a
  * client whose answer was lost may ask again after other writes have landed.
- * One the record has forgotten is a new request. The number bounds what a
- * record's ref carries: a digest and a commit for each request before the
- * last.
+ * One the record has forgotten is a new request, unless it names its sender
+ * ({@link RecordMutateOptions.sender}). The number bounds what a record's ref
+ * carries: a digest and a commit for each request before the last.
  */
 export const RECORD_KEYS_REMEMBERED = 16;
 
@@ -310,6 +312,35 @@ function rememberedAfter(versions: ReadonlyMap<string, string>, selfKeypath: str
  */
 function answeredBy(commit: string, requests: readonly RememberedRequest[]): RememberedRequest[] {
   return requests.map(({ key }) => ({ key, commit }));
+}
+
+/** What the reserved slots naming each sender's last request begin with: the
+ *  sender's name follows, and the slot holds the commit the request landed as
+ *  and its key. Only the write that lands a request of the sender writes its
+ *  slot, and the commit is compared, never read: a compaction may have cut it
+ *  from the chain. */
+const SENDER_SLOT = '$sender.';
+
+const SenderLastType = StructType({ commit: StringType, key: StringType });
+const printSenderLast = printFor(SenderLastType);
+const parseSenderLast = parseFor(SenderLastType);
+
+/**
+ * The last request a record took from a sender, as its ref names it.
+ *
+ * @param versions - The record ref's version vector
+ * @param name - The sender's name
+ * @returns The commit it landed as and its key, or `null` where the record has
+ *   taken none
+ * @throws {Error} When the sender's slot does not read
+ */
+function lastOfSender(versions: ReadonlyMap<string, string>, name: string): { commit: string; key: string } | null {
+  const slot = SENDER_SLOT + name;
+  const text = versions.get(slot);
+  if (text === undefined) return null;
+  const last = parseSenderLast(text);
+  if (!last.success) throw new Error(`the reserved slot '${slot}' does not read: ${last.error}`);
+  return last.value;
 }
 
 /** Reserved slot naming the migrations a record's state has had applied, in
@@ -419,33 +450,35 @@ export function recordLeafType(structure: Structure, refPath: string): EastTypeV
  * GC reclaims).
  *
  * @remarks
- * Any other outcome says that the request had not landed when it was answered.
- * A request sent twice under one key may have another sending under way still,
- * which can land afterwards. A call that throws says nothing of whether the
- * request landed. So a caller that has to know sends its request with a key
- * ({@link RecordMutateOptions.idempotencyKey}), and sends it again with the
- * same one.
+ * Any other outcome says that this sending applied nothing. Another sending of
+ * the request, under the same key, may have: one under way still can land
+ * afterwards, and one that landed is found only while the record remembers its
+ * key ({@link RECORD_KEYS_REMEMBERED}). A call that throws says nothing of
+ * whether the request landed. So a caller that has to know sends its request
+ * with a key ({@link RecordMutateOptions.idempotencyKey}), and sends it again
+ * with the same one. A program that may do so once the key is forgotten gives
+ * its name too ({@link RecordMutateOptions.sender}), and {@link recordSenders}
+ * names the last request that the record took from it.
  */
 export type MutationOutcome =
   /** New state + commit written, record ref swung to the new commit. */
   | { kind: 'committed'; commitHash: string; stateHash: string }
   /** Lookup/arity error — nothing ran. */
   | { kind: 'invalid'; message: string }
-  /** The program failed (incl. a body's `$.error`), or the call was aborted. */
+  /** The program, or the launch that ran it, failed (incl. a body's `$.error`),
+   *  or the call was aborted. */
   | { kind: 'failed'; exitCode: number; stderr: string }
-  /** The program exceeded its time budget: the request had not landed when it
-   *  was answered. */
+  /** The program exceeded its time budget. */
   | { kind: 'timed_out'; ms: number; stderr: string }
   /** The compare-and-swap lost the race `attempts` times, or a delta op
-   *  disagreed with the state it landed on — `detail` names the key. The
-   *  request had not landed when it was answered. */
+   *  disagreed with the state it landed on — `detail` names the key. */
   | { kind: 'conflict'; attempts: number; detail?: string };
 
 export interface RecordMutateOptions {
   /** Caller identity recorded on the commit (auth principal / `cli:<user>`). */
   actor: string;
   /** How long each launch may take, its program and the apply beside it, and
-   *  how much of its stderr a failure returns; record defaults apply when
+   *  how much of its stderr log a failure returns; record defaults apply when
    *  omitted. */
   limits?: RecordMutateLimits;
   /** Wall-clock budget for CAS retries (default 30s); on expiry returns conflict. */
@@ -464,8 +497,20 @@ export interface RecordMutateOptions {
    *  retrying after a gateway timeout cannot double-apply, though other
    *  writes landed meanwhile, and reads the record at the state it is given.
    *  A compaction or a migration committed since answers in the mutation's
-   *  place, with its own commit, whose state holds the write. */
+   *  place, with its own commit, whose state holds the write. A key the record
+   *  has forgotten is a new request's, and is applied, unless the request names
+   *  its {@link RecordMutateOptions.sender}. */
   idempotencyKey?: string;
+  /** Says that the request is the next of a program that sends one after
+   *  another, beside its key. It is taken only where it follows the last one
+   *  the record took from that program, whatever others wrote since. */
+  sender?: {
+    /** The program's own name: the same each time it runs, and no other's. */
+    name: string;
+    /** The commit its last request landed as ({@link recordSenders}), or
+     *  `null` where the record has taken none. */
+    after: string | null;
+  };
   /** Optional hard cap on CAS attempts (mainly for tests forcing a conflict). */
   maxAttempts?: number;
   /** Cancellation — aborts the program's run in flight (how is the runner's
@@ -624,6 +669,41 @@ function keyedCommit(versions: ReadonlyMap<string, string>, selfKeypath: string,
   if (versions.get(IDEM_SLOT) === key) return versions.get(IDEM_COMMIT_SLOT);
   const digest = keyDigest(key);
   return rememberedRequests(versions, selfKeypath).find((request) => request.key === digest)?.commit;
+}
+
+/**
+ * The commit a request is answered with, or `undefined` where it is to be
+ * applied. The requests the record remembers answer first
+ * ({@link keyedCommit}). One that is not among them is applied, and where it
+ * names its sender only as the one that follows the last the record took from
+ * it.
+ *
+ * @remarks
+ * It is asked of the ref the request's write is then made over, and of no
+ * other, so of two requests that follow the same one only one lands. A commit
+ * is never made twice, so none that a request names from before the record was
+ * begun anew is its sender's last again.
+ *
+ * @param versions - The record ref's version vector
+ * @param selfKeypath - The record's own keypath
+ * @param recordName - The record's name, as a refusal names it
+ * @param request - The request's key, and its sender
+ * @returns The commit, or `undefined`
+ * @throws {RecordSenderError} When the request does not follow the last one
+ *   the record took from its sender
+ * @throws {Error} When the sender's slot does not read
+ */
+function landedAs(
+  versions: ReadonlyMap<string, string>,
+  selfKeypath: string,
+  recordName: string,
+  { idempotencyKey, sender }: Pick<RecordMutateOptions, 'idempotencyKey' | 'sender'>,
+): string | undefined {
+  const landed = keyedCommit(versions, selfKeypath, idempotencyKey);
+  if (landed !== undefined || sender === undefined) return landed;
+  const last = lastOfSender(versions, sender.name);
+  if ((last?.commit ?? null) !== sender.after) throw new RecordSenderError(recordName, sender.name, sender.after, last);
+  return undefined;
 }
 
 /** An object's bytes, and the hash its content gives it before it is
@@ -906,7 +986,7 @@ async function storeProgram(storage: StorageBackend, repo: string, mutObj: Mutat
  * @param inputs - The unit's input hashes, in the program's parameter order
  * @param run - The time limit, cancellation and verbosity
  * @returns The unit's output hash, or the mutation's outcome when it did not
- *   succeed, with whether the stderr it returns is the tail of a longer log
+ *   succeed, with whether its stderr log is longer than the tail returned
  */
 async function runUnit(
   storage: StorageBackend,
@@ -979,8 +1059,9 @@ async function withinLimit<T>(run: RunContext, launch: (options: TaskExecuteOpti
 
 /**
  * What a record's program came to, read from its execution. One that did not
- * succeed answers the tail of its stderr log, so a human debugging a
- * hand-written body sees its diagnostics.
+ * succeed answers why ({@link failureOf}): the tail of its stderr log where the
+ * program failed, so a human debugging a hand-written body sees its
+ * diagnostics, and what went wrong before it where the launch did.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -989,7 +1070,7 @@ async function withinLimit<T>(run: RunContext, launch: (options: TaskExecuteOpti
  * @param result - The execution
  * @param run - The limits and the cancellation it ran under
  * @returns The output's hash, or the mutation's outcome when it did not
- *   succeed, with whether the stderr it returns is the tail of a longer log
+ *   succeed, with whether its stderr log is longer than the tail returned
  */
 async function unitAnswer(
   storage: StorageBackend,
@@ -1001,16 +1082,7 @@ async function unitAnswer(
 ): Promise<{ output: string } | UnitFailure> {
   if (result.state === 'success' && result.outputHash !== undefined) return { output: result.outputHash };
   if (result.cancelled && run.signal?.aborted) return { failure: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
-  let stderr = '';
-  let stderrCut = false;
-  if (result.executionId !== undefined) {
-    const inHash = inputsHash([...inputs]);
-    const { totalSize } = await storage.logs.read(repo, taskHash, inHash, result.executionId, 'stderr', { offset: 0, limit: 0 });
-    const offset = Math.max(0, totalSize - run.limits.maxLogBytes);
-    stderrCut = offset > 0;
-    stderr = (await storage.logs.read(repo, taskHash, inHash, result.executionId, 'stderr', { offset, limit: totalSize - offset })).data;
-  }
-  if (stderr === '') stderr = result.error ?? '';
+  const { stderr, cut: stderrCut } = await failureOf(storage, repo, taskHash, inputsHash([...inputs]), result, run.limits.maxLogBytes);
   if (result.cancelled) return { failure: { kind: 'timed_out', ms: run.limits.timeoutMs, stderr }, stderrCut };
   return { failure: { kind: 'failed', exitCode: result.exitCode ?? -1, stderr }, stderrCut };
 }
@@ -1041,9 +1113,18 @@ async function unitAnswer(
  * key on the record's ref first, and is answered with the commit that holds it
  * if there is one ({@link landedCommit}).
  *
+ * The record remembers its last {@link RECORD_KEYS_REMEMBERED} requests with a
+ * key. A program that sends one request after another, and may send its last
+ * again later than that, names itself ({@link RecordMutateOptions.sender}): its
+ * request is taken only where it follows the last the record took from it, so
+ * it is applied once however late it is sent again.
+ *
  * @throws {InvalidNameError} When `ws` is no workspace's name, before a lock
  *   is taken
  * @throws {WorkspaceLockError} When a deploy or a removal holds the workspace
+ * @throws {RecordSenderError} When the request names its sender and does not
+ *   follow the last one the record took from it. This sending applied nothing;
+ *   another sending of the request may have landed
  * @throws {Error} When the workspace was deployed since the request was made,
  *   or a deploy of it stopped part way, so the record's state is not one the
  *   package the request was made for declares
@@ -1079,7 +1160,10 @@ export async function recordMutate(
  * It takes no lock: a request refused because a deploy holds the workspace may
  * have landed before the deploy began. Where the ref does not read, or the
  * workspace cannot be woken for the commit, nothing is found, and what the
- * request was about to be answered stands.
+ * request was about to be answered stands. So it does where the record has
+ * forgotten the key: a request that landed before sixteen others with a key may
+ * be answered an outcome other than `committed`, whether it names its sender or
+ * not.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -1119,6 +1203,12 @@ async function mutateRecord(
 ): Promise<MutationOutcome> {
   const badActor = actorRefusal(opts.actor);
   if (badActor !== null) return { kind: 'invalid', message: badActor };
+  if (opts.sender !== undefined) {
+    const { name } = opts.sender;
+    if (opts.idempotencyKey === undefined) return { kind: 'invalid', message: `a request that names its sender goes with an idempotency key, and this one of '${name}' has none` };
+    const problem = nameProblem('sender', name);
+    if (problem !== null) return { kind: 'invalid', message: `the sender name ${JSON.stringify(name)} ${problem}` };
+  }
   return withSharedWorkspaceLock(storage, repo, ws, opts.lock, async () => {
     const resolved = await resolveRecord(storage, repo, ws, recordName);
     if (!resolved) return { kind: 'invalid', message: `record '${recordName}' not found` };
@@ -1168,7 +1258,7 @@ async function mutateRecord(
         // state it would run over. The state is the one to read the record at:
         // the commit's own is one the record has left once anything was
         // written since, which a read pinned to it is refused.
-        const keyed = keyedCommit(existing.ref.value.versions, resolved.selfKeypath, opts.idempotencyKey);
+        const keyed = landedAs(existing.ref.value.versions, resolved.selfKeypath, recordName, opts);
         if (keyed !== undefined) {
           // Ensure a retry after a prior post-commit wake failure delivers wake.
           await wakeWorkspace(storage, repo, ws);
@@ -1225,10 +1315,13 @@ async function mutateRecord(
           // let the next retry short-circuit. Every mutation rewrites them — one
           // with no key drops them — and the request they named joins those the
           // record remembers before its last, the oldest of which it forgets, so
-          // the map stays bounded; any other reserved slot rides along untouched.
+          // what is remembered of keys stays bounded. A request that names its
+          // sender becomes that sender's last. Any other reserved slot rides
+          // along untouched.
           const versions = nextVersions(commitRefValue.versions, resolved.selfKeypath, commitHash, {
             [IDEM_SLOT]: opts.idempotencyKey,
             [IDEM_COMMIT_SLOT]: opts.idempotencyKey !== undefined ? commitHash : undefined,
+            ...(opts.sender !== undefined && { [SENDER_SLOT + opts.sender.name]: printSenderLast({ commit: commitHash, key: opts.idempotencyKey! }) }),
           }, rememberedAfter(commitRefValue.versions, resolved.selfKeypath, opts.idempotencyKey !== undefined));
 
           try {
@@ -1253,7 +1346,7 @@ async function mutateRecord(
               if (sparsePatchChecked) {
                 const latest = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
                 if (latest && latest.ref.type === 'value') {
-                  const latestKeyed = keyedCommit(latest.ref.value.versions, resolved.selfKeypath, opts.idempotencyKey);
+                  const latestKeyed = landedAs(latest.ref.value.versions, resolved.selfKeypath, recordName, opts);
                   if (latestKeyed !== undefined) {
                     await wakeWorkspace(storage, repo, ws);
                     return { kind: 'committed', commitHash: latestKeyed, stateHash: latest.ref.value.hash };
@@ -1304,9 +1397,10 @@ async function mutateRecord(
  *
  * @remarks
  * A `$`-prefixed slot is reserved bookkeeping whose owner is whichever writer
- * set it — the last idempotency key and the commit it answers, and the
- * applied-schema frontier deploy keeps, with when each step was applied — so a
- * commit that does not own one **carries it forward verbatim**.
+ * set it — the last idempotency key and the commit it answers, the last request
+ * of each sender, and the applied-schema frontier deploy keeps, with when each
+ * step was applied — so a commit that does not own one **carries it forward
+ * verbatim**.
  * That is not automatic and it fails silently when it is missed: every commit
  * path builds its vector fresh, so a path that forgets erases the slot, and
  * the writer that set it reads the record afterwards as one that never had it.
@@ -1354,7 +1448,7 @@ export function nextVersions(
 }
 
 /** A program's run that did not succeed: the mutation's outcome, and whether
- *  the stderr it returns is the tail of a longer log, cut at the run's log
+ *  its stderr log is longer than the tail returned, cut at the run's log
  *  limit. */
 interface UnitFailure {
   failure: MutationOutcome;
@@ -1758,8 +1852,8 @@ export type RecordDraftLaid =
   /** The draft is invalid against the record (for example, attempting to mutate
    *  an external source of a composite record). */
   | { kind: 'invalid'; message: string }
-  /** The mutation's program failed. `stderrTruncated` says whether `stderr`
-   *  is the tail of a longer log, cut at the run's log limit. */
+  /** The mutation's program failed. `stderrTruncated` says whether its stderr
+   *  log is longer than the tail `stderr` holds, cut at the run's log limit. */
   | { kind: 'failed'; exitCode: number; stderr: string; stderrTruncated: boolean }
   /** The mutation's program was still running when its time ended. */
   | { kind: 'timed_out'; stderr: string; stderrTruncated: boolean }
@@ -1800,7 +1894,7 @@ export type RecordDraftLaid =
  * @param draft - The hash of the mutation's object, as
  *   {@link recordDraftMutation} checked it, and its arguments, each as beast2
  * @param run - How long the program may run and how much of a failure's
- *   stderr is returned, with the caller's cancellation and verbosity
+ *   stderr log is returned, with the caller's cancellation and verbosity
  * @returns The state the draft leaves, or how the draft ended otherwise
  * @throws {Error} When an object the draft names cannot be read
  *
@@ -2187,9 +2281,10 @@ export type DeployRecordCommit =
  *   type the record now has, and the last one writes `$schema`, and
  *   `$migrations` naming each step's own commit beside the steps applied
  *   before;
- * - `$reset` drops the idempotency slots, and the requests remembered before
- *   them, since the keyed writes went with the state, and writes `$schema`,
- *   and `$migrations` naming itself as the commit that applied every step;
+ * - `$reset` drops the idempotency slots, the requests remembered before them
+ *   and each sender's last, since the keyed writes went with the state, and
+ *   writes `$schema`, and `$migrations` naming itself as the commit that
+ *   applied every step;
  * - an `unassign` writes no commit: the ref goes back to unassigned, and the
  *   chain and every slot go with it, as a `$reset` drops them, for the
  *   record's first state to be committed again.
@@ -2553,6 +2648,53 @@ export async function recordDescribe(
       deliveryType: src.kind.type === 'load' ? some(src.kind.value.deliveryType) : none,
     }));
   return { name: recordName, mutations, indexes, migrations, sources };
+}
+
+/**
+ * Reads the last request a record took from each program that sends it one
+ * after another, by the program's name.
+ *
+ * @remarks
+ * What a program sends its next request over
+ * ({@link RecordMutateOptions.sender}): that request follows the commit named
+ * here, and the key names one that was taken, whether or not the program wrote
+ * it down. It is read from the record's ref, and nothing of its history.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param ws - Workspace name
+ * @param recordName - The record's name, as the package declares it
+ * @returns The commit each program's last request landed as, and its key; none
+ *   for a record that holds no state
+ * @throws {WorkspaceNotFoundError} When the workspace does not exist
+ * @throws {WorkspaceNotDeployedError} When the workspace has no package deployed
+ * @throws {Error} When the workspace has no such record, or its ref names a
+ *   program's last request in a form that does not read
+ *
+ * @example
+ * ```ts
+ * const last = (await recordSenders(storage, repo, 'production', 'stock')).get('stock-feed');
+ * await recordMutate(storage, runner, repo, 'production', 'stock', 'receive', args,
+ *   { actor: 'feed', idempotencyKey: file.hash, sender: { name: 'stock-feed', after: last?.commit ?? null } });
+ * ```
+ */
+export async function recordSenders(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  recordName: string,
+): Promise<Map<string, { commit: string; key: string }>> {
+  const resolved = await resolveRecord(storage, repo, ws, recordName);
+  if (!resolved) throw new Error(`record '${recordName}' not found`);
+  const senders = new Map<string, { commit: string; key: string }>();
+  const ref = await storage.datasets.read(repo, ws, resolved.refPath);
+  if (ref?.type !== 'value') return senders;
+  for (const slot of ref.value.versions.keys()) {
+    if (!slot.startsWith(SENDER_SLOT)) continue;
+    const name = slot.slice(SENDER_SLOT.length);
+    senders.set(name, lastOfSender(ref.value.versions, name)!);
+  }
+  return senders;
 }
 
 /** What {@link recordCompact} commits as, and how it retries. */

@@ -29,15 +29,18 @@ import {
   type DeltaTarget,
 } from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
-import type { MutationApply, MutationResult, MutationSpec, MutationTargets } from './execution/interfaces.js';
+import type { MutationApply, MutationResult, MutationSpec, MutationTargets, TaskResult } from './execution/interfaces.js';
 import { UNIT_EMITTED_FILE, patchUnitOf } from './execution/unit-forms.js';
+import { inputsHash } from './executions.js';
 import { DeltaConflictError, ExternalSourceWriteError, IndexIntegrityError } from './record-apply.js';
 import { storedRelay } from './record-delta-programs.js';
-import { appliedDelta, executeLaunch, planLaunch, type LaunchJob, type LaunchRunner } from './record-launch.js';
+import { appliedDelta, executeLaunch, failureOf, planLaunch, type LaunchJob, type LaunchRunner } from './record-launch.js';
+import type { StorageBackend } from './storage/interfaces.js';
 import { storePatchOutput } from './store-collection.js';
 import { createTestRepo, encodeInSegmentsOf, removeTestRepo, storeSegmentsOf } from './test-helpers.js';
 import { datasetWrite } from './trees.js';
 import { LocalStorage } from './storage/local/index.js';
+import { uuidv7 } from './uuid.js';
 import { modelApplied } from './verify/delta-model.js';
 import { InProcessUnitRunner } from './verify/sim-runner.js';
 
@@ -752,5 +755,38 @@ describe("a mutation's delta in its launch", () => {
     const { apply } = await inLaunch({ kind: 'plain', targets: new Map([['primary', flags]]), indexes: new Map() }, odd);
     assert.ok(apply.kind === 'failed');
     assert.match(apply.message, /^patch: job 0: the delta holds \.Dict .*, and a delta is a Dict of variants of the same cases$/);
+  });
+
+  it('tells an execution that failed by its log, and one that ended in an error by the error first', async () => {
+    const task = 'a'.repeat(64);
+    const inputs = inputsHash([]);
+    const told = async (of: Partial<TaskResult>, log: string, maxLogBytes = 1024, on: StorageBackend = storage): ReturnType<typeof failureOf> => {
+      const executionId = uuidv7();
+      if (log !== '') await storage.logs.append(repo, task, inputs, executionId, 'stderr', log);
+      return failureOf(on, repo, task, inputs, { state: 'error', cached: false, executionId, ...of }, maxLogBytes);
+    };
+    const lost = 'the runner exited 2\nstderr:\nno such type\n\n  at row 3';
+    for (const [what, of, log, stderr] of [
+      ['a failure', { state: 'failed', error: 'Exit code: 1\nstderr:\nout of luck' }, 'out of luck\n', 'out of luck\n'],
+      ['a failure with no log', { state: 'failed', error: 'Exit code: 1' }, '', 'Exit code: 1'],
+      ['a failure nothing says a word of', { state: 'failed' }, '', ''],
+      ['an error with no log', { error: 'the disk is full' }, '', 'the disk is full'],
+      ['an error its log says nothing of', { error: 'the disk is full' }, 'a warning\n\ne3: it took 3 ms\n', 'the disk is full\na warning\n\ne3: it took 3 ms'],
+      ['an error that quotes its log', { error: lost }, 'no such type\n\n  at row 3\n', lost],
+      ['an error that quotes some of its log', { error: lost }, 'no such type\n\n  at row 3\ne3: it ran task b\n', `${lost}\ne3: it ran task b`],
+      ['an error its log ends with', { error: 'cancelled: by e3', cancelled: true }, 'a warning\ne3: cancelled: by e3\n', 'a warning\ne3: cancelled: by e3\n'],
+      ['an error with no words', {}, 'a warning\n', 'a warning\n'],
+    ] as const) {
+      assert.deepEqual(await told(of, log), { stderr, cut: false }, what);
+    }
+
+    // The log is read from its end, and an error is told whole
+    assert.deepEqual(await told({ state: 'failed', error: 'Exit code: 1' }, `${'x'.repeat(100)}the tail`, 8), { stderr: 'the tail', cut: true });
+    assert.deepEqual(await told({ error: 'the disk is full' }, `${'x'.repeat(100)}the tail`, 8), { stderr: 'the disk is full\nthe tail', cut: true });
+    // A log that does not read hides no error
+    const unread = Object.create(storage, { logs: { value: { read: () => Promise.reject(new Error('the disk answered with an error')) } } }) as LocalStorage;
+    for (const state of ['failed', 'error'] as const) {
+      assert.deepEqual(await told({ state, error: 'out of luck' }, 'a warning\n', 1024, unread), { stderr: 'out of luck', cut: false }, state);
+    }
   });
 });

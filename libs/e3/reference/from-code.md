@@ -34,7 +34,7 @@ takes a runner, `new LocalTaskRunner(repo)`.
 | Workspaces | `workspaceCreate(storage, repo, ws)`, `workspaceCopy(storage, repo, from, to)`, `workspaceBundleExport(storage, repo, ws, writable, { have? })` — the workspace as a bundle to a WHATWG stream, leaving out the objects `have` says the receiving repository holds — and `workspaceBundleImport(storage, repo, ws, source)` — the workspace made from a bundle (a stream or chunks) under a name no workspace has, its objects stored as they come and its refs and record written once the repository holds everything they name, `workspaceDeploy(storage, repo, ws, pkgName, pkgVersion, options?)` (`runner`: its migrations, index builds and intake units; `schema` and `inputs`: its policies — `inputs` defaults to `keep-edited`, which keeps an input someone set while its type is the package's, and `reset` gives it the package's value; `onRecordPlan`, `onRecordIndex`, `onInputPlan`: what it decided; `onOutputsKept`: the task outputs it kept, each one the execution cache serves, how many tasks it left for the next run and why it stopped short — a deploy keeps them whether or not this is given, in at most 30 s; `keepSignal`: aborted when the caller's time is nearly up, it stops that keep early and nothing else; `sourceConcurrency`: the `file` sources taken in at once; `onSourceProgress`, `onDeployProgress`: how far it has got), `workspaceExport(storage, repo, ws, zipPath, name?, version?)`, `workspaceStatus(storage, runner, repo, ws)`, `workspaceStatusRevision(storage, repo, ws)` — a token that moves whenever the status might, which the API's `ETag` names, `workspaceLockStatus(storage, repo, ws)`, `workspaceListStates(storage, repo)` — every workspace with its state in one read of the store, `workspaceRemove(storage, repo, ws, { sweep? })` — the record and what a store removes at once go in one call, and the rest is swept in bounded batches unless `sweep: false` leaves them to `workspaceSweep(storage, repo, cursor?)`, which a host with a time limit runs from a job |
 | Datasets | `workspaceGetDataset(storage, repo, ws, treePath)`, `workspaceSetDataset(storage, repo, ws, treePath, value, type)`, `datasetAdoptFile(storage, repo, ws, treePath, file, { runner, onProgress? })` → `{ hash, size, segments, rows, taken, runners? }`, `taken` being `known`, `carried` or `taken` (by the `runners` named); `deliveryAdoptStored(storage, repo, ws, { address, type }, sha256, { runner?, onProgress?, signal? })` — a delivery the store holds taken in as a stored value of the type, naming no dataset, for a record's first state |
 | Runs | `dataflowExecute(storage, repo, ws, options?)`; `LocalOrchestrator` to start, poll and cancel a run |
-| Records | `recordMutate(storage, runner, repo, ws, record, mutation, args, { actor })`, `recordLoad(storage, runner, repo, ws, record, source, deliveryHash, { actor, force?, verbose? })`, `recordLoadSubmit(storage, repo, ws, record, source, deliveryHash, { actor, id?, force?, verbose? })`, `InProcessRecordLoadDispatch`, `verifyRecord(storage, repo, ws, record, { tier?, historyLimit? })`, `recordHistory`, `recordDescribe`, `recordCompact`, `recordReindex`; `recordSystemCommit(storage, runner, repo, ws, record, { name, target, actor, args? })` — `$rollback` to a commit, `$restore` of a state at the record's migrations, and `$init` on a record declared with no initial value: its first state, from a stored value, with the whole chain applied |
+| Records | `recordMutate(storage, runner, repo, ws, record, mutation, args, { actor, idempotencyKey?, sender? })`, `recordSenders(storage, repo, ws, record)` → the last request the record took from each program that gives its name (`sender`, below), `recordLoad(storage, runner, repo, ws, record, source, deliveryHash, { actor, force?, verbose? })`, `recordLoadSubmit(storage, repo, ws, record, source, deliveryHash, { actor, id?, force?, verbose? })`, `InProcessRecordLoadDispatch`, `verifyRecord(storage, repo, ws, record, { tier?, historyLimit? })`, `recordHistory`, `recordDescribe`, `recordCompact`, `recordReindex`; `recordSystemCommit(storage, runner, repo, ws, record, { name, target, actor, args? })` — `$rollback` to a commit, `$restore` of a state at the record's migrations, and `$init` on a record declared with no initial value: its first state, from a stored value, with the whole chain applied |
 
 `@elaraai/e3-core/test` exports the contract suites another storage backend runs
 over itself.
@@ -55,3 +55,93 @@ loopback only with `--oidc-allow-network`. Bound to loopback, the server answers
 `Host`, or a name a proxy in front of it forwards, given with `--allowed-host`. In code,
 `createServer({ reposDir | singleRepoPath, port, host, calls?, keptSegmentsBytes?, … })` starts
 one, and its route factories mount on another host.
+
+## A program that sends a record one request after another
+
+A mutation sent with a key (`idempotencyKey`) is applied once: sent again, it is
+answered with the commit it landed as. The record remembers the last sixteen
+requests with a key, whoever sent them, and one it has forgotten is applied
+again. That is enough for who sends again at once. A program that may send its
+last request again hours later, as a file feed does that was stopped before it
+wrote a file down, gives its name too, and the commit of its own request that
+this one follows (`sender`, in `@elaraai/e3-core`). The record keeps the last
+request it took from each name, and takes only the one that follows it, whatever
+others wrote since:
+
+```ts
+// `done` is the program's own list of the files that it has given: `add` puts one in, beside whatever others put in, and `has` looks at it as it stands
+for (const file of files) {                              // one after another
+  const last = (await recordSenders(storage, repo, ws, 'stock')).get('stock-feed');
+  if (last !== undefined) await done.add(last.key);      // it was taken, whether or not it was written down
+  if (await done.has(file.hash)) continue;               // asked once the record has been
+  const said = await recordMutate(storage, runner, repo, ws, 'stock', 'receive', file.args,
+    { actor, idempotencyKey: file.hash, sender: { name: 'stock-feed', after: last?.commit ?? null } });
+  if (said.kind !== 'committed') { refused(file, said); continue; }
+  await done.add(file.hash);
+}
+```
+
+A request that does not follow the last throws `RecordSenderError`, which names
+the last one's commit and key, and nothing of that sending is applied.
+
+- **For each file, in this order: ask the record, write down its last request,
+  ask the list, send.** What the record names as the last was taken, so it is
+  written down before anything else is sent, and only the last can be missing
+  from the list. The answer to a request does not say that it is the last:
+  another run may have sent it, and more since.
+- **The list is written an entry at a time.** One that is read at the start and
+  written whole afterwards loses what another run put in, and two such runs at
+  once give a file twice.
+- The files may come in any order, and one that is refused holds up no other.
+  Files that the list held beforehand are best left out at once, since it only
+  grows: the record is asked for each that is left.
+- Two runs at once are safe. One of them may be told that its request does not
+  follow, and ends; the next run goes on. So it is where a send throws.
+- **One name has one list.** Two programs, or two hosts with a list each, take a
+  name each.
+- A program that has sent by its keys alone may take a name at any time. What it
+  had landed and not written down is found among the sixteen, as before, and not
+  beyond them. The same holds for a program whose list was lost.
+- **A name stays in the record's ref until the record is begun anew**, reset, or
+  dropped and declared again, and every status reads the ref. Names are meant
+  for the feeds of a record, a few or some tens. A program that takes a new name
+  for each run makes the ref grow, until a store that bounds its size takes no
+  Save of the record any more.
+
+**A mutation of your own can ask it by itself**, over HTTP too, where there is no
+`sender`. The record keeps, for each program, the key of the last request it
+took; a request says which key it follows; and the mutation fails where that is
+not the last:
+
+```ts
+const StockType = StructType({ total: IntegerType, last: DictType(StringType, StringType) });
+const stock = e3.record('stock', StockType, {
+  initial: { total: 0n, last: new Map() },
+  mutations: (mutation) => ({
+    // `after` is the key of the program's request that this one follows, '' for its first
+    receive: mutation.reduce(East.function([StockType, StringType, StringType, StringType, IntegerType], StockType,
+      ($, held, program, after, key, qty) => {
+        $.if(held.last.get(program, () => '').notEqual(after), ($) => {
+          $.error(East.str`${key} does not follow the last request of ${program}`);
+        });
+        const last = $.let(held.last.copy());
+        $(last.insertOrUpdate(program, key));
+        return { total: held.total.add(qty), last };
+      })),
+  }),
+});
+```
+
+- It has to fail. One that does nothing is answered `committed`, and the program
+  writes down a file that was never taken.
+- The program reads its last key out of the record's state, and sends its key as
+  the `idempotencyKey` too, so that a request sent again at once is answered
+  with its commit. One that does not follow is answered `failed`, as a fault of
+  the mutation itself is.
+- A `mutation.patch()` has no body to ask in. Its patch adds a row for the
+  request's id instead: the row stays, one for each request, and a request sent
+  again is answered `conflict`.
+- After a rollback the last request is rolled back with the rows, so one sent
+  again is applied again. After a deploy that begins the record anew, a request
+  that was on its way before can fit again, and be applied twice. Neither is so
+  with `sender`.

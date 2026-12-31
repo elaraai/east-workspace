@@ -24,6 +24,7 @@ export const MALFORMED_NAMES: Readonly<Record<NamedKind, readonly string[]>> = {
   'lock': ['', '..', 'a/b'],
   'record': ['', '..', '../rec'],
   'source': ['', '..', 'a/b'],
+  'sender': ['', '..', 'a/b'],
   'upload id': ['', '..', '../up'],
 };
 

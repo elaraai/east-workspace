@@ -317,7 +317,8 @@ function hasIdempotencyKey(headers?: RequestInit['headers']): boolean {
 /**
  * Whether a request may be safely retried on a transient *status*: an idempotent
  * method, or a `POST`/`PATCH` carrying an `Idempotency-Key` (which lets the
- * server dedupe a re-applied call).
+ * server dedupe a re-applied call, while the record it is sent to remembers the
+ * key).
  */
 function isIdempotentRequest(init: RequestInit): boolean {
   const method = (init.method ?? 'GET').toUpperCase();

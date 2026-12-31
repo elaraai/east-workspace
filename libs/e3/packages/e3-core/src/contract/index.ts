@@ -19,6 +19,7 @@ export { logStoreTests } from './log-store.js';
 export { functionCallStoreTests } from './function-call-store.js';
 export { recordLoadStoreTests } from './record-load-store.js';
 export { manualLoadTests } from './manual-loads.js';
+export { recordSenderTests } from './record-senders.js';
 export {
   objectUploadStoreTests,
   OBJECT_UPLOAD_ROWS_TYPE,

@@ -28,7 +28,8 @@ import {
 } from '../types.js';
 
 // A mutation's output is stored as segments and never read whole, so of a
-// call's limits it takes the time and the stderr it returns, and no result cap.
+// call's limits it takes the time and how much of its stderr log a failure
+// returns, and no result cap.
 const DEFAULT_LIMITS = { timeoutMs: 60_000, maxLogBytes: 64 * 1024 };
 const MAX_TIMEOUT_MS = 10 * 60_000;
 const MAX_LOG_BYTES = 256 * 1024;
@@ -137,7 +138,8 @@ export async function describeRecord(
  * wall-clock `budgetMs` (so the CAS loop returns a typed terminal before a
  * gateway timeout), an abort `signal` (e.g. client disconnect), and an
  * `idempotencyKey` (the `Idempotency-Key` header) so a retried call after a
- * gateway timeout does not double-apply.
+ * gateway timeout does not double-apply, while the record remembers the key: it
+ * remembers its last 16 keyed requests.
  *
  * @param controls - Optional per-call budget / abort signal / idempotency key.
  */

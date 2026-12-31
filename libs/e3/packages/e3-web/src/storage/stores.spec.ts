@@ -10,8 +10,9 @@
  * and the machine's files, which the suites name.
  *
  * Over `WebStorage`: the object, ref, dataset-ref, lock, log and function call
- * stores, the repository store, the repository record, gc, the execution
- * cache, the workspace status, a deploy's inputs and a workspace's copy. Over
+ * stores, the requests a record takes from the programs that send them, the
+ * repository store, the repository record, gc, the execution cache, the
+ * workspace status, a deploy's inputs and a workspace's copy. Over
  * `WebStateStore`: the execution state store. Over
  * both: the dataflow loop. Then what is `WebStorage`'s own, which no contract
  * suite reaches: what its sweep takes of writes and deletes that never
@@ -40,6 +41,7 @@ import {
   manualLoadTests,
   objectStoreTests,
   recordLoadStoreTests,
+  recordSenderTests,
   refStoreTests,
   repoStoreTests,
   repositoryRecordTests,
@@ -120,6 +122,7 @@ describe('WebStorage over the adapters in memory', () => {
   functionCallStoreTests(backend);
   recordLoadStoreTests(backend);
   manualLoadTests(backend);
+  recordSenderTests(backend);
   repoStoreTests(repositories);
   repositoryRecordTests(backend);
   gcTests(backend);
