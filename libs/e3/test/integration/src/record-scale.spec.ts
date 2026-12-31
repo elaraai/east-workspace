@@ -4,9 +4,9 @@
  */
 
 /**
- * A record's Saves at scale (#1990, E): what a Save costs follows what it
- * changes and not the record it changes, and at every size it leaves what a
- * rebuild would.
+ * A record's Saves at scale (#1990, E): the segments a Save reads and writes
+ * follow what it changes and not the record it changes, and at every size it
+ * leaves what a rebuild would.
  *
  * One record is seeded at each of several sizes, with an index of every kind
  * but a nested series, which no record has beside an index of entries. Each is
@@ -25,9 +25,10 @@
  *   may differ: an index of few entries is one segment, which holds more of
  *   them in a larger record. The manifests, which grow with a record, are
  *   measured beside them.
- * - **Bounded memory:** no runner holds more than {@link RUNNER_PEAK_MB} MiB of
- *   a Save or a load at the sizes run here, and the largest Saves are made by
- *   `e3 mutate` under a heap of {@link E3_HEAP_MB} MiB.
+ * - **Bounded memory:** no runner of a launch or a load holds more than
+ *   {@link RUNNER_PEAK_MB} MiB at the sizes run here. The largest Saves are also
+ *   made by `e3 mutate`, itself under a heap of {@link E3_HEAP_MB} MiB, which
+ *   does not say what its runner held.
  * - **Times** are printed by size, by Save and by way. None is asserted.
  *
  * And one composite record at each size is loaded: from a source of each kind,
@@ -49,7 +50,7 @@
  * `TMPDIR` at a disk.
  */
 
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -63,6 +64,7 @@ import {
   storeCollection, workspaceCreate, workspaceDeploy,
   type MutationOutcome, type RecordLoadOutcome, type StorageBackend, type TaskRunner,
 } from '@elaraai/e3-core';
+import { PAGER_CACHE_BYTES, RUNNER_BYTES, SORTER_BYTES } from '@elaraai/e3-core/test';
 import { createTestDir, removeTestDir, runE3Command } from './helpers.js';
 
 /** The sizes the record is seeded at, in rows, smallest first. */
@@ -76,16 +78,27 @@ const NOTE = Number(process.env.E3_RECORD_SCALE_NOTE ?? 16);
 assert.ok(Number.isInteger(NOTE) && NOTE >= 0, `E3_RECORD_SCALE_NOTE is a whole number, not ${process.env.E3_RECORD_SCALE_NOTE}`);
 /** e3's own heap for the Saves `e3 mutate` makes, in MiB. */
 const E3_HEAP_MB = 256;
-/** The most a runner may hold of a Save or a load, in MiB. It holds no
- *  row it is done with: what a program writes sorts in runs, and every collection
- *  is read and written a segment at a time. Two things grow with a Save until
- *  each is full: a merge holds a decoded segment of each run it reads, 32 at
- *  most, and the totals a write moves are summed in a table of 16,384 at most.
- *  Every row replaced took 93 MiB in a record of 10,000 rows, 139 in one of
- *  200,000 and 149 in one of 1,000,000. In a record of eight times the presses,
- *  whose table is full, it took 136 MiB at 300,000 rows and 154 at 600,000. No
- *  load of 2,000,000 rows took more than 117. */
-const RUNNER_PEAK_MB = 192;
+/**
+ * The most a runner may hold of a Save or a load, in MiB: the three large parts
+ * of what e3 reckons for a runner that reads one collection by key, the rows,
+ * and writes a Dict (`piecesWeight` in e3-core's `execution/engine.ts`).
+ *
+ * - The runner itself (`RUNNER_BYTES`). One row's Save holds 14 to 18 MiB in all.
+ * - Its sorter's open run (`SORTER_BYTES`): what a program writes sorts in runs
+ *   of `RUN_MAX_BYTES` at most (East's `v5/runs.ts`).
+ * - The segments its reader keeps (`PAGER_CACHE_BYTES`; "The budget" in East's
+ *   `v5/SPEC.md`). It keeps those it looked rows up in, though it is done with
+ *   them, up to this much of them whatever the record's size: 300 rows spread
+ *   over 1,000,000 held 298 MiB in all.
+ *
+ * It is an estimate and no proven ceiling. The reader's part is what its rows
+ * weigh decoded, which takes a little more of the process, and two smaller parts
+ * are left out: a merge's decoded segment of each run it reads, 32 at most, and
+ * the table a write's totals are summed in, 16,384 at most. No Save or load made
+ * here fills them all, as one that writes very many rows reads in key order. A
+ * runner that held every row would pass it from some 400,000 rows on.
+ */
+const RUNNER_PEAK_MB = (RUNNER_BYTES + SORTER_BYTES + PAGER_CACHE_BYTES) / 2 ** 20;
 
 // =============================================================================
 // The records
@@ -379,11 +392,13 @@ describe('a record\'s Saves at scale', { concurrency: false }, () => {
     await workspaceDeploy(storage, repo, 'ws', 'scale', '1.0.0', { runner });
     return { repo, runner };
   };
-  /** Holds a runner's peak to {@link RUNNER_PEAK_MB}. */
-  const bounded = (peakBytes: number | undefined, what: string): void => {
-    assert.ok(peakBytes !== undefined, `${what}: its runner says what it held`);
-    assert.ok(peakBytes <= RUNNER_PEAK_MB * MiB, `${what}: its runner held ${Math.round(peakBytes / MiB)} MiB, more than ${RUNNER_PEAK_MB}`);
-  };
+  /** Holds a runner's peak to {@link RUNNER_PEAK_MB}, in a test of its own: a
+   *  runner that held more fails that one, and the run goes on to its end. */
+  const bounded = (t: TestContext, peakBytes: number | undefined, what: string): Promise<void> =>
+    t.test(`${what}: its runner's memory`, () => {
+      assert.ok(peakBytes !== undefined, `${what}: its runner says what it held`);
+      assert.ok(peakBytes <= RUNNER_PEAK_MB * MiB, `${what}: its runner held ${Math.round(peakBytes / MiB)} MiB, more than ${RUNNER_PEAK_MB}`);
+    });
 
   for (const rows of SIZES) {
     it(`leaves what a rebuild would of a record of ${rows} rows, each way alike, after each Save`, async (t) => {
@@ -423,7 +438,8 @@ describe('a record\'s Saves at scale', { concurrency: false }, () => {
         const states = new Set<string>();
         let stateHash = '';
         /** Makes the Save one way, over the state every way makes it over, by
-         *  launches that come to `expected`. */
+         *  launches that come to `expected`. The one that applied the delta is
+         *  the last, and its runner's peak is held to the bound. */
         const makeBy = async (way: string, expected: readonly string[], make: () => Promise<string>): Promise<void> => {
           if (states.size > 0) {
             committed(await recordSystemCommit(storage, runner, repo, 'ws', 'jobs', { name: '$rollback', target: { commit: before.hash }, actor: 'scale' }));
@@ -434,12 +450,12 @@ describe('a record\'s Saves at scale', { concurrency: false }, () => {
           stateHash = await make();
           said.push(`${way} ${seconds(Date.now() - started)}${peak === undefined ? '' : ` (${Math.round(peak / MiB)} MiB)`}`);
           assert.deepEqual(launches, expected, `${save.name}, ${way}: its launches`);
+          if (expected.at(-1) === 'applied') await bounded(t, peak, `${save.name}, ${way}`);
           states.add(stateHash);
         };
 
         const first = argsOf(save);
         await makeBy('one launch', ['applied'], async () => committed(await mutate(save, storage, first)).stateHash);
-        bounded(peak, save.name);
         // The first Save made again: the cache answers for its program. A store
         // of its own stands for another process, which applies its delta in a
         // launch, and this one has what that delta came to
@@ -493,7 +509,7 @@ describe('a record\'s Saves at scale', { concurrency: false }, () => {
           assert.equal(state.sources.get(feed), await storeCollection(storage, repo, FedRowsType, [{ elements: rowsOf(feed, rowsAfter(rows, loads)) }]), `${named}: its rows are those it should hold, as the Writer writes them`);
           assert.equal(committed(await recordReindex(storage, runner, repo, 'ws', 'feeds', { actor: 'scale' })).stateHash, stateHash, `${named}: its indexes are a rebuild's`);
           t.diagnostic(`${named}: ${took}; checked in ${seconds(Date.now() - started)}`);
-          bounded(peakBytes, named);
+          await bounded(t, peakBytes, named);
         };
         await load('every row added');
         for (const save of loadsOf(feed, rows)) {

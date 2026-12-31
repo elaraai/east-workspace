@@ -150,13 +150,15 @@ const ESTIMATE_READS = 16;
 const SAMPLE_SEGMENTS = 3;
 
 /** What a runner holds beside the rows it decodes, in a first run's estimate
- *  of a piece: its runtime and the threads it frames on. */
-const RUNNER_BYTES = 64 * 2 ** 20;
+ *  of a piece: its runtime and the threads it frames on.
+ *  @internal */
+export const RUNNER_BYTES = 64 * 2 ** 20;
 
 /** What a piece whose output is a Set, a Dict or changes buffers of what it
  *  emits, in a first run's estimate: the most a runner's run sorter holds before it
- *  writes a run (`v5/runs.ts`). */
-const SORTER_BYTES = 64 * 2 ** 20;
+ *  writes a run (`v5/runs.ts`).
+ *  @internal */
+export const SORTER_BYTES = 64 * 2 ** 20;
 
 /**
  * The largest peak resident memory a task's latest successful executions
@@ -185,8 +187,9 @@ export async function previousPeak(storage: StorageBackend, repo: string, taskHa
 }
 
 /** What a runner's pager keeps of an input it reads by key, at most: its
- *  cache of decoded segments (`v5/SPEC.md`, "The pager's cache"). */
-const PAGER_CACHE_BYTES = 256 * 2 ** 20;
+ *  cache of decoded segments (`v5/SPEC.md`, "The pager's cache").
+ *  @internal */
+export const PAGER_CACHE_BYTES = 256 * 2 ** 20;
 
 /**
  * How a program reads one of its inputs, which is what a runner that opens it
