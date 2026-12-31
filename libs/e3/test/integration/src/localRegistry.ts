@@ -61,11 +61,11 @@ const wheelDir = process.argv[3];
 
 const packages = new Map<string, PackedPackage>();
 for (const file of readdirSync(dir).filter(f => f.endsWith('.tgz'))) {
-  const path = join(dir, file);
-  const bytes = readFileSync(path);
+  const bytes = readFileSync(join(dir, file));
   const manifest = JSON.parse(
-    execFileSync('tar', ['-xzOf', path, 'package/package.json'], {
-      encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024,
+    // By its name alone: Git Bash's tar takes the `D:` of a path for a host
+    execFileSync('tar', ['-xzOf', file, 'package/package.json'], {
+      cwd: dir, encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024,
     }),
   ) as PackedPackage['manifest'];
   packages.set(manifest.name, {
