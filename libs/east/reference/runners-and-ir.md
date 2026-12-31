@@ -68,6 +68,9 @@ Web Workers. east-c has the same shape (`east/unit.h`).
 | `UnitType` · `UnitResultType` | The unit and its result as East types, for a host that keeps them as beast2 |
 | `unitOutcomeReport(outcome: UnitOutcome): string \| null` | What a host writes to a unit's stderr for how it ended, as every runner's `exec` writes it: `null` for `ok`, else `Error: <message>`, `Conflict: job <n>: <message>` or `Refused: <case>: <message>`, then a line per source location |
 
+- A host that writes units of its own writes them with `encodeUnit(unit)`, never
+  `encodeBeast2For(UnitType)`: the file then names nothing an earlier runner may
+  lack unless the unit holds it.
 - The unit's thread grant (`threads`) caps the frame pool for the rest of the
   process: a grant of one frames every output inline.
 - A unit whose host places segments as they are read (`fetch: true`) has

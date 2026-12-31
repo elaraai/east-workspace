@@ -204,6 +204,10 @@ runner's `run --decode` takes it. It is the runner's, so a task, each piece of a
 split task, a function, a mutation, a migration and an index build all read
 their inputs as their runner says, and changing it re-runs the task.
 
+A task or a call goes on, with the same result, on its project's own runner of
+any release after 1.0.147, up to e3's own; it may still stop where East itself
+gains a type or a file format, and records need a runner of e3's own release.
+
 ```typescript
 const greet = e3.task('greet', [name],
   East.function([StringType], StringType, ($, n) => East.str`Hello, ${n}!`));
