@@ -439,6 +439,12 @@ requests; this file is the record of behaviour. Changes land under
   protocol's unit gains a `patch` work and its result a `conflict` outcome,
   neither package-borne nor stored, so a runner of an earlier release refuses
   this release's units.
+- **A Save of a few rows into a large record is faster** (#2161): one row of
+  1,000,000, with nine indexes, takes 109 ms on a desktop where it took 162. The
+  runner writes the list of each changed collection's segments, and e3 encoded
+  each a second time, to the same bytes; it stores the runner's now. A load
+  gains where it changes what the record holds. On every store, a Save makes one
+  call less for each collection it changes. *Wire:* none.
 - **A deploy that stops part way no longer loses the workspace's records**
   (#1998). A deploy removed every dataset ref and then wrote them again, so
   one whose process was killed, whose host ran out of time, or whose store
@@ -536,6 +542,28 @@ requests; this file is the record of behaviour. Changes land under
   - `@elaraai/east` exports `encodeUnit`, which writes a unit's file. A host that
     writes units of its own, and lets a project bring its runner, uses it in
     place of `encodeBeast2For(UnitType)`.
+- **A lock whose holder died is given to one at a time in a local repository**
+  (#2154). Two that found it dead at once could both be given it, and so could
+  two where its holder let go and ended as one of them read it. Then a write
+  could be lost, though its writer was told that it was made, and a deploy, a
+  workspace's removal or a garbage collection could run beside a write. Now one
+  process at a time removes a dead lock, in a turn that is a file beside it
+  (`exclusive.beast2.stale`), and only the one it found dead. *Wire:* none. What
+  a caller may notice:
+  - Every process on a repository must run this release: an earlier e3 beside it
+    still removes a lock that somebody holds.
+  - Who only looks at a lock, as a status does, removes nothing. A dead one's
+    file stays until somebody asks for the lock, or its workspace is removed.
+  - The first lock after a death takes a few milliseconds longer. On a volume
+    that refuses hard links it takes some 2 s longer, and so does a shared one,
+    which made no link before. Where several want it at once, one that waits asks
+    again after about 100 ms, as for any lock, and one that asks once, as a
+    deploy from the command line does, is told that the workspace is locked.
+  - A refusal (`WorkspaceLockError`) names no holder that has died.
+  - A garbage collection asked for just as a workspace is removed can be told
+    that a dataflow runs there. Sent again, it goes through.
+  - On Windows a dead lock can seem held once another process has its holder's
+    process number. A look may have removed it before that, and no longer does.
 
 ### east-node-io and the agent plugins (libraries off vulnerable releases)
 

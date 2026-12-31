@@ -743,9 +743,10 @@ bool east_beast2_intake_file(const char *path, EastType *type, bool ranged, int6
 // the values, the same in every runtime (v5/SPEC.md, "The pager's cache"),
 // which is east-c's memory on a 64-bit build. It keeps the most recently used
 // segments within the budget — the newest always, so 1 keeps one segment —
-// and drops behind reads in key order, which keep about two. Defaults to
-// 256 MiB; the EAST_PAGED_CACHE_BYTES environment variable sets it at open.
-// Setting it evicts down to it at once.
+// and drops behind reads in key order, which keep about two, where none lands
+// more than two segments past the last. Defaults to 256 MiB; the
+// EAST_PAGED_CACHE_BYTES environment variable sets it at open. Setting it
+// evicts down to it at once.
 void east_beast2_pages_set_cache_budget(Beast2Pages *p, size_t bytes);
 
 // ── A key range of a paged collection (issue #1616) ──────────────────────

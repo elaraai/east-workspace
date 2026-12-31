@@ -7,12 +7,15 @@
  * Tests for LocalLockService - workspace locking mechanism
  */
 
-import { describe, it, beforeEach, afterEach, mock } from 'node:test';
+import { describe, it, beforeEach, afterEach, mock, type TestContext } from 'node:test';
 import assert from 'node:assert';
+import { spawn } from 'child_process';
+import { once } from 'events';
 import * as fs from 'fs/promises';
 import { syncBuiltinESMExports } from 'module';
 import * as path from 'path';
 import * as os from 'os';
+import { fileURLToPath } from 'url';
 import { variant, encodeBeast2For, none } from '@elaraai/east';
 import { LockStateType, type LockState } from '@elaraai/e3-types';
 import {
@@ -20,10 +23,130 @@ import {
   acquireWorkspaceLock,
   getWorkspaceLockHolder,
   isLockHolderAlive,
+  removeStaleLocks,
   workspaceLockPath,
   EMPTY_LOCK_GRACE_MS,
+  type WorkspaceLockHandle,
 } from './LocalLockService.js';
+import { LocalDatasetRefStore } from './LocalDatasetRefStore.js';
 import { InvalidNameError, WorkspaceLockError } from '../../errors.js';
+
+/** The file of a lock whose holder died with it: no process has the pid. */
+const DEAD_LOCK = encodeBeast2For(LockStateType)({
+  operation: variant('dataflow', null),
+  holder: variant('process', { pid: 99999999n, bootId: 'fake-boot-id', startTime: 0n, command: 'fake command' }),
+  acquiredAt: new Date(0),
+  expiresAt: none,
+});
+
+/**
+ * Another process on a repository. It asks for a lock, looks at it, sweeps it
+ * or writes a ref as it is told, and says what came of that. Where the message
+ * names steps (`until`), it says instead which of them it has come to, and
+ * waits there until it is told to go on: a step is a call on a file and the
+ * file's name, met before the call is made, or once it has read for a
+ * `readFile`. It waits inside `fs/promises`, so nothing of e3 knows of it.
+ */
+const OTHER_PROCESS = `
+import { syncBuiltinESMExports } from 'node:module';
+import { basename } from 'node:path';
+import { variant } from '@elaraai/east';
+const files = process.getBuiltinModule('node:fs/promises');
+let until = [];
+let goOn;
+for (const [call, at] of [['link', 1], ['readFile', 0], ['rename', 1], ['unlink', 0]]) {
+  const real = files[call];
+  files[call] = async (...args) => {
+    const step = call + ' ' + basename(String(args[at]));
+    if (!until.includes(step)) return real(...args);
+    until = [];
+    const read = call === 'readFile' ? await real(...args) : undefined;
+    await new Promise((resolve) => { goOn = resolve; process.send(step); });
+    return read ?? real(...args);
+  };
+}
+syncBuiltinESMExports();
+const { acquireWorkspaceLock, getWorkspaceLockState, removeStaleLocks } = await import(process.env.LOCKS_URL);
+const { LocalDatasetRefStore } = await import(process.env.REFS_URL);
+const { REPO, RESOURCE } = process.env;
+let lock;
+const does = {
+  go: () => { goOn(); },
+  ask: async () => {
+    try {
+      lock = await acquireWorkspaceLock(REPO, RESOURCE, variant('dataflow', null));
+      return 'has it';
+    } catch (err) {
+      if (err.name !== 'WorkspaceLockError') throw err;
+      return 'refused';
+    }
+  },
+  release: async () => { await lock.release(); return 'released'; },
+  look: async () => (await getWorkspaceLockState(REPO, RESOURCE)) === null ? 'nobody has it' : 'somebody has it',
+  sweep: async () => { await removeStaleLocks(REPO, (resource) => resource === RESOURCE); return 'swept'; },
+  write: async ({ ws, dataset, hash, revision }) => {
+    try {
+      await new LocalDatasetRefStore().writeIf(REPO, ws, dataset, variant('value', { hash, versions: new Map() }), revision);
+      return 'written';
+    } catch (err) {
+      if (err.name !== 'DatasetRefConflictError') throw err;
+      return 'conflict';
+    }
+  },
+};
+process.on('message', async (told) => {
+  until = told.until ?? [];
+  const came = await does[told.does](told);
+  if (came !== undefined) process.send(came);
+});
+process.send('ready');
+`;
+
+/** What another process is told to do, and the steps it is to wait at. */
+type Told = { until?: readonly string[] } & (
+  | { does: 'go' | 'ask' | 'release' | 'look' | 'sweep' }
+  | { does: 'write'; ws: string; dataset: string; hash: string; revision: string }
+);
+
+/** Starts another process on a repository ({@link OTHER_PROCESS}), which ends
+ *  with the test unless it is ended before. */
+async function startOther(t: TestContext, repo: string, resource: string): Promise<{
+  /** Tells it what to do, and gives what it says: what came of it, or the step it waits at. */
+  tell(told: Told): Promise<string>;
+  /** Ends it, whatever it is doing, and waits until it has exited. */
+  end(): Promise<void>;
+}> {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', OTHER_PROCESS], {
+    cwd: fileURLToPath(new URL('../../../../', import.meta.url)), // the package's root, from which its bare import resolves
+    env: {
+      ...process.env, REPO: repo, RESOURCE: resource,
+      LOCKS_URL: new URL('./LocalLockService.js', import.meta.url).href,
+      REFS_URL: new URL('./LocalDatasetRefStore.js', import.meta.url).href,
+    },
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  });
+  let stderr = '';
+  child.stderr!.on('data', (data) => { stderr += String(data); });
+  const exited = once(child, 'close');
+  const said = (): Promise<string> => Promise.race([
+    once(child, 'message').then(([message]) => String(message)),
+    exited.then(() => assert.fail(`the other process ended: ${stderr}`)),
+  ]);
+  const end = async (): Promise<void> => {
+    child.kill('SIGKILL');
+    await exited;
+  };
+  t.after(end);
+  assert.strictEqual(await said(), 'ready');
+  return {
+    tell: (told) => {
+      const answer = said();
+      child.send(told);
+      return answer;
+    },
+    end,
+  };
+}
 
 describe('LocalLockService', () => {
   let testDir: string;
@@ -369,16 +492,270 @@ describe('LocalLockService', () => {
       };
       await fs.writeFile(lockPath, encodeBeast2For(LockStateType)(fakeLockState));
 
-      // getWorkspaceLockHolder should detect this as stale and clean up
-      const holder = await getWorkspaceLockHolder(repoPath, 'test-ws');
-      assert.strictEqual(holder, null);
+      // Who looks is told that nobody holds it
+      assert.strictEqual(await getWorkspaceLockHolder(repoPath, 'test-ws'), null);
 
-      // Lock file should be cleaned up
-      await assert.rejects(fs.access(lockPath), { code: 'ENOENT' });
+      // Who asks for it has it, and its release leaves nothing
+      const lock = await acquireWorkspaceLock(repoPath, 'test-ws', variant('dataflow', null));
+      assert.strictEqual((await getWorkspaceLockHolder(repoPath, 'test-ws'))?.pid, process.pid);
+      await lock.release();
+      await assert.rejects(fs.access(path.dirname(lockPath)), { code: 'ENOENT' });
     });
 
     it('takes a cloud function\'s holder for alive, which its lease bounds instead', async () => {
       assert.strictEqual(await isLockHolderAlive(variant('lambda', { requestId: 'r-1', functionName: 'e3-dataflow' })), true);
+    });
+  });
+
+  // The next holder's file has the name of the one that was found dead, so
+  // whoever is slow to remove that one could remove another's lock (#2154).
+  describe('a lock whose holder has died', () => {
+    const LOCK = 'exclusive.beast2';
+    const TURN = `${LOCK}.stale`;
+    /** Where a process waits that has found the lock dead and has not removed
+     *  it: before its turn, or at the removal if it takes none; and in its
+     *  turn, once it has looked again. */
+    const BEFORE_ITS_TURN = [`link ${TURN}`, `unlink ${LOCK}`];
+    const IN_ITS_TURN = [`unlink ${LOCK}`];
+
+    /** The locks this process has taken, the latest last. */
+    let taken: WorkspaceLockHandle[];
+    beforeEach(() => { taken = []; });
+
+    /** Asks for the lock once, from this process, as the other one is told to. */
+    const ask = async (): Promise<string> => {
+      try {
+        taken.push(await acquireWorkspaceLock(repoPath, 'test-ws', variant('deployment', null)));
+        return 'has it';
+      } catch (err) {
+        if (!(err instanceof WorkspaceLockError)) throw err;
+        return 'refused';
+      }
+    };
+
+    /** Leaves a file as a process does that died a while ago: the lock's own,
+     *  a turn beside it, or a share's. */
+    const leave = async (bytes: Uint8Array, name = LOCK, resource = 'test-ws'): Promise<void> => {
+      const file = path.join(path.dirname(workspaceLockPath(repoPath, resource)), name);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, bytes);
+      const old = new Date(Date.now() - EMPTY_LOCK_GRACE_MS - 5_000);
+      await fs.utimes(file, old, old);
+    };
+
+    /** The files there are of a resource's locks. */
+    const left = async (resource = 'test-ws'): Promise<string[]> => (await fs.readdir(path.join(repoPath, 'locks', resource))).sort();
+
+    for (const [who, does] of [['asks', 'ask'], ['sweeps', 'sweep']] as const) {
+      it(`is told by its bytes from the next one, whose holder can have died too once it is read: by one that ${who}`, async (t) => {
+        await leave(DEAD_LOCK);
+        const other = await startOther(t, repoPath, 'test-ws');
+        const second = await startOther(t, repoPath, 'test-ws');
+        assert.ok(BEFORE_ITS_TURN.includes(await other.tell({ does, until: BEFORE_ITS_TURN })));
+        assert.strictEqual(await second.tell({ does: 'ask' }), 'has it', 'the second clears the dead lock');
+
+        // In its turn it reads the second's file. The second lets go and ends,
+        // and this process has the lock, before it asks whether the second lives.
+        assert.strictEqual(await other.tell({ does: 'go', until: [`readFile ${LOCK}`] }), `readFile ${LOCK}`);
+        await second.tell({ does: 'release' });
+        await second.end();
+        assert.strictEqual(await ask(), 'has it');
+
+        const theirs = await other.tell({ does: 'go' });
+        assert.deepStrictEqual([theirs, await ask()], [does === 'ask' ? 'refused' : 'swept', 'refused']);
+        assert.strictEqual((await getWorkspaceLockHolder(repoPath, 'test-ws'))?.pid, process.pid);
+      });
+    }
+
+    it('is told by its age from the next one, where neither file holds anything', async (t) => {
+      await leave(new Uint8Array());
+      const other = await startOther(t, repoPath, 'test-ws');
+      assert.ok(BEFORE_ITS_TURN.includes(await other.tell({ does: 'ask', until: BEFORE_ITS_TURN })));
+
+      // This process clears it and makes its own, as on a volume without hard
+      // links: first the file, and then what it holds. In between the other goes
+      // on, and the file it finds is young, however long it takes to look.
+      const fsPromises = process.getBuiltinModule('node:fs/promises');
+      const open = fsPromises.open;
+      let theirs: string | undefined;
+      const mockedLink = mock.method(fsPromises, 'link', async (from: string, to: string) => {
+        throw Object.assign(new Error(`ENOSYS: function not implemented, link '${from}' -> '${to}'`), { code: 'ENOSYS', syscall: 'link', path: from, dest: to });
+      });
+      const mockedOpen = mock.method(fsPromises, 'open', async (file: string, flags: string) => {
+        const made = await open(file, flags);
+        if (path.basename(file) === LOCK) {
+          const young = new Date(Date.now() + 60_000);
+          await made.utimes(young, young);
+          theirs = await other.tell({ does: 'go' });
+        }
+        return made;
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.deepStrictEqual([await ask(), theirs], ['has it', 'refused']);
+      } finally {
+        mockedLink.mock.restore();
+        mockedOpen.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.strictEqual((await getWorkspaceLockHolder(repoPath, 'test-ws'))?.pid, process.pid);
+    });
+
+    // Each says what this process is told as the other waits, then the other as
+    // it goes on, then this one again
+    for (const [found, does, bytes, before, within] of [
+      ['two ask for it', 'ask', DEAD_LOCK, ['has it', 'refused', 'refused'], ['refused', 'has it', 'refused']],
+      ['one asks for it and one sweeps', 'sweep', DEAD_LOCK, ['has it', 'swept', 'refused'], ['refused', 'swept', 'has it']],
+      ['two ask for it, its file holding nothing', 'ask', new Uint8Array(), ['has it', 'refused', 'refused'], ['refused', 'has it', 'refused']],
+    ] as const) {
+      for (const [where, until, told] of [['before its turn', BEFORE_ITS_TURN, before], ['in its turn', IN_ITS_TURN, within]] as const) {
+        it(`is had by one at a time where ${found}, the other held ${where}`, async (t) => {
+          await leave(bytes);
+          const other = await startOther(t, repoPath, 'test-ws');
+          const step = await other.tell({ does, until });
+          assert.ok(until.includes(step), step);
+          const first = await ask();
+          const theirs = await other.tell({ does: 'go' });
+          assert.deepStrictEqual([first, theirs, await ask()], told);
+        });
+      }
+    }
+
+    it('is had by one at a time where one asks for it and one looks, which removes nothing', async (t) => {
+      await leave(DEAD_LOCK);
+      const other = await startOther(t, repoPath, 'test-ws');
+      const looked = await other.tell({ does: 'look', until: IN_ITS_TURN });
+      const first = await ask();
+      const theirs = looked === IN_ITS_TURN[0] ? await other.tell({ does: 'go' }) : looked;
+      assert.deepStrictEqual([looked, first, theirs, await ask()], ['nobody has it', 'has it', 'nobody has it', 'refused']);
+    });
+
+    it('is had by one at a time where nobody died with it: its holder let go and ended once the other had read its file', async (t) => {
+      const holder = await startOther(t, repoPath, 'test-ws');
+      const other = await startOther(t, repoPath, 'test-ws');
+      assert.strictEqual(await holder.tell({ does: 'ask' }), 'has it');
+      assert.strictEqual(await other.tell({ does: 'ask', until: [`readFile ${LOCK}`] }), `readFile ${LOCK}`);
+      await holder.tell({ does: 'release' });
+      await holder.end();
+      const first = await ask();
+      const theirs = await other.tell({ does: 'go' });
+      assert.deepStrictEqual([first, theirs, await ask()], ['has it', 'refused', 'refused']);
+    });
+
+    it('is had by one at a time where it is a write\'s turn: of two that write a ref over the same revision, one is told of the conflict', async (t) => {
+      const refs = new LocalDatasetRefStore();
+      await refs.write(repoPath, 'main', 'inputs/x', variant('value', { hash: '0'.repeat(64), versions: new Map() }));
+      const { revision } = (await refs.readVersioned(repoPath, 'main', 'inputs/x'))!;
+      const turn = 'main~data~inputs~2fx';
+      await leave(DEAD_LOCK, LOCK, turn);
+      const other = await startOther(t, repoPath, turn);
+      const second = await startOther(t, repoPath, turn);
+      const write = { does: 'write', ws: 'main', dataset: 'inputs/x', revision } as const;
+      assert.ok(BEFORE_ITS_TURN.includes(await other.tell({ ...write, hash: 'a'.repeat(64), until: BEFORE_ITS_TURN })));
+      // The second is in the write's turn, and has not written, as the other
+      // decides whether that turn is a dead one's to remove
+      assert.strictEqual(await second.tell({ ...write, hash: 'b'.repeat(64), until: ['rename x.beast2'] }), 'rename x.beast2');
+      const decided = await other.tell({ does: 'go', until: [`unlink ${TURN}`] });
+      const seconds = await second.tell({ does: 'go' });
+      const theirs = decided === `unlink ${TURN}` ? await other.tell({ does: 'go' }) : decided;
+      assert.deepStrictEqual([seconds, theirs], ['written', 'conflict']);
+      const ref = await refs.read(repoPath, 'main', 'inputs/x');
+      assert.strictEqual(ref?.type === 'value' ? ref.value.hash : null, 'b'.repeat(64));
+    });
+
+    for (const [over, turns] of [['a dead turn', [TURN]], ['a dead turn, and a dead one\'s to remove that', [TURN, `${TURN}.stale`]]] as const) {
+      it(`is had by one of several that ask once, over ${over}`, async () => {
+        await leave(DEAD_LOCK);
+        for (const turn of turns) await leave(DEAD_LOCK, turn);
+        const said = await Promise.all(Array.from({ length: 8 }, ask));
+        assert.strictEqual(said.filter((came) => came === 'has it').length, 1, said.join(', '));
+        assert.deepStrictEqual(await left(), [LOCK]);
+        await taken[0]!.release();
+        await assert.rejects(left(), { code: 'ENOENT' });
+      });
+    }
+
+    it('is refused beside one that is removing it, naming nobody, and given to one that shares', async (t) => {
+      await leave(DEAD_LOCK);
+      const other = await startOther(t, repoPath, 'test-ws');
+      assert.ok(IN_ITS_TURN.includes(await other.tell({ does: 'ask', until: IN_ITS_TURN })));
+      // Its turn names it, so however long that has lasted it is not a dead one's
+      const long = new Date(Date.now() - EMPTY_LOCK_GRACE_MS - 5_000);
+      await fs.utimes(path.join(path.dirname(workspaceLockPath(repoPath, 'test-ws')), TURN), long, long);
+      await assert.rejects(acquireWorkspaceLock(repoPath, 'test-ws', variant('deployment', null)), (err: Error) => {
+        assert.ok(err instanceof WorkspaceLockError);
+        assert.strictEqual(err.holder, undefined, 'the one that died holds nothing');
+        return true;
+      });
+      const shared = await acquireWorkspaceLock(repoPath, 'test-ws', variant('dataset_write', null), { mode: 'shared' });
+      await shared.release();
+      assert.strictEqual(await other.tell({ does: 'go' }), 'has it');
+    });
+
+    it('stays where somebody only looks, and goes where a share is given', async () => {
+      await leave(DEAD_LOCK);
+      const service = new LocalLockService();
+      assert.strictEqual(await service.getState(repoPath, 'test-ws'), null);
+      assert.strictEqual(await service.getProgress(repoPath, 'test-ws'), null);
+      assert.strictEqual(await getWorkspaceLockHolder(repoPath, 'test-ws'), null);
+      assert.deepStrictEqual(await left(), [LOCK]);
+
+      const shared = await acquireWorkspaceLock(repoPath, 'test-ws', variant('dataset_write', null), { mode: 'shared' });
+      assert.deepStrictEqual(await left(), [path.basename(shared.lockPath)]);
+      await shared.release();
+    });
+
+    it('goes where it is a share, and who asks alone has the lock', async () => {
+      await leave(DEAD_LOCK, 'shared.99999999.0badc0de.beast2');
+      assert.strictEqual(await ask(), 'has it');
+      assert.deepStrictEqual(await left(), [LOCK]);
+    });
+
+    it('is passed over by a sweep that cannot remove it, and whoever asks for it, alone or to share, is told why', async () => {
+      for (const resource of ['ws~a', 'ws~b', 'ws~c']) await leave(DEAD_LOCK, LOCK, resource);
+      const fsPromises = process.getBuiltinModule('node:fs/promises');
+      const writeFile = fsPromises.writeFile;
+      const mocked = mock.method(fsPromises, 'writeFile', async (file: string, data: Uint8Array | string) => {
+        if (path.basename(path.dirname(file)) === 'ws~b' && path.basename(file).startsWith(TURN)) {
+          throw Object.assign(new Error(`ENOSPC: no space left on device, open '${file}'`), { code: 'ENOSPC', syscall: 'open', path: file });
+        }
+        return writeFile(file, data);
+      });
+      syncBuiltinESMExports();
+      try {
+        await removeStaleLocks(repoPath, (resource) => resource.startsWith('ws~'));
+        assert.deepStrictEqual(await fs.readdir(path.join(repoPath, 'locks')), ['ws~b']);
+        for (const mode of ['exclusive', 'shared'] as const) {
+          await assert.rejects(acquireWorkspaceLock(repoPath, 'ws~b', variant('dataflow', null), { mode }), { code: 'ENOSPC' }, mode);
+        }
+      } finally {
+        mocked.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.deepStrictEqual(await left('ws~b'), [LOCK]);
+    });
+
+    it('is none whose file may not be read: a living holder keeps its lock', async () => {
+      const held = await acquireWorkspaceLock(repoPath, 'test-ws', variant('dataflow', null));
+      const bytes = await fs.readFile(held.lockPath);
+      await leave(bytes); // held for a while
+      const fsPromises = process.getBuiltinModule('node:fs/promises');
+      const readFile = fsPromises.readFile;
+      const mocked = mock.method(fsPromises, 'readFile', async (file: string, options?: BufferEncoding) => {
+        if (file === held.lockPath) {
+          throw Object.assign(new Error(`EACCES: permission denied, open '${file}'`), { code: 'EACCES', syscall: 'open', path: file });
+        }
+        return readFile(file, options);
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.strictEqual(await ask(), 'refused');
+      } finally {
+        mocked.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.deepStrictEqual(await fs.readFile(held.lockPath), bytes);
+      await held.release();
     });
   });
 

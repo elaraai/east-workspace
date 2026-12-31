@@ -54,6 +54,9 @@ export * from './verify/index.js';
 // The walk a portable entry is held to: e3-core's own, and one built on it
 export { PORTABLE_PACKAGES, portableWalker, type PortableGraph, type PortableWalk } from './portable-graph.js';
 
+// What the engine reckons a runner holds, which a spec of a runner's memory adds up
+export { PAGER_CACHE_BYTES, RUNNER_BYTES, SORTER_BYTES } from './execution/engine.js';
+
 /**
  * Builds an encoder that writes a collection as a blob of `size`-element
  * segments, in canonical order.

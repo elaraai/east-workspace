@@ -69,6 +69,7 @@ const RECORDS: ReadonlyArray<readonly [name: string, path: RegExp, type: EastTyp
   ['a run\'s place in its task\'s index of runs', /^runs\/[0-9a-f]{64}\/[0-9a-f-]{36}\.[0-9a-f]{64}\.beast2$/, NullType],
   ['an adoption memo entry', /^adoptions\/[0-9a-f]{2}\/[0-9a-f]{62}\.beast2$/, StringType],
   ['an exclusive lock', /^locks\/[^/]+\/exclusive\.beast2$/, LockStateType],
+  ['the turn to remove a dead lock', /^locks\/[^/]+\/exclusive\.beast2(\.stale)+$/, LockStateType],
   ['a shared lock', /^locks\/[^/]+\/shared\.\d+\.[0-9a-f]+\.beast2$/, LockStateType],
   ['a lock holder\'s progress report', /^locks\/[^/]+\/progress\.beast2$/, LockProgressRecordType],
 ];
@@ -125,7 +126,8 @@ describe('the repository\'s records', () => {
     // An undeployed workspace beside the deployed one, a split task's plan
     // mid-stage, a store upgrade under way, as a part of one leaves it, and a
     // lock of each kind, held across a gc: the exclusive one a deploy's, which
-    // has said how far it has got.
+    // has said how far it has got, and beside it the turn to remove a dead one,
+    // as a killed remover leaves it.
     await workspaceCreate(storage, repo, 'idle');
     await storage.refs.repositoryUpgradeWrite(repo, { step: 'a-step', release: E3_RELEASE, cursor: 'here' });
     const [execution] = await storage.refs.executionList(repo);
@@ -144,6 +146,8 @@ describe('the repository\'s records', () => {
     const shared = await storage.locks.acquire(repo, 'idle', variant('dataset_write', null), { mode: 'shared' });
     assert.ok(exclusive !== null && shared !== null, 'the locks are free');
     await exclusive.report(variant('deployment', { package: { name: 'layout', version: '1.0.0' }, startedAt: new Date(), files: [], records: [] }));
+    const lock = join(repo, 'locks', 'main', 'exclusive.beast2');
+    writeFileSync(`${lock}.stale`, readFileSync(lock));
 
     const found = new Set<string>();
     try {
