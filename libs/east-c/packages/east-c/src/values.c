@@ -2,11 +2,13 @@
 #include "east/value_slab.h"
 #include "east/arena.h"
 #include "east/checked.h"
+#include "east/compiler.h"
 #include "east/gc.h"
 #include "east/types.h"
 #include "east/serialization.h" /* Beast2Pages API for EAST_VAL_PAGED */
 #include "east/compat.h"        /* __atomic_* on MSVC */
 #include "cold_path.h"
+#include "ir_same.h"
 #include "pair_walk.h"
 
 #include "btree.h" /* tidwall/btree.c — Set's ordered store */
@@ -2406,10 +2408,21 @@ EAST_PAIR_INLINE int value_step(EastPairFrame *f, EastType **type, EastValue **a
     }
 }
 
-/* Whether two values are equal, as an EastPairEnter: 0 for equal. */
-EAST_PAIR_INLINE int equal_enter(EastPairWalk *w, EastType **type, EastValue **pa, EastValue **pb)
+/* Whether a function has a program: its source_ir is a Function or an
+ * AsyncFunction. */
+static bool has_program(const EastCompiledFn *fn)
 {
-    (void)type;
+    if (!fn->source_ir) return false;
+    const char *node = east_variant_case_name(fn->source_ir);
+    return strcmp(node, "Function") == 0 || strcmp(node, "AsyncFunction") == 0;
+}
+
+/* Whether two values are equal, as an EastPairEnter: 0 for equal. `unchanged`,
+ * known where it is called, says what two functions are: always equal, as `==`
+ * holds them, or left to what they hold (unchanged_step). */
+EAST_PAIR_INLINE int equal_or_unchanged(EastPairWalk *w, EastValue **pa, EastValue **pb,
+                                        bool unchanged)
+{
     EastValue *a = *pa;
     EastValue *b = *pb;
     for (;;) {
@@ -2499,20 +2512,29 @@ EAST_PAIR_INLINE int equal_enter(EastPairWalk *w, EastType **type, EastValue **p
 
         case EAST_VAL_FUNCTION:
             /* Every function is equal to every function, as on TypeScript
-             * (comparison.ts: "Functions are always considered equal") — so
-             * Diff of two closures is `unchanged` on every runtime, not
-             * `replace` here and `unchanged` there (#774). */
-            return 0;
+             * (comparison.ts: "Functions are always considered equal"). */
+            if (!unchanged) return 0;
+            if (!has_program(a->data.function.compiled) || !has_program(b->data.function.compiled))
+                return 1;
+            break;
 
         case EAST_VAL_PAGED:
             return 1; /* both failed to hydrate and are not identical */
         }
 
-        if (met_once_deep(w, a, b)) return 0;
+        /* A tree can name one child twice at each level, and is then compared
+         * in time linear in its nodes only where every pair is kept. */
+        if (unchanged ? east_pair_met(w, a, b) : met_once_deep(w, a, b)) return 0;
         *pa = a;
         *pb = b;
         return EAST_PAIR_HOLDS;
     }
+}
+
+EAST_PAIR_INLINE int equal_enter(EastPairWalk *w, EastType **type, EastValue **a, EastValue **b)
+{
+    (void)type;
+    return equal_or_unchanged(w, a, b, false);
 }
 
 static int equal_nested(EastPairWalk *w, EastType *type, EastValue *a, EastValue *b,
@@ -2532,6 +2554,59 @@ bool east_value_equal(EastValue *a, EastValue *b)
     differ = east_pair_within(&w, type, a, b, 0, value_step, equal_nested);
     east_pair_walk_free(&w);
     return !differ;
+}
+
+EAST_PAIR_INLINE int unchanged_enter(EastPairWalk *w, EastType **type, EastValue **a, EastValue **b)
+{
+    (void)type;
+    return equal_or_unchanged(w, a, b, true);
+}
+
+/* The variables that a function's program captures, and what it holds in one. */
+static EastValue *captures_of(const EastCompiledFn *fn)
+{
+    return east_struct_get_field(fn->source_ir->data.variant.value, "captures");
+}
+
+static EastValue *captured(const EastCompiledFn *fn, size_t i)
+{
+    EastValue *variable = captures_of(fn)->data.array.items[i]->data.variant.value;
+    return env_get(fn->captures, east_struct_get_field(variable, "name")->data.string.data);
+}
+
+/* As value_step, but of two functions what each captured, then their programs,
+ * which take longer to compare. */
+EAST_PAIR_INLINE int unchanged_step(EastPairFrame *f, EastType **type, EastValue **a, EastValue **b)
+{
+    if (f->a->kind != EAST_VAL_FUNCTION) return value_step(f, type, a, b);
+    const EastCompiledFn *p = f->a->data.function.compiled, *q = f->b->data.function.compiled;
+    size_t i = f->next++, n = captures_of(p)->data.array.len;
+    if (n != captures_of(q)->data.array.len) return 1;
+    if (i >= n) return !east_ir_same(p->source_ir, q->source_ir);
+    *a = captured(p, i);
+    *b = captured(q, i);
+    return EAST_PAIR_HOLDS;
+}
+
+static int unchanged_nested(EastPairWalk *w, EastType *type, EastValue *a, EastValue *b,
+                            unsigned nesting)
+{
+    return east_pair_order(w, type, a, b, nesting, unchanged_enter, unchanged_step,
+                           unchanged_nested);
+}
+
+bool east_value_unchanged_within(EastPairWalk *w, EastValue *a, EastValue *b)
+{
+    return !unchanged_nested(w, NULL, a, b, 0);
+}
+
+bool east_value_unchanged(EastValue *a, EastValue *b)
+{
+    EastPairWalk w;
+    east_pair_walk_init(&w);
+    bool same = east_value_unchanged_within(&w, a, b);
+    east_pair_walk_free(&w);
+    return same;
 }
 
 /* ------------------------------------------------------------------ */

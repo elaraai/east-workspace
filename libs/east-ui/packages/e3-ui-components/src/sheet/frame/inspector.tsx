@@ -77,7 +77,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faChevronDown, faMinus, faPlus } from "@fortawesome/free-solid-svg-icons";
 import {
     ArrayType, FloatType, IntegerType, NullType, OptionType, StringType, VariantType, compareFor, decodeBeast2For, defaultValue, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, printFor, some,
-    toEastTypeValue, variant, type EastType, type StructType, type ValueTypeOf, type option,
+    toEastTypeValue, unchangedFor, variant, type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { FieldEditorValue, FieldSpecValue } from "@elaraai/east-ui/internal";
 import { Sheet, type sheetKeys } from "@elaraai/e3-ui/internal";
@@ -855,9 +855,9 @@ export function useAuthorDetails({ value, pane, inspect, target, form, struct }:
     const idField = getSomeorUndefined(value.sheet.editing.idField);
     const author = getSomeorUndefined(pane.custom);
     const codec = useMemo(() => ({ encode: encodeBeast2For(struct), decode: decodeBeast2For(struct), patch: encodeBeast2For(Sheet.Types.Patch(struct)) }), [struct]);
-    const equals = useMemo(() => new Map(Object.entries(struct.fields as Record<string, EastType>).map(([k, t]) => [k, equalFor(t)])), [struct]);
+    const equals = useMemo(() => new Map(Object.entries(struct.fields as Record<string, EastType>).map(([k, t]) => [k, unchangedFor(t)])), [struct]);
     const rowEqual = useMemo(() => {
-        const equal = equalFor(struct);
+        const equal = unchangedFor(struct);
         return (a: unknown, b: unknown) => (a === undefined || b === undefined ? a === b : equal(a as never, b as never));
     }, [struct]);
     // The row held by its data: a gesture elsewhere never calls the author's function again.
@@ -1320,7 +1320,7 @@ function CellEditorField({ value, words, hidden, styles, bar, inspect, target, f
 /** Whether a field's value as the drafts hold it differs from what the record holds: the field tinted. */
 function useDirty(spec: FieldSpecValue | undefined, formValue: Record<string, unknown>, baseline: Record<string, unknown>): boolean {
     const fieldType = useMemo(() => (spec === undefined ? undefined : fromEastTypeValue(spec.type) as EastType), [spec]);
-    const same = useMemo(() => (fieldType === undefined ? undefined : equalFor(fieldType)), [fieldType]);
+    const same = useMemo(() => (fieldType === undefined ? undefined : unchangedFor(fieldType)), [fieldType]);
     if (spec === undefined || same === undefined) return false;
     const name = spec.path[0]!;
     const now = formValue[name];

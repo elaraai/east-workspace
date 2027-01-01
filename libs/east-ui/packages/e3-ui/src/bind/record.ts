@@ -61,7 +61,7 @@ import {
     type SubtypeExprOrValue,
     type ValueTypeOf,
 } from '@elaraai/east';
-import { DatasetStatusType, MutationResultType, RecordCommitInfoType, type TreePath } from '@elaraai/e3-types';
+import { DatasetStatusType, MutationResultType, RecordCommitInfoType, differs, type TreePath } from '@elaraai/e3-types';
 import { Editing, IconType, type IconPayload } from '@elaraai/east-ui';
 import { EditingSaveTypeFor, EditingToDraftResultTypeFor, refuseNonSolid } from '@elaraai/east-ui/internal';
 import type { RecordDef, MutationDef } from '@elaraai/e3';
@@ -1233,7 +1233,7 @@ function checkWrite(
                                         const now = $a.const(rowsOf(current));
                                         // Moved since the edit began — unless to this very edit's
                                         // rows, which a retry after an unanswered write finds.
-                                        $a.if(East.notEqual(now, rows).and(() => East.notEqual(now, next)), ($m) => {
+                                        $a.if(differs(now, rows).and(() => differs(now, next)), ($m) => {
                                             $m.assign(planned, variant("conflict", [{ entry: "", row: none, field: none,
                                                 message: East.str`The entry changed since this edit began${changedBy()}` }]));
                                         }).else(($w) => {
@@ -1245,7 +1245,7 @@ function checkWrite(
                                             $w(after.insert(key, withRows(current, next)));
                                             // It changes the record unless the entry holds these rows already:
                                             // a batch of no change, or one a write before this has landed.
-                                            $w.assign(planned, variant("write", { patch: East.diff(before, after), changes: East.notEqual(now, next) }));
+                                            $w.assign(planned, variant("write", { patch: East.diff(before, after), changes: differs(now, next) }));
                                         });
                                     },
                                 });

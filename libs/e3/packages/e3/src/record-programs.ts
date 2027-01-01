@@ -37,8 +37,8 @@ import {
   type BlockBuilder, type EastIR, type EastType, type Expr, type FunctionExpr, type Patches,
 } from '@elaraai/east';
 import {
-  DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryOpType, RecordSummaryTotalsType, editTypeOf, indexCollectionType, mutationDeltaType, patchOpsType,
-  type DeltaTarget,
+  DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryOpType, RecordSummaryTotalsType, differs, editTypeOf, indexCollectionType, mutationDeltaType, patchOpsType,
+  whereChanged, type DeltaTarget,
 } from '@elaraai/e3-types';
 import { functionAt, sameEastType, signatureOf, type IndexFunction } from './record-guards.js';
 import { argumentsType, callWithArguments, programOverArguments, programOverWrites } from './record-arguments.js';
@@ -609,7 +609,7 @@ export function dictPatchOps(types: DictWrite) {
   const replaceToOps = East.function([stateType, stateType, stateType, BooleanType, emitType], opsType, ($, state, before, after, verify, emit) => {
     const diff = $.const(rows.diff);
     const ops = $.let(new Map(), opsType);
-    $.if(verify.and(() => East.notEqual<EastType>(before, state)), ($) => {
+    $.if(verify.and(() => differs(before, state)), ($) => {
       $(emit(variant(DELTA_CONFLICT, 'the patch replaces a state the record no longer holds'), variant(DELTA_CONFLICT, null)));
       $.return(ops);
     });
@@ -624,8 +624,8 @@ export function dictPatchOps(types: DictWrite) {
           $(ops.insertOrUpdate(key, variant('insert', value)));
         },
         some: ($, held) => {
-          $.if(East.notEqual<EastType>(held, value), ($) => {
-            $(ops.insertOrUpdate(key, variant('update', diff(held, value))));
+          whereChanged($, diff, held, value, ($, patch) => {
+            $(ops.insertOrUpdate(key, variant('update', patch)));
           });
         },
       });
@@ -754,7 +754,7 @@ function indexedRowStep(types: DictWrite) {
       delete: ($, expected) => {
         $.match(held, {
           some: ($, value) => {
-            $.if(East.notEqual<EastType>(value, expected), ($) => {
+            $.if(differs(value, expected), ($) => {
               $.return(some(East.str`delete of ${East.print(key)}, whose row no longer matches the patch`));
             });
           },
@@ -970,8 +970,8 @@ function entryMaintenance(index: RecordIndexDef, keyType: EastType, valueType: E
     $.if(retained.size().greater(0n), ($) => {
       const was = $.let(before.value.unwrap());
       const is = $.let(after.value.unwrap());
-      $.if(East.notEqual<EastType>(was, is), ($) => {
-        const patch = $.let(diff(was, is));
+      whereChanged($, diff, was, is, ($, made) => {
+        const patch = $.let(made);
         $.for(retained, ($, ik) => {
           $(ops.insert({ ik, k: key }, variant('update', patch)));
         });
@@ -1050,8 +1050,8 @@ function rowEntriesMaintenance(
           $(ops.insert({ ik, k: key }, variant('delete', was)));
         },
         some: ($, is) => {
-          $.if(East.notEqual<EastType>(was, is), ($) => {
-            $(ops.insert({ ik, k: key }, variant('update', diff(was, is))));
+          whereChanged($, diff, was, is, ($, patch) => {
+            $(ops.insert({ ik, k: key }, variant('update', patch)));
           });
         },
       });
@@ -1514,8 +1514,8 @@ function settledRow(types: DictWrite, step: ReturnType<typeof indexedRowStep>) {
           set: ($, value) => {
             $.match(held, {
               some: ($, prior) => {
-                $.if(East.notEqual<EastType>(prior, value), ($) => {
-                  $.return(stepFn(key, held, variant('update', diff(prior, value)), changes, emit, tables));
+                whereChanged($, diff, prior, value, ($, patch) => {
+                  $.return(stepFn(key, held, variant('update', patch), changes, emit, tables));
                 });
               },
               none: ($) => {

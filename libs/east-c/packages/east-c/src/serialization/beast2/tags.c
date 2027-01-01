@@ -274,8 +274,8 @@ EastValue *b2_variable_type(EastValue *variable)
 }
 
 EastValue *b2_decode_closure(EastValue *ir_value, bool async, const uint8_t *data, size_t len,
-                             size_t *offset, B2CaptureReader read, void *ctx, EastSourceMap *sm,
-                             const char *bind_failed)
+                             size_t *offset, B2CaptureReader read, void *ctx, bool frozen,
+                             EastSourceMap *sm, const char *bind_failed)
 {
     /* The captures and parameters straight from the IR value (the IRNode is
      * built at the first east_call), checked before any part of it is used. */
@@ -331,6 +331,8 @@ EastValue *b2_decode_closure(EastValue *ir_value, bool async, const uint8_t *dat
             return NULL;
         }
     }
+
+    captures_env->frozen = frozen;
 
     /* The compiled function (its IR body set lazily on the first east_call)
      * owns everything put in it, so one free releases all of it. */

@@ -35,8 +35,9 @@ import { compareFor } from "./comparison.js";
 import { isVariant, variant } from "./containers/variant.js";
 import { printType } from "./types.js";
 import { printFor } from "./serialization/east.js";
-import { toEastTypeValue, EastTypeType, EastTypeValueType, type EastTypeValue } from "./type_of_type.js";
+import { fromEastTypeValue, toEastTypeValue, EastTypeType, EastTypeValueType, type EastTypeValue } from "./type_of_type.js";
 import { ref } from "./containers/ref.js";
+import { East } from "./expr/index.js";
 import { BufferWriter } from "./serialization/binary-utils.js";
 import { writeTypeSection } from "./serialization/beast2/v5/type-section.js";
 import { fnv1a64 } from "./serialization/beast2/shared.js";
@@ -636,12 +637,10 @@ function buildValueGenerator(
     // Return a generator that calls the captured recursive generator with depth+1
     return (depth: number) => generator(depth + 1);
   } else if (type.type === "Function") {
-    let outputGen: (depth: number) => any;
-    const ret = (depth: number) => {
-      return (..._args: any[]) => outputGen(depth);
-    };
-    outputGen = buildValueGenerator(type.value.output, ctx);
-    return ret;
+    // An East function, which has a program to write down and to compare: it gives one value, drawn as it is made
+    const inputs = type.value.inputs.map(fromEastTypeValue), output = fromEastTypeValue(type.value.output);
+    const outputGen = buildValueGenerator(type.value.output, ctx);
+    return (depth: number) => East.compile(East.function(inputs, output, (_$) => East.value(outputGen(depth) as never, output) as never), []);
   } else if (type.type === "AsyncFunction") {
     let outputGen: (depth: number) => any;
     const ret = (depth: number) => {

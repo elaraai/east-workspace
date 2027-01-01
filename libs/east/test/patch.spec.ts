@@ -2,11 +2,12 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, ArrayType, IntegerType, StringType, NullType, SetType, DictType, StructType, VariantType, variant, FloatType, BooleanType, DateTimeType, SortedSet, RefType, ref, RecursiveType, some, none, PatchType, encodeBeast2For } from "../src/index.js";
-import type { EastType, ValueTypeOf } from "../src/index.js";
+import { East, ArrayType, FunctionType, IntegerType, StringType, NullType, SetType, DictType, StructType, VariantType, variant, FloatType, BooleanType, DateTimeType, SortedSet, RefType, ref, RecursiveType, some, none, PatchType, encodeBeast2For, BlobType, Expr, isDataType, OptionType } from "../src/index.js";
+import type { EastType, ExprType, ValueTypeOf } from "../src/index.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 import { generateFuzzTestCases } from "../src/patch/fuzz.js";
 import * as ex from "./patch.examples.js";
+import { PROGRAM_PAIRS, ProgramPairsType } from "./program_pairs.js";
 
 // =============================================================================
 // Primitive Type Tests
@@ -127,18 +128,185 @@ await describe("Patch - Primitives", (test) => {
         $(assert.equal(patch.unwrap("replace").before, ""));
         $(assert.equal(patch.unwrap("replace").after, "x"));
     });
+});
 
-    // Function: East equality never inspects a closure — every function is
-    // equal to every other — so a function-typed diff is always unchanged.
-    // east-c compared closure identity, so two closures diffed to a replace
-    // there and to unchanged on TypeScript and east-py (#774).
-    test("Function: any two functions diff to unchanged", $ => {
-        const addOne = $.const(East.function([IntegerType], IntegerType, ($, x) => x.add(1n)));
-        const double = $.const(East.function([IntegerType], IntegerType, ($, x) => x.multiply(2n)));
+// =============================================================================
+// Functions — replaced whole, where their programs or what they captured differ
+// =============================================================================
+
+// `==` calls every two functions equal, so a patch that asked it dropped a
+// change (#2165). A patch asks whether the function is the same: one program,
+// wherever it was written, and what it captured unchanged. What was read back
+// from bytes is compared here and never called.
+await describe("Patch - Functions", (test) => {
+    assert.examples(test, {
+        patchApplyFunction: ex.patchApplyFunction,
+    });
+
+    const RuleType = FunctionType([IntegerType], IntegerType);
+    const RowType = StructType({ name: StringType, rule: RuleType });
+    // Two functions that add n, by a value captured and by a variable that they change
+    const adder = East.function([IntegerType], RuleType, (_$, n) => East.function([IntegerType], IntegerType, (_$, x) => x.add(n)));
+    const counter = East.function([IntegerType], RuleType, ($, n) => {
+        const held = $.let(n);
+        return East.function([IntegerType], IntegerType, ($, x) => {
+            $.assign(held, held.add(0n));
+            return x.add(held);
+        });
+    });
+
+    test("another function is a replacement, though == calls the two equal", $ => {
+        const addOne = $.const(East.function([IntegerType], IntegerType, (_$, x) => x.add(1n)));
+        const double = $.const(East.function([IntegerType], IntegerType, (_$, x) => x.multiply(2n)));
         $(assert.equal(East.equal(addOne, double), true));
         const patch = $.const(East.diff(addOne, double));
-        $(assert.equal(patch.getTag(), "unchanged"));
-        $(assert.equal(East.applyPatch(addOne, patch)(5n), 6n));
+        $(assert.equal(patch.getTag(), "replace"));
+        $(assert.equal(East.applyPatch(addOne, patch)(5n), 10n));
+        $(assert.equal(East.applyPatch(double, East.invertPatch(patch, RuleType))(5n), 6n));
+    });
+
+    test("one program written at two places is unchanged", $ => {
+        const here = $.const(East.function([IntegerType], IntegerType, (_$, x) => x.add(1n)));
+        const there = $.const(East.function([IntegerType], IntegerType, (_$, x) => x.add(1n)));
+        $(assert.equal(East.diff(here, there).getTag(), "unchanged"));
+    });
+
+    // East names a variable or a loop by what is in scope already: `n` is `n_2` beside another `n`
+    test("one program whose variables and loops have other names is unchanged", $ => {
+        const looping = (by: bigint) => East.function([IntegerType], RuleType, (_$, n) => East.function([IntegerType], IntegerType, ($, x) => {
+            const sum = $.let(0n);
+            $.for(East.Array.range(0n, x), ($, at, _i, label) => {
+                $.if(East.equal(at, n), $ => { $.break(label); });
+                $.assign(sum, sum.add(at.multiply(by)));
+            });
+            return sum;
+        }));
+        const within = (by: bigint) => East.function([IntegerType], RuleType, ($, n) => {
+            const made = $.let(looping(by)(n));
+            $.for(East.Array.range(0n, 1n), ($, at) => { $.assign(made, looping(by)(n.add(at))); });
+            return made;
+        });
+        const alone = $.const(looping(2n));
+        const inside = $.const(within(2n));
+        $(assert.equal(East.diff(alone(3n), inside(3n)).getTag(), "unchanged"));
+        $(assert.equal(East.diff(alone(3n), inside(4n)).getTag(), "replace"));
+        $(assert.equal(East.diff(alone(3n), $.const(within(3n))(3n)).getTag(), "replace"));
+        // The same names in other places are another program
+        const first = $.const(East.function([IntegerType, IntegerType], IntegerType, (_$, x, y) => x.subtract(y)));
+        const second = $.const(East.function([IntegerType, IntegerType], IntegerType, (_$, y, x) => x.subtract(y)));
+        $(assert.equal(East.diff(first, second).getTag(), "replace"));
+    });
+
+    test("two programs are one but for the names in them, whatever node declares those, and differ by any one thing else", $ => {
+        const pairs = $.const($.const(PROGRAM_PAIRS, BlobType).decodeBeast(ProgramPairsType, "v2"));
+        $.for(pairs, ($, { what, one, other, same }) => {
+            const there = $.const(East.equal(East.diff(one, other).getTag(), "unchanged"));
+            const back = $.const(East.equal(East.diff(other, one).getTag(), "unchanged"));
+            $(assert.equal(East.str`${what}: ${there}, ${back}`, East.str`${what}: ${same}, ${same}`));
+        });
+    });
+
+    test("a function is what it captured too: a value, and what a variable holds", $ => {
+        for (const make of [adder, counter]) {
+            const made = $.const(make);
+            $(assert.equal(East.diff(made(1n), made(1n)).getTag(), "unchanged"));
+            const patch = $.const(East.diff(made(1n), made(2n)));
+            $(assert.equal(patch.getTag(), "replace"));
+            $(assert.equal(East.applyPatch(made(1n), patch)(5n), 7n));
+        }
+    });
+
+    test("a function that holds itself, in a variable it captured, is what that variable and the others hold", $ => {
+        const counting = $.const(East.function([IntegerType], RuleType, ($, n) => {
+            const self = $.let(adder(0n));
+            $.assign(self, East.function([IntegerType], IntegerType, (_$, x) => x.greater(n).ifElse(() => x, () => self(x.add(1n)))));
+            return self;
+        }));
+        $(assert.equal(East.diff(counting(5n), counting(5n)).getTag(), "unchanged"));
+        $(assert.equal(East.diff(counting(5n), counting(6n)).getTag(), "replace"));
+    });
+
+    test("a row's function is changed alone, and with another field", $ => {
+        const made = $.const(adder);
+        const before = $.const({ name: "a", rule: made(1n) }, RowType);
+        const alone = $.const({ name: "a", rule: made(2n) }, RowType);
+        const both = $.const({ name: "b", rule: made(2n) }, RowType);
+        $(assert.equal(East.applyPatch(before, East.diff(before, alone)).rule(5n), 7n));
+        const applied = $.const(East.applyPatch(before, East.diff(before, both)));
+        $(assert.equal(applied.name, "b"));
+        $(assert.equal(applied.rule(5n), 7n));
+    });
+
+    test("two changes compose to one, and a dict's row is changed by its function alone", $ => {
+        const made = $.const(adder);
+        const RowsType = DictType(StringType, RowType);
+        const one = $.const(new Map([["r", { name: "a", rule: made(1n) }]]), RowsType);
+        const two = $.const(new Map([["r", { name: "a", rule: made(2n) }]]), RowsType);
+        const three = $.const(new Map([["r", { name: "a", rule: made(3n) }]]), RowsType);
+        const composed = $.const(East.composePatch(East.diff(one, two), East.diff(two, three), RowsType));
+        $(assert.equal(East.applyPatch(one, composed).get("r").rule(5n), 8n));
+    });
+
+    test("a change made against another function conflicts, and so does a delete of its row or of a list's item", $ => {
+        const made = $.const(adder);
+        const patch = $.const(East.diff(made(1n), made(2n)));
+        $(assert.throws(East.applyPatch(made(3n), patch), /Cannot apply replace - base function does not match expected/));
+        const RowsType = DictType(StringType, RowType);
+        const held = $.const(new Map([["r", { name: "a", rule: made(3n) }], ["s", { name: "s", rule: made(1n) }]]), RowsType);
+        const gone = $.const(variant("patch", new Map([["r", variant("delete", { name: "a", rule: made(1n) })]])), PatchType(RowsType));
+        $(assert.throws(East.applyPatch(held, gone), /Cannot delete key "r" - expected value/));
+        const list = $.const([made(3n), made(1n)], ArrayType(RuleType));
+        const first = $.const(variant("patch", [{ key: 0n, offset: 0n, operation: variant("delete", made(1n)) }]), PatchType(ArrayType(RuleType)));
+        $(assert.throws(East.applyPatch(list, first), /Cannot delete at index 0 - expected/));
+    });
+
+    test("a function read back from bytes is unchanged, and a patch read back applies", $ => {
+        for (const make of [adder, counter]) {
+            const made = $.const(make);
+            const before = $.const({ name: "a", rule: made(1n) }, RowType);
+            const read = $.const(East.Blob.encodeBeast(before, "v2").decodeBeast(RowType, "v2"));
+            $(assert.equal(East.diff(before, read).getTag(), "unchanged"));
+            const after = $.const({ name: "a", rule: made(2n) }, RowType);
+            const patch = $.const(East.Blob.encodeBeast(East.diff(read, after), "v2").decodeBeast(PatchType(RowType), "v2"));
+            $(assert.equal(patch.getTag(), "patch"));
+            $(assert.equal(East.diff(East.applyPatch(before, patch), after).getTag(), "unchanged"));
+        }
+    });
+
+    // Each step of the one list is set against many of the other, and only its function tells it apart
+    test("a list keeps the steps whose functions stay, wherever each was written", $ => {
+        const StepType = StructType({ hours: IntegerType, rule: OptionType(RuleType) });
+        // A program for each number, and written anew for each list
+        const steps = (numbers: bigint[]) => {
+            const list = $.let([], ArrayType(StepType));
+            for (const n of numbers) $(list.pushLast({ hours: 8n, rule: some(East.function([IntegerType], IntegerType, (_$, x) => x.add(n))) }));
+            return list;
+        };
+        const before = steps([1n, 2n, 3n, 4n, 5n, 6n]);
+        const after = steps([2n, 3n, 9n, 5n, 6n, 1n]);
+        const patch = $.const(East.diff(before, after));
+        $(assert.equal(patch.unwrap("patch").map((_$, op) => op.operation.getTag()), ["delete", "update", "insert"]));
+        const given = $.const(East.applyPatch(before, patch));
+        $(assert.equal(given.map((_$, step) => step.rule.unwrap("some")(10n)), [12n, 13n, 19n, 15n, 16n, 11n]));
+        $(assert.equal(East.diff(given, after).getTag(), "unchanged"));
+    });
+
+    // 64 levels hold 2^64 paths to the last: a comparison that takes a pair again where it meets it again never ends
+    test("a tree that names one child twice at each level is compared a level at a time, in a row and where a function captured it", $ => {
+        const TreeType = RecursiveType((self) => StructType({ rule: RuleType, parts: ArrayType(self), left: OptionType(self), right: OptionType(self) }));
+        const grown = $.const(East.function([IntegerType], TreeType, ($, n) => {
+            const made = $.const(adder);
+            const tree = $.let({ rule: made(n), parts: [], left: none, right: none }, TreeType);
+            $.for(East.Array.range(0n, 64n), ($) => {
+                $.assign(tree, East.value({ rule: made(0n), parts: [tree, tree], left: some(tree), right: some(tree) }, TreeType));
+            });
+            return tree;
+        }));
+        $(assert.equal(East.diff(grown(1n), grown(1n)).getTag(), "unchanged"));
+        $(assert.equal(East.diff(grown(1n), grown(2n)).getTag(), "replace"));
+        const holding = $.const(East.function([TreeType], RuleType, (_$, held) => East.function([IntegerType], IntegerType, (_$, x) => x.add(held.unwrap().parts.length()))));
+        $(assert.equal(East.diff(holding(grown(1n)), holding(grown(1n))).getTag(), "unchanged"));
+        $(assert.equal(East.diff(holding(grown(1n)), holding(grown(2n))).getTag(), "replace"));
     });
 });
 
@@ -2528,9 +2696,10 @@ await describe("Patch - Apply conflicts", (test) => {
 // input element twice, inserted by the first patch and replaced by the
 // second, and the wire records the second occurrence as a back-reference,
 // which east-c's writer used to miss for a container owned by a shared
-// struct or variant. Function types are in: every function is equal to every
-// other on every runtime, so a function-typed diff is `unchanged`, and a
-// function value carried in a replace encodes to the same bytes everywhere.
+// struct or variant. Function types are in, each value an East function with a
+// program of its own: "Patch - Functions" has the ways that one captures. The
+// bytes of a function hold the source map of the program it stands in, this
+// suite's here, so a patch of a type that holds one is pinned by its value.
 const fuzzTestCases = generateFuzzTestCases({ numTypes: 100, numSamples: 3, valueDepth: 2 });
 
 await describe("Patch Fuzz", (test) => {
@@ -2539,6 +2708,12 @@ await describe("Patch Fuzz", (test) => {
     // would leave them nothing to infer from.
     for (const tc of fuzzTestCases) {
         const typeId = tc.fingerprint;
+        // Whether two values are one, asked as a patch asks it: `==` calls every two functions equal.
+        const same = (a: Expr, b: Expr) => assert.equal(East.diff<EastType>(a, b).getTag(), "unchanged");
+        // Whether a patch is the one that TypeScript made.
+        const pinned = (patch: Expr, hex: ExprType<StringType>) => isDataType(tc.type)
+            ? assert.equal(East.str`${East.Blob.encodeBeast(patch, 'v2')}`, hex)
+            : same(hex.parse(BlobType).decodeBeast(PatchType(tc.type), 'v2'), patch);
 
         test(`${typeId}: diff/apply round trip`, $ => {
             const pairs = $.const(tc.pairs, tc.pairsArrayType);
@@ -2549,10 +2724,10 @@ await describe("Patch Fuzz", (test) => {
                 const after = $.let(pair.after);
 
                 const patch = $.let(East.diff<EastType>(before, after));
-                $(assert.equal(East.str`${East.Blob.encodeBeast(patch, 'v2')}`, expected.get(i)));
+                $(pinned(patch, expected.get(i)));
                 const applied = $.let(East.applyPatch<EastType>(before, patch));
 
-                $(assert.equal(East.equal<EastType>(applied, after), true));
+                $(same(applied, after));
             });
         });
 
@@ -2566,10 +2741,10 @@ await describe("Patch Fuzz", (test) => {
 
                 const patch = $.let(East.diff<EastType>(before, after));
                 const inverted = $.let(East.invertPatch<EastType>(patch, tc.type));
-                $(assert.equal(East.str`${East.Blob.encodeBeast(inverted, 'v2')}`, expected.get(i)));
+                $(pinned(inverted, expected.get(i)));
                 const roundtrip = $.let(East.applyPatch<EastType>(after, inverted));
 
-                $(assert.equal(East.equal<EastType>(roundtrip, before), true));
+                $(same(roundtrip, before));
             });
         });
 
@@ -2585,15 +2760,15 @@ await describe("Patch Fuzz", (test) => {
                 const p1 = $.let(East.diff<EastType>(v1, v2));
                 const p2 = $.let(East.diff<EastType>(v2, v3));
                 const composed = $.let(East.composePatch<EastType>(p1, p2, tc.type));
-                $(assert.equal(East.str`${East.Blob.encodeBeast(composed, 'v2')}`, expected.get(i)));
+                $(pinned(composed, expected.get(i)));
                 const direct = $.let(East.applyPatch<EastType>(v1, composed));
 
-                $(assert.equal(East.equal<EastType>(direct, v3), true));
+                $(same(direct, v3));
 
                 // Verify sequential application matches
                 const step1 = $.let(East.applyPatch<EastType>(v1, p1));
                 const step2 = $.let(East.applyPatch<EastType>(step1, p2));
-                $(assert.equal(East.equal<EastType>(step2, v3), true));
+                $(same(step2, v3));
             });
         });
     }

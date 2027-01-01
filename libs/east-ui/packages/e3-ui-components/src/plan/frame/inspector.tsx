@@ -126,7 +126,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import {
     BlobType, NullType, OptionType, SortedMap, StringType, VariantType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue,
-    none, parseFor, printFor, some, toEastTypeValue, variant, type EastType, type StructType, type ValueTypeOf, type option,
+    none, parseFor, printFor, some, toEastTypeValue, unchangedFor, variant, type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import { EventStateType } from "@elaraai/east-ui";
 import { standingFields, type FieldSpecValue } from "@elaraai/east-ui/internal";
@@ -1048,7 +1048,7 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
             changed = true;
             const fieldType = (rowType.fields as Record<string, EastType>)[field];
             const same = nextHeld !== undefined && fieldType !== undefined
-                && equalFor(fieldType)(nextHeld[field] as never, (value as Record<string, unknown>)[field] as never);
+                && unchangedFor(fieldType)(nextHeld[field] as never, (value as Record<string, unknown>)[field] as never);
             const shown = spec.optional ? some(label) : label;
             nextValue[field] = shown;
             if (nextHeld !== undefined) {

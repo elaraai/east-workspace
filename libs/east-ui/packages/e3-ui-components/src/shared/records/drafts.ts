@@ -36,7 +36,7 @@
  */
 
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { ConflictError, OptionType, StringType, applyFor, diffFor, equalFor, none, some, type EastType, type option } from "@elaraai/east";
+import { ConflictError, OptionType, StringType, applyFor, diffFor, equalFor, none, some, unchangedFor, type EastType, type option } from "@elaraai/east";
 import { useTrackedEvaluation, type DraftedEntry, type EditSession, type SessionDrafts } from "@elaraai/east-ui-components";
 import { recordSliceBatchesOf, type IndexMaintenance, type IndexMaintenances } from "../../platform/indexed-paged.js";
 
@@ -143,7 +143,7 @@ export class RecordDrafts {
     private readonly change: (before: option<unknown>, after: option<unknown>) => unknown;
     /** A row's patch, where it is present before and after: what the maintenance follows. */
     private readonly rowPatch: (before: unknown, after: unknown) => unknown;
-    /** Value equality on `Option<Row>`, for silent carry-over when a background commit bumps revision without moving this row. */
+    /** Whether a held row, or its absence, is unchanged, for silent carry-over when a background commit bumps revision without moving this row. */
     private readonly heldEqual: (a: option<unknown>, b: option<unknown>) => boolean;
 
     /**
@@ -158,7 +158,7 @@ export class RecordDrafts {
         this.apply = applyFor(optRow) as (held: option<unknown>, patch: unknown) => option<unknown>;
         this.change = diffFor(optRow) as (before: option<unknown>, after: option<unknown>) => unknown;
         this.rowPatch = diffFor(row) as (before: unknown, after: unknown) => unknown;
-        this.heldEqual = equalFor(optRow) as (a: option<unknown>, b: option<unknown>) => boolean;
+        this.heldEqual = unchangedFor(optRow) as (a: option<unknown>, b: option<unknown>) => boolean;
     }
 
     /**
@@ -255,7 +255,7 @@ export class RecordDrafts {
             // The same row read, or the session's own original: what it was previewed over.
             if (stringEqual(kept.revision, revision) && Object.is(kept.held, held)) return kept.row;
             // Background revision bump (e.g. a composite external source sync or an unrelated row edit)
-            // left this drafted row equal by value: silently advance the kept preview without re-running maintenance.
+            // left this drafted row unchanged: silently advance the kept preview without re-running maintenance.
             if (Object.is(kept.held, held) || this.heldEqual(kept.held, held)) {
                 this.previews.set(entry, { revision, held, row: kept.row });
                 return kept.row;

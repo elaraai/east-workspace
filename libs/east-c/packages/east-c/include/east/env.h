@@ -25,6 +25,7 @@ typedef struct Environment {
     struct Environment *parent;
     int ref_count;
     unsigned gc_index; /* its entry among the frames a collection gathers (gc.c) */
+    bool frozen;       /* the captures of a function read frozen: env_update refuses */
 } Environment;
 
 Environment *env_new(Environment *parent);
@@ -46,9 +47,10 @@ void env_reset(Environment *env);
 
 /* By-name binding and lookup: a name in the frame's scope binds its cell,
  * any other name the overflow map. Lookups walk the parent chain. A binding
- * into the overflow map that cannot get memory leaves the frame as it was. */
+ * into the overflow map that cannot get memory leaves the frame as it was.
+ * env_update is false, and binds nothing, where a frozen frame has the name. */
 void env_set(Environment *env, const char *name, EastValue *value);
-void env_update(Environment *env, const char *name, EastValue *value);
+bool env_update(Environment *env, const char *name, EastValue *value);
 EastValue *env_get(Environment *env, const char *name);
 bool env_has(Environment *env, const char *name);
 

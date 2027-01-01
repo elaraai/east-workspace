@@ -262,6 +262,63 @@ requests; this file is the record of behaviour. Changes land under
   As before, TypeScript does not start a program that needs one it lacks.
   *Wire:* none.
 
+### A row's function is kept (breaking: one that changes what it holds is refused)
+
+- **A Save that changes a function in a row keeps the new one** (#2165). It said
+  "Committed" and kept the old one. A patch now holds a function as it holds a
+  number: another one is a replacement, and a conflict where somebody else
+  changed it meanwhile. That goes for a mutation of any form, an index that
+  carries the row or makes a function of it, a page's drafts, and `East.diff` and
+  its fellows on every runner. Two functions are the same where they are one
+  program, wherever it was written and whatever East named its variables, and
+  hold the same values. `==` calls any two functions equal, as before. *Wire:*
+  none.
+- **What is refused now: a program that changes what a stored function holds.** A
+  function can hold a list, or a variable it counts in, from where it was made. A
+  task, a Save and `openBeast` read that frozen, as they read the rest of the
+  row. A call that changes the list fails with `cannot mutate a frozen value (task
+  inputs are immutable) — copy first`, and one that gives the variable another
+  value with `cannot assign a variable that a frozen function captured (task
+  inputs are immutable)`. The change was made on a copy and lost. So two kinds
+  of program that gave a right answer are refused too: one that changes a list
+  the function returns, and one that calls a function that counts.
+
+  *Migration:* change a `.copy()` of the list. Make a function that counts where
+  it is called, and store the number.
+- **What takes longer**, on east-c. Rows that hold no function take as long as
+  before.
+  - An `edit` of every row, whose functions stay, takes 3 to 13 % longer.
+  - Another function in each of 20,000 rows takes 0.7 s, where it took 0.3, and
+    large ones in each of 1,000 rows 5.4 s, where they took 1.5.
+  - **A long list in one row takes far longer.** In 1,000 steps, each given another
+    function of 1, 10 or 50 additions, a Save takes 2, 10 or 44 s, where it took
+    0.05, 0.1 or 0.5. Past a Save's limit of 60 s it ends as timed out, and the
+    record is as before. A page that works the change out itself takes some 2 s
+    for 1 addition and 13 for 10. Where the steps' functions differ by a number
+    alone, keep the number in a field beside one function, or give each step a row
+    of its own: 1,000 steps of 10 additions then compare in 0.02 s.
+- *Migration, for a package that an earlier release exported:* its programs still
+  ask `==`. Export it again, deploy it, run `e3 reindex`, and save again what was
+  dropped. Until then:
+  - where the function is all that changes in the row, the change is still dropped
+    by an `edit`, by a patch that replaces the whole record, and by a page's
+    change of rows inside an entry or of the Plan's nested rows;
+  - where an index carries the row, and a `reduce` or a page has changed its
+    function alone, three later writes of the row are refused, which committed
+    before: a move to another key of the index, a delete, and another function
+    together with another field. `e3 reindex` mends it, until the function is
+    changed alone again.
+- **On Node, a function in a file of beast2's version 4 runs where it was read
+  frozen**, as a task reads it. One like `x => x + n` failed there with `Cannot
+  add property isAsync, object is not extensible`. C and python ran it.
+- `unchangedFor(T)` (`@elaraai/east`) says from TypeScript whether a value
+  changed, as a patch does. `equalFor` calls any two functions equal, and
+  `equivalentFor`, which is for a screen that must be drawn again, can call one
+  changed that was only written and read back.
+- `isSameProgram` passes over the names of variables and loops, as well as where
+  a program was written. So a deploy gives a `source.loadDiff` no delivery again
+  where its body only names them otherwise.
+
 ### east-py
 
 - **What the bridge remembers by its address it holds until the value is made.**

@@ -14,7 +14,7 @@ import { invertFor } from './invert.js';
 import { PatchType } from './index.js';
 import { alignArrays } from './types.js';
 import { ArrayType, BooleanType, DictType, FloatType, IntegerType, NullType, SetType, StringType, StructType, VariantType, isTypeEqual } from '../types.js';
-import { compareFor, equalFor } from '../comparison.js';
+import { compareFor, equalFor, unchangedFor } from '../comparison.js';
 import { generateFuzzTestCases } from './fuzz.js';
 
 describe('Patch system for EAST values', () => {
@@ -622,8 +622,8 @@ describe('Patch system for EAST values', () => {
                 const apply = applyFor(tc.type);
                 const invert = invertFor(tc.type);
                 const compose = composeFor(tc.type);
-                const equal = equalFor(tc.type);
-                const patchEqual = equalFor(PatchType(tc.type));
+                const equal = unchangedFor(tc.type);
+                const patchEqual = unchangedFor(PatchType(tc.type));
 
                 test('should round-trip diff and apply', () => {
                     for (const { before, after } of tc.pairs) {

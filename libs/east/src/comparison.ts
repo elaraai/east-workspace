@@ -9,6 +9,7 @@ import { isFrozenValue } from "./frozen.js";
 import type { ref } from "./containers/ref.js";
 import { compareStrings } from "./string_order.js";
 import { IRType, type AsyncFunctionIR, type FunctionIR } from "./ir.js";
+import { isSameProgram } from "./ir_locations.js";
 import { EAST_CAPTURES_SYMBOL, EAST_IR_SYMBOL } from "./function_symbols.js";
 import type { RuntimeContext } from "./compile.js";
 
@@ -229,11 +230,48 @@ export function equivalentFor(type: EastTypeValue | EastType, typeCtx: TypeConte
   return equalForImpl(typeValue, typeCtx, "equivalent");
 }
 
-/** How the equality traversal treats Function / AsyncFunction values. */
-type FunctionEquality = "always" | "equivalent";
+/**
+ * Builds a comparer that says whether a value is unchanged: {@link equalFor}
+ * everywhere except on functions, where two are the same when their programs
+ * are, wherever each was written and whatever its variables are named
+ * ({@link isSameProgram}), and what they captured is unchanged.
+ *
+ * @remarks
+ * It is what a patch asks: `diffFor(T)(a, b)` is `unchanged` exactly where
+ * `unchangedFor(T)(a, b)`. `equalFor` would drop a change of a function, and
+ * {@link equivalentFor} finds one where there is none: in a function that was
+ * written to a file and read again, whose variables are then others. Here a
+ * captured variable counts by the value that it holds. A host function, which
+ * carries no East IR, is the same only as itself.
+ *
+ * @param type - the compared type
+ * @param typeCtx - recursive-type registry of comparers, keyed by wrapper id
+ *   (shared across one build)
+ * @returns the comparer
+ *
+ * @example
+ * ```ts
+ * const Rule = FunctionType([IntegerType], IntegerType);
+ * const addOne = () => East.compile(East.function([IntegerType], IntegerType, (_$, x) => x.add(1n)), []);
+ * const addTwo = East.compile(East.function([IntegerType], IntegerType, (_$, x) => x.add(2n)), []);
+ * unchangedFor(Rule)(addOne(), addOne());   // true: one program
+ * unchangedFor(Rule)(addOne(), addTwo);     // false, where equalFor says true
+ * ```
+ */
+export function unchangedFor(type: EastTypeValue, typeCtx?: TypeContext): (x: unknown, y: unknown, ctx?: ValueContext) => boolean
+export function unchangedFor<T extends EastType>(type: T): (x: ValueTypeOf<T>, y: ValueTypeOf<T>) => boolean
+export function unchangedFor(type: EastTypeValue | EastType, typeCtx: TypeContext = new Map()): (x: unknown, y: unknown, ctx?: ValueContext) => boolean {
+  // Convert EastType to EastTypeValue if necessary
+  const typeValue = isVariant(type) ? type as EastTypeValue : toEastTypeValue(type);
+  return equalForImpl(typeValue, typeCtx, "unchanged");
+}
 
-/** The traversal behind {@link equalFor} and {@link equivalentFor}; `fns`
- *  decides only the function arms, so the two cannot drift apart. */
+/** How the equality traversal treats Function / AsyncFunction values. */
+type FunctionEquality = "always" | "equivalent" | "unchanged";
+
+/** The traversal behind {@link equalFor}, {@link equivalentFor} and
+ *  {@link unchangedFor}; `fns` decides only the function arms, so the three
+ *  cannot drift apart. */
 function equalForImpl(type: EastTypeValue, typeCtx: TypeContext, fns: FunctionEquality): (x: any, y: any, ctx?: ValueContext) => boolean {
   if (type.type === "Never") {
     return (_x: unknown, _y: unknown, _ctx?: ValueContext) => { throw new Error(`Attempted to compare values of type .Never`) };
@@ -475,7 +513,7 @@ function equalForImpl(type: EastTypeValue, typeCtx: TypeContext, fns: FunctionEq
         return true; // Functions are always considered equal
       }
     }
-    return functionsEquivalent;
+    return functionsAlike(fns);
   } else {
     throw new Error(`Unhandled type ${(type satisfies never as EastTypeValue).type}`);
   }
@@ -509,40 +547,46 @@ function irEquivalent(x: object, y: object): boolean {
 
 /** Per-IR capture comparers — a function's captured variables and their
  *  types are fixed by its IR. */
-const captureComparers = new WeakMap<object, readonly (readonly [string, (x: any, y: any, ctx?: ValueContext) => boolean])[]>();
+type CaptureComparers = readonly (readonly [string, (x: any, y: any, ctx?: ValueContext) => boolean])[];
+const captureComparers = { equivalent: new WeakMap<object, CaptureComparers>(), unchanged: new WeakMap<object, CaptureComparers>() };
 
-function captureComparersOf(ir: FunctionIR | AsyncFunctionIR): readonly (readonly [string, (x: any, y: any, ctx?: ValueContext) => boolean])[] {
-  let comparers = captureComparers.get(ir);
+function captureComparersOf(ir: FunctionIR | AsyncFunctionIR, fns: "equivalent" | "unchanged"): CaptureComparers {
+  let comparers = captureComparers[fns].get(ir);
   if (comparers === undefined) {
-    comparers = ir.value.captures.map(c => [c.value.name, equivalentFor(c.value.type)] as const);
-    captureComparers.set(ir, comparers);
+    comparers = ir.value.captures.map(c => [c.value.name, equalForImpl(c.value.type, new Map(), fns)] as const);
+    captureComparers[fns].set(ir, comparers);
   }
   return comparers;
 }
 
-/** The {@link equivalentFor} function arm (see there for the rules). */
-function functionsEquivalent(x: any, y: any, ctx?: ValueContext): boolean {
+/** The function arm of {@link equivalentFor} and {@link unchangedFor} (see
+ *  there for the rules). */
+const functionsAlike = (fns: "equivalent" | "unchanged") => (x: any, y: any, ctx: ValueContext = new Map()): boolean => {
   if (x === y) return true;
   const xir = x?.[EAST_IR_SYMBOL] as FunctionIR | AsyncFunctionIR | undefined;
   const yir = y?.[EAST_IR_SYMBOL] as FunctionIR | AsyncFunctionIR | undefined;
   // A host function carries no IR: its identity is all there is to compare.
   if (xir === undefined || yir === undefined) return false;
-  if (!irEquivalent(xir, yir)) return false;
+  if (!(fns === "unchanged" ? isSameProgram : irEquivalent)(xir, yir)) return false;
+  // A function can hold itself, through a variable it captured.
+  const met = ctx.get(x) ?? new Set();
+  if (met.has(y)) return true;
+  ctx.set(x, met.add(y));
   // A free function (EastIR.compile's wrapper) carries no captures at all.
   const xcaptures = x[EAST_CAPTURES_SYMBOL] as RuntimeContext | undefined;
   const ycaptures = y[EAST_CAPTURES_SYMBOL] as RuntimeContext | undefined;
-  for (const [name, equivalent] of captureComparersOf(xir)) {
+  for (const [i, [name, alike]] of captureComparersOf(xir, fns).entries()) {
     const xv = xcaptures?.[name];
-    const yv = ycaptures?.[name];
+    const yv = ycaptures?.[yir.value.captures[i]!.value.name];
     if (xv === yv) continue;
     if (xv === undefined || yv === undefined) return false;
-    // A captured mutable variable is a shared box: two boxes are two
-    // variables, whatever they hold right now.
-    if (xv.type === "boxed" || yv.type === "boxed") return false;
-    if (!equivalent(xv.value, yv.value, ctx)) return false;
+    // A captured mutable variable is a shared box: to a live screen two boxes
+    // are two variables, and to a patch, which holds copies, what they hold.
+    if (fns === "equivalent" && (xv.type === "boxed" || yv.type === "boxed")) return false;
+    if (!alike(xv.value, yv.value, ctx)) return false;
   }
   return true;
-}
+};
 
 export function notEqualFor(type: EastTypeValue, typeCtx?: TypeContext): (x: any, y: any, ctx?: ValueContext) => boolean
 export function notEqualFor<T extends EastType>(type: T): (x: ValueTypeOf<T>, y: ValueTypeOf<T>) => boolean

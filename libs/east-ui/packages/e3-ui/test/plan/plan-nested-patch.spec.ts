@@ -14,8 +14,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    ConflictError, East, Expr, OptionType, PatchType, StringType, applyFor, diffFor, equalFor, none, printFor, some, variant,
-    type EastType, type ValueTypeOf,
+    ConflictError, DictType, East, Expr, FunctionType, IntegerType, OptionType, PatchType, SortedMap, StringType, StructType, applyFor, compareFor, diffFor,
+    equalFor, none, printFor, some, variant, type EastType, type ValueTypeOf,
 } from "@elaraai/east";
 import { Data, nestedPartOf, planNestedIndex, planNestedRestatement } from "@elaraai/e3-ui/internal";
 import * as ex from "./plan-nested.fixtures.js";
@@ -71,5 +71,20 @@ describe("a Save's patch over rows read beside their nested series index, restat
         assert.doesNotMatch(print(restated as never), /load=\.replace/, "no load replaced whole");
         assert.equal((print(restated as never).match(/:\.delete/g) ?? []).length, held.load.size, "each of its values deleted, by its instant");
         assert.ok(equalFor(entry)(applyFor(entry)(some(full), restated) as never, some(emptied) as never), "the row the draft left");
+    });
+
+    test("a job whose function alone changed is its update, and a job with the same function made again is left (#2165)", () => {
+        const Rule = FunctionType([IntegerType], IntegerType);
+        const Row = StructType({ jobs: DictType(StringType, StructType({ rule: Rule })) });
+        const adder = East.compile(East.function([IntegerType], Rule, ($, n) => $.const(East.function([IntegerType], IntegerType, (_$, x) => x.add(n)))), []);
+        const jobs = (...adds: [string, bigint][]) => new SortedMap(adds.map(([id, n]) => [id, { rule: adder(n) }]), compareFor(StringType));
+        const whole = variant("replace", { before: jobs(["a", 1n], ["b", 1n]), after: jobs(["a", 1n], ["b", 2n]) });
+        const restate = East.compile(planNestedRestatement(Row, StringType, indexOf(Data.bindPaged(ex.machines, { indexes: ["machines_by_name", "machines_in_time"] })))! as never, []) as
+            (batch: unknown) => { changes: { patch: unknown }[] };
+        const restated = restate(batchOf("M-1", variant("patch", some(variant("patch", { jobs: whole }))))).changes[0]!.patch;
+        // Applied to a machine without the job `a`, which an update of `a` would conflict with.
+        const left = applyFor(OptionType(Row))(some({ jobs: jobs(["b", 1n]) }), restated as never);
+        assert.ok(left.type === "some");
+        assert.equal(left.value.jobs.get("b")!.rule(10n), 12n);
     });
 });

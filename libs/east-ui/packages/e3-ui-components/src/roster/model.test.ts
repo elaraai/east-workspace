@@ -8,8 +8,10 @@
  * and the configuration the Roster draws.
  */
 import { describe, expect, test } from "vitest";
-import { SortedSet, StringType, compareFor, none, some, type option } from "@elaraai/east";
-import { activityChoices, configError, duties, groupSkills, type RosterValue } from "./model.js";
+import { NullType, SortedMap, SortedSet, StringType, compareFor, defaultValue, none, some, toEastTypeValue, type option } from "@elaraai/east";
+import { RosterAssignmentTypeFor, RosterWeekTypeFor } from "@elaraai/e3-ui/internal";
+import { Ruled, ruled } from "../shared/functions.test-utils.js";
+import { activityChoices, configError, duties, groupSkills, rosterDomain, type Assignment, type RosterValue, type Week } from "./model.js";
 
 const activities: RosterValue["activities"] = [
     { key: "general", label: "General duties", code: "GD", group: none },
@@ -39,6 +41,14 @@ describe("a group's activities", () => {
         // Stored Put-away, hidden by the rail; the edit has picked Unloading.
         expect(keys(activityChoices(value(shown("unload")), "inbound", ["unload", "putaway"]))).toEqual(["putaway", "unload"]);
     });
+});
+
+test("another function in a duty's row is a change of the duty and of its week, and the same one made again is none (#2165)", () => {
+    const { sameAssignment, sameWeek } = rosterDomain(toEastTypeValue(Ruled));
+    const duty = (n: bigint): Assignment => ({ ...defaultValue<RosterAssignmentTypeFor<NullType>>(RosterAssignmentTypeFor(NullType)), row: ruled(n) });
+    const week = (n: bigint): Week => ({ ...defaultValue<RosterWeekTypeFor<NullType>>(RosterWeekTypeFor(NullType)), assignments: new SortedMap([["d1", duty(n)]], compareFor(StringType)) });
+    expect([sameAssignment(duty(1n), duty(1n)), sameAssignment(duty(1n), duty(2n))]).toEqual([true, false]);
+    expect([sameWeek(week(1n), week(1n)), sameWeek(week(1n), week(2n))]).toEqual([true, false]);
 });
 
 describe("the configuration the Roster draws", () => {

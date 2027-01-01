@@ -16,8 +16,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    DateTimeType, DictType, East, IntegerType, OptionType, PatchType, SortedMap, StringType, StructType, compareFor, diffFor, dictPatchOpsType, equalFor, isTypeEqual,
-    none, printFor, printType, some, variant, type ExprType, type ValueTypeOf,
+    DateTimeType, DictType, East, FunctionType, IntegerType, OptionType, PatchType, SortedMap, StringType, StructType, applyFor, compareFor, diffFor,
+    dictPatchOpsType, equalFor, isTypeEqual, none, printFor, printType, some, variant, type ExprType, type ValueTypeOf,
 } from "@elaraai/east";
 import e3, { type FunctionDef } from "@elaraai/e3";
 import { Func, FuncBindingType, Record, optimiseBinding, optimiseChangesFor, optimisedRecordType, type OptimiseContract } from "@elaraai/e3-ui/internal";
@@ -206,6 +206,16 @@ describe("rule 7: what an answer does to a record, key by key (`optimiseChangesF
         // What East.diff answers of a few rows against none: their every row deleted, whatever else the record holds
         const cleared = changesOf(diff(rows(["j1", job("P1", null)]), rows()));
         assert.ok(sameChanges(cleared, changes(["j1", variant("delete", job("P1", null))])), printChanges(cleared));
+    });
+
+    test("a row whose function alone changed is updated, and a row with the same function made again is not touched (#2165)", () => {
+        const Rule = FunctionType([IntegerType], IntegerType);
+        const Ruled = DictType(StringType, StructType({ rule: Rule }));
+        const adder = East.compile(East.function([IntegerType], Rule, ($, n) => $.const(East.function([IntegerType], IntegerType, (_$, x) => x.add(n)))), []);
+        const ruled = (a: bigint, b: bigint) => new SortedMap([["a", { rule: adder(a) }], ["b", { rule: adder(b) }]], byString);
+        const got = East.compile(optimiseChangesFor(Ruled), [])(variant("replace", { before: ruled(1n, 1n), after: ruled(1n, 2n) }) as never);
+        assert.deepEqual([...got.keys()], ["b"]);
+        assert.equal(applyFor(Ruled)(ruled(1n, 1n), variant("patch", got) as never).get("b")!.rule(10n), 12n);
     });
 
     test("an unchanged patch touches no key", () => {

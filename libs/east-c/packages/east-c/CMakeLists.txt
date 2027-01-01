@@ -81,6 +81,7 @@ set(EAST_C_SOURCES
     src/type_of_type.c
     src/source_map.c
     src/ir_normalize.c
+    src/ir_same.c
     src/sha256.c
 )
 

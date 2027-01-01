@@ -30,6 +30,7 @@ import { matrix } from "../../../containers/matrix.js";
 import { EAST_IR_SYMBOL, EAST_CAPTURES_SYMBOL, EAST_SOURCE_MAP_SYMBOL, type RuntimeContext } from "../../../compile.js";
 import { InternalError } from "../../../error.js";
 import type { FunctionIR, AsyncFunctionIR } from "../../../ir.js";
+import { mapLocIds } from "../../../ir_locations.js";
 import { TypeTableBuilder, writeTypeTableSection, readTypeTableSection } from "./type-table.js";
 import { writeStringTableSection, readStringTableSection } from "./string-table.js";
 import { writeSourceMapSection, readSourceMapSection } from "./sourcemap-table.js";
@@ -80,8 +81,7 @@ interface DecodeContext extends PlatformDecodeContext {
   sourceMap: SourceMap | null;
   /** Freeze every decoded value at construction (task-input decodes). Lives
    *  on the context so the shared decoder caches serve frozen and mutable
-   *  decodes alike. Cleared around Function capture decoding — a closure
-   *  owns its own state. */
+   *  decodes alike. Cleared around a function's IR, which it compiles. */
   frozen: boolean;
   /** The limits the decode was given, and the entries read under them; absent
    *  in a decode given none. */
@@ -479,13 +479,15 @@ export function buildDecoder(type: EastTypeValue, typeCtx: Map<bigint, ValueDeco
       const captureDecoderCache = new Map<EastTypeValue, ValueDecoder>();
 
       return (reader: BufferReader, ctx: DecodeContext) => {
-        // The IR itself must never decode frozen — decoded functions compile
-        // their IR, and captured values stay mutable (a closure owns its own
-        // state).
+        // A program is never frozen: to compile it, its nodes are marked in
+        // place. Its lists come out of the value table, which froze them and
+        // the nodes in them, so a frozen decode takes a copy of it. What the
+        // function captured is frozen as all else is.
         const wasFrozen = ctx.frozen;
         ctx.frozen = false;
         try {
-          const ir = fnIrDecoder(reader, ctx) as FunctionIR | AsyncFunctionIR;
+          const read = fnIrDecoder(reader, ctx) as FunctionIR | AsyncFunctionIR;
+          const ir = wasFrozen ? mapLocIds(read, (id) => id) as FunctionIR | AsyncFunctionIR : read;
 
           if (ir.type !== (isAsync ? "AsyncFunction" : "Function")) {
             throw new Error(`Expected ${fnType.type} IR, got ${ir.type}`);
@@ -499,6 +501,7 @@ export function buildDecoder(type: EastTypeValue, typeCtx: Map<bigint, ValueDeco
 
           const captureContext: RuntimeContext = {};
           const typeContext: Record<string, EastTypeValue> = {};
+          ctx.frozen = wasFrozen;
 
           for (const captureVar of ir.value.captures) {
             const name = captureVar.value.name;
@@ -515,6 +518,7 @@ export function buildDecoder(type: EastTypeValue, typeCtx: Map<bigint, ValueDeco
             captureContext[name] = captureVar.value.mutable
               ? variant("boxed", captureValue)
               : variant("value", captureValue);
+            if (wasFrozen) Object.freeze(captureContext[name]);
             typeContext[name] = captureType;
           }
 

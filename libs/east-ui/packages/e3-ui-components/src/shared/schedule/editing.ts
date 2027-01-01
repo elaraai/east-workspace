@@ -20,7 +20,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
     BlobType, IntegerType, OptionType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue,
-    isTypeEqual, isValueOf, isVariant, none, parseFor, some, variant, type EastType, type option,
+    isTypeEqual, isValueOf, isVariant, none, parseFor, some, unchangedFor, variant, type EastType, type option,
 } from "@elaraai/east";
 import {
     EntryRefType, drawnFromKeys, fieldBreaches, historyKeyOf, madeFromKeys, nextIntegerKeys, onceKeys, pastKeys, randomKeys, useEditHistory,
@@ -214,7 +214,7 @@ export function useScheduleEditing<I extends Item = Item>({
         const entryType = fromEastTypeValue(kind.editing.entryType) as EastType;
         const draftType = fromEastTypeValue(kind.editing.draftType) as EastType;
         const keyType = kind.editing.keyType.type === "some" ? fromEastTypeValue(kind.editing.keyType.value) as EastType : undefined;
-        const draftEqual = equalFor(OptionType(draftType));
+        const draftEqual = unchangedFor(OptionType(draftType));
         const optionOf = (version: EntryVersion<ScheduleEntryRef> | undefined) => (version?.draft === undefined ? none : some(version.draft));
         const keyOf = keyType === undefined ? (id: string): unknown => id : keyReaderOf(keyType);
         const keyField = keyType !== undefined && kind.editing.idField.type === "some" ? kind.editing.idField.value : undefined;
@@ -306,10 +306,7 @@ export function useScheduleEditing<I extends Item = Item>({
         const together = roles !== undefined && roles.quantity.type === "some" && roles.parts.type === "some"
             ? [{ lead: roles.quantity.value, with: [roles.parts.value], label: quantityLabel }] : undefined;
         const originals = () => historyRef.current?.session(key)?.originals;
-        const app = check === undefined ? undefined : wholeEntryReadiness(check, originals, {
-            encode: encodeBeast2For(entryType) as (value: unknown) => Uint8Array,
-            equal: equalFor(entryType) as (a: unknown, b: unknown) => boolean,
-        });
+        const app = check === undefined ? undefined : wholeEntryReadiness(check, originals, kind.editing.entryType);
         // A changed row's number outside its field's bounds holds Save as the app's check does, naming the row and the
         // field (#1585) — the form's own check and words, over the fields its builder holds the row to.
         const bounded = kind.fields.filter(isBounded);

@@ -161,6 +161,26 @@ re-render), `equalFor` for anything that resets local state (a changed callback
 must not wipe what the user typed) — east-ui-components' `useValueSync` /
 `useDataStable` gate on it.
 
+### Whether a value changed: `unchangedFor`
+
+A change to save, a draft against the row it began from, a conflict: these ask
+what a patch asks, and a patch keeps another function (#2165). Neither of the
+two above answers that. `equalFor` drops the change, and `equivalentFor` calls a
+function changed that was only written and read back, since its locations
+differ. `unchangedFor(T)` is `equalFor` everywhere except on functions: two are
+the same where they are one program, wherever it was written and whatever East
+named its variables, and captured the same values.
+
+```ts
+import { unchangedFor } from "@elaraai/east";
+
+const rowUnchanged = unchangedFor(RowType);
+if (!rowUnchanged(original, drafted)) { /* there is something to save */ }
+```
+
+For a type that holds no function the three give one answer. In an East program
+the question is the patch itself: `East.diff(was, is).hasTag("unchanged")`.
+
 ---
 
 ## 3. Use `variant()` / `some()` / `none` — never build a variant by hand
@@ -259,7 +279,7 @@ interactive-state renderer pattern.
 ## 6. Frozen values: value-`Is`, copy-first mutation
 
 Task inputs always decode **deeply frozen** (and any code can produce a
-frozen value via the `frozen` decode option). Two semantics change for
+frozen value via the `frozen` decode option). Three semantics change for
 frozen values, nothing else:
 
 - **East `Is` compares frozen collections by value.** `isFor(T)` on two
@@ -269,6 +289,10 @@ frozen values, nothing else:
   encode are unchanged.
 - **Mutation throws** `cannot mutate a frozen value (task inputs are
   immutable) — copy first`. `.copy()` is the escape hatch.
+- **A frozen function's captures are frozen with it.** One that changes a
+  collection it captured throws as above, and one that assigns a variable it
+  captured throws `cannot assign a variable that a frozen function captured
+  (task inputs are immutable)`. Make the function anew from the values it needs.
 
 Check frozenness with `isFrozenValue(v)` — never `Object.isFrozen`, which
 misses typed arrays (they cannot be frozen and carry a WeakSet brand
@@ -570,6 +594,7 @@ const Mixed = StructType({ b: FloatType, "10": FloatType });                    
 | Equality | `equalFor(T)(a, b)` | `a === b`, `JSON.stringify(a) === JSON.stringify(b)` |
 | The same object (memo, cache) | `Object.is(a, b)` | `a === b` on East values |
 | Memo / cache key over a value with functions | `equivalentFor(T)(a, b)` | `equalFor(T)` (every function compares equal) |
+| Whether a value with functions changed (a draft, a save, a conflict) | `unchangedFor(T)(a, b)` | `equalFor(T)`, `equivalentFor(T)` |
 | Less-than | `lessFor(T)(a, b)` | `a < b` |
 | Sort comparator | `compareFor(T)` | hand-rolled `(a,b)=>...`, `a - b` |
 | Construct variant | `variant("Tag", data)` | `{ type: "Tag", value: data }` |

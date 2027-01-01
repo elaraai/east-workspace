@@ -12,7 +12,7 @@
 import { toEastTypeValue, type EastTypeValue } from "../type_of_type.js";
 import type { EastType, ValueTypeOf } from "../types.js";
 import { isVariant, variant, type variant as VariantValue } from "../containers/variant.js";
-import { equalFor, compareFor } from "../comparison.js";
+import { equalFor, unchangedFor, compareFor } from "../comparison.js";
 import { printFor } from "../serialization/east.js";
 import { SortedMap } from "../containers/sortedmap.js";
 import { SortedSet } from "../containers/sortedset.js";
@@ -114,9 +114,9 @@ export function applyFor(type: EastTypeValue | EastType, ctx: ApplyContext = { a
       }
     };
 
-    // Build array equality using equalFor with current context
+    // Build array equality using unchangedFor with current context
     // This must be pushed BEFORE recursing so children can reference it via .Recursive
-    arrayEqual = equalFor(t, ctx.equal);
+    arrayEqual = unchangedFor(t, ctx.equal);
 
     ctx.apply.push(ret);
     ctx.types.push(t);
@@ -225,9 +225,9 @@ export function applyFor(type: EastTypeValue | EastType, ctx: ApplyContext = { a
       }
     };
 
-    // Build dict equality using equalFor with current context
+    // Build dict equality using unchangedFor with current context
     // This must be pushed BEFORE recursing so children can reference it via .Recursive
-    dictEqual = equalFor(t, ctx.equal);
+    dictEqual = unchangedFor(t, ctx.equal);
 
     ctx.apply.push(ret);
     ctx.types.push(t);
@@ -269,9 +269,9 @@ export function applyFor(type: EastTypeValue | EastType, ctx: ApplyContext = { a
       }
     };
 
-    // Build struct equality using equalFor with current context
+    // Build struct equality using unchangedFor with current context
     // This must be pushed BEFORE recursing so children can reference it via .Recursive
-    equal = equalFor(t, ctx.equal);
+    equal = unchangedFor(t, ctx.equal);
 
     ctx.apply.push(ret);
     ctx.types.push(t);
@@ -311,9 +311,9 @@ export function applyFor(type: EastTypeValue | EastType, ctx: ApplyContext = { a
       }
     };
 
-    // Build variant equality using equalFor with current context
+    // Build variant equality using unchangedFor with current context
     // This must be pushed BEFORE recursing so children can reference it via .Recursive
-    equal = equalFor(t, ctx.equal);
+    equal = unchangedFor(t, ctx.equal);
 
     ctx.apply.push(ret);
     ctx.types.push(t);
@@ -346,9 +346,9 @@ export function applyFor(type: EastTypeValue | EastType, ctx: ApplyContext = { a
       }
     };
 
-    // Build ref equality using equalFor with current context
+    // Build ref equality using unchangedFor with current context
     // This must be pushed BEFORE recursing so children can reference it via .Recursive
-    equal = equalFor(t, ctx.equal);
+    equal = unchangedFor(t, ctx.equal);
 
     ctx.apply.push(ret);
     ctx.types.push(t);
@@ -377,11 +377,15 @@ export function applyFor(type: EastTypeValue | EastType, ctx: ApplyContext = { a
       }
     };
   } else if (t.type === "Function" || t.type === "AsyncFunction") {
-    // A replace of a function is not checked: equality calls every two functions equal, so there is nothing to check.
+    // Checked as every replace is; a function prints as no text that would tell two apart, so none is named.
+    const equal = unchangedFor(t);
     return (base: any, patch: VariantValue) => {
       if (patch.type === "unchanged") {
         return base;
       } else if (patch.type === "replace") {
+        if (!equal(base, patch.value.before)) {
+          throw new ConflictError("Cannot apply replace - base function does not match expected");
+        }
         return patch.value.after;
       } else {
         throw new Error(`Invalid patch type for function: ${patch.type}`);

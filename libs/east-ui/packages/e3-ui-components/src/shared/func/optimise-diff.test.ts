@@ -26,6 +26,7 @@ import {
     DateTimeType, DictType, IntegerType, OptionType, SortedMap, StringType, StructType, compareFor, decodeBeast2For, diffFor, none, some, variant, type ValueTypeOf,
     type option,
 } from "@elaraai/east";
+import { Ruled, ruled } from "../functions.test-utils.js";
 import {
     diffOptimisePatch, isOptimiseDiff, landOptimisePatches, mergeOptimiseDiffs, opKey, opKeyUnder, optimiseIdOf, optimiseLandedCounts, optimisePlacementOps,
     recordOptimiseRun, scheduleOptimiseRecorder, type OptimiseDiff,
@@ -89,6 +90,13 @@ describe("diffOptimisePatch", () => {
         expect([none_.changes, none_.ops.size, none_.counts]).toEqual([[], 0, { added: 0, changed: 0, removed: 0 }]);
         const same = landed(diffOptimisePatch("duty", Rows, byId, diff(rows([]), rows([["a", { task: "Pick", hours: 8n }]])), holds));
         expect(same.changes).toEqual([]);
+    });
+
+    test("another function for a row the page holds is a change, and the same one made again no edit (#2165)", () => {
+        const Rules = DictType(StringType, Ruled);
+        const added = (n: bigint) => variant("patch", new SortedMap([["a", variant("insert", ruled(n))]], compareFor(StringType)));
+        const counts = (n: bigint) => landed(diffOptimisePatch("rule", Rules, byId, added(n), holding(new Map([["a", ruled(1n)]])))).counts;
+        expect([counts(2n), counts(1n)]).toEqual([{ added: 0, changed: 1, removed: 0 }, { added: 0, changed: 0, removed: 0 }]);
     });
 
     test("a row the answer updates or deletes that the page does not hold is named, to be read by its key first (rule 8); an insert needs none", () => {

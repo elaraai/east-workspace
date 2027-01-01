@@ -113,6 +113,7 @@ def _freeze_platform() -> list:
         ArrayType,
         DictType,
         FloatType,
+        FunctionType,
         IntegerType,
         MatrixType,
         RefType,
@@ -130,6 +131,7 @@ def _freeze_platform() -> list:
         "freezeRef": RefType(IntegerType),
         "freezeVector": VectorType(FloatType),
         "freezeMatrix": MatrixType(IntegerType),
+        "freezeFunction": FunctionType([], IntegerType),
     }
 
     def impl_for(east_type):

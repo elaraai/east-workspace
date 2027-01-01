@@ -208,8 +208,9 @@ static void resolve(IRNode *node, RChain *chain)
         node->data.function.scope = scope;
         /* Closed until a read inside passes its call frame (lookup). A
          * capture the IR declares keeps it open whatever the body reads: the
-         * beast2 encoder writes a closure's declared captures from its frame.
-         * Unscoped, every read passes it. */
+         * beast2 encoder writes a closure's declared captures from its frame,
+         * and a patch compares them there (values.c, captured). Unscoped, every
+         * read passes it. */
         node->data.function.closed = node->data.function.num_captures == 0;
         RChain inner = {scope, chain, node};
         resolve(node->data.function.body, &inner);

@@ -5,8 +5,8 @@
 
 import { equalFor } from "./comparison.js";
 import { isVariant, variant } from "./containers/variant.js";
-import { IRType, type IR } from "./ir.js";
-import { UNKNOWN_LOC_ID } from "./location.js";
+import type { IR, IRLabel, ValueIR, VariableIR } from "./ir.js";
+import { LiteralValueType, type LiteralValue } from "./type_of_type.js";
 
 /**
  * The IR with every `loc_id` — each node's, each loop label's, each variable's —
@@ -53,27 +53,78 @@ export function mapLocIds(ir: IR, f: (id: bigint) => bigint): IR {
   return node(ir);
 }
 
-/** Structural IR equality, built on first use. */
-let equalIR: ((a: IR, b: IR) => boolean) | undefined;
+/** The names declared so far where two programs are compared, each as the two spell it, the innermost last. */
+type Names = (readonly [a: string, b: string])[];
+
+/** Whether two names stand for one variable, or one loop: the innermost that either names is the other's too. */
+function named(names: Names, x: string, y: string): boolean {
+  for (let i = names.length - 1; i >= 0; i--) {
+    const [a, b] = names[i]!;
+    if (a === x || b === y) return a === x && b === y;
+  }
+  return x === y;
+}
 
 /**
- * Whether two IRs are one program: the same but for where each was written.
+ * What is read of each node that declares a name, and of a `Match`'s case, in
+ * the order the names come into scope, with what each declares. What a nested
+ * function captures is what its body reads, and is not read a second time.
+ */
+const DECLARING: Readonly<Record<string, readonly (readonly [field: string, declares?: "variable" | "loop"])[]>> = {
+  Let: [["value"], ["variable", "variable"]],
+  Function: [["parameters", "variable"], ["body"]],
+  AsyncFunction: [["parameters", "variable"], ["body"]],
+  TryCatch: [["try_body"], ["finally_body"], ["message", "variable"], ["stack", "variable"], ["catch_body"]],
+  While: [["predicate"], ["label", "loop"], ["body"]],
+  ForArray: [["array"], ["label", "loop"], ["key", "variable"], ["value", "variable"], ["body"]],
+  ForSet: [["set"], ["label", "loop"], ["key", "variable"], ["body"]],
+  ForDict: [["dict"], ["label", "loop"], ["key", "variable"], ["value", "variable"], ["body"]],
+  case: [["case"], ["variable", "variable"], ["body"]],
+};
+
+/** What a node carries beside its program: where it was written, and what the analysis of a compiled one found (`AnalyzedIR`). */
+const BESIDE: ReadonlySet<string> = new Set(["type", "loc_id", "isAsync"]);
+
+/** For a list in a type, the last that it was found equal to: the nodes of a program share the lists of their types, and so do the functions of one file. */
+const equalLists = new WeakMap<object, object>();
+
+/** Whether two types are one to the letter, as the C runtime compares them: a recursive type's number, and its body too. */
+function sameType(x: unknown, y: unknown): boolean {
+  if (x === y) return true;
+  if (x === null || y === null || typeof x !== "object" || typeof y !== "object") return false;
+  if (isVariant(x)) return x.type === (y as variant).type && sameType(x.value, (y as variant).value);
+  if (!Array.isArray(x)) return Object.keys(x).every((key) => sameType((x as Record<string, unknown>)[key], (y as Record<string, unknown>)[key]));
+  if (equalLists.get(x) === y) return true;
+  if (x.length !== (y as unknown[]).length || !x.every((part, i) => sameType(part, (y as unknown[])[i]))) return false;
+  equalLists.set(x, y);
+  return true;
+}
+
+/** Equality of the literals an IR holds, built on first use. */
+let equalLiteral: ((a: LiteralValue, b: LiteralValue) => boolean) | undefined;
+
+/**
+ * Whether two IRs are one program: the same but for where each was written and
+ * for what its variables and loops are named.
  *
  * @remarks
  * Every node of an IR names where it was written, so a function built from the
  * same source lines moved down their file, or by another release of a library
  * that builds it, is another IR, encodes to other bytes and has another hash.
- * This says whether it does the same: every node, name, type and literal
- * agrees, and no location is compared.
+ * And East names a variable by what it stands beside: one function is
+ * `x => x + row` in one program and `x => x + row_2` in another. This says
+ * whether the two do the same: every node, type and literal agrees, each
+ * variable stands where the other's does, and no location is compared, nor
+ * whether a variable is marked as captured, which only some builders write.
  *
  * It compares what the IRs say and not what they compute: two ways of writing
- * one result are two programs, and so is one whose variable is renamed. A
- * function held as a literal's value keeps its own locations, and is compared
- * with them.
+ * one result are two programs. The variables two functions capture correspond
+ * in the order that each lists them in. The C runtime asks the same of two
+ * functions (`east_ir_same`).
  *
  * @param a - An IR
  * @param b - Another
- * @returns `true` when the two differ in their locations alone, or in nothing
+ * @returns `true` when the two differ in their locations and names alone, or in nothing
  *
  * @example
  * ```ts
@@ -86,7 +137,54 @@ let equalIR: ((a: IR, b: IR) => boolean) | undefined;
  */
 export function isSameProgram(a: IR, b: IR): boolean {
   if (a === b) return true;
-  equalIR ??= equalFor(IRType) as (a: IR, b: IR) => boolean;
-  const unplaced = (ir: IR): IR => mapLocIds(ir, () => UNKNOWN_LOC_ID);
-  return equalIR(unplaced(a), unplaced(b));
+  const variables: Names = [];
+  const loops: Names = [];
+
+  const each = <T>(xs: readonly T[], ys: readonly T[], same: (x: T, y: T) => boolean): boolean =>
+    xs.length === ys.length && xs.every((x, i) => same(x, ys[i]!));
+  const declare = (x: VariableIR, y: VariableIR): boolean => variables.push([x.value.name, y.value.name]) > 0
+    && x.value.mutable === y.value.mutable && sameType(x.value.type, y.value.type);
+
+  // What a node or a struct in one holds, by its fields
+  const holds = (declaring: (typeof DECLARING)[string] | undefined, x: object, y: object): boolean => {
+    const p = x as Record<string, unknown>;
+    const q = y as Record<string, unknown>;
+    if (declaring === undefined) {
+      return Object.keys(p).every((key) => BESIDE.has(key)
+        || (key === "type_parameters" ? sameType(p[key], q[key])
+          : key === "label" ? named(loops, (p[key] as IRLabel).name, (q[key] as IRLabel).name)
+            : key === "statements" ? each(p[key] as IR[], q[key] as IR[], node) : part(p[key], q[key])));
+    }
+    return declaring.every(([key, declares]) => {
+      if (declares === undefined) return part(p[key], q[key]);
+      if (declares === "loop") return loops.push([(p[key] as IRLabel).name, (q[key] as IRLabel).name]) > 0;
+      return Array.isArray(p[key]) ? each(p[key] as VariableIR[], q[key] as VariableIR[], declare) : declare(p[key] as VariableIR, q[key] as VariableIR);
+    });
+  };
+  // What a field holds: a variable declared in it ends with it
+  const part = (x: unknown, y: unknown): boolean => {
+    if (Array.isArray(x)) return each(x, y as unknown[], part);
+    if (x === null || typeof x !== "object") return x === y;
+    const outer = variables.length;
+    const same = isVariant(x) ? node(x as IR, y as IR) : holds("variable" in x ? DECLARING["case"] : undefined, x, y as object);
+    variables.length = outer;
+    return same;
+  };
+  const node = (x: IR, y: IR): boolean => {
+    if (x.type !== y.type || !sameType(x.value.type, y.value.type)) return false;
+    if (x.type === "Variable") return named(variables, x.value.name, (y as VariableIR).value.name);
+    if (x.type === "Value") return (equalLiteral ??= equalFor(LiteralValueType))(x.value.value, (y as ValueIR).value.value);
+    const outer = variables.length;
+    const around = loops.length;
+    const same = holds(DECLARING[x.type], x.value, y.value);
+    // Every node ends the scope of what is declared in it, but a `Let`, which hands its variable on to the next statement
+    if (x.type !== "Let") variables.length = outer;
+    loops.length = around;
+    return same;
+  };
+
+  // What a function captures is declared outside it
+  if ((a.type === "Function" || a.type === "AsyncFunction") && a.type === b.type
+    && !each(a.value.captures, (b as typeof a).value.captures, declare)) return false;
+  return node(a, b);
 }

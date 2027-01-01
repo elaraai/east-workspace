@@ -48,9 +48,11 @@ export function getContextValue(ctx: RuntimeContext, name: string): ContextValue
 }
 
 /** Assigns a variable: every assignment of a program goes through here. It is changed in the box that holds it,
- *  which each function that captured it reads too. */
-export function assignVariable(ctx: RuntimeContext, name: string, value: unknown): void {
-  getContextValue(ctx, name).value = value;
+ *  which each function that captured it reads too; a frozen decode froze the boxes of the functions it read. */
+export function assignVariable(ctx: RuntimeContext, name: string, value: unknown, loc_id: bigint, source_map: SourceMap | null): void {
+  const box = getContextValue(ctx, name);
+  if (Object.isFrozen(box)) throw new EastError(FROZEN_FUNCTION_MESSAGE, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+  box.value = value;
 }
 
 // =============================================================================
@@ -59,6 +61,10 @@ export function assignVariable(ctx: RuntimeContext, name: string, value: unknown
  * and Python runtimes (compliance-tested), so a body that mutates a frozen
  * task input fails the same way everywhere. */
 export const FROZEN_MESSAGE = "cannot mutate a frozen value (task inputs are immutable) — copy first";
+
+/** @internal The error of an assignment to a variable that a frozen function
+ * captured — identical across the runtimes, as {@link FROZEN_MESSAGE} is. */
+export const FROZEN_FUNCTION_MESSAGE = "cannot assign a variable that a frozen function captured (task inputs are immutable)";
 
 /** @internal The error an East call nested too deeply raises — identical
  * across the TS, C and Python runtimes (compliance-tested), so runaway

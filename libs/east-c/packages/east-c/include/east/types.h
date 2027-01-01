@@ -69,6 +69,8 @@ struct EastType {
     // Memo for east_type_can_cycle(): 0 = unknown (zero-init), 1 = no, 2 = yes.
     // Types are interned/immortal, so the answer is computed once per type.
     uint8_t gc_can_cycle;
+    // The same for east_type_holds_function().
+    uint8_t holds_function;
     union {
         // Array, Set, Ref, Vector, Matrix: element type
         EastType *element;
@@ -215,6 +217,7 @@ bool east_type_can_cycle(EastType *t);
 // Whether a value of this type can hold a function: the type transitively
 // contains a Function or AsyncFunction (TypeScript's !isDataTypeValue). A
 // NULL type, or a recursive wrapper whose node is not yet set, holds none.
+// Memoised on the type, as east_type_can_cycle is.
 bool east_type_holds_function(EastType *t);
 
 // Printing: writes the type into `buf`, cut short to fit and always

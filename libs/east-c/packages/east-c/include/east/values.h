@@ -68,6 +68,8 @@ struct btree;
  * Python runtimes (compliance-tested). */
 #define EAST_FROZEN_MUTATION_MSG                                                                   \
     "cannot mutate a frozen value (task inputs are immutable) — copy first"
+#define EAST_FROZEN_FUNCTION_MSG                                                                   \
+    "cannot assign a variable that a frozen function captured (task inputs are immutable)"
 
 /*
  * A value is allocated in a size class chosen by its kind, not at one uniform
@@ -676,6 +678,11 @@ void east_compiled_fn_free(EastCompiledFn *fn);
 // Comparison
 bool east_value_equal(EastValue *a, EastValue *b);
 int east_value_compare(EastValue *a, EastValue *b);
+// Whether a value is unchanged, as a patch asks it of a type that can hold a
+// function (TypeScript's `unchangedFor`): equal, but that two functions are the
+// same only where their programs are, wherever each was written, and what they
+// captured is unchanged. A host's function is the same only as itself.
+bool east_value_unchanged(EastValue *a, EastValue *b);
 
 // Printing: writes `v` into `buf`, cut short to fit and always NUL-terminated
 // (nothing is written when buf_size is 0), and returns the characters

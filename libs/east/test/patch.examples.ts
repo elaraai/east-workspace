@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from "@elaraai/east";
+import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from "@elaraai/east";
 
 // ---------------------------------------------------------------------------
 // Primitives - East.diff
@@ -77,6 +77,28 @@ export const patchStringRoundTrip = example({
     }),
     inputs: [],
     returns: "hello",
+});
+
+// ---------------------------------------------------------------------------
+// Functions
+// ---------------------------------------------------------------------------
+
+export const patchApplyFunction = example({
+    keywords: ["patch", "diff", "applyPatch", "function", "FunctionType", "struct", "row", "rule"],
+    description: "Diff and apply a change of a struct's function: another function is a replacement, as another number is",
+    fn: East.function([], FloatType, ($) => {
+        const RuleType = FunctionType([FloatType], FloatType);
+        const RowType = StructType({ name: StringType, price: RuleType });
+        const standard = $.const(East.function([FloatType], FloatType, (_$, hours) => hours.multiply(50.0)));
+        const weekend = $.const(East.function([FloatType], FloatType, (_$, hours) => hours.multiply(75.0)));
+        const before = $.const({ name: "Press 1", price: standard }, RowType);
+        const after = $.const({ name: "Press 1", price: weekend }, RowType);
+        const patch = $.const(East.diff(before, after));
+        const result = $.const(East.applyPatch(before, patch));
+        return result.price(8.0);
+    }),
+    inputs: [],
+    returns: 600.0,
 });
 
 // ---------------------------------------------------------------------------

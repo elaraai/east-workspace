@@ -126,7 +126,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faXmark } from "@fortawesome/free-solid-svg-icons";
 import {
     ArrayType, BooleanType, DateTimeType, FloatType, IntegerType, NullType, SetType, StringType,
-    SortedSet, compareFor, defaultValue, equalFor, fromEastTypeValue, isTypeEqual, isVariant, none, parseFor, printFor, some, variant,
+    SortedSet, compareFor, defaultValue, equalFor, fromEastTypeValue, isTypeEqual, isVariant, none, parseFor, printFor, some, unchangedFor, variant,
     type EastType, type StructType, type ValueTypeOf, type VariantType, type option,
 } from "@elaraai/east";
 import {
@@ -845,13 +845,13 @@ const FieldRow = memo(function FieldRow({
     const type = useMemo(() => fromEastTypeValue(spec.type) as EastType, [spec.type]);
     // Two values of the field, either of them none yet (a draft's field not given).
     const same = useMemo(() => {
-        const equal = equalFor(type);
+        const equal = unchangedFor(type);
         return (a: unknown, b: unknown) => (a === undefined || b === undefined ? a === b : equal(a, b));
     }, [type]);
     // An Option's input edits its value's type; `none` is no value.
     const inner = useMemo(() => (spec.optional && type.type === "Variant" ? (type.cases as Record<string, EastType>)["some"]! : type), [spec.optional, type]);
     // Two values of what the input edits: a line's choice against the value the field holds.
-    const sameInner = useMemo(() => equalFor(inner), [inner]);
+    const sameInner = useMemo(() => unchangedFor(inner), [inner]);
     const rawHeld = spec.optional ? getSomeorUndefined(current as option<unknown>) : current;
     const rawBaseHeld = spec.optional ? getSomeorUndefined(base as option<unknown>) : base;
     const held = rawHeld === null && !isTypeEqual(inner, NullType) ? undefined : rawHeld;

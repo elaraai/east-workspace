@@ -1,10 +1,10 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1557,
+    "totalEntries": 1558,
     "totalFiles": 278,
     "packages": {
-      "east": 609,
+      "east": 610,
       "east-node-std": 62,
       "east-node-io": 63,
       "east-py-datascience": 79,
@@ -15736,7 +15736,7 @@
         "identical"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -15770,7 +15770,7 @@
         "changed"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -15804,7 +15804,7 @@
         "replace"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -15839,7 +15839,7 @@
         "reverse"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -15877,7 +15877,7 @@
         "round-trip"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -15900,6 +15900,46 @@
       ]
     },
     {
+      "id": "east:patch.examples.ts:patchApplyFunction",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/patch.examples.ts",
+      "suite": "Functions",
+      "test": "Diff and apply a change of a struct's function: another function is a replacement, as another number is",
+      "keywords": [
+        "patch",
+        "diff",
+        "applyPatch",
+        "function",
+        "FunctionType",
+        "struct",
+        "row",
+        "rule"
+      ],
+      "imports": [
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[{\"type\":\"Float\",\"value\":null}],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"name\":\"standard\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"5#variable/Variable/type/Function/inputs\"},\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"name\":\"hours\",\"mutable\":false,\"captured\":false}}],\"body\":{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"FloatMultiply\",\"type_parameters\":[],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"name\":\"hours\",\"mutable\":false,\"captured\":false}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":50}}}]}}}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"7#0/Let/variable/Variable/type/Function/inputs\"},\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"name\":\"weekend\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"7#0/Let/variable/Variable/type/Function/inputs\"},\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"name\":\"hours\",\"mutable\":false,\"captured\":false}}],\"body\":{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"FloatMultiply\",\"type_parameters\":[],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"name\":\"hours\",\"mutable\":false,\"captured\":false}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":75}}}]}}}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":[{\"name\":\"name\",\"type\":{\"type\":\"String\",\"value\":null}},{\"name\":\"price\",\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"10#0/Let/variable/Variable/type/Function/inputs\"},\"output\":{\"type\":\"Float\",\"value\":null}}}}]},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Struct\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"4#variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"fields\":[{\"name\":\"name\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"Press 1\"}}}},{\"name\":\"price\",\"value\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"11#0/Let/variable/Variable/type/Function/inputs\"},\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"name\":\"standard\",\"mutable\":false,\"captured\":false}}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#2/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Struct\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#2/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"fields\":[{\"name\":\"name\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"Press 1\"}}}},{\"name\":\"price\",\"value\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"11#0/Let/variable/Variable/type/Function/inputs\"},\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"name\":\"weekend\",\"mutable\":false,\"captured\":false}}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"patch\",\"type\":{\"type\":\"Struct\",\"value\":[{\"name\":\"name\",\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"replace\",\"type\":{\"type\":\"Struct\",\"value\":[{\"name\":\"before\",\"type\":{\"type\":\"String\",\"value\":null}},{\"name\":\"after\",\"type\":{\"type\":\"String\",\"value\":null}}]}},{\"name\":\"unchanged\",\"type\":{\"type\":\"Null\",\"value\":null}}]}},{\"name\":\"price\",\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"replace\",\"type\":{\"type\":\"Struct\",\"value\":[{\"name\":\"before\",\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"19#0/Let/variable/Variable/type/Function/inputs\"},\"output\":{\"type\":\"Float\",\"value\":null}}}},{\"name\":\"after\",\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"19#0/Let/variable/Variable/type/Function/inputs\"},\"output\":{\"type\":\"Float\",\"value\":null}}}}]}},{\"name\":\"unchanged\",\"type\":{\"type\":\"Null\",\"value\":null}}]}}]}},{\"name\":\"replace\",\"type\":{\"type\":\"Struct\",\"value\":[{\"name\":\"before\",\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"12#2/Let/variable/Variable/type/Struct\"}}},{\"name\":\"after\",\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"12#2/Let/variable/Variable/type/Struct\"}}}]}},{\"name\":\"unchanged\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"name\":\"patch\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":{\"$ref\":\"4#variable/Variable/type/Variant\"}},\"loc_id\":\"0\",\"builtin\":\"Diff\",\"type_parameters\":[{\"type\":\"Struct\",\"value\":{\"$ref\":\"7#2/Let/variable/Variable/type/Struct\"}},{\"type\":\"Variant\",\"value\":{\"$ref\":\"5#variable/Variable/type/Variant\"}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"9#2/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"9#2/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#2/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"result\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#2/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"builtin\":\"ApplyPatch\",\"type_parameters\":[{\"type\":\"Struct\",\"value\":{\"$ref\":\"7#2/Let/variable/Variable/type/Struct\"}},{\"type\":\"Variant\",\"value\":{\"$ref\":\"7#4/Let/variable/Variable/type/Variant\"}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"9#2/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":{\"$ref\":\"9#4/Let/variable/Variable/type/Variant\"}},\"loc_id\":\"0\",\"name\":\"patch\",\"mutable\":false,\"captured\":false}}]}}}},{\"type\":\"Call\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"function\":{\"type\":\"GetField\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"7#0/Let/variable/Variable/type/Function/inputs\"},\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"field\":\"price\",\"struct\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"8#2/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"result\",\"mutable\":false,\"captured\":false}}}},\"arguments\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":8}}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, FloatType, StringType, StructType, FunctionType } from \"@elaraai/east\";\n\nexport const patchApplyFunction = East.function([], FloatType, ($) => {\n  const standard = $.const(East.function([FloatType], FloatType, ($, hours) => hours.multiply(50)));\n  const weekend = $.const(East.function([FloatType], FloatType, ($, hours) => hours.multiply(75)));\n  const before = $.const(\n    { name: \"Press 1\", price: standard },\n    StructType({ name: StringType, price: FunctionType([FloatType], FloatType) }),\n  );\n  const after = $.const(\n    { name: \"Press 1\", price: weekend },\n    StructType({ name: StringType, price: FunctionType([FloatType], FloatType) }),\n  );\n  const patch = $.const(East.diff(before, after));\n  const result = $.const(East.applyPatch(before, patch));\n  return result.price(8);\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, NullType, FloatType, StringType, StructType, VariantType, FunctionType\n\n@East.function([], FloatType)\ndef patchApplyFunction(b):\n    standard = b.const(East.function([FloatType], FloatType, lambda b, hours: (hours * 50.0)))\n    weekend = b.const(East.function([FloatType], FloatType, lambda b, hours: (hours * 75.0)))\n    before = b.const(\n        {'name': 'Press 1', 'price': standard},\n        StructType([('name', StringType), ('price', FunctionType([FloatType], FloatType))]),\n    )\n    after = b.const(\n        {'name': 'Press 1', 'price': weekend},\n        StructType([('name', StringType), ('price', FunctionType([FloatType], FloatType))]),\n    )\n    patch = b.const(\n        East.diff(\n            StructType([('name', StringType), ('price', FunctionType([FloatType], FloatType))]),\n            before,\n            after,\n        ),\n    )\n    result = b.const(\n        East.apply_patch(\n            StructType([('name', StringType), ('price', FunctionType([FloatType], FloatType))]),\n            before,\n            patch,\n        ),\n    )\n    return result.price(8.0)\n",
+      "signature": {
+        "inputs": [],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "600",
+      "builtins": [
+        "ApplyPatch",
+        "Diff",
+        "FloatMultiply"
+      ]
+    },
+    {
       "id": "east:patch.examples.ts:patchDiffArrayInsert",
       "skill": "east",
       "package": "east",
@@ -15914,7 +15954,7 @@
         "ArrayType"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -15948,7 +15988,7 @@
         "ArrayType"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -15985,7 +16025,7 @@
         "restore"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16026,7 +16066,7 @@
         "linear"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16068,7 +16108,7 @@
         "shortest edit script"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16107,7 +16147,7 @@
         "insert"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16141,7 +16181,7 @@
         "SetType"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16178,7 +16218,7 @@
         "insert"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16212,7 +16252,7 @@
         "DictType"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16249,7 +16289,7 @@
         "field"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16283,7 +16323,7 @@
         "StructType"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16319,7 +16359,7 @@
         "same case"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16355,7 +16395,7 @@
         "replace"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16389,7 +16429,7 @@
         "VariantType"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16424,7 +16464,7 @@
         "combine"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16460,7 +16500,7 @@
         "identity"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16496,7 +16536,7 @@
         "identity"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16534,7 +16574,7 @@
         "array"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",
@@ -16573,7 +16613,7 @@
         "round-trip"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
+        "import { East, IntegerType, FloatType, StringType, BooleanType, ArrayType, SetType, DictType, StructType, VariantType, FunctionType, PatchType, variant, SortedSet, example } from \"@elaraai/east\";"
       ],
       "languages": [
         "typescript",

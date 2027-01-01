@@ -28,9 +28,9 @@ export type Beast2DecodeOptions = {
   /** Decode the value frozen: every container, struct, variant and scalar
    *  wrapper is deeply immutable from construction (no post-walk), mutating
    *  builtins throw, and frozen collections compare as value types under
-   *  `Is`. This is how runners decode task inputs. Captured values inside
-   *  decoded Function values stay mutable — a closure owns its own state.
-   *  Defaults to `false`. */
+   *  `Is`. This is how runners decode task inputs. What a decoded function
+   *  captured is frozen with it: one that assigns a variable it captured
+   *  throws. Defaults to `false`. */
   frozen?: boolean;
   /** What the decode reads and builds at most, for a reader of a blob someone
    *  else wrote ({@link Beast2DecodeLimits}). A decode given none reads every

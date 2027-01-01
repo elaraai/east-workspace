@@ -14,7 +14,9 @@
  * same patches libs/east/test/patch.spec.ts pins on every runtime, so this
  * gate fails here, with the count, before the compliance run would.
  */
+#include <east/compiler.h>
 #include <east/east.h>
+#include <east/type_of_type.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -367,8 +369,153 @@ static void test_the_bound(void)
     }
 }
 
+#define INT "{\"type\":\"Integer\",\"value\":null}"
+/* A list of itself */
+#define LIST                                                                                       \
+    "{\"type\":\"Recursive\",\"value\":{\"type\":\"wrapper\",\"value\":{\"id\":\"1\",\"inner\":"   \
+    "{\"type\":\"Array\",\"value\":{\"type\":\"Recursive\",\"value\":{\"type\":\"ref\","           \
+    "\"value\":\"1\"}}}}}}"
+/* () => 1, which captures one */
+#define CLOSURE                                                                                    \
+    "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],"  \
+    "\"output\":" INT "}},\"loc_id\":\"0\",\"captures\":[{\"type\":\"Variable\",\"value\":{"       \
+    "\"type\":" LIST ",\"loc_id\":\"0\",\"name\":\"held\",\"mutable\":false,\"captured\":true}}]," \
+    "\"parameters\":[],\"body\":{\"type\":\"Value\",\"value\":{\"type\":" INT                      \
+    ",\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"1\"}}}}}"
+
+/* `count` functions of one program, which captured a list of `from` empty
+ * lists, of from + 1, and so on. */
+static EastValue *closures(size_t from, size_t count)
+{
+    EastValue *program = east_json_decode(CLOSURE, east_ir_type);
+    CHECK(program != NULL, "the closure's program does not decode");
+    EastValue *out = east_array_new(NULL);
+    for (size_t n = from; program && n < from + count; n++) {
+        EastValue *held = east_array_new(NULL), *empty = east_array_new(NULL);
+        for (size_t i = 0; i < n; i++)
+            east_array_push(held, empty);
+        EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));
+        fn->source_ir = program;
+        east_value_retain(program);
+        fn->captures = env_new(NULL);
+        env_set(fn->captures, "held", held);
+        EastValue *made = east_function_value(fn);
+        east_array_push(out, made);
+        east_value_release(made);
+        east_value_release(held);
+        east_value_release(empty);
+    }
+    east_value_release(program);
+    return out;
+}
+
+/* What a function captured is compared as the value that it is. Its type is in
+ * the program: read for each comparison it took most of the time of two lists
+ * of functions, and a recursive one stayed in memory for each (#2165). */
+static void test_captured(BuiltinRegistry *builtins)
+{
+    EastType *t = east_array_type(east_function_type(NULL, 0, &east_integer_type));
+    EastType *tps[2] = {t, t};
+    BuiltinImpl diff = builtin_registry_get(builtins, "Diff", tps, 2);
+    EastValue *args[2] = {closures(0, 40), closures(1, 40)};
+    size_t compares = east_diff_array_compares(), types = east_type_compares();
+    EastValue *patch = diff(args, 2);
+    compares = east_diff_array_compares() - compares;
+    CHECK(east_type_compares() == types, "%zu comparisons of functions read %zu types", compares,
+          east_type_compares() - types);
+    EastValue *ops = patch ? patch->data.variant.value : NULL;
+    bool moved = ops && east_array_len(ops) == 2;
+    for (size_t i = 0; moved && i < 2; i++) {
+        EastValue *entry = east_array_get(ops, i);
+        EastValue *op = east_struct_get_field(entry, "operation");
+        moved = strcmp(east_variant_case_name(op), i ? "insert" : "delete") == 0 &&
+                int_of(east_struct_get_field(entry, "key")) == (i ? 39 : 0);
+    }
+    CHECK(moved, "a list of functions shifted by one is not a delete and an insert");
+    east_value_release(patch);
+
+    /* And in a Ref */
+    EastType *ref_t = east_ref_type(t->data.element);
+    EastType *ref_tps[2] = {ref_t, ref_t};
+    EastValue *refs[2] = {east_ref_new(east_array_get(args[0], 0)),
+                          east_ref_new(east_array_get(args[1], 0))};
+    patch = builtin_registry_get(builtins, "Diff", ref_tps, 2)(refs, 2);
+    CHECK(patch && strcmp(east_variant_case_name(patch), "unchanged") != 0,
+          "another function in a Ref is unchanged");
+    east_value_release(patch);
+    for (size_t i = 0; i < 2; i++) {
+        east_value_release(refs[i]);
+        east_value_release(args[i]);
+    }
+}
+
+/* Two functions without a program are equal, as `==` holds every two, and
+ * never the same. */
+static void test_no_program(void)
+{
+    EastValue *one = east_function_value(calloc(1, sizeof(EastCompiledFn)));
+    EastValue *two = east_function_value(calloc(1, sizeof(EastCompiledFn)));
+    CHECK(east_value_equal(one, two), "two functions without a program are not equal");
+    CHECK(!east_value_unchanged(one, two), "two functions without a program are the same");
+    east_value_release(one);
+    east_value_release(two);
+}
+
+/* Whether a type holds a function is kept on it only once its node is set. */
+static void test_holds_function(void)
+{
+    EastType *t = east_recursive_type_new();
+    CHECK(!east_type_holds_function(t), "a recursive type without its node holds a function");
+    east_recursive_type_set(t, east_array_type(east_function_type(NULL, 0, &east_integer_type)));
+    CHECK(east_type_holds_function(t), "what a type held before its node was set is kept");
+}
+
+/* A node of a program; takes the references to its fields over. */
+static EastValue *node(const char *tag, size_t n, const char **names, EastValue **fields)
+{
+    EastValue *held = east_struct_new(names, fields, n, NULL);
+    for (size_t i = 0; i < n; i++)
+        east_value_release(fields[i]);
+    EastValue *out = east_variant_new(tag, held, NULL);
+    east_value_release(held);
+    return out;
+}
+
+/* A function whose program nests 200,000 nodes around a number; its nodes say
+ * that they were written from line `at` on. */
+static EastValue *nested(int64_t number, int64_t at)
+{
+    EastValue *type = east_variant_new("Null", &east_null_value, NULL);
+    EastValue *integer = east_integer(number);
+    EastValue *body = east_variant_new("Integer", integer, NULL);
+    for (size_t i = 0; i <= 200000; i++) {
+        east_value_retain(type);
+        body = node(i ? "As" : "Value", 3, (const char *[]){"type", "loc_id", "value"},
+                    (EastValue *[]){type, east_integer(at++), body});
+    }
+    EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));
+    fn->captures = env_new(NULL);
+    fn->source_ir = node(
+        "Function", 5, (const char *[]){"type", "loc_id", "captures", "parameters", "body"},
+        (EastValue *[]){type, east_integer(at), east_array_new(NULL), east_array_new(NULL), body});
+    east_value_release(integer);
+    return east_function_value(fn);
+}
+
+/* Two programs are compared however deep they nest. */
+static void test_nested(void)
+{
+    EastValue *one = nested(1, 1), *again = nested(1, 7), *two = nested(2, 1);
+    CHECK(east_value_unchanged(one, again), "one deep program, written twice, is not the same");
+    CHECK(!east_value_unchanged(one, two), "two deep programs are the same");
+    east_value_release(one);
+    east_value_release(again);
+    east_value_release(two);
+}
+
 int main(void)
 {
+    east_type_of_type_init();
     BuiltinRegistry *builtins = builtin_registry_new();
     east_register_all_builtins(builtins);
     /* [T, P], as Diff and ApplyPatch take them. P only stamps Diff's result
@@ -386,6 +533,10 @@ int main(void)
     test_small_edits();
     test_shift_and_tie();
     test_the_bound();
+    test_captured(builtins);
+    test_no_program();
+    test_holds_function();
+    test_nested();
 
     builtin_registry_free(builtins);
     east_type_registry_clear();

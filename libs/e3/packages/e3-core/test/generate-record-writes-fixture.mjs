@@ -5,14 +5,17 @@
 
 /*
  * Writes what a released e3 made of a fixed list of writes to its records,
- * which every later e3 makes again and is held to, hash for hash. There are two
- * lists:
+ * which every later e3 makes again and is held to, hash for hash. There are
+ * three lists:
  *
  * - `writes`, whose rows and patches are `record-writes.mjs`'s
  *   (`src/record-writes-over-release.spec.ts`, #1990). Its records are declared
  *   here, each index and mutation as the release's SDK takes them.
  * - `edits`, whose package, edits and loads are `record-edits.mjs`'s
  *   (`src/record-edits-over-release.spec.ts`, #2100).
+ * - `functions`, a record whose index makes a function from each row, whose
+ *   writes its spec holds to being committed
+ *   (`src/record-functions.spec.ts`, #2165): its package alone.
  *
  * Of each it writes, by its name:
  *
@@ -41,7 +44,9 @@
  * apply decodes each segment an operation lands in whole. `edits` is 1.0.147's,
  * run with `edits` in place of `writes` and `@elaraai/east-c-cli` beside the
  * packages above: the last release whose program of an edit or a load was one
- * function, which held every row it wrote.
+ * function, which held every row it wrote. `functions` is 1.0.147's too: the last
+ * whose programs asked `==` whether a row, or what an index carries of it,
+ * changed.
  */
 
 import { createRequire } from 'node:module';
@@ -53,8 +58,8 @@ import { answersOf, editedRecords, editsPackage } from './record-edits.mjs';
 import { indexesOf, recordsOf, writeRecord } from './record-writes.mjs';
 
 const [given, list] = process.argv.slice(2);
-if (given === undefined || (list !== 'writes' && list !== 'edits')) {
-  throw new Error('usage: generate-record-writes-fixture.mjs <the directory the release is installed in> <writes|edits>');
+if (given === undefined || (list !== 'writes' && list !== 'edits' && list !== 'functions')) {
+  throw new Error('usage: generate-record-writes-fixture.mjs <the directory the release is installed in> <writes|edits|functions>');
 }
 const installed = resolve(given);
 const require = createRequire(join(installed, 'package.json'));
@@ -66,7 +71,7 @@ for (const name of ['@elaraai/e3', '@elaraai/e3-core', '@elaraai/e3-types']) {
 }
 const east = await load('@elaraai/east');
 east.setLocationCapture(false);
-const { DictType, East, NullType, StringType, variant } = east;
+const { DictType, East, FunctionType, IntegerType, NullType, SortedMap, StringType, StructType, compareFor, variant } = east;
 const { default: e3 } = await load('@elaraai/e3');
 const core = await load('@elaraai/e3-core');
 const types = await load('@elaraai/e3-types');
@@ -106,8 +111,35 @@ function declare({ name, kind, row, key, filled }) {
   });
 }
 
+/** The record of `functions`: rows that hold none, and an index that makes one from each. */
+function made() {
+  const row = StructType({ owner: StringType, rate: IntegerType });
+  const rows = DictType(StringType, row);
+  const edit = e3.mutation.editType(rows);
+  const runner = { runtime: 'east-c', platforms: [] };
+  return e3.record('plain', rows, {
+    initial: () => new SortedMap(['a', 'b', 'c', 'd', 'e'].map((key) => [key, { owner: 'o', rate: 2n }]), compareFor(StringType)),
+    indexes: (index) => ({
+      by_owner: index.on(['owner'], {
+        value: East.function([StringType, row], FunctionType([IntegerType], IntegerType), (_$, _key, held) =>
+          East.function([IntegerType], IntegerType, (_$, x) => x.multiply(held.rate))),
+        runner,
+      }),
+    }),
+    mutations: (mutation) => ({
+      rate: mutation.edit(East.function([rows, StringType, IntegerType, edit], NullType,
+        ($, held, key, rate, emit) => { $(emit.set(key, { ...held.get(key), rate })); }), { runner }),
+      move: mutation.edit(East.function([rows, StringType, StringType, edit], NullType,
+        ($, held, key, owner, emit) => { $(emit.set(key, { ...held.get(key), owner })); }), { runner }),
+    }),
+  });
+}
+
 /** Each list's package, and how each of its records' writes were answered by the e3 they are made with. */
 const LISTS = {
+  functions: {
+    pkg: () => e3.package('functions', '1.0.0', made()),
+  },
   writes: {
     pkg: () => e3.package('record_writes', '1.0.0', ...recordsOf(east).map(declare)),
     answered: async (side) => {
@@ -129,6 +161,10 @@ const { pkg: declared, answered } = LISTS[list];
 const pkg = declared();
 const zip = join(out, `record-${list}.zip`);
 await e3.export(pkg, zip);
+if (answered === undefined) {
+  console.log(`e3 ${types.E3_RELEASE}: a package of ${statSync(zip).size} bytes into ${out}`);
+  process.exit(0);
+}
 
 const dir = mkdtempSync(join(tmpdir(), 'e3-release-'));
 try {

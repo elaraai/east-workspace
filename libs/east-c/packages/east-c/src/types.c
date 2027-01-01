@@ -996,7 +996,9 @@ bool east_type_can_cycle(EastType *t)
 }
 
 /* The walk of east_type_holds_function: `path` the DFS ancestors, whose
- * cycle is already being checked, `done` the nodes explored that hold none. */
+ * cycle is already being checked, `done` the nodes explored that hold none.
+ * What it finds is not kept once `saw_unknown` is set: a wrapper without its
+ * node, or no memory for the path. */
 typedef struct {
     EastType **path;
     size_t path_len;
@@ -1004,11 +1006,15 @@ typedef struct {
     EastType **done;
     size_t done_len;
     size_t done_cap;
+    bool saw_unknown;
 } HoldsFunctionCtx;
 
 static bool type_holds_function_walk(EastType *t, HoldsFunctionCtx *ctx)
 {
-    if (!t) return false;
+    if (!t) {
+        ctx->saw_unknown = true;
+        return false;
+    }
     switch (t->kind) {
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION:
@@ -1028,7 +1034,10 @@ static bool type_holds_function_walk(EastType *t, HoldsFunctionCtx *ctx)
         if (ctx->path[i] == t) return false;
     for (size_t i = 0; i < ctx->done_len; i++)
         if (ctx->done[i] == t) return false;
-    if (!can_cycle_push(&ctx->path, &ctx->path_len, &ctx->path_cap, t)) return false;
+    if (!can_cycle_push(&ctx->path, &ctx->path_len, &ctx->path_cap, t)) {
+        ctx->saw_unknown = true; /* no memory to look: a patch must not call two functions equal */
+        return true;
+    }
     bool result = false;
     switch (t->kind) {
     case EAST_TYPE_ARRAY:
@@ -1059,10 +1068,15 @@ static bool type_holds_function_walk(EastType *t, HoldsFunctionCtx *ctx)
 
 bool east_type_holds_function(EastType *t)
 {
+    if (!t) return false;
+    uint8_t memo = __atomic_load_n(&t->holds_function, __ATOMIC_RELAXED);
+    if (memo) return memo == 2;
     HoldsFunctionCtx ctx = {0};
     bool result = type_holds_function_walk(t, &ctx);
     free(ctx.path);
     free(ctx.done);
+    if (!ctx.saw_unknown) /* as in east_type_can_cycle */
+        __atomic_store_n(&t->holds_function, result ? 2 : 1, __ATOMIC_RELAXED);
     return result;
 }
 

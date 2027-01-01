@@ -109,18 +109,21 @@ static EastValue *replace_after(EastValue *v)
 /*  Equality                                                           */
 /* ================================================================== */
 
-/* Whether two values of a type are equal, as East's `==` holds them. A type
- * whose values can hold themselves (east_type_can_cycle, memoised on the
- * type: a recursive type, or one holding a Ref or a function) is compared by
- * the typed equality that keeps the pairs it has compared, as TypeScript's
- * equalFor does, so two values that loop back on themselves compare rather
- * than recurse until the stack runs out. Any other type is compared by the
- * structural walk, which keeps none and is the quickest: its values close no
- * cycle. A missing type compares structurally. */
+/* Whether a value of a type is unchanged: equal, as East's `==` holds it, and
+ * its functions the same, as TypeScript's unchangedFor says. A type whose
+ * values can hold themselves (east_type_can_cycle, memoised on the type: a
+ * recursive type, or one holding a Ref or a function) is compared by a walk
+ * that keeps the pairs it has compared, so two values that loop back on
+ * themselves compare rather than recurse until the stack runs out: by the
+ * typed equality, or, where it can hold a function, by the walk that looks
+ * into those. Any other type is compared by the structural walk, which keeps
+ * none and is the quickest: its values close no cycle. A missing type compares
+ * structurally. */
 static bool values_equal(EastType *type, EastValue *a, EastValue *b)
 {
-    if (type && east_type_can_cycle(type)) return east_value_equal_for(type, a, b);
-    return east_value_equal(a, b);
+    if (!type || !east_type_can_cycle(type)) return east_value_equal(a, b);
+    return east_type_holds_function(type) ? east_value_unchanged(a, b)
+                                          : east_value_equal_for(type, a, b);
 }
 
 /* ================================================================== */
@@ -195,22 +198,6 @@ static char *printed(EastValue *v, EastType *type)
     return s ? s : strdup("?");
 }
 
-/* Whether a `replace` checks its `before` against the value first. The
- * reference compares for every type but a function, whose values its equality
- * calls equal two by two, so there is nothing to check. A recursive value is
- * checked whole, as its patch replaces it whole. */
-static bool replace_verifies(EastType *type)
-{
-    if (!type) return false;
-    switch (type->kind) {
-    case EAST_TYPE_FUNCTION:
-    case EAST_TYPE_ASYNC_FUNCTION:
-        return false;
-    default:
-        return true;
-    }
-}
-
 /* A `replace` whose `before` is not the value it is applied to. */
 static EastValue *replace_conflict(EastValue *base, EastValue *before, EastType *type)
 {
@@ -230,6 +217,9 @@ static EastValue *replace_conflict(EastValue *base, EastValue *before, EastType 
     case EAST_TYPE_RECURSIVE:
         return apply_conflict(
             "Cannot apply replace - base recursive value does not match expected");
+    case EAST_TYPE_FUNCTION:
+    case EAST_TYPE_ASYNC_FUNCTION:
+        return apply_conflict("Cannot apply replace - base function does not match expected");
     default: {
         char *expected = printed(before, type);
         char *found = printed(base, type);
@@ -1200,7 +1190,7 @@ static EastValue *do_apply(EastValue *base, EastValue *patch, EastType *type)
     if (is_tag(patch, "replace")) {
         /* A replace names the value it replaces; applied to any other it is a
          * conflict, not a write. */
-        if (replace_verifies(type) && !values_equal(type, base, replace_before(patch)))
+        if (type && !values_equal(type, base, replace_before(patch)))
             return replace_conflict(base, replace_before(patch), type);
         EastValue *after = replace_after(patch);
         east_value_retain(after);

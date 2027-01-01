@@ -18,14 +18,16 @@
  * error naming the copy-first remedy; frozen collections (incl. Vector and
  * Matrix) are value types under `Is` while mutable and mixed operands keep
  * identity semantics; `Ref` remains an identity cell; equality, ordering,
- * printing and encoding are identical to the mutable twin.
+ * printing and encoding are identical to the mutable twin. A function is frozen
+ * with what it captured: it runs, and says so where it assigns a variable that
+ * it captured.
  */
 
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 import {
-  East, encodeBeast2For, decodeBeast2For, ref,
-  ArrayType, SetType, DictType, StructType, RefType, VectorType, MatrixType,
-  IntegerType, FloatType, StringType,
+  East, encodeBeast2For, decodeBeast2For, ref, some,
+  ArrayType, SetType, DictType, StructType, RefType, VectorType, MatrixType, OptionType,
+  FunctionType, IntegerType, FloatType, StringType, BlobType,
   type EastType, type ValueTypeOf,
 } from "../src/index.js";
 
@@ -36,6 +38,7 @@ const Table = DictType(StringType, Row);
 const Cell = RefType(IntegerType);
 const Vec = VectorType(FloatType);
 const Mat = MatrixType(IntegerType);
+const Step = FunctionType([], IntegerType);
 
 // The freeze capability, declared per fixture type so every runtime's
 // harness mirrors plain monomorphic signatures.
@@ -45,6 +48,7 @@ const freezeDict = East.platform("freezeDict", [Table], Table);
 const freezeRef = East.platform("freezeRef", [Cell], Cell);
 const freezeVector = East.platform("freezeVector", [Vec], Vec);
 const freezeMatrix = East.platform("freezeMatrix", [Mat], Mat);
+const freezeFunction = East.platform("freezeFunction", [Step], Step);
 
 function freezeVia<T extends EastType>(type: T): (x: ValueTypeOf<T>) => ValueTypeOf<T> {
   const encode = encodeBeast2For(type);
@@ -59,9 +63,49 @@ const extraPlatform = [
   freezeRef.implement(freezeVia(Cell)),
   freezeVector.implement(freezeVia(Vec)),
   freezeMatrix.implement(freezeVia(Mat)),
+  freezeFunction.implement(freezeVia(Step)),
 ];
 
 const FROZEN = /cannot mutate a frozen value/;
+
+/** What a function can capture and then change. */
+const CAPTURED = ["a variable", "an array", "a set", "a dict", "a ref", "a struct's array", "an option's array", "another function"] as const;
+const Holding = StructType({
+  add: FunctionType([IntegerType], IntegerType),
+  /** For each of {@link CAPTURED}, a function that adds one to the one it holds there, and gives the two. */
+  change: DictType(StringType, Step),
+  vector: FunctionType([], Vec),
+});
+const Holdings = DictType(StringType, Holding);
+
+const holding = East.compile(East.function([IntegerType], Holding, ($, one) => {
+  const variable = $.let(one);
+  const inner = $.let(one);
+  const array = $.const([1n], Arr);
+  const set = $.const(new Set(["a"]), Tags);
+  const dict = $.const(new Map([["a", { id: 1n, xs: [] }]]), Table);
+  const cell = $.const(ref(1n), Cell);
+  const row = $.const({ id: 1n, xs: [1.5] }, Row);
+  const option = $.const(some([1n]), OptionType(Arr));
+  const vector = $.const(East.Vector.fromArray([1.5]));
+  const assigns = $.const(East.function([], IntegerType, ($) => { $.assign(inner, inner.add(1n)); return inner; }));
+  const change = $.let(new Map(), DictType(StringType, Step));
+  $(change.insert("a variable", East.function([], IntegerType, ($) => { $.assign(variable, variable.add(1n)); return variable; })));
+  $(change.insert("an array", East.function([], IntegerType, ($) => { $(array.pushLast(2n)); return array.size(); })));
+  $(change.insert("a set", East.function([], IntegerType, ($) => { $(set.insert("b")); return set.size(); })));
+  $(change.insert("a dict", East.function([], IntegerType, ($) => { $(dict.insert("b", { id: 2n, xs: [] })); return dict.size(); })));
+  $(change.insert("a ref", East.function([], IntegerType, ($) => { $(cell.update(one.add(1n))); return cell.get(); })));
+  $(change.insert("a struct's array", East.function([], IntegerType, ($) => { $(row.xs.pushLast(2.5)); return row.xs.size(); })));
+  $(change.insert("an option's array", East.function([], IntegerType, ($) => { $(option.unwrap("some").pushLast(2n)); return option.unwrap("some").size(); })));
+  $(change.insert("another function", East.function([], IntegerType, () => assigns())));
+  return { add: East.function([IntegerType], IntegerType, (_$, x) => x.add(one)), change, vector: East.function([], Vec, () => vector) };
+}), []);
+
+/** One holding, in the bytes of each version that a reader opens. */
+const HOLDING_BYTES = {
+  5: encodeBeast2For(Holdings)(new Map([["a", holding(1n)]])),
+  4: encodeBeast2For(Holdings, { version: 4 })(new Map([["a", holding(1n)]])),
+};
 
 describe("Frozen", (test) => {
   test("frozen array mutations throw; the mutable twin accepts them", $ => {
@@ -113,6 +157,40 @@ describe("Frozen", (test) => {
     $(assert.throws(f.update(East.value(2n)), FROZEN));
     $(assert.equal(f.get(), 1n));
   });
+
+  test("a frozen function reads what it captured, and assigns none of it; the mutable twin does", $ => {
+    // Each made in a block of its own: two functions that share a variable are not under test here.
+    const make = $.const(East.function([IntegerType], StructType({ read: Step, assign: Step }), ($, from) => {
+      const kept = $.let(from);
+      const moved = $.let(from);
+      const read = $.const(East.function([], IntegerType, (_$) => kept));
+      const assign = $.const(East.function([], IntegerType, ($) => { $.assign(moved, 5n); return moved; }));
+      return { read, assign };
+    }));
+    const made = $.const(make(1n));
+    const read = $.const(freezeFunction(made.read));
+    const assign = $.const(freezeFunction(made.assign));
+    $(assert.equal(read(), 1n));
+    $(assert.throws(assign(), /cannot assign a variable that a frozen function captured/));
+    $(assert.equal(made.assign(), 5n));
+  });
+
+  for (const [version, bytes] of Object.entries(HOLDING_BYTES)) {
+    test(`a function in a version ${version} blob that was opened runs, and is frozen with whatever it captured; in one that was decoded it is not`, $ => {
+      const blob = $.const(bytes, BlobType);
+      const opened = $.const(blob.openBeast(Holdings).get("a"));
+      const decoded = $.const(blob.decodeBeast(Holdings, 'v2').get("a"));
+      $(assert.equal(opened.add(10n), 11n));
+      $(assert.equal(decoded.add(10n), 11n));
+      for (const kind of CAPTURED) {
+        $(assert.throws(opened.change.get(kind)(), /task inputs are immutable/));
+        $(assert.equal(decoded.change.get(kind)(), 2n));
+      }
+      // Nothing changes a Vector in place: a frozen one is a value under `Is`.
+      $(assert.equal(East.is(opened.vector(), blob.openBeast(Holdings).get("a").vector()), true));
+      $(assert.equal(East.is(decoded.vector(), blob.decodeBeast(Holdings, 'v2').get("a").vector()), false));
+    });
+  }
 
   test("Is on two frozen collections is deep value equality", $ => {
     const a = $.let([1n, 2n], Arr);

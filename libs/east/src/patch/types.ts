@@ -10,7 +10,7 @@
  */
 
 import type { EastTypeValue } from "../type_of_type.js";
-import { equalFor } from "../comparison.js";
+import { unchangedFor } from "../comparison.js";
 import type {
   EastType,
   NullType,
@@ -43,7 +43,7 @@ import type { variant as VariantValue } from "../containers/variant.js";
 export interface DiffContext {
   /** Diff handlers: (before, after) => Patch */
   diff: Array<(before: any, after: any) => any>;
-  /** Types at each level - used to call equalFor/compareFor on Recursive back-references */
+  /** Types at each level - used to call unchangedFor/compareFor on Recursive back-references */
   types: Array<EastTypeValue>;
   /** Equality handlers for recursive types, keyed by type id */
   equal: Map<bigint, (a: any, b: any) => boolean>;
@@ -146,14 +146,14 @@ export interface MergeContext {
   /** Types at each level — used to resolve `Recursive n` back-references. */
   types: Array<EastTypeValue>;
   /** Equality handlers for recursive types, keyed by type id. Threaded
-   *  into every nested `equalFor(...)` call. */
+   *  into every nested `unchangedFor(...)` call. */
   equal: Map<bigint, (a: any, b: any) => boolean>;
 }
 
 /**
  * The equality of a type's values within one handler build: for a recursive
  * type, the comparer registered under its id in the build's registry, where
- * one is; else `equalFor`'s, which registers each recursive type it meets.
+ * one is; else `unchangedFor`'s, which registers each recursive type it meets.
  *
  * @remarks
  * A container's handler builds its own equality before its children's
@@ -176,7 +176,7 @@ export function equalWithin(
     const registered = registry.get(type.value.type === "wrapper" ? type.value.value.id : type.value.value);
     if (registered !== undefined) return registered;
   }
-  return equalFor(type, registry);
+  return unchangedFor(type, registry);
 }
 
 // ============================================================================

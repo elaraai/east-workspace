@@ -3669,9 +3669,8 @@ static bool lazy_safe_element(const EastType *t, const EastType *recursive)
  * cannot be mutated and frozen collections (incl. Vector/Matrix) compare as
  * value types under Is, so fresh per-segment decodes are unobservable for
  * every shape except Ref (the explicit identity cell — identity across fresh
- * decodes cannot be kept without pinning) and functions (a decoded closure
- * re-creates any mutable state it captured; captures stay mutable even in a
- * frozen decode). Mirrors the TS gate (east lazy.ts, frozen mode). */
+ * decodes cannot be kept without pinning) and functions (a closure can hold a
+ * Ref that it captured). Mirrors the TS gate (east lazy.ts, frozen mode). */
 static bool lazy_safe_element_frozen(const EastType *t, const EastType *recursive)
 {
     if (!t) return false;

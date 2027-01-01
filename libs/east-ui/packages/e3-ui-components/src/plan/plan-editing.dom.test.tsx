@@ -16,12 +16,17 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { act, cleanup } from "@testing-library/react";
-import { equalFor, variant } from "@elaraai/east";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { DictType, East, StringType, equalFor, none, some, variant } from "@elaraai/east";
+import { Editing } from "@elaraai/east-ui/internal";
 import { initializeStore } from "@elaraai/east-ui-components/internal";
-import { UIStore } from "@elaraai/east-ui-components";
+import { UIStore, getRegisteredPlatformImplementations } from "@elaraai/east-ui-components";
+import { Plan } from "@elaraai/e3-ui/internal";
 import * as records from "@elaraai/e3-ui/examples/plan/plan-records";
 import { patchRecord, type E3Request } from "../e3-web.test-utils.js";
+import { Ruled, ruled } from "../shared/functions.test-utils.js";
+import type { PlanRootValue } from "./index.js";
+import { usePlanEditing } from "./use-plan-editing.js";
 import {
     PRESSES_DATASET, PRESSES_RECORD, Presses, SEED, type PressValue,
     banner, bannerAction, dropCellOf, dropJob, history, historyButton, hoverJob, jobsDrawn, key, markOf, marks,
@@ -231,6 +236,29 @@ for (const arm of ["inline", "paged"] as const) {
         });
     });
 }
+
+test("a row whose function alone another takes the place of is drafted, and one with the same function made again is not (#2165)", () => {
+    const Rules = DictType(StringType, Ruled);
+    const program = East.function([Rules], Plan.Types.Root, ($, rules) => {
+        const onApply = $.const(East.function([Editing.Types.ChangeSet(Ruled, StringType)], Editing.Types.ApplyResult, () => variant("applied", { revision: none })));
+        return Plan.Root({
+            axis: Plan.axis({ window: { min: new Date("2026-06-29T00:00:00Z"), max: new Date("2026-09-21T00:00:00Z") }, resolution: "week" }), data: rules,
+            series: [Plan.series.span(Ruled, { key: "presses", title: "Presses", label: (press) => press.name, runs: () => [] })], editing: { onApply },
+        });
+    });
+    const value = East.compile(program, getRegisteredPlatformImplementations())(new Map([["p1", ruled(1n)]])) as PlanRootValue;
+    const hook = renderHook(() => usePlanEditing({ value, data: value, rows: [], origin: new Map(), storageKey: "plan-2165", labelOf: (row) => row }));
+    /** The entries drafted once a gesture has given Press 1 a function that adds `n`. */
+    const draftedBy = (n: bigint) => {
+        act(() => {
+            const { session } = hook.result.current;
+            const version = (rule: bigint) => ({ draft: variant("value", ruled(rule)), wire: undefined, place: some(variant("keyOrder", null)) });
+            session.record([{ id: "p1", before: session.entries.get("p1") ?? version(1n), after: version(n) }], "typed", "Another rule");
+        });
+        return [...hook.result.current.drafted.drafts.keys()];
+    };
+    expect([draftedBy(2n), draftedBy(1n)]).toEqual([["p1"], []]);
+});
 
 describe("paged: a Save's answer that comes late (#1599)", () => {
     test("a Save whose answer comes after the canvas has heard of another writer's later job on another press never takes the canvas back to the presses as the Save left them: their job stays drawn, the Save is read back where the canvas reads, and e3 refuses none of its reads", async () => {

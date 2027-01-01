@@ -11,14 +11,15 @@
  * e3-ui works out.
  */
 import { describe, expect, test } from "vitest";
-import { DateTimeType, SortedMap, compareFor, none, some, variant } from "@elaraai/east";
+import { DateTimeType, SortedMap, compareFor, none, some, toEastTypeValue, variant } from "@elaraai/east";
 import type { ChooserSection } from "@elaraai/east-ui-components/internal";
+import { Ruled, ruled } from "../shared/functions.test-utils.js";
 import {
     acrossHelp, acrossLengthHelp, acrossSteps, allocationCard, amountOver, amountRange, amountRefusal, bookingLine, bookingPlacements, bookingSections, bookingsToMove, canDivide, dayStats, divideBounds, divideCut, divideEdges, divideHelp, divideRest, landingChoices, landingNeeds,
     lengthHelp, lengthLabel, mostBins, mostOf, movedOf, movesToday, panelIssueGroups, panelStatus, quantityBounds, resourcePlacements, resourceSections, resourceStats, spanText, startHelp, startSteps, type DivideKind,
 } from "./allocations-model.js";
 import { DAY, booking, fits, landing, on, refuses, world, type Rows, type WorldOptions } from "./allocations.test-utils.js";
-import { parseDay, type Booking, type Issue } from "./model.js";
+import { allocationDomain, parseDay, type Booking, type Issue } from "./model.js";
 import type { BoardIssue, KindBoard } from "./panels-board.js";
 
 const HALF = 30 * 60_000, HOUR = 60 * 60_000;
@@ -251,6 +252,11 @@ describe("a booking's own section", () => {
         expect([panelStatus(of, of, same, nouns, false).word, panelStatus(of, of, same, nouns, true).word, panelStatus(of, undefined, same, nouns, true).word]).toEqual(["Committed", "Check", "Added · unsaved"]);
         const moved = { ...of, at: on(0, 10) };
         expect(panelStatus(moved, of, same, nouns, true).word).toBe("Moved · unsaved");
+    });
+    test("its status with another function in its row, and with the same one made again (#2165)", () => {
+        const { sameBooking } = allocationDomain(toEastTypeValue(Ruled)), nouns = over({ ins: [] }).ins.value.labels;
+        const of = (n: bigint): Booking => ({ ...booking("d1", on(0, 9), 30, "D-1", [["t1", 24]]), row: ruled(n) });
+        expect([panelStatus(of(2n), of(1n), sameBooking, nouns, false).word, panelStatus(of(1n), of(1n), sameBooking, nouns, false).word]).toEqual(["Edited · unsaved", "Committed"]);
     });
 });
 

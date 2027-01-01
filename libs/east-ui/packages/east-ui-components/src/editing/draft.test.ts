@@ -7,11 +7,12 @@
  */
 
 import { expect, test } from "vitest";
-import { ArrayType, DictType, FloatType, IntegerType, SortedMap, StringType, StructType, compareFor, none, some, variant, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, DictType, FloatType, IntegerType, SortedMap, StringType, StructType, compareFor, none, some, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
 import { Fields } from "@elaraai/east-ui";
 import { Editing } from "@elaraai/east-ui/internal";
 import { fieldBreachIssue, fieldBreaches } from "../forms/field-form/index.js";
-import { boundedReadiness, conflictMarks, kindOfIssue, liftDraft, presentDraft, raiseIssue, type BatchReadiness } from "./draft.js";
+import { boundedReadiness, conflictMarks, kindOfIssue, liftDraft, presentDraft, raiseIssue, wholeEntryReadiness, type BatchReadiness } from "./draft.js";
+import { Ruled, ruled } from "./functions.test-utils.js";
 import { EntryMerger } from "./merge.js";
 import { DRAFT_ISSUE_TEXT } from "./messages.js";
 
@@ -97,4 +98,20 @@ test("a changed entry's number its bounds don't hold waits as a field still miss
     const refused = boundedReadiness(Draft, breaches, () => originals, () => variant("invalid", [raiseIssue("invalid", { entry: "b", row: none, field: none, message: "Refused" })]));
     const both = refused(entries);
     expect([both.type, both.type === "ready" ? 0 : both.value.length]).toEqual(["invalid", 3]);
+});
+
+test("an entry whose function alone another takes the place of is pending, held to its bounds and checked by its author; with the same one made again it is none of these (#2165)", () => {
+    const RuledDraft = Editing.Types.Draft(Ruled);
+    const refuse = (entry: string) => [raiseIssue("invalid", { entry, row: none, field: none, message: "Refused" })];
+    /** A draft from a rule of 1 to one of `n`: whether it is pending, what its bounds say, and the entries its author is asked of. */
+    const asked = (n: bigint) => {
+        const [before, current] = [liftDraft(RuledDraft, ruled(1n)), liftDraft(RuledDraft, ruled(n))];
+        const bounded = boundedReadiness(RuledDraft, refuse, () => new Map([["a", { draft: before }]]))(new Map([["a", { draft: current }]]));
+        const checked: string[] = [];
+        wholeEntryReadiness((batch) => { checked.push(...batch.map(({ id }) => id)); return batch.map(() => variant("ready", null)); },
+            () => new Map([["a", { draft: variant("value", ruled(1n)) }]]), toEastTypeValue(Ruled))(new Map([["a", { draft: variant("value", ruled(n)) }]]));
+        return [presentDraft({ type: RuledDraft, current, before, entry: "a", writable: true, text }).pending, bounded.type, checked];
+    };
+    expect(asked(2n)).toEqual([true, "invalid", ["a"]]);
+    expect(asked(1n)).toEqual([false, "ready", []]);
 });

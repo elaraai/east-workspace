@@ -23,7 +23,7 @@
 
 import {
     BlobType, DateTimeType, DictType, East, EastTypeType, FloatType, SortedMap, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor,
-    fromEastTypeValue, none, parseFor, printFor, some, variant, type EastType, type EastTypeValue, type ValueTypeOf, type option,
+    fromEastTypeValue, none, parseFor, printFor, some, unchangedFor, variant, type EastType, type EastTypeValue, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import {
     AllocationBookingTypeFor, AllocationCandidateType, AllocationCheckContextTypeFor, AllocationContextType, AllocationDayTypeFor, AllocationFitAskType,
@@ -172,7 +172,7 @@ export function allocationDomain(rowType: EastTypeValue): AllocationDomain {
         encodeRow: encodeBeast2For(row) as (value: unknown) => Uint8Array,
         decodeRow: decodeBeast2For(row) as (bytes: Uint8Array) => unknown,
         copyDay: day => decodeDay(encodeDay(day as never)) as unknown as Day,
-        sameBooking: equalFor(bookingType) as unknown as AllocationDomain["sameBooking"],
+        sameBooking: unchangedFor(bookingType) as unknown as AllocationDomain["sameBooking"],
         bookingOf: (roles, value, day) => {
             const read = onDay(roles, value, day);
             return read.type === "some" ? some({ ...read.value, end: roles.end, lands: roles.lands, amounts: roles.amounts }) : none;
