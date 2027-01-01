@@ -28,8 +28,8 @@ if (!command || !programsPath || !resultsPath) {
 // the command's own East
 const east = await import(pathToFileURL(createRequire(realpathSync(command)).resolve('@elaraai/east')).href);
 const {
-  ArrayType, AsyncEastIR, AsyncFunctionType, DictType, East, EastIR, EastTypeType, FloatType, IRType, IntegerType, MatrixType, NullType, RefType,
-  SetType, StringType, StructType, VectorType, decodeBeast2For, encodeBeast2For, fromJSONFor,
+  ArrayType, AsyncEastIR, AsyncFunctionType, DictType, East, EastIR, EastTypeType, FloatType, FunctionType, IRType, IntegerType, MatrixType, NullType,
+  RefType, SetType, StringType, StructType, VectorType, decodeBeast2For, encodeBeast2For, fromJSONFor,
 } = east;
 
 /** The value a file holds as JSON. */
@@ -48,6 +48,7 @@ const freezing = Object.entries({
   freezeRef: RefType(IntegerType),
   freezeVector: VectorType(FloatType),
   freezeMatrix: MatrixType(IntegerType),
+  freezeFunction: FunctionType([], IntegerType),
 }).map(([name, type]) => East.platform(name, [type], type).implement((x) => decodeBeast2For(type, { frozen: true })(encodeBeast2For(type)(x))));
 
 const Body = AsyncFunctionType([], NullType);

@@ -303,10 +303,13 @@ class Closure:
 
     @property
     def _east_captures(self) -> dict:
-        return {
+        captures = {
             var.value["name"]: self.env.get(var.value["name"])
             for var in self.payload["captures"]
         }
+        if any(value is self for value in captures.values()):
+            raise _Unsupported("a function that holds itself, handed over by what it captured")
+        return captures
 
 
 # Closure → owning evaluator (module-level so Closure can stay a light value).

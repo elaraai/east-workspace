@@ -339,6 +339,13 @@ requests; this file is the record of behaviour. Changes land under
   `RecursionError`. It marks more on its way: 200,000 leaves take it 1.7 times as
   long, or 4.5 times where they are a level further down, and 25 MB more until it
   is done.
+- **A tree that names one child twice at each level crosses into python and back
+  at once** (#2165), where each level more took twice as long: 0.9 s at 18. The
+  child is one object in python too, where it was one for each way to it. A tree
+  of 65,535 nodes that names each once takes some 14 ms longer each way. Such a
+  tree still takes twice as long for each level in `equal_for`, `compare_for`,
+  `==`, `coerce_to` and `type_of`, and wherever it is printed or written, which
+  writes every way to a child. *Wire:* none.
 
 ### east-py-std (breaking: text files keep their line endings)
 

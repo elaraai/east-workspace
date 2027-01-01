@@ -186,9 +186,13 @@ describe("Frozen", (test) => {
         $(assert.throws(opened.change.get(kind)(), /task inputs are immutable/));
         $(assert.equal(decoded.change.get(kind)(), 2n));
       }
-      // Nothing changes a Vector in place: a frozen one is a value under `Is`.
-      $(assert.equal(East.is(opened.vector(), blob.openBeast(Holdings).get("a").vector()), true));
-      $(assert.equal(East.is(decoded.vector(), blob.decodeBeast(Holdings, 'v2').get("a").vector()), false));
+    });
+
+    // Nothing changes a Vector in place: a frozen one is a value under `Is`.
+    test(`a Vector that a function in a version ${version} blob captured is a value under Is where the blob was opened, and itself where it was decoded`, $ => {
+      const blob = $.const(bytes, BlobType);
+      $(assert.equal(East.is(blob.openBeast(Holdings).get("a").vector(), blob.openBeast(Holdings).get("a").vector()), true));
+      $(assert.equal(East.is(blob.decodeBeast(Holdings, 'v2').get("a").vector(), blob.decodeBeast(Holdings, 'v2').get("a").vector()), false));
     });
   }
 

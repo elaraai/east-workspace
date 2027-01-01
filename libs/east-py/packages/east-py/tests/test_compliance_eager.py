@@ -54,6 +54,16 @@ _OVER_NO_ROWS = frozenset({"0 rows, one answer for all", "0 rows, an answer for 
 # callback of a TypeScript program may state only the `some` it gives.
 _STATES_AN_OPTION = "an eager first_map's compiled callback has to state an Option"
 
+# A Vector comes to python as a numpy copy of its own, and what says that a
+# value is frozen stays behind: a compiled `is` calls two reads of one frozen
+# Vector the same, an eager one does not.
+_VECTOR_IS_A_COPY = "an eager Vector is a copy that is not frozen"
+
+# The replay interprets a function, and hands it to a builtin by its IR and the
+# values it captured. A function that python compiled crosses as it is, and may
+# hold itself.
+_HOLDS_ITSELF = "the replay cannot hand over a function that captured itself"
+
 KNOWN_DIFFS: dict[str, tuple[str, frozenset[str]]] = {
     "Callbacks_and_what_they_give": (_STATES_AN_OPTION, frozenset({
         "firstMap with a callback that gives only some finds none over no rows",
@@ -67,6 +77,12 @@ KNOWN_DIFFS: dict[str, tuple[str, frozenset[str]]] = {
     })),
     "East_text_grammar": (_PYTHON_YEARS, frozenset({
         "a year outside 0 to 9999 prints with its sign and six digits, and reads back",
+    })),
+    "Frozen": (_VECTOR_IS_A_COPY, frozenset(
+        f"a Vector that a function in a version {version} blob captured is a value under Is where the blob was opened, "
+        "and itself where it was decoded" for version in (4, 5))),
+    "Patch___Functions": (_HOLDS_ITSELF, frozenset({
+        "a function that holds itself, in a variable it captured, is what that variable and the others hold",
     })),
 }
 

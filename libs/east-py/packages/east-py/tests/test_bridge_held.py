@@ -32,13 +32,17 @@ from east import (
     East,
     FloatType,
     IntegerType,
+    NullType,
+    OptionType,
     RefType,
     SetType,
     StringType,
     StructType,
     VariantType,
     equal_for,
+    none,
     recursive_type,
+    some,
     variant,
 )
 from east.serialization.beast2 import decode_beast2_with_header_for, encode_beast2_with_header_for
@@ -210,6 +214,29 @@ def test_a_list_in_a_recursive_value_and_beside_it_is_one(crossing):
     crossed = CROSSINGS[crossing](Given)({"tree": variant("children", shared), "rows": shared})
     crossed.rows.push_last(variant("leaf", 2))
     assert [leaf.value for leaf in crossed.tree.value] == [1, 2]
+
+
+@pytest.mark.parametrize(("tree_type", "leaf", "named_twice", "named"), [
+    pytest.param(
+        recursive_type(lambda self: StructType([("left", OptionType(self)), ("right", OptionType(self))])),
+        {"left": none, "right": none}, lambda child: {"left": some(child), "right": some(child)},
+        lambda tree: (tree.left.value, tree.right.value), id="a Struct"),
+    pytest.param(
+        recursive_type(lambda self: VariantType([("leaf", NullType), ("pair", StructType([("left", self), ("right", self)]))])),
+        variant("leaf", None), lambda child: variant("pair", {"left": child, "right": child}),
+        lambda tree: (tree.value.left, tree.value.right), id="a Variant"),
+])
+def test_a_recursive_value_that_names_a_child_twice_at_each_level_comes_back_naming_one(tree_type, leaf, named_twice, named):
+    # Made by its paths, which each level doubles, one of 64 levels would never end
+    levels = 10
+    tree = leaf
+    for _ in range(levels):
+        tree = named_twice(tree)
+    crossed = same(tree_type)(tree)
+    for _ in range(levels):
+        left, right = named(crossed)
+        assert left is right
+        crossed = left
 
 
 class Watched(list):
