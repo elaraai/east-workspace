@@ -52,8 +52,8 @@ import { SEAM_READ_AHEAD } from '../store-collection.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { uuidv7 } from '../uuid.js';
 
-/** How often the fetcher looks through its directories for an ask a watch
- *  missed. */
+/** How long after one look through its directories, for an ask a watch missed,
+ *  the fetcher begins the next. */
 const FETCH_POLL_MS = 100;
 
 /** How many times a segment the runner asked for is tried before the fetcher
@@ -105,13 +105,14 @@ interface ManifestSegments {
  *
  * @remarks
  * Staging hands it each segment it leaves unplaced ({@link add}). Once
- * started, it watches the directories they would be in, and looks through
- * them now and then for an ask a watch missed; it places each segment asked
- * for once, in the order asked, at most {@link OBJECT_CONCURRENCY} in flight,
- * and refuses one it was not handed. It reads ahead of the runner as the unit
- * reads ({@link SegmentReads}), at most {@link OBJECT_CONCURRENCY} segments in
- * flight ahead of it. Stopped, it waits for the placements in flight, and
- * takes no ask after.
+ * started, it watches the directories they would be in, and looks through them
+ * besides, for an ask a watch missed: an operating system drops the events past
+ * those it can hold, and on Linux and macOS Node's watch does not say so. It
+ * places each segment asked for once, in the order asked, at most
+ * {@link OBJECT_CONCURRENCY} in flight, and refuses one it was not handed. It
+ * reads ahead of the runner as the unit reads ({@link SegmentReads}), at most
+ * {@link OBJECT_CONCURRENCY} segments in flight ahead of it. Stopped, it waits
+ * for the placements in flight, and takes no ask after.
  *
  * A segment the runner asked for is tried again after a failure that may pass
  * — a store's throttle — {@link FETCH_ATTEMPTS} times in all, and then the
@@ -132,9 +133,11 @@ export class SegmentFetcher {
   private readonly asked = new Set<string>();
   /** The files placed. */
   private readonly here = new Set<string>();
-  /** The files asked for, in the order asked, that wait for a placement to
-   *  be free. */
+  /** The files asked for, in the order asked. */
   private readonly waiting: string[] = [];
+  /** The first of `waiting` that no placement has been free for. It is not taken
+   *  off the front, which would move all that are left. */
+  private next = 0;
   /** How many files asked for are in flight. */
   private askedInFlight = 0;
   /** The segments to place ahead of the runner, once a placement is free. */
@@ -144,6 +147,8 @@ export class SegmentFetcher {
   /** The placements in flight. */
   private readonly placing = new Set<Promise<void>>();
   private readonly watchers: FSWatcher[] = [];
+  /** How many asks the looks have found in each directory. */
+  private readonly found = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
   private placed = 0;
@@ -202,8 +207,8 @@ export class SegmentFetcher {
 
   /**
    * A manifest {@link addManifest} was given, opened once however often it is
-   * asked for: what a host that stores the runner's changes to the collection
-   * reads the collection by.
+   * asked for, by a fetcher that has stopped too: what a host that stores the
+   * runner's changes to the collection reads the collection by.
    *
    * @param file - Where it is staged
    * @returns The manifest
@@ -257,12 +262,19 @@ export class SegmentFetcher {
           if (typeof name === 'string' && name.endsWith('.want')) this.ask(path.join(dir, name));
         }));
       } catch {
-        // The poll looks through it.
+        // The looks find what is asked for in it.
       }
     }
-    this.timer = setInterval(() => {
-      for (const dir of dirs) void this.scan(dir);
-    }, FETCH_POLL_MS);
+    this.keepLooking(dirs);
+  }
+
+  /** Looks through the directories for an ask a watch missed, one look at a
+   *  time, {@link FETCH_POLL_MS} after the last has ended. */
+  private keepLooking(dirs: readonly string[]): void {
+    this.timer = setTimeout(() => void (async () => {
+      for (const dir of dirs) if (!this.stopped) await this.scan(dir);
+      if (!this.stopped) this.keepLooking(dirs);
+    })(), FETCH_POLL_MS);
   }
 
   /**
@@ -291,22 +303,27 @@ export class SegmentFetcher {
     this.ahead.length = 0;
     for (const watcher of this.watchers) watcher.close();
     this.watchers.length = 0;
-    if (this.timer !== null) clearInterval(this.timer);
+    if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     while (this.placing.size > 0) await Promise.all([...this.placing]);
   }
 
-  /** Looks through a directory for asks. */
+  /**
+   * Looks through a directory for asks, and takes them up where there are more
+   * than the last look found.
+   *
+   * @remarks
+   * Nothing removes an ask before the unit's directory goes, neither its runner
+   * nor its host: as many as before are the same ones. One that a read gives
+   * twice is counted once, or it would hide the next. A directory that cannot be
+   * read shows none, and the next look reads it again.
+   */
   private async scan(dir: string): Promise<void> {
-    let names: string[];
-    try {
-      names = await fs.readdir(dir);
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      if (name.endsWith('.want')) this.ask(path.join(dir, name));
-    }
+    const names = await fs.readdir(dir).catch((): string[] => []);
+    const wants = names.filter((name) => name.endsWith('.want'));
+    if (wants.length <= (this.found.get(dir) ?? 0)) return;
+    this.found.set(dir, new Set(wants).size);
+    for (const want of wants) this.ask(path.join(dir, want));
   }
 
   /**
@@ -381,9 +398,9 @@ export class SegmentFetcher {
   /** Starts placing the files asked for, while fewer than
    *  {@link OBJECT_CONCURRENCY} of them are in flight. */
   private pumpAsked(): void {
-    while (!this.stopped && this.askedInFlight < OBJECT_CONCURRENCY && this.waiting.length > 0) {
+    while (!this.stopped && this.askedInFlight < OBJECT_CONCURRENCY && this.next < this.waiting.length) {
       this.askedInFlight++;
-      this.launch(this.waiting.shift()!, false);
+      this.launch(this.waiting[this.next++]!, false);
     }
   }
 

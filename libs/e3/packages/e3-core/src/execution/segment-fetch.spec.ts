@@ -229,7 +229,20 @@ describe('a unit whose collections are placed as its runner reads them', () => {
     ];
 
     for (const runner of runners) {
-      it(`${runner.runtime} reads an input whose segments are placed as it reads them as it reads one staged whole`, async () => {
+      it(`${runner.runtime} reads an input whose segments are placed as it reads them as it reads one staged whole, and removes no ask`, async (t) => {
+        // The fetcher's looks count the asks there are, which stands on that
+        const asks: string[] = [];
+        let gone: string[] = [];
+        const fetchers = SegmentFetcher.prototype as unknown as { ask(this: SegmentFetcher, want: string): void; stop(this: SegmentFetcher): Promise<void> };
+        const { ask, stop } = fetchers;
+        t.mock.method(fetchers, 'ask', function (this: SegmentFetcher, want: string) {
+          asks.push(want);
+          ask.call(this, want);
+        });
+        t.mock.method(fetchers, 'stop', function (this: SegmentFetcher) {
+          gone = asks.filter((want) => !existsSync(want));
+          return stop.call(this);
+        });
         const table = new SortedMap(Array.from({ length: 30_000 }, (_, i) => [BigInt(i), BigInt(3 * i)] as [bigint, bigint]), compareFor(IntegerType));
         const tally = e3.task(`tally_${runner.runtime.replace('-', '_')}`, [e3.input('ledger', KeyedType)],
           East.function([KeyedType], IntegerType, ($, table) => {
@@ -249,6 +262,8 @@ describe('a unit whose collections are placed as its runner reads them', () => {
         assert.equal(fetched.state, 'success', fetched.error ?? '');
         assert.equal(fetched.outputHash, whole.outputHash, 'the same output as the input staged whole');
         assert.deepEqual(segments.filter((segment) => placed.includes(segment)), segments, 'every segment the body read was asked for, and placed');
+        assert.ok(asks.length > 0, 'its asks were taken up');
+        assert.deepEqual(gone, [], 'and each is still there once it has ended');
       });
     }
   });
