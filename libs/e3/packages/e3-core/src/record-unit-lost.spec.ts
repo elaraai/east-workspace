@@ -22,6 +22,7 @@ import { DictType, PatchType, StringType, StructType, encodeBeast2For, variant }
 import e3 from '@elaraai/e3';
 import { inputsHash } from './executions.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
+import { otherRelease } from './execution/runner-program.js';
 import { ShiftsLab } from './record-diff.test-utils.js';
 import { recordMutate, recordReindex, type RecordMutateLimits } from './records.js';
 import { LocalStorage } from './storage/local/index.js';
@@ -70,7 +71,8 @@ describe('a record whose launch ended in an error', {
   /** One that cannot read its unit. */
   const lost = (): string => eastC('lost', `echo "${words}" >&2; exit 2`);
   const words = 'Error: beast2: cannot decode a blob of type';
-  const said = `the runner exited 2 without recording how its unit ended\nExit code: 2\nstderr:\n${words}`;
+  /** What is said of it: its words, and what to do about a runner of another release. */
+  const said = (): string => `the runner exited 2 without recording how its unit ended\nExit code: 2\nstderr:\n${words}\n${otherRelease(join(dir, 'lost'), 2, false)}`;
 
   /** A package of one record of jobs, of its name, with an index of them by press. */
   const jobs = (name: string) => (): ReturnType<typeof e3.package> => e3.package(name, '1.0.0', e3.record(name, JobsType, {
@@ -88,7 +90,7 @@ describe('a record whose launch ended in an error', {
   /** What goes wrong with every launch from here on, and what each then says: why,
    *  and what e3 noted in its log, which names what a launch with a patch ran
    *  over, or how long it took. */
-  const wrongs: readonly { readonly what: string; readonly begin: () => void; readonly says: string }[] = [
+  const wrongs: readonly { readonly what: string; readonly begin: () => void; readonly says: () => string }[] = [
     {
       what: 'whose store refuses what it wrote',
       begin: () => {
@@ -97,17 +99,17 @@ describe('a record whose launch ended in an error', {
         Object.assign(full.objects, { write: refuse, writeMany: refuse, writeStream: refuse, adoptFile: refuse });
         runner.into = full;
       },
-      says: 'Failed to read output: Error: ENOSPC: no space left on device\ne3: its program took [^\n]*; the patch took [^\n]*',
+      says: () => 'Failed to read output: Error: ENOSPC: no space left on device\ne3: its program took [^\n]*; the patch took [^\n]*',
     },
     {
       what: 'whose runner exits 0 and records nothing',
       begin: () => { process.env.EAST_C_BINARY = eastC('silent', 'echo "a warning" >&2; exit 0'); },
-      says: 'the runner exited 0 without recording how its unit ended\na warning\ne3: it ran task [^\n]*',
+      says: () => 'the runner exited 0 without recording how its unit ended\na warning\ne3: it ran task [^\n]*',
     },
     {
       what: 'whose runner cannot read its unit',
       begin: () => { process.env.EAST_C_BINARY = lost(); },
-      says: `${said}\ne3: it ran task [^\n]*`,
+      says: () => `${said()}\ne3: it ran task [^\n]*`,
     },
   ];
   for (const { what, begin, says } of wrongs) {
@@ -118,7 +120,7 @@ describe('a record whose launch ended in an error', {
         return save();
       });
       assert.ok(outcome.kind === 'failed' && outcome.exitCode === -1, outcome.kind);
-      assert.match(outcome.stderr, new RegExp(`^${says}$`));
+      assert.match(outcome.stderr, new RegExp(`^${says()}$`));
       assert.deepEqual(await lab.refOf('jobs', 'jobs'), held, 'the record is as it was');
     });
 
@@ -132,7 +134,7 @@ describe('a record whose launch ended in an error', {
         },
       }));
       assert.ok(outcome.kind === 'failed' && outcome.exitCode === -1, outcome.kind);
-      assert.match(outcome.stderr, new RegExp(`^applying the changes to '[^']+' of 'shifts\\.adds': ${says}$`));
+      assert.match(outcome.stderr, new RegExp(`^applying the changes to '[^']+' of 'shifts\\.adds': ${says()}$`));
       assert.deepEqual(await lab.refOf(ws, 'shifts'), held, 'the record is as it was');
     });
 
@@ -147,7 +149,7 @@ describe('a record whose launch ended in an error', {
       assert.equal(ran.length, 6);
       const { taskHash, inputs, result } = ran[5]!;
       assert.ok(outcome.kind === 'failed' && outcome.exitCode === -1, outcome.kind);
-      assert.match(outcome.stderr, new RegExp(`^merging summary index: ${says}$`));
+      assert.match(outcome.stderr, new RegExp(`^merging summary index: ${says()}$`));
       assert.deepEqual([outcome.taskHash, outcome.inputsHash, outcome.executionId], [taskHash, inputsHash([...inputs]), result.executionId]);
     });
   }
@@ -164,7 +166,7 @@ describe('a record whose launch ended in an error', {
     assert.equal(ran.length, 6);
     const { taskHash, inputs, result } = ran[5]!;
     assert.deepEqual(outcome, {
-      kind: 'failed', exitCode: -1, stderr: `merging summary index: ${said}`,
+      kind: 'failed', exitCode: -1, stderr: `merging summary index: ${said()}`,
       taskHash, inputsHash: inputsHash([...inputs]), executionId: result.executionId,
     });
     assert.deepEqual(await lab.refOf(ws, 'shifts'), held, 'the record is as it was');
@@ -179,11 +181,11 @@ describe('a record whose launch ended in an error', {
 
   it('fails a reindex, in the runner\'s words', async () => {
     const outcome = await withEnv({ EAST_C_BINARY: lost() }, () => recordReindex(lab.storage, runner, lab.repo, 'jobs', 'jobs', { actor: 'test:lost' }));
-    assert.deepEqual(outcome, { kind: 'failed', exitCode: -1, stderr: `building index 'by_press': ${said}` });
+    assert.deepEqual(outcome, { kind: 'failed', exitCode: -1, stderr: `building index 'by_press': ${said()}` });
   });
 
   it('has a deploy that builds an index throw the runner\'s words', async () => {
     await assert.rejects(withEnv({ EAST_C_BINARY: lost() }, () => lab.deployed('built', 'presses', jobs('presses'))),
-      new Error(`building the indexes of record 'records/presses' failed: building index 'by_press': ${said}`));
+      new Error(`building the indexes of record 'records/presses' failed: building index 'by_press': ${said()}`));
   });
 });

@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import {
     ArrayType, BlobType, BooleanType, DateTimeType, DictType, FloatType, FunctionType, IntegerType, NullType, OptionType, SetType, StringType, StructType, VariantType,
     ConflictError, East, EastError, EastTypeValueType, SortedMap, SortedSet, applyFor, compareFor, dictPatchOpsType, diffFor, equalFor, none, printFor, setPatchOpsType, some, toEastTypeValue, variant,
-    Beast2ElementWriter, Beast2ManifestWriter, Beast2RunSorter, RUN_MAX_COUNT, RUN_MERGE_FAN_IN, UnitOutcomeType, UnitType, InMemoryUnitIO, executeUnit, unitSteps,
+    Beast2ElementWriter, Beast2ManifestWriter, Beast2RunSorter, RUN_MAX_COUNT, RUN_MERGE_FAN_IN, UnitOutcomeType, UnitType, InMemoryUnitIO, encodeUnit, executeUnit, unitSteps,
     ELEMENT_MAX_BYTES, SEGMENT_MAX_BYTES, SEGMENT_MAX_COUNT, SEGMENT_MIN_BYTES, SEGMENT_MIN_COUNT, SEGMENT_READ_MAX_BYTES, SEGMENT_TARGET_BYTES, SEGMENT_TARGET_COUNT, segmentBoundaryHash, sha256Hex,
     decodeBeast2FenceFor, decodeBeast2For, decodeCollectionManifest, encodeBeast2FenceFor, encodeBeast2For, encodeBeast2PagedFor, encodeBeast2SegmentsFor, encodeCollectionManifest, encodeEastIR,
     intakeBeast2For, mergeBeast2For, openBeast2LazyFor, readBeast2Extents, spliceBeast2, spliceBeast2Tail,
@@ -254,7 +254,7 @@ describe("runner protocol corpus", () => {
                     files: new Map([
                         ["program.beast2", encodeEastIR(program)],
                         ["input-0.beast2", encodeBeast2PagedFor(ArrayType(IntegerType))(xs)],
-                        ["unit.beast2", encodeBeast2For(UnitType)({
+                        ["unit.beast2", encodeUnit({
                             work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode }),
                             platforms: [],
                             threads: 1n,
@@ -278,7 +278,7 @@ describe("runner protocol corpus", () => {
             assert.ok(decodeCollectionManifest(out.get("output.beast2")!).entries.length > 1, "the output spans segments");
             for (const decode of DECODES) {
                 const read = new Map(files);
-                read.set("unit.beast2", encodeBeast2For(UnitType)({
+                read.set("unit.beast2", encodeUnit({
                     work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode }),
                     platforms: [],
                     threads: 1n,
@@ -296,7 +296,7 @@ describe("runner protocol corpus", () => {
             // one absent: with every segment staged beside the manifest, it
             // reads them as any unit does.
             const fetching = new Map(files);
-            fetching.set("unit.beast2", encodeBeast2For(UnitType)({
+            fetching.set("unit.beast2", encodeUnit({
                 work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode: variant("lazy", null) }),
                 platforms: [],
                 threads: 1n,
@@ -320,7 +320,7 @@ describe("runner protocol corpus", () => {
                 ["input-0.beast2", encodeBeast2PagedFor(SetType(StringType))(set)],
             ]);
             addManifest(files, "input-1.beast2", DictType(StringType, IntegerType), dict.entries());
-            files.set("unit.beast2", encodeBeast2For(UnitType)({
+            files.set("unit.beast2", encodeUnit({
                 work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2", "input-1.beast2"], output: variant("value", "output.beast2"), decode: variant("lazy", null) }),
                 platforms: [],
                 threads: 1n,
@@ -348,7 +348,7 @@ describe("runner protocol corpus", () => {
                 dir: "array-producer",
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("array", "out"), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -376,7 +376,7 @@ describe("runner protocol corpus", () => {
                     dir: `array-wide-threads-${threads}`,
                     files: new Map([
                         ["program.beast2", encodeEastIR(program)],
-                        ["unit.beast2", encodeBeast2For(UnitType)({
+                        ["unit.beast2", encodeUnit({
                             work: variant("run", { program: "program.beast2", inputs: [], output: variant("array", "out"), decode: variant("lazy", null) }),
                             platforms: [],
                             threads,
@@ -411,7 +411,7 @@ describe("runner protocol corpus", () => {
                 dir: "set-random",
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("set", "out"), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -451,7 +451,7 @@ describe("runner protocol corpus", () => {
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
                     ["sum.beast2", encodeEastIR(sum)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("dict", { dir: "out", merge: some("sum.beast2") }), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -482,7 +482,7 @@ describe("runner protocol corpus", () => {
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
                     ["sum.beast2", encodeEastIR(sum)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("dict", { dir: "out", merge: some("sum.beast2") }), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -524,7 +524,7 @@ describe("runner protocol corpus", () => {
                     dir,
                     files: new Map([
                         ["program.beast2", encodeEastIR(program)],
-                        ["unit.beast2", encodeBeast2For(UnitType)({
+                        ["unit.beast2", encodeUnit({
                             work: variant("run", { program: "program.beast2", inputs: [], output, decode: variant("lazy", null) }),
                             platforms: [],
                             threads,
@@ -549,7 +549,7 @@ describe("runner protocol corpus", () => {
                 dir: "dict-duplicate-runs",
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("dict", { dir: "out", merge: none }), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -579,7 +579,7 @@ describe("runner protocol corpus", () => {
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
                     ["sum.beast2", encodeEastIR(sum)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("dict", { dir: "out", merge: some("sum.beast2") }), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -599,7 +599,7 @@ describe("runner protocol corpus", () => {
                 dir: "set-empty",
                 files: new Map([
                     ["program.beast2", encodeEastIR(nothing)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("set", "out"), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -617,7 +617,7 @@ describe("runner protocol corpus", () => {
                 dir: "dict-empty",
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("dict", { dir: "out", merge: none }), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -647,7 +647,7 @@ describe("runner protocol corpus", () => {
                 dir: "dict-duplicate",
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("dict", { dir: "out", merge: none }), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -677,7 +677,7 @@ describe("runner protocol corpus", () => {
                     ["program.beast2", encodeEastIR(program)],
                     ["add.beast2", encodeEastIR(add)],
                     ["zero.beast2", encodeBeast2For(FloatType)(0)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("fold", { path: "total.beast2", zero: "zero.beast2", combine: "add.beast2" }), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -710,7 +710,7 @@ describe("runner protocol corpus", () => {
                     ["add.beast2", encodeEastIR(add)],
                     ["zero.beast2", encodeBeast2For(TallyType)({ count: 0n, total: 0 })],
                     ["input-0.beast2", encodeBeast2PagedFor(ArrayType(FloatType))(xs)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("fold", { path: "tally.beast2", zero: "zero.beast2", combine: "add.beast2" }), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -744,7 +744,7 @@ describe("runner protocol corpus", () => {
                 const files = new Map<string, Uint8Array>([
                     ["program.beast2", encodeEastIR(program)],
                     ["concat.beast2", encodeEastIR(concat)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: [], output: variant("fold", { path: "names.beast2", zero: "zero.beast2", combine: "concat.beast2" }), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -811,7 +811,7 @@ describe("runner protocol corpus", () => {
                     dir,
                     files: new Map([
                         ["program.beast2", encodeEastIR(program)],
-                        ["unit.beast2", encodeBeast2For(UnitType)({
+                        ["unit.beast2", encodeUnit({
                             work: variant("run", { program: "program.beast2", inputs: [], output, decode: variant("lazy", null) }),
                             platforms: [],
                             threads: 1n,
@@ -867,7 +867,7 @@ describe("runner protocol corpus", () => {
                     files: new Map([
                         ["program.beast2", encodeEastIR(program)],
                         ["input-0.beast2", input],
-                        ["unit.beast2", encodeBeast2For(UnitType)({
+                        ["unit.beast2", encodeUnit({
                             work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode: variant("lazy", null) }),
                             platforms: [],
                             threads: 1n,
@@ -894,7 +894,7 @@ describe("runner protocol corpus", () => {
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
                     ["input-0.beast2", encodeBeast2For(IntegerType)(42n)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -920,7 +920,7 @@ describe("runner protocol corpus", () => {
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
                     ["input-0.beast2", blob],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -942,7 +942,7 @@ describe("runner protocol corpus", () => {
             const input = new SortedMap<bigint, { xs: bigint[] }>([[1n, { xs: [1n, 2n] }], [2n, { xs: [] }], [3n, { xs: [3n] }]], compareFor(IntegerType));
             const files = new Map<string, Uint8Array>([["program.beast2", encodeEastIR(program)]]);
             addManifest(files, "input-0.beast2", type, input.entries());
-            files.set("unit.beast2", encodeBeast2For(UnitType)({
+            files.set("unit.beast2", encodeUnit({
                 work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode: variant("lazy", null) }),
                 platforms: [],
                 threads: 1n,
@@ -970,7 +970,7 @@ describe("runner protocol corpus", () => {
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
                     ["input-0.beast2", blob],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -999,7 +999,7 @@ describe("runner protocol corpus", () => {
                 files: new Map([
                     ["program.beast2", encodeEastIR(program)],
                     ["input-0.beast2", blob],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode: variant("lazy", null) }),
                         platforms: [],
                         threads: 1n,
@@ -1034,7 +1034,7 @@ describe("runner protocol corpus", () => {
                     files: new Map([
                         ["program.beast2", encodeEastIR(program)],
                         ["input-0.beast2", blob],
-                        ["unit.beast2", encodeBeast2For(UnitType)({
+                        ["unit.beast2", encodeUnit({
                             work: variant("run", { program: "program.beast2", inputs: ["input-0.beast2"], output: variant("value", "output.beast2"), decode: variant("lazy", null) }),
                             platforms: [],
                             threads: 1n,
@@ -1054,7 +1054,7 @@ describe("runner protocol corpus", () => {
             const files = new Map<string, Uint8Array>();
             const parts = [0, 1, 2].map((j) => new SortedSet(Array.from({ length: 15_000 }, (_, i) => `e${String(j * 7_000 + i).padStart(7, "0")}`), compareFor(StringType)));
             parts.forEach((part, j) => addManifest(files, `part-${j}.beast2`, type, part));
-            files.set("unit.beast2", encodeBeast2For(UnitType)({
+            files.set("unit.beast2", encodeUnit({
                 work: variant("merge", { parts: ["part-0.beast2", "part-1.beast2", "part-2.beast2"], range: none, output: variant("set", "out") }),
                 platforms: [],
                 threads: 1n,
@@ -1090,7 +1090,7 @@ describe("runner protocol corpus", () => {
                     ["part-0.beast2", parts[0]!],
                     ["part-1.beast2", parts[1]!],
                     ["range.beast2", encodeBeast2For(StructType({ from: OptionType(StringType), to: OptionType(StringType) }))(range)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("merge", { parts: ["part-0.beast2", "part-1.beast2"], range: some("range.beast2"), output: variant("dict", { dir: "out", merge: some("sum.beast2") }) }),
                         platforms: [],
                         threads: 1n,
@@ -1131,7 +1131,7 @@ describe("runner protocol corpus", () => {
                         ["sum.beast2", encodeEastIR(sum)],
                         ...parts.map((bytes, j) => [`part-${j}.beast2`, bytes] as [string, Uint8Array]),
                         ["range.beast2", encodeBeast2For(StructType({ from: OptionType(StringType), to: OptionType(StringType) }))(range)],
-                        ["unit.beast2", encodeBeast2For(UnitType)({
+                        ["unit.beast2", encodeUnit({
                             work: variant("merge", { parts: parts.map((_, j) => `part-${j}.beast2`), range: ranged ? some("range.beast2") : none, output: variant("dict", { dir: "out", merge: some("sum.beast2") }) }),
                             platforms: [],
                             threads: 1n,
@@ -1162,7 +1162,7 @@ describe("runner protocol corpus", () => {
                     ["add.beast2", encodeEastIR(add)],
                     ["zero.beast2", encodeBeast2For(FloatType)(0)],
                     ...partials.map((partial, i) => [`part-${i}.beast2`, encodeBeast2For(FloatType)(partial)] as [string, Uint8Array]),
-                    ["unit.beast2", encodeBeast2For(UnitType)({
+                    ["unit.beast2", encodeUnit({
                         work: variant("merge", { parts: partials.map((_, i) => `part-${i}.beast2`), range: none, output: variant("fold", { path: "total.beast2", zero: "zero.beast2", combine: "add.beast2" }) }),
                         platforms: [],
                         threads: 1n,
@@ -1190,7 +1190,7 @@ describe("runner protocol corpus", () => {
             addValue(files, "zero.beast2", Names, []);
             partials.forEach((partial, i) => addValue(files, `part-${i}.beast2`, Names, partial));
             assert.ok(decodeCollectionManifest(files.get("part-0.beast2")!).entries.length > 1, "a partial spans segments");
-            files.set("unit.beast2", encodeBeast2For(UnitType)({
+            files.set("unit.beast2", encodeUnit({
                 work: variant("merge", { parts: partials.map((_, i) => `part-${i}.beast2`), range: none, output: variant("fold", { path: "names.beast2", zero: "zero.beast2", combine: "concat.beast2" }) }),
                 platforms: [],
                 threads: 1n,
@@ -1222,7 +1222,7 @@ describe("runner protocol corpus", () => {
             const Table = DictType(StringType, Lookup);
             const dictFiles = new Map<string, Uint8Array>();
             [0, 1].forEach((j) => addManifest(dictFiles, `part-${j}.beast2`, Table, keyed.slice(j * 1_500, (j + 1) * 1_500), sourceMap));
-            dictFiles.set("unit.beast2", encodeBeast2For(UnitType)({
+            dictFiles.set("unit.beast2", encodeUnit({
                 work: variant("merge", { parts: ["part-0.beast2", "part-1.beast2"], range: none, output: variant("dict", { dir: "out", merge: none }) }),
                 platforms: [],
                 threads: 1n,
@@ -1245,7 +1245,7 @@ describe("runner protocol corpus", () => {
             const foldFiles = new Map<string, Uint8Array>([["concat.beast2", encodeEastIR(concat)]]);
             addValue(foldFiles, "zero.beast2", Lookups, []);
             [0, 1].forEach((j) => addValue(foldFiles, `part-${j}.beast2`, Lookups, closures.slice(j * 1_500, (j + 1) * 1_500), sourceMap));
-            foldFiles.set("unit.beast2", encodeBeast2For(UnitType)({
+            foldFiles.set("unit.beast2", encodeUnit({
                 work: variant("merge", { parts: ["part-0.beast2", "part-1.beast2"], range: none, output: variant("fold", { path: "lookups.beast2", zero: "zero.beast2", combine: "concat.beast2" }) }),
                 platforms: [],
                 threads: 1n,
@@ -1293,7 +1293,7 @@ describe("runner protocol corpus", () => {
         const emittingFiles = (program: Program, output: UnitOutput): Map<string, Uint8Array> => new Map([
             ...functions,
             ["program.beast2", encodeEastIR(program)],
-            ["unit.beast2", encodeBeast2For(UnitType)({
+            ["unit.beast2", encodeUnit({
                 work: variant("run", { program: "program.beast2", inputs: [], output, decode: variant("lazy", null) }),
                 platforms: [],
                 threads: 1n,
@@ -1491,7 +1491,7 @@ describe("runner protocol corpus", () => {
             const mergeUnit = (parts: Map<string, Uint8Array>[], output: UnitOutput): Map<string, Uint8Array> => new Map([
                 ...functions,
                 ...parts.flatMap((part) => [...part]),
-                ["unit.beast2", encodeBeast2For(UnitType)({
+                ["unit.beast2", encodeUnit({
                     work: variant("merge", { parts: parts.map((_, j) => `part-${j}.beast2`), range: none, output }),
                     platforms: [],
                     threads: 1n,
@@ -1525,7 +1525,7 @@ describe("runner protocol corpus", () => {
     describe("intake", () => {
         /** The intake unit a case holds: `delivery.beast2` taken in as
          *  `type.beast2` says, into the manifest directory `output.beast2`. */
-        const intakeUnit = (segments: { from: bigint; to: bigint } | null, threads = 1n): Uint8Array => encodeBeast2For(UnitType)({
+        const intakeUnit = (segments: { from: bigint; to: bigint } | null, threads = 1n): Uint8Array => encodeUnit({
             work: variant("intake", { input: "delivery.beast2", type: "type.beast2", segments: segments === null ? none : some(segments), output: "output.beast2" }),
             platforms: [],
             threads,
@@ -1748,7 +1748,7 @@ describe("runner protocol corpus", () => {
         const steppedFiles = (steps: UnitStep[], options: { fetch?: boolean; threads?: bigint; files?: [string, Uint8Array][] } = {}): Map<string, Uint8Array> => {
             const files = new Map<string, Uint8Array>([...programs, ...(options.files ?? [])]);
             addManifest(files, "rows.beast2", RowsType, rows.entries());
-            files.set("unit.beast2", encodeBeast2For(UnitType)({ work: variant("steps", steps), platforms: [], threads: options.threads ?? 1n, fetch: options.fetch ?? false, result: "result.beast2" }));
+            files.set("unit.beast2", encodeUnit({ work: variant("steps", steps), platforms: [], threads: options.threads ?? 1n, fetch: options.fetch ?? false, result: "result.beast2" }));
             return files;
         };
         /** A case of these steps, which all end `ok`, and the files they write. */
@@ -1858,7 +1858,7 @@ describe("runner protocol corpus", () => {
             jobs: jobs.map((job) => ({ base: job.base, ops: typeof job.ops === "string" ? variant("file", job.ops) : job.ops, fold: job.fold === null ? none : some(job.fold), output: job.output })),
         });
         const patchUnit = (jobs: UnitJob[], options: { threads?: bigint; fetch?: boolean; platforms?: string[] } = {}): Uint8Array =>
-            encodeBeast2For(UnitType)({
+            encodeUnit({
                 work: patchStep(jobs),
                 platforms: options.platforms ?? [],
                 threads: options.threads ?? 1n,
@@ -2990,7 +2990,7 @@ describe("runner protocol corpus", () => {
             }).toIR();
             const files = new Map<string, Uint8Array>([["program.beast2", encodeEastIR(replacing)]]);
             const base = addBase(files, ONE.base, TextsType, before);
-            files.set("unit.beast2", encodeBeast2For(UnitType)({
+            files.set("unit.beast2", encodeUnit({
                 work: variant("steps", [
                     variant("run", { program: "program.beast2", inputs: [ONE.base], output: variant("changes", { dir: "ops", merge: none }), decode: variant("lazy", null) }),
                     patchStep([{ ...ONE, ops: "ops/0.beast2" }]),
@@ -3445,7 +3445,7 @@ describe("runner protocol corpus", () => {
                     files.set("program.beast2", encodeEastIR(body));
                     files.set("merge.beast2", encodeEastIR(merge));
                     addManifest(files, "rows.beast2", RowsType, own.entries());
-                    files.set("unit.beast2", encodeBeast2For(UnitType)({ work: variant("steps", [emit, patchStep(staged.jobs)]), platforms: [], threads: options.threads ?? 1n, fetch: options.fetch ?? false, result: "result.beast2" }));
+                    files.set("unit.beast2", encodeUnit({ work: variant("steps", [emit, patchStep(staged.jobs)]), platforms: [], threads: options.threads ?? 1n, fetch: options.fetch ?? false, result: "result.beast2" }));
                     return files;
                 };
                 for (const [dir, name, options] of [
@@ -3497,7 +3497,7 @@ describe("runner protocol corpus", () => {
                     const files = unitOf(staged, changesOf);
                     files.set("writes-of.beast2", encodeEastIR(writesOf));
                     files.set("join.beast2", encodeEastIR(join));
-                    files.set("unit.beast2", encodeBeast2For(UnitType)({
+                    files.set("unit.beast2", encodeUnit({
                         work: variant("steps", [
                             variant("run", { program: "writes-of.beast2", inputs: ["rows.beast2"], output: variant("dict", { dir: "writes", merge: some("join.beast2") }), decode: variant("lazy", null) }),
                             variant("run", { program: "program.beast2", inputs: ["writes/0.beast2", "rows.beast2"], output: variant("dict", { dir: "delta", merge: some("merge.beast2") }), decode: variant("lazy", null) }),

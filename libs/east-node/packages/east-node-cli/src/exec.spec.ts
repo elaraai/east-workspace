@@ -47,6 +47,7 @@ import {
     encodeBeast2For,
     encodeBeast2SegmentsFor,
     encodeEastIR,
+    encodeUnit,
     equalFor,
     executeUnit,
     none,
@@ -226,7 +227,7 @@ describe('exec -v: the account of each input', () => {
         writeFileSync(join(dir, 'program.beast2'), encodeEastIR(East.function([DT], BooleanType, ($, table) => table.has(42n)).toIR()));
         const writeUnit = (decode: 'lazy' | 'whole'): void => {
             rmSync(join(dir, 'out.beast2'), { force: true });
-            writeFileSync(join(dir, 'unit.beast2'), encodeBeast2For(UnitType)({
+            writeFileSync(join(dir, 'unit.beast2'), encodeUnit({
                 work: variant('run', {
                     program: 'program.beast2',
                     inputs: ['table.beast2'],
@@ -270,7 +271,7 @@ describe('exec -v: the account of each input', () => {
         const DT = DictType(IntegerType, StringType);
         writeFileSync(join(dir, 'shared.beast2'), encodeBeast2SegmentsFor(DT)([new Map([[1n, 'one'], [2n, 'two']])]));
         writeFileSync(join(dir, 'shared-program.beast2'), encodeEastIR(East.function([DT], BooleanType, ($, table) => table.has(2n)).toIR()));
-        const writeUnit = (outputs: string[]): void => writeFileSync(join(dir, 'shared-unit.beast2'), encodeBeast2For(UnitType)({
+        const writeUnit = (outputs: string[]): void => writeFileSync(join(dir, 'shared-unit.beast2'), encodeUnit({
             work: variant('steps', outputs.map((out): UnitStep =>
                 variant('run', { program: 'shared-program.beast2', inputs: ['shared.beast2'], output: variant('value', out), decode: variant('lazy', null) }))),
             platforms: [],
@@ -310,7 +311,7 @@ describe('exec -v: the account of each input', () => {
             return hits;
         });
         writeFileSync(join(dir, 'cycle-program.beast2'), encodeEastIR(program.toIR()));
-        writeFileSync(join(dir, 'cycle-unit.beast2'), encodeBeast2For(UnitType)({
+        writeFileSync(join(dir, 'cycle-unit.beast2'), encodeUnit({
             work: variant('run', { program: 'cycle-program.beast2', inputs: ['cycle.beast2'], output: variant('value', 'cycle-out.beast2'), decode: variant('lazy', null) }),
             platforms: [],
             threads: 1n,
@@ -380,7 +381,7 @@ describe('exec: a unit whose host places segments as they are read', () => {
      *  whole. */
     function writeUnit(fetch: boolean, decode: 'lazy' | 'whole'): string {
         const unitPath = join(dir, 'unit.beast2');
-        writeFileSync(unitPath, encodeBeast2For(UnitType)({
+        writeFileSync(unitPath, encodeUnit({
             work: variant('run', {
                 program: 'program.beast2',
                 inputs: ['table.beast2'],
@@ -508,7 +509,7 @@ describe('exec: a unit whose host places segments as they are read', () => {
         function writePatch(ops: SortedMap<bigint, unknown>, fetch: boolean): string {
             writeFileSync(join(dir, 'ops.beast2'), encodeBeast2For(OpsType)(ops as never));
             const unitPath = join(dir, 'unit.beast2');
-            writeFileSync(unitPath, encodeBeast2For(UnitType)({
+            writeFileSync(unitPath, encodeUnit({
                 work: variant('patch', { jobs: [{ base: 'table.beast2', ops: variant('file', 'ops.beast2'), fold: none, output: 'patched.beast2' }] }),
                 platforms: [],
                 threads: 1n,
@@ -647,7 +648,7 @@ describe('exec: a unit given no platform', () => {
         });
         writeFileSync(join(dir, 'program.beast2'), encodeEastIR(program.toIR()));
         writeFileSync(join(dir, 'x.beast2'), encodeBeast2For(IntegerType)(7n));
-        writeFileSync(join(dir, 'unit.beast2'), encodeBeast2For(UnitType)({
+        writeFileSync(join(dir, 'unit.beast2'), encodeUnit({
             work: variant('run', { program: 'program.beast2', inputs: ['x.beast2'], output: variant('value', 'out.beast2'), decode: variant('lazy', null) }),
             platforms: [],
             threads: 1n,

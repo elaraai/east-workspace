@@ -32,7 +32,6 @@ import {
   East,
   SortedMap,
   SortedSet,
-  UnitType,
   compareFor,
   decodeBeast2For,
   decodeCollectionManifest,
@@ -41,6 +40,7 @@ import {
   encodeBeast2SegmentsFor,
   toEastTypeValue,
   encodeEastIR,
+  encodeUnit,
   none,
   openBeast2PagesFor,
   some,
@@ -676,7 +676,7 @@ describe('the blob merge and the stdin lifeline (#770)', () => {
     });
     writeIr('spin.beast2', spin);
     const unitPath = join(tempDir, 'unit.beast2');
-    writeFileSync(unitPath, encodeBeast2For(UnitType)({
+    writeFileSync(unitPath, encodeUnit({
       work: variant('run', { program: 'spin.beast2', inputs: [], output: variant('set', 'spin-output'), decode: variant('lazy', null) }),
       platforms: [],
       threads: 1n,

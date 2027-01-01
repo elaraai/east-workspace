@@ -208,7 +208,7 @@ function parentOf(path: string): string {
  * @example
  * ```ts
  * const io = new InMemoryUnitIO([
- *   ["unit.beast2", encodeBeast2For(UnitType)(unit)],
+ *   ["unit.beast2", encodeUnit(unit)],
  *   ["program.beast2", encodeEastIR(program)],
  *   ["x.beast2", encodeBeast2For(IntegerType)(7n)],
  * ]);

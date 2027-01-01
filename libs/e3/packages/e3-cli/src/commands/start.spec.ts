@@ -14,6 +14,7 @@ import e3, { type TaskDef } from '@elaraai/e3';
 import type { DataflowExecutionState } from '@elaraai/e3-api-client';
 import { LocalStorage, packageImport, workspaceCreate, workspaceDeploy } from '@elaraai/e3-core';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, withEnv } from '@elaraai/e3-core/test';
+import { E3_RELEASE } from '@elaraai/e3-types';
 import { followRemoteRun, forcedTasks, partitionLine, startCommand, taskResultLine } from './start.js';
 
 describe('forcedTasks', () => {
@@ -147,7 +148,7 @@ describe('a local run without a rack', () => {
     assert.equal(existsSync(join(repo, 'rack', 'placement')), false);
   });
 
-  it('lists a task whose runner could not read its unit in the runner\'s words alone', {
+  it('lists a task whose runner could not read its unit in the runner\'s words, and says below them what to do', {
     skip: process.platform === 'win32' ? 'the east-c here is a POSIX shell script' : false,
   }, async (t) => {
     const dir = createTempDir();
@@ -158,7 +159,10 @@ describe('a local run without a rack', () => {
     const { errors, exitCode } = await localRun(t, task, { EAST_C_BINARY: eastC });
     assert.equal(exitCode, 1);
     assert.deepEqual(errors, ['', 'Failed tasks:',
-      '  counted: the runner exited 2 without recording how its unit ended\nExit code: 2\nstderr:\nError: the unit is of another type']);
+      '  counted: the runner exited 2 without recording how its unit ended\nExit code: 2\nstderr:\nError: the unit is of another type\n'
+      + `If it could not read its unit, ${eastC} is of a release that e3 ${E3_RELEASE} does not run. `
+      + `Lock the project's East at ${E3_RELEASE} and install it, or name another runner where you named this one. `
+      + 'Export the package again if the task has an environment.']);
   });
 });
 

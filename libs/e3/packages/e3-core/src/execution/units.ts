@@ -34,15 +34,14 @@ import * as path from 'node:path';
 import {
   EastTypeValueType,
   UnitResultType,
-  UnitType,
-  decodeBeast2For,
   encodeBeast2For,
+  encodeUnit,
   variant,
   type EastTypeValue,
   type Unit,
   type UnitResult,
 } from '@elaraai/east';
-import { STANDARD_PLATFORM_BY_RUNNER, withRunnerLifeline, type ProgramRunnerValue, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
+import { STANDARD_PLATFORM_BY_RUNNER, readStored, withRunnerLifeline, type ProgramRunnerValue, type RunnerValue, type TaskObject } from '@elaraai/e3-types';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import type { DefaultRunner } from './interfaces.js';
@@ -137,7 +136,7 @@ const linkInto = (storage: StorageBackend, repo: string, dir: string): UnitStage
  *  records its result. */
 async function writeTaskUnit(dir: string, unit: Unit, runner: StockRunner): Promise<TaskUnit> {
   const file = path.join(dir, UNIT_FILE);
-  await fs.writeFile(file, encodeBeast2For(UnitType)(unit));
+  await fs.writeFile(file, encodeUnit(unit));
   return { file, result: path.join(dir, UNIT_RESULT_FILE), dir, unit, runner };
 }
 
@@ -257,7 +256,7 @@ export async function stageCallUnit(
     fetch,
   );
   const file = path.join(dir, UNIT_FILE);
-  await fs.writeFile(file, encodeBeast2For(UnitType)(unit));
+  await fs.writeFile(file, encodeUnit(unit));
   return { file, result: path.join(dir, UNIT_RESULT_FILE) };
 }
 
@@ -295,7 +294,7 @@ export async function stageIntakeUnit(
   await fs.writeFile(path.join(dir, INTAKE_TYPE_FILE), encodeBeast2For(EastTypeValueType)(type));
   const unit = intakeUnitOf(path.resolve(input), segments, threads);
   const file = path.join(dir, UNIT_FILE);
-  await fs.writeFile(file, encodeBeast2For(UnitType)(unit));
+  await fs.writeFile(file, encodeUnit(unit));
   return { file, result: path.join(dir, UNIT_RESULT_FILE), output: path.join(dir, INTAKE_OUTPUT_FILE) };
 }
 
@@ -324,18 +323,36 @@ export function unitArgv(runner: StockRunner, unit: StagedUnit, verbose?: boolea
   return withRunnerLifeline(runner, [program, 'exec', unit.file, ...(verbose ? ['-v'] : [])]);
 }
 
+/** What a runner left to say how its unit ended. */
+export interface LeftResult {
+  /** The result it recorded, or `null` where it left none that reads. */
+  readonly recorded: UnitResult | null;
+  /** Whether it left one that does not read: cut short, or in the form of
+   *  another release. */
+  readonly unread: boolean;
+}
+
+const decodeUnitResult = readStored(UnitResultType);
+
 /**
- * Reads the result a runner recorded for a unit.
+ * Reads the result a runner recorded for a unit, in the form an earlier
+ * release's runner writes too ({@link readStored}).
  *
  * @param unit - The staged unit
- * @returns The result, or `null` when the runner recorded none that reads —
- *   a runner that crashed
+ * @returns The result, `null` when there is none that reads — a runner that
+ *   crashed left none at all, which one that does not read is told from
  */
-export async function readUnitResult(unit: StagedUnit): Promise<UnitResult | null> {
+export async function readUnitResult(unit: StagedUnit): Promise<LeftResult> {
+  let bytes: Uint8Array;
   try {
-    return decodeBeast2For(UnitResultType)(await fs.readFile(unit.result));
+    bytes = await fs.readFile(unit.result);
   } catch {
-    return null;
+    return { recorded: null, unread: false };
+  }
+  try {
+    return { recorded: decodeUnitResult(bytes), unread: false };
+  } catch {
+    return { recorded: null, unread: true };
   }
 }
 

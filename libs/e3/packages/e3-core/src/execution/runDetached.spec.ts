@@ -29,7 +29,9 @@ import {
   decodeBeast2For, encodeBeast2For, encodeEastIR, readBeast2Extents, variant,
 } from '@elaraai/east';
 import { collectVenvBins, spawnAndCapture } from './processExec.js';
+import type { DetachedSpec } from './interfaces.js';
 import { runDetached } from './runDetached.js';
+import { otherRelease } from './runner-program.js';
 import { LocalTaskRunner } from './LocalTaskRunner.js';
 import { scratchRoot } from './scratch.js';
 import { readDatasetWhole } from '../dataset-open.js';
@@ -481,6 +483,23 @@ if (mode === 'sleep') setTimeout(() => {}, 30000);
     const unstarted = await run(unrunnable);
     assert.equal(unstarted.kind, 'failed');
     assert.ok(unstarted.stderr.includes(`Error: e3 cannot start ${unrunnable}. `), unstarted.stderr);
+  });
+
+  it('says what to do, below its words, of a runner that could not read its unit, and nothing of one that failed or a command of the caller\'s own', async () => {
+    const ends = (name: string, code: number, said = 'no luck'): string =>
+      plantNodeBin(path.join(searchDir, 'node_modules', '.bin'), name, `process.stderr.write(${JSON.stringify(said)}); process.exitCode = ${code};`);
+    const eastC = variant('east_c', { platforms: [], decode: variant('lazy', null) });
+    const call = async (runner: DetachedSpec['runner'], file: string): Promise<[kind: string, exitCode: number | undefined, stderr: string]> => {
+      const result = await runDetached({ bodyIr: new Uint8Array([0]), args: [], runner, limits }, {}, undefined, { env: withEastC(file) });
+      return [result.kind, result.kind === 'failed' ? result.exitCode : undefined, result.stderr];
+    };
+
+    const lost = ends('lost-east-c', 2);
+    assert.deepEqual(await call(eastC, lost), ['failed', 2, `no luck\n${otherRelease(lost, 2, false)}`]);
+    const silent = ends('silent-east-c', 2, '');
+    assert.deepEqual(await call(eastC, silent), ['failed', 2, otherRelease(silent, 2, false)]);
+    assert.deepEqual(await call(eastC, ends('failed-east-c', 1)), ['failed', 1, 'no luck']);
+    assert.deepEqual(await call(variant('custom', { command: [lost] }), lost), ['failed', 2, 'no luck']);
   });
 
   it('reports exit-0-without-output as failed', async () => {

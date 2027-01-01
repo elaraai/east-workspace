@@ -43,6 +43,14 @@ release cannot read the new output until it is upgraded. Since e3
 content-addresses beast2 bytes, a bump also re-keys every stored object —
 cache invalidation, not corruption.
 
+One thing is excepted: a task or a call goes on, with the same result, on its
+project's own runner of any release after 1.0.147, up to e3's own, so that
+runner reads the unit a newer e3 writes. The unit is written cut to what it
+holds (`encodeUnit`, `libs/east/src/runner_protocol.ts`), and what may change of
+one is under *Frozen wires* in [`WIRE_MIGRATION.md`](./WIRE_MIGRATION.md). It
+does not reach the container: such a task or call may still stop at a bump of
+`BEAST2_WRITE_VERSION`, or where East gains a type.
+
 **Bytes that were never the encoding of any East value.** The
 reader-accepts-every-released-container promise covers valid encodings, not
 the output of writer bugs. When a writer defect let bytes ship that no East
@@ -79,7 +87,10 @@ So:
   (scaffold → export → delete the project → import → deploy → run), which is
   what it was always for.
 - **`released-runtime-compat.spec.ts` is the single place cross-version
-  behaviour is asserted**, deliberately and narrowly.
+  behaviour is asserted**, deliberately and narrowly. The exception above is
+  asserted there too: a small package of a published release runs on that
+  release's own east-node and east-c, under this tree's e3, for the first release
+  after 1.0.147 and for the last.
 
 Two mechanics worth knowing before touching `localStack.ts`:
 
