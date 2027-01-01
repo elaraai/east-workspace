@@ -444,13 +444,13 @@ describe("C3: every outcome of a call", () => {
     test("failed: a platform function the runner cannot find is needs_platform, naming it", () => {
         const call = prepared("call(.model; {price: 10.0, region: \"NSW\"})");
         expect(call.request.args).toEqual([variant("dataset", pathOf("model"))]);
-        // What east-c writes when the model the call reads calls console_log, which it has not loaded.
+        // What east-c writes of console_log where it has not loaded it.
         expect(queryResultOf(call, executed(call, variant("failed", { exitCode: 1n }), "Error: Unknown platform function: console_log\n  at jq:1:1\n  at jq:1:1\n"))).toEqual({
             inputs: [read("model")],
             outcome: variant("needs_platform", { functions: ["console_log"] }),
         });
-        // east-node and east-py say so as they compile the model, and of one marked optional as they call
-        // it; and said without the runners' `Error:` lead, it is still named.
+        // east-node and east-py say so as they compile a body, and of one marked optional as they call it;
+        // and said without the runners' `Error:` lead, it is still named.
         for (const [stderr, functions] of [
             ["Error: Platform function 'console_error' not found at an unknown location\n", ["console_error"]],
             ["Error: Platform function 'fs_read_file' is not available\n  at jq:1:1\n", ["fs_read_file"]],
@@ -459,6 +459,15 @@ describe("C3: every outcome of a call", () => {
             expect(queryResultOf(call, executed(call, variant("failed", { exitCode: 1n }), stderr)).outcome).toEqual(
                 variant("needs_platform", { functions: [...functions] }));
         }
+    });
+
+    test("failed: a platform function that a function in the data calls is an error, in the runner's words", () => {
+        const call = prepared("call(.model; {price: 10.0, region: \"NSW\"})");
+        const words = "Platform function 'fs_read_file' is not available: this function was read from stored data, and can only calculate";
+        expect(queryResultOf(call, executed(call, variant("failed", { exitCode: 1n }), `Error: ${words}\n  at model.ts:3:5\n`))).toEqual({
+            inputs: [read("model")],
+            outcome: variant("error", [runtime(`runtime: ${words}`)]),
+        });
     });
 
     test("invalid: a dataset with no value yet, by its data source's name; anything else e3 refused, as it said it", () => {

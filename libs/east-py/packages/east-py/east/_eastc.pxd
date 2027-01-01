@@ -811,8 +811,6 @@ cdef extern from "east/compiler.h":
     EastCompiledFn *east_compile_checked(IRNode *ir, PlatformRegistry *platform, BuiltinRegistry *builtins, char **error_out)
     EvalResult east_call(EastCompiledFn *fn, EastValue **args, size_t num_args)
     void east_compiled_fn_free(EastCompiledFn *fn)
-    PlatformRegistry *east_current_platform()
-    BuiltinRegistry *east_current_builtins()
     void east_set_thread_context(PlatformRegistry *p, BuiltinRegistry *b)
     void east_get_thread_context(PlatformRegistry **out_p, BuiltinRegistry **out_b)
     void east_set_source_map(const EastSourceMap *sm)

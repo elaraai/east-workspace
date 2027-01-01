@@ -82,9 +82,15 @@ describe("a decoded function runs as it was built", () => {
   }
 
   test("a function calling a platform function the decode was not given decodes, and a call throws that it is not available", async () => {
+    const decoded = decodeBeast2For(Greet, { platform: [] })(encodeBeast2For(Greet)(greet));
+    assert.equal(await decoded(false, "ada"), "not asked");
+    await assert.rejects(decoded(true, "ada"), { message: "Platform function 'decoded_function_check' is not available" });
+  });
+
+  test("and where the decode was given no platform at all, that the function was read, and can only calculate", async () => {
     const decoded = decodeBeast2For(Greet)(encodeBeast2For(Greet)(greet));
     assert.equal(await decoded(false, "ada"), "not asked");
-    await assert.rejects(decoded(true, "ada"), { message: /^Platform function 'decoded_function_check' is not available/ });
+    await assert.rejects(decoded(true, "ada"), { message: "Platform function 'decoded_function_check' is not available: this function was read from stored data, and can only calculate" });
   });
 });
 

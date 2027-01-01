@@ -495,9 +495,10 @@ function platformFreeEastC(): RunnerValue {
  *   `outputs` counts its outputs: one for a `one` query, none or one for
  *   `maybe`.
  * - `failed` for a platform function the runner could not find is
- *   `needs_platform`, naming each: a function value in the data may call one
- *   (`devdocs/QUERY.md` §9).
- * - `failed` otherwise is an `error` of one `runtime` diagnostic: the
+ *   `needs_platform`, naming each.
+ * - `failed` otherwise — a function value in the data that calls a platform
+ *   function among them, which no server runs (`devdocs/QUERY.md` §9) — is an
+ *   `error` of one `runtime` diagnostic: the
  *   runner's message, at the jq node that raised it, placed by east's
  *   `runtimeErrorAt` as `evaluateJq` places one (`devdocs/QUERY.md` §15.3).
  *   A failure with no message says what the runner last said, or its exit
@@ -590,9 +591,10 @@ function answered(prepared: QueryReading, bytes: Uint8Array): QueryOutcome {
  * How each runtime says it cannot find a platform function: east-c's
  * `Unknown platform function: name`; and `Platform function 'name' not found`,
  * or `… is not available` for one marked optional, from the others and from
- * east-c's optional ones.
+ * east-c's optional ones. `… is not available: why` is none of them: a function
+ * read from stored data called it, and the runner's words say so.
  */
-const MISSING_PLATFORM = /Unknown platform function: ([^\s'"]+)|Platform function '([^']+)' (?:not found|is not available)/g;
+const MISSING_PLATFORM = /Unknown platform function: ([^\s'"]+)|Platform function '([^']+)' (?:not found|is not available(?!:))/g;
 
 /**
  * A failed run's outcome: `needs_platform` for platform functions the runner

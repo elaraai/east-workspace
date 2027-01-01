@@ -714,11 +714,6 @@ int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : EAST_TEST_FIXTURES_DIR;
     east_type_of_type_init();
-    /* The fixture's function decodes against the current registries. */
-    BuiltinRegistry *builtins = builtin_registry_new();
-    east_register_all_builtins(builtins);
-    PlatformRegistry *platform = platform_registry_new();
-    east_set_thread_context(platform, builtins);
 
     struct {
         const char *name;
@@ -741,8 +736,6 @@ int main(int argc, char **argv)
     }
 
     east_gc_collect_full();
-    platform_registry_free(platform);
-    builtin_registry_free(builtins);
     if (failures > 0) {
         fprintf(stderr, "pager cache gate: %d check(s) failed\n", failures);
         return 1;

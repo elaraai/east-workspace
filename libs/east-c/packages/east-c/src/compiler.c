@@ -2163,6 +2163,14 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             platform, node->data.platform.name, node->data.platform.name_hash,
             node->data.platform.type_params, node->data.platform.num_type_params);
         if (!pfn) {
+            /* A function that was read has no platform (b2_decode_closure).
+             * The words are the same on every runtime (compile/runtime.ts). */
+            if (!platform) {
+                char *why = east_strfmt("Platform function '%s' is not available: this function "
+                                        "was read from stored data, and can only calculate",
+                                        node->data.platform.name);
+                return eval_error_at_owned(why ? why : strdup(EVAL_NO_MEMORY), node);
+            }
             if (node->data.platform.optional) {
                 char buf[256];
                 snprintf(buf, sizeof(buf), "Platform function '%s' is not available",
@@ -2333,6 +2341,8 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             for (size_t i = 0; i < nargs; i++)
                 east_value_release(args[i]);
             if (heap_args) free(args);
+            /* One that could not be made is not one the language lacks. */
+            if (east_memory_take_refusal()) return eval_error_at(node, EVAL_NO_MEMORY);
             char buf[256];
             snprintf(buf, sizeof(buf), "Unknown builtin function: %s", node->data.builtin.name);
             return eval_error_at_owned(strdup(buf), node);
@@ -3168,15 +3178,6 @@ EastCompiledFn *east_compile_fn(IRNode *fn_node, PlatformRegistry *platform,
 static _Thread_local int east_call_depth = 0;
 static _Thread_local PlatformRegistry *current_platform = NULL;
 static _Thread_local BuiltinRegistry *current_builtins = NULL;
-
-PlatformRegistry *east_current_platform(void)
-{
-    return current_platform;
-}
-BuiltinRegistry *east_current_builtins(void)
-{
-    return current_builtins;
-}
 
 void east_set_thread_context(PlatformRegistry *p, BuiltinRegistry *b)
 {

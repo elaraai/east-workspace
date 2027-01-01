@@ -225,14 +225,11 @@ EastValue *east_foreign_function(EastInvokeFn invoke, void *userdata,
 EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
                    BuiltinRegistry *builtins);
 
-// Access the current platform/builtins registries (valid during east_call)
-PlatformRegistry *east_current_platform(void);
-BuiltinRegistry *east_current_builtins(void);
-
-// Set thread-local platform/builtins for worker threads (call before beast2 decode)
+// Set the thread's platform/builtins, which east_call sets to the called function's while it
+// runs. A host's own function may take them; one that is read from stored data never does.
 void east_set_thread_context(PlatformRegistry *p, BuiltinRegistry *b);
 
-// Read thread-local platform/builtins (for save/restore around context switches)
+// Read the thread's platform/builtins (for save/restore around context switches)
 void east_get_thread_context(PlatformRegistry **out_p, BuiltinRegistry **out_b);
 
 // Set thread-local source map for loc_id resolution (call before eval_ir / east_call).

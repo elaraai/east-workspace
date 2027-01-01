@@ -172,6 +172,21 @@ requests; this file is the record of behaviour. Changes land under
   `partition` is cut inside the row's segment. A dataset that is set is set
   again. A task's output is mended in the task, or in what it reads.
 
+### Functions in stored data (breaking: one that calls a platform function fails)
+
+- **A function that is read from stored data can only calculate** (#2167). If it
+  calls a platform function, that call now fails. You can meet this where your
+  page, your program or a Python function of yours reads one itself
+  (`decodeBeast`, `openBeast`), where a builder (the Plan, the Sheet) hands back
+  a row that holds one, and where a merge calls functions that your program
+  emitted. A page shows the error in a red box, but from a button only the
+  browser's console has it. A page's handlers work as before, but for one that
+  reads a stored function itself. *Wire:* none.
+
+  *Migration:* Keep the function in your page or program, not in the row. Or let
+  the stored one take yours as an argument: its type changes, so the rows must be
+  written again.
+
 ### east-py-std (breaking: text files keep their line endings)
 
 - **`FileSystem.readFile`, `writeFile` and `appendFile` change no line ending

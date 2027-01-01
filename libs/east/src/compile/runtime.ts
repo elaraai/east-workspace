@@ -77,6 +77,20 @@ export function callDepthErrorAt(e: unknown, loc_id: bigint, source_map: SourceM
     : e;
 }
 
+/** @internal The platform of a decode given none, and so of the functions it
+ * reads: one list, so that the compiler can tell such a function, and such
+ * decodes share their compiled bodies. */
+export const NO_PLATFORM = Object.freeze([]) as unknown as PlatformFunction[];
+
+/** @internal What a call of the platform function `name` raises where
+ * `platformDef` has none of that name. The words for a function that was read
+ * ({@link NO_PLATFORM}) are identical across the TS, C and Python runtimes
+ * (compliance-tested). */
+export function missingPlatformMessage(name: string, platformDef: PlatformFunction[]): string {
+  const missing = `Platform function '${name}' is not available`;
+  return platformDef === NO_PLATFORM ? `${missing}: this function was read from stored data, and can only calculate` : missing;
+}
+
 /** @internal Track iteration locks to prevent concurrent modification */
 export const iterationLocks = new WeakMap<any, number>();
 

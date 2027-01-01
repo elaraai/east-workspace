@@ -71,8 +71,9 @@ jobs:
           packages: cmake build-essential ninja-build libcurl4-openssl-dev
       - run: pnpm install
 
+      # With the platform package that some of the corpus's units name.
       - name: Build east-node's runner
-        run: pnpm --filter "@elaraai/east-node-cli..." run build
+        run: pnpm --filter "@elaraai/east-node-cli..." --filter "@elaraai/east-node-std" run build
       - name: Build east-c
         working-directory: libs/east-c
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
