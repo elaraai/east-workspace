@@ -22,7 +22,9 @@
  * "none — lockstep upgrade", i.e. an old reader is NOT expected to decode a
  * new SDK's bytes. Cross-version behaviour is asserted deliberately and
  * narrowly in `released-runtime-compat.spec.ts`; it does not belong here as an
- * accident of scaffolding.
+ * accident of scaffolding. The stance's one exception, a task or a call on its
+ * project's own runner of an earlier release (`WIRE_MIGRATION.md`, *Frozen
+ * wires*), is asserted there too.
  *
  * ## Why a registry rather than a path
  *

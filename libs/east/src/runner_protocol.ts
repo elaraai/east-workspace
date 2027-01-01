@@ -57,10 +57,19 @@
  * host stages the collection's manifest and may leave every segment out; a
  * job then asks for all the segments its operations land in together, before
  * it waits for any, so a host places them at once.
+ *
+ * A task or a call is one `run` or one `merge`, and its runner may be of an
+ * earlier release than its host: such a unit and its result are frozen, by the
+ * rule under *Frozen wires* in `docs/conventions/WIRE_MIGRATION.md`. A host
+ * writes every unit with {@link encodeUnit}, which names nothing an earlier
+ * runner may lack unless the unit holds it, but for `steps`: that list names
+ * every kind of step, and only records write one.
  */
 
-import { ArrayType, BooleanType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType, type ValueTypeOf } from "./types.js";
+import { ArrayType, BooleanType, FloatType, IntegerType, NeverType, NullType, OptionType, StringType, StructType, VariantType, variantCases, type EastType, type ValueTypeOf } from "./types.js";
+import type { variant } from "./containers/variant.js";
 import { LocationType } from "./ir.js";
+import { encodeBeast2For } from "./serialization/beast2/index.js";
 import { printFor } from "./serialization/east.js";
 
 /**
@@ -80,6 +89,9 @@ export const FETCH_SEGMENTS_ENV = "E3_FETCH_SEGMENTS";
  * program's trailing parameter is `emit`, whose signature the kind fixes — `(T)
  * -> Null`, or `(K, V) -> Null` for a dict and for changes — and the parts it
  * emits combine the way the kind says, whichever unit emitted them.
+ *
+ * Frozen (*Frozen wires*, `WIRE_MIGRATION.md`): no kind changes, in what it
+ * holds or what it means, and a new one is named to sort last.
  */
 export const UnitOutputType = VariantType({
   /** The program's result, written to this file: a collection as a manifest
@@ -128,6 +140,9 @@ export type UnitOutput = ValueTypeOf<typeof UnitOutputType>;
  * again. A value that is not a collection, and a collection whose elements
  * hold a Ref or a function, is decoded whole either way. The program's result
  * is the same either way: only the memory and the time it takes differ.
+ *
+ * Frozen (*Frozen wires*, `WIRE_MIGRATION.md`): neither changes what it means,
+ * and a new one is named to sort last.
  */
 export const UnitDecodeType = VariantType({
   /** Each collection input opened over its file, a segment decoded as the
@@ -187,7 +202,8 @@ export type UnitPatchOps = ValueTypeOf<typeof UnitPatchOpsType>;
 export const UnitStepType = VariantType({
   /** Evaluate `program`, an IR file, on `inputs`, one file per parameter —
    *  a blob or a manifest directory — read as `decode` says, and write
-   *  `output`. */
+   *  `output`. Frozen (*Frozen wires*, `WIRE_MIGRATION.md`): it gains no
+   *  field, and none changes. */
   run: StructType({
     program: StringType,
     inputs: ArrayType(StringType),
@@ -202,6 +218,7 @@ export const UnitStepType = VariantType({
    * starting at `zero`. `range` is a file holding `{from: Option<K>, to:
    * Option<K>}` over the parts' key type, and limits the merge to the keys in
    * `[from, to)`. An array's parts never need a unit, and a value has none.
+   * Frozen as a `run` is.
    */
   merge: StructType({ parts: ArrayType(StringType), range: OptionType(StringType), output: UnitOutputType }),
   /**
@@ -282,7 +299,13 @@ export const UnitStepType = VariantType({
 export type UnitStepType = typeof UnitStepType;
 export type UnitStep = ValueTypeOf<typeof UnitStepType>;
 
-/** What a unit does: one step, or several in order. */
+/**
+ * What a unit does: one step, or several in order.
+ *
+ * @remarks
+ * A new kind of work is named to sort last, and one no longer used stays, as
+ * `Never` (*Frozen wires*, `WIRE_MIGRATION.md`).
+ */
 export const UnitWorkType = VariantType({
   ...UnitStepType.cases,
   /**
@@ -317,7 +340,12 @@ export function unitSteps(work: UnitWork): readonly UnitStep[] {
 }
 
 /**
- * A unit of work for a runner: what `exec` reads.
+ * A unit of work for a runner: what `exec` reads, as {@link encodeUnit} writes
+ * it.
+ *
+ * @remarks
+ * Frozen (*Frozen wires*, `WIRE_MIGRATION.md`): it gains a field only in a
+ * release that no earlier runner is to read a unit of.
  *
  * @example
  * ```ts
@@ -333,7 +361,7 @@ export function unitSteps(work: UnitWork): readonly UnitStep[] {
  *   fetch: false,
  *   result: "result.beast2",
  * };
- * writeFileSync("unit.beast2", encodeBeast2For(UnitType)(unit));
+ * writeFileSync("unit.beast2", encodeUnit(unit));
  * // east-node exec unit.beast2
  * ```
  */
@@ -357,7 +385,60 @@ export const UnitType = StructType({
 export type UnitType = typeof UnitType;
 export type Unit = ValueTypeOf<typeof UnitType>;
 
-/** How a unit ended. */
+/** `type` with the cases `value` needs: none after its own, and `Never` for those before. A list's
+ *  elements keep their whole type: of a unit's, that is `steps`, which only records write. */
+function cutTo(type: EastType, value: unknown): EastType {
+  if (type.type === "Struct") {
+    const held = value as Record<string, unknown>;
+    return StructType(Object.entries(type.fields).map(([name, field]) => [name, cutTo(field as EastType, held[name])] as const));
+  }
+  if (type.type !== "Variant") return type;
+  const held = value as variant<string, unknown>;
+  const cases = variantCases(type);
+  const at = cases.findIndex(([name]) => name === held.type);
+  return VariantType(Object.fromEntries(cases.slice(0, at + 1).map(([name, payload], i) => [name, i === at ? cutTo(payload as EastType, held.value) : NeverType])));
+}
+
+/**
+ * Encodes a unit as the file a runner's `exec` reads.
+ *
+ * @param unit - The unit
+ * @returns The file's bytes: a beast2 blob of the unit, under {@link UnitType}
+ *   cut to the cases the unit holds
+ *
+ * @remarks
+ * The file names nothing that sorts after what the unit holds, so an earlier
+ * runner reads it: a reader takes a blob whose variants hold the first cases of
+ * its own, with `Never` for any of them (beast2's `SPEC.md`, *Decoding
+ * algorithm*). Encoded under the whole of `UnitType` a unit would name every
+ * kind of work and of output there is, and a runner that lacks one would refuse
+ * it. A unit of several `steps` may still be refused so, since its list names
+ * every kind of step: only records write one, on a runner of the host's release.
+ *
+ * @example
+ * ```ts
+ * const unit: Unit = {
+ *   work: variant("merge", { parts: ["a.beast2", "b.beast2"], range: none, output: variant("set", "out") }),
+ *   platforms: [],
+ *   threads: 1n,
+ *   fetch: false,
+ *   result: "result.beast2",
+ * };
+ * writeFileSync("unit.beast2", encodeUnit(unit));
+ * ```
+ */
+export function encodeUnit(unit: Unit): Uint8Array {
+  return encodeBeast2For(cutTo(UnitType, unit))(unit);
+}
+
+/**
+ * How a unit ended.
+ *
+ * @remarks
+ * Frozen (*Frozen wires*, `WIRE_MIGRATION.md`), {@link LocationType} with it:
+ * no outcome changes, in what it holds or what it means. A new one may be
+ * added.
+ */
 export const UnitOutcomeType = VariantType({
   /** Every output was written. */
   ok: NullType,
@@ -459,7 +540,8 @@ export function unitOutcomeReport(outcome: UnitOutcome): string | null {
   return [head, ...locations.map((l) => `  at ${l.filename}:${integer(l.line)}:${integer(l.column)}`)].join("\n");
 }
 
-/** Where a step's time went, in milliseconds. */
+/** Where a step's time went, in milliseconds. Frozen as its
+ *  {@link UnitResultType} is. */
 export const UnitTimingsType = StructType({
   /** Loading the program, the platforms and the inputs. */
   load: FloatType,
@@ -474,7 +556,8 @@ export const UnitTimingsType = StructType({
 export type UnitTimingsType = typeof UnitTimingsType;
 export type UnitTimings = ValueTypeOf<typeof UnitTimingsType>;
 
-/** What one step of a unit came to, besides how it ended. */
+/** What one step of a unit came to, besides how it ended. Frozen as its
+ *  {@link UnitResultType} is. */
 export const UnitStepResultType = StructType({
   /** Where its time went. */
   timings: UnitTimingsType,
@@ -504,6 +587,9 @@ export type UnitStepResult = ValueTypeOf<typeof UnitStepResultType>;
  * Two runners agree on a unit when their outcomes are equal, they began as many
  * steps, and each step's `unchanged` are equal: `peakBytes` and `timings` are
  * measurements.
+ *
+ * Frozen (*Frozen wires*, `WIRE_MIGRATION.md`): it gains only fields that can be
+ * empty, where empty means what the result meant without them.
  */
 export const UnitResultType = StructType({
   /** How the unit ended: as the last step it began did. */

@@ -12,23 +12,24 @@
  * The tasks are real SDK definitions, exported and imported as packages, so
  * the task objects are the ones `e3.export` writes. The east-py case doubles
  * as a cross-runtime pin: what east-py writes through the protocol is what
- * TypeScript writes for the same value.
+ * TypeScript writes for the same value. Then what a runner leaves to say how its
+ * unit ended, as e3 reads it.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import {
-  ArrayType, DictType, IntegerType, SetType, StringType,
-  East, SortedMap, SortedSet, compareFor, variant, RUN_MAX_COUNT,
+  ArrayType, DictType, IntegerType, NullType, SetType, StringType, StructType, UnitOutcomeType, UnitResultType, UnitTimingsType, VariantType,
+  East, SortedMap, SortedSet, compareFor, encodeBeast2For, variant, RUN_MAX_COUNT,
   type EastType,
 } from '@elaraai/east';
 import e3, { type Runner, type TaskDef } from '@elaraai/e3';
 import { decodeTaskObject } from '@elaraai/e3-types';
 import { taskExecute, type ExecutionResult } from './LocalTaskRunner.js';
-import { runnerCommand, stageRunUnit } from './units.js';
+import { readUnitResult, runnerCommand, stageRunUnit, type LeftResult } from './units.js';
 import { datasetWrite } from '../trees.js';
 import { packageRead } from '../packages.js';
 import { packageImport } from '../package-files.js';
@@ -268,5 +269,61 @@ describe('a task body run through exec', () => {
     });
 
     await assertOutput(await run(count, [[WordsType, ['a', 'b', 'c']]]), IntegerType, 3n);
+  });
+});
+
+describe('what a runner leaves to say how its unit ended', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = createTempDir();
+  });
+  afterEach(() => {
+    removeTempDir(dir);
+  });
+
+  /** What is read of a result file that holds these bytes. */
+  async function left(bytes: Uint8Array): Promise<LeftResult> {
+    const result = join(dir, 'result.beast2');
+    await writeFile(result, bytes);
+    return readUnitResult({ file: join(dir, 'unit.beast2'), result });
+  }
+
+  const timings = { load: 1.5, compile: 2.0, execute: 3.0, output: 0.5 };
+  const failed = variant('failed', { message: 'no price for 7', locations: [{ filename: 'price.ts', line: 3n, column: 5n }] });
+  const step = { timings, unchanged: [] };
+
+  it('is the result it recorded', async () => {
+    const recorded = { outcome: failed, peakBytes: 4096n, steps: [step] };
+    assert.deepEqual(await left(encodeBeast2For(UnitResultType)(recorded)), { recorded, unread: false });
+  });
+
+  it('is nothing where it left none, which is told from one that does not read', async () => {
+    assert.deepEqual(await readUnitResult({ file: join(dir, 'unit.beast2'), result: join(dir, 'result.beast2') }), { recorded: null, unread: false });
+    const whole = encodeBeast2For(UnitResultType)({ outcome: variant('ok', null), peakBytes: 4096n, steps: [step] });
+    for (const bytes of [new Uint8Array(), new TextEncoder().encode('torn'), whole.subarray(0, whole.length - 8)]) {
+      assert.deepEqual(await left(bytes), { recorded: null, unread: true }, `${bytes.length} bytes`);
+    }
+  });
+
+  it('is the result an earlier release\'s runner recorded, what its type lacks empty', async () => {
+    // Without an outcome that sorts before the one it holds, nor the jobs a patch left as they were
+    const { failed: failure, ok } = UnitOutcomeType.cases;
+    const EarlierType = StructType({
+      outcome: VariantType({ failed: failure, ok }),
+      peakBytes: IntegerType,
+      steps: ArrayType(StructType({ timings: UnitTimingsType })),
+    });
+    assert.deepEqual(await left(encodeBeast2For(EarlierType)({ outcome: failed, peakBytes: 4096n, steps: [{ timings }] })),
+      { recorded: { outcome: failed, peakBytes: 4096n, steps: [step] }, unread: false });
+  });
+
+  it('is none that reads where a later release\'s runner recorded it with an outcome, or a field, there is none of here', async () => {
+    const peakBytes = 4096n;
+    const LaterOutcomeType = VariantType({ ...UnitOutcomeType.cases, stopped: NullType });
+    assert.deepEqual(await left(encodeBeast2For(StructType({ ...UnitResultType.fields, outcome: LaterOutcomeType }))(
+      { outcome: variant('stopped', null), peakBytes, steps: [step] })), { recorded: null, unread: true });
+    assert.deepEqual(await left(encodeBeast2For(StructType({ ...UnitResultType.fields, notes: ArrayType(StringType) }))(
+      { outcome: variant('ok', null), peakBytes, steps: [step], notes: [] })), { recorded: null, unread: true });
   });
 });

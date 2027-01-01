@@ -7,7 +7,9 @@
  * A runner that could not read its unit (#2155): it exits 2 and leaves no
  * result, and the execution is recorded an error, and never the task's own
  * failure. A Save's launch that ends so is in `mutation-launch.spec.ts`, and
- * what a record answers of one in `record-unit-lost.spec.ts`.
+ * what a record answers of one in `record-unit-lost.spec.ts`. Below the words of
+ * a runner that did not come with e3, there and where its result does not read,
+ * is what to do about its release (#2162).
  *
  * The east-c here is a script of the test's own, which `EAST_C_BINARY` names.
  */
@@ -28,6 +30,7 @@ import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, withEnv }
 import { datasetWrite } from '../trees.js';
 import type { TaskResult } from './interfaces.js';
 import { LocalTaskRunner } from './LocalTaskRunner.js';
+import { otherRelease } from './runner-program.js';
 
 const Integers = ArrayType(IntegerType);
 const SalesType = DictType(IntegerType, IntegerType);
@@ -75,10 +78,10 @@ describe('a runner that could not read its unit', {
     return { result, record, log: data };
   }
 
-  it('ends a task, a piece of one and a step of a loop in an error, with what it wrote to stderr', async () => {
+  it('ends a task, a piece of one and a step of a loop in an error, with what it wrote to stderr and what to do', async () => {
     // As one of an earlier release refuses a unit of a type it does not know
     const lost = scripted('lost', ['echo "Error: the unit is of another type" >&2', 'exit 2']);
-    const said = 'the runner exited 2 without recording how its unit ended\nExit code: 2\nstderr:\nError: the unit is of another type';
+    const said = `the runner exited 2 without recording how its unit ended\nExit code: 2\nstderr:\nError: the unit is of another type\n${otherRelease(join(tempDir, 'lost'), 2, false)}`;
     const errored = ({ result, record }: Awaited<ReturnType<typeof run>>, message: RegExp): void => {
       assert.deepEqual([result.state, result.exitCode, record?.type], ['error', undefined, 'error'], result.error);
       assert.match(result.error ?? '', message);
@@ -120,5 +123,30 @@ describe('a runner that could not read its unit', {
 
     failed(await run(new LocalTaskRunner(repo), e3.customTask('command', [sheets], IntegerType,
       (_$, _inputPaths, _outputPath) => East.str`echo no luck >&2; exit 2`), [[IntegerType, 6n]]));
+  });
+
+  it('is told apart, where it says how its unit ended, from one whose result does not read, which says what to do too', async () => {
+    const halved = e3.task('ended', [sheets], East.function([IntegerType], IntegerType, ($, n) => n.divide(2n)));
+    /** How a task ends on an east-c that says "no luck", leaves a result that does not read or none, and ends so. */
+    const ended = async (name: string, leaves: boolean, end: string): Promise<[state: string, error: string | null | undefined]> => {
+      const { result } = await run(scripted(name, [
+        'for last; do :; done',
+        'echo no luck >&2',
+        ...(leaves ? ['echo torn > "$(dirname "$last")/result.beast2"'] : []),
+        end,
+      ]), halved, [[IntegerType, 6n]]);
+      return [result.state, result.error];
+    };
+    const wrote = (name: string): string => otherRelease(join(tempDir, name), 0, true)!;
+
+    assert.deepEqual(await ended('wrote-0', true, 'exit 0'), ['error', `the runner exited 0 without recording how its unit ended\n${wrote('wrote-0')}`]);
+    assert.deepEqual(await ended('wrote-1', true, 'exit 1'), ['failed', `Exit code: 1\nstderr:\nno luck\n${wrote('wrote-1')}`]);
+    assert.deepEqual(await ended('wrote-4', true, 'exit 4'),
+      ['error', `the runner exited 4 without recording how its unit ended\nExit code: 4\nstderr:\nno luck\n${wrote('wrote-4')}`]);
+
+    // One that leaves none has crashed, and so has one that ends as no unit does, whatever it left
+    assert.deepEqual(await ended('crashed-1', false, 'exit 1'), ['failed', 'Exit code: 1\nstderr:\nno luck']);
+    assert.deepEqual(await ended('crashed-3', true, 'exit 3'), ['failed', 'Exit code: 3\nstderr:\nno luck']);
+    assert.deepEqual(await ended('killed', true, 'kill -9 $$'), ['failed', 'e3: runner killed by SIGKILL']);
   });
 });

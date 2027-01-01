@@ -14,6 +14,7 @@
 
 import { statSync } from 'node:fs';
 import * as path from 'node:path';
+import { UNIT_LOST_EXIT_CODE, UNIT_REFUSED_EXIT_CODE } from '@elaraai/east';
 import { eastCBinary } from '@elaraai/east-c-cli/binary';
 import { E3_RELEASE } from '@elaraai/e3-types';
 import { RunnerNotFoundError } from '../errors.js';
@@ -104,4 +105,46 @@ export function startFailure(program: string, result: Pick<SpawnAndCaptureResult
   // A program that is there and is not found is one whose loader is missing
   const loader = process.platform === 'linux' && path.isAbsolute(program) && (result.exitCode === 127 || /ENOENT/.test(result.error ?? ''));
   return `e3 cannot start ${program}${loader ? ', which is there: the loader it needs is not, as on Alpine, which has no glibc' : ''}. ${result.error ?? ''}`.trimEnd();
+}
+
+/** Whether a runner's program is e3's own east-c, where this install has one. */
+function cameWithE3(program: string): boolean {
+  try {
+    return program === eastCBinary();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What to do about a runner that did not come with e3, and may be of a release
+ * whose units or results are not e3's: what goes below its own words.
+ *
+ * @remarks
+ * Its release is guessed from how it ended, and only where that says it: it
+ * could not read its unit, or could not write its result, which
+ * {@link UNIT_LOST_EXIT_CODE} does not tell apart; or it ended as a unit ends
+ * (`unitExitCode`), and left a result that does not read. A runner that crashed
+ * is not told so, whatever it left.
+ *
+ * @param program - The runner's program ({@link runnerProgram})
+ * @param exitCode - What its process exited with, `null` where a signal ended it
+ * @param unread - Whether it left a result that does not read (`readUnitResult`)
+ * @returns The words, or `null` where nothing says its release was wrong, or it
+ *   came with e3
+ *
+ * @example
+ * ```ts
+ * otherRelease('east-node', 2, false);
+ * // 'If it could not read its unit, east-node is of a release that e3 1.0.148 does not run. Lock …'
+ * otherRelease('east-node', 1, false); // null: its program failed
+ * ```
+ */
+export function otherRelease(program: string, exitCode: number | null, unread: boolean): string | null {
+  const ended = exitCode === 0 || exitCode === 1 || exitCode === UNIT_REFUSED_EXIT_CODE;
+  const why = exitCode === UNIT_LOST_EXIT_CODE ? `If it could not read its unit, ${program} is of a release that e3 ${E3_RELEASE} does not run.`
+    : ended && unread ? `${program} wrote a result that e3 ${E3_RELEASE} does not read: it is of another release.`
+      : null;
+  if (why === null || cameWithE3(program)) return null;
+  return `${why} Lock the project's East at ${E3_RELEASE} and install it, or name another runner where you named this one. Export the package again if the task has an environment.`;
 }

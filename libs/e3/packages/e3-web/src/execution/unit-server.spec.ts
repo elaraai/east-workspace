@@ -15,8 +15,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Beast2ManifestWriter, ConflictError, DictType, IntegerType, SortedMap, StringType, UnitOutcomeType, UnitResultType, UnitType,
-  applyFor, compareFor, decodeBeast2For, decodeCollectionManifest, dictPatchOpsType, diffFor, encodeBeast2For, equalFor, none, printFor, variant,
+  Beast2ManifestWriter, ConflictError, DictType, IntegerType, SortedMap, StringType, UnitOutcomeType, UnitResultType,
+  applyFor, compareFor, decodeBeast2For, decodeCollectionManifest, dictPatchOpsType, diffFor, encodeBeast2For, encodeUnit, equalFor, none, printFor, variant,
   type Unit, type UnitOutcome, type ValueTypeOf,
 } from '@elaraai/east';
 import type { UnitFile, WorkerMessage } from './protocol.js';
@@ -102,7 +102,7 @@ async function serve(unit: Unit, files: UnitFile[]): Promise<{ outcome: UnitOutc
   const messages: WorkerMessage[] = [];
   const server = new UnitServer({ postMessage: (message) => { messages.push(message); } }, { platforms: STANDARD_PLATFORMS });
   await server.receive({ kind: 'start', port: null });
-  await server.receive({ kind: 'run', id: 7, unit: encodeBeast2For(UnitType)(unit), files });
+  await server.receive({ kind: 'run', id: 7, unit: encodeUnit(unit), files });
   assert.deepEqual(messages[0], { kind: 'ready', lifeline: null });
   const done = messages.at(-1);
   assert.ok(done !== undefined && done.kind === 'done' && done.id === 7, `the unit is answered done: ${done?.kind}`);

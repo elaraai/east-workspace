@@ -170,7 +170,7 @@ async function stageAndRun(
     throw new Error(`${command}: the guard stopped the runner at ${Math.round(stop.peak / 1024 ** 2)} MiB, with the machine nearly out of memory`);
   }
 
-  const recorded = await readUnitResult(unit);
+  const { recorded } = await readUnitResult(unit);
   if (recorded?.outcome.type === 'ok' && result.exitCode === 0) {
     // The runner is done with its core: storing what it wrote is e3's work.
     grant?.release();

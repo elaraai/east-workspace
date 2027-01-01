@@ -112,6 +112,30 @@ change to one is a new version of the thing, not an edit to it.
   type.
 - **The segment manifest** (`$segments`): readers recognize it by its exact
   field set, so a changed struct is a different object to every reader.
+- **A unit of one `run` or one `merge`, and its result** (east's
+  `runner_protocol.ts`). A task or a call is given nothing else, on its
+  project's own runner of any release after 1.0.147, up to e3's own.
+  - No struct in such a unit changes, and no name holds or means anything else
+    than it did.
+  - What an author can ask for keeps its name. A program gets a new name only
+    where its author asked for what is new.
+  - A new kind of work, output or `decode` is named to sort last. One no longer
+    used stays, as `Never`.
+  - A result gains only outcomes, and fields that can be empty, where empty means
+    what the result meant without them.
+  - The command line, the files a runner reads and writes, and how many, the exit
+    codes and the environment variables stay, and what each means. A new variable
+    is one a runner may pass over.
+  - It ends only in a release that gives the unit itself a new field, so that
+    every older runner refuses, and says so.
+
+  Two tests hold it. East's `runner_protocol.spec.ts` keeps the bytes of eight
+  units, which `encodeUnit` writes cut to what each holds; and
+  `released-runtime-compat.spec.ts` (`libs/e3/test/integration`) runs a small
+  package on published runners under this tree's e3, which alone shows a change
+  of meaning. Records are outside it: a Save, a load, an index, and the program
+  e3 writes to merge a summary, on a runner their author names, need one of e3's
+  own release.
 
 ## Changes
 
@@ -2718,7 +2742,9 @@ Each wire changed under this rule, with the kind it is.
   of an earlier release refuses this release's result. Any case added to the
   work or to the outcome does the same, as does any field added to the unit:
   the protocol is tied to one release, and e3 starts the runners its own
-  release installs. east-node, east-c and east-py take the cases in one
+  release installs. The one exception is a task or a call on its project's own
+  runner of a release after 1.0.147 (*Frozen wires*, above). east-node, east-c
+  and east-py take the cases in one
   change, held to one corpus (`libs/east/test/runner_corpus.spec.ts`), and
   the checked-in unit fixtures of east-c's and east-py's CLI tests are
   generated again, a case's place having moved. A patch reads stored
@@ -2833,7 +2859,9 @@ Each wire changed under this rule, with the kind it is.
 
   A runner of either release refuses the other's unit file, exiting 2 with no
   result, and an e3-core the other's result: the protocol is tied to one
-  release, and e3 starts the runners its own release installs. east-node,
+  release, and e3 starts the runners its own release installs. The one exception
+  begins with this release: a task or a call on its project's own runner of a
+  release after 1.0.147 (*Frozen wires*, above). east-node,
   east-c and east-py take it in one change, held to one corpus
   (`libs/east/test/runner_corpus.spec.ts`), and the checked-in unit fixtures of
   east-c's and east-py's CLI tests are generated again. What a unit writes into
@@ -3031,3 +3059,17 @@ Each wire changed under this rule, with the kind it is.
   every stored name is (e3-types' `names.ts`, the kind `sender`). The API's types
   do not change: no route takes a sender. A backend implements nothing for it,
   since a ref store keeps a ref's version vector whole.
+- **A unit is written cut to what it holds, and a result is read in an earlier
+  form (#2162)** — neither package-borne nor stored, and no type changes. A
+  unit's file named every kind of work and output its e3 knew, so a runner that
+  lacked one refused each unit, whatever it held. `encodeUnit` (east's
+  `runner_protocol.ts`) names none that sorts after what the unit holds, and
+  `Never` for those before it, which every reader takes, but for `steps`: that
+  list names every kind of step, and only records write one. And e3-core reads a
+  result by `readStored`, as it reads a package's objects. So from this release
+  a task or a call goes on where its project's own runner is of an earlier one,
+  under the rule in *Frozen wires*, above. The checked-in unit fixtures of
+  east-c's and east-py's CLI tests are generated again. A runner of 1.0.147 or
+  earlier lacks `changes`, which sorts second, and is told so for all but an
+  array's unit; an array's it runs, and its result, which has other fields, does
+  not read. e3 says below its words what to do.

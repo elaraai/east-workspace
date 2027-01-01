@@ -5,9 +5,9 @@
 
 /**
  * Where e3 finds a stock runner's program (`runner-program.ts`): each place
- * east-c is looked for, in its order, what is said where there is none, and
- * what is said of one that did not start, started directly or through the
- * shell that enters its cgroup.
+ * east-c is looked for, in its order, what is said where there is none, what
+ * is said of one that did not start, started directly or through the shell
+ * that enters its cgroup, and what of one that may be of another release.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
@@ -20,7 +20,7 @@ import { E3_RELEASE } from '@elaraai/e3-types';
 import { RunnerNotFoundError } from '../errors.js';
 import { createTempDir, removeTempDir, withEnv } from '../test-helpers.js';
 import { findOnPath, runnerPath, spawnAndCapture } from './processExec.js';
-import { runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
+import { otherRelease, runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
 import type { StockRunner } from './units.js';
 
 const windows = process.platform === 'win32';
@@ -136,6 +136,31 @@ describe('where a stock runner\'s program is', () => {
       // Node's own directory is always on the PATH, and may hold either
       if (findOnPath(command, dirname(process.execPath)) !== null) continue;
       assert.equal(refused(runner, on()), `e3 cannot run ${command}: it is not installed here. Install it in the project: ${install}`);
+    }
+  });
+});
+
+describe('what is said of a runner that may be of another release', () => {
+  const todo = `Lock the project's East at ${E3_RELEASE} and install it, or name another runner where you named this one. Export the package again if the task has an environment.`;
+
+  it('is what to do, where it could not read its unit, or left a result that does not read', () => {
+    for (const unread of [false, true]) {
+      assert.equal(otherRelease('east-node', 2, unread), `If it could not read its unit, east-node is of a release that e3 ${E3_RELEASE} does not run. ${todo}`);
+    }
+    for (const exitCode of [0, 1, 4]) {
+      assert.equal(otherRelease('east-node', exitCode, true), `east-node wrote a result that e3 ${E3_RELEASE} does not read: it is of another release. ${todo}`);
+    }
+  });
+
+  it('is nothing where it ended as a unit ends, and as one that crashed does', () => {
+    for (const exitCode of [0, 1, 4]) assert.equal(otherRelease('east-node', exitCode, false), null, `exit ${exitCode}, and no result`);
+    for (const exitCode of [3, 139, null]) assert.equal(otherRelease('east-node', exitCode, true), null, `exit ${exitCode}`);
+  });
+
+  it('is nothing of the east-c that came with e3, and what to do of any other', () => {
+    for (const [exitCode, unread] of [[2, false], [1, true]] as const) {
+      assert.equal(otherRelease(eastCBinary(), exitCode, unread), null);
+      assert.ok(otherRelease('east-c', exitCode, unread)?.endsWith(todo));
     }
   });
 });

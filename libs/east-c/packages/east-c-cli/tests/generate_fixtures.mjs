@@ -40,7 +40,7 @@ import {
   compareFor,
   encodeBeast2For,
   encodeBeast2SegmentsFor,
-  encodeEastIR,
+  encodeEastIR, encodeUnit,
   variant,
 } from '@elaraai/east';
 
@@ -167,7 +167,7 @@ const fixtures = {
   // are relative, so the unit runs wherever it is copied beside the program.
   // The sink creates the output directory before the program runs, so the
   // directory's appearance is the sign the runner is up.
-  'lifeline_unit.beast2': encodeBeast2For(UnitType)({
+  'lifeline_unit.beast2': encodeUnit({
     work: variant('run', {
       program: 'emit_spin.beast2',
       inputs: [],
@@ -185,7 +185,7 @@ const fixtures = {
   // The keyed `has` run as a unit, over one input beside it, which a test
   // writes as a manifest directory — the form e3 stages a collection input
   // in. Its paths are relative, like the lifeline unit's.
-  'paged_has_unit.beast2': encodeBeast2For(UnitType)({
+  'paged_has_unit.beast2': encodeUnit({
     work: variant('run', {
       program: 'paged_has.beast2',
       inputs: ['paged_has_table.beast2'],
@@ -215,7 +215,7 @@ const fixtures = {
       }).toIR(),
     );
   })(),
-  'platform_call_unit.beast2': encodeBeast2For(UnitType)({
+  'platform_call_unit.beast2': encodeUnit({
     work: variant('run', {
       program: 'platform_call.beast2',
       inputs: [],
@@ -252,7 +252,7 @@ const fixtures = {
 
   // The helper program run as a unit, for `exec --profile`. Its paths are
   // relative, so the unit runs wherever it is copied beside the program.
-  'profile_unit.beast2': encodeBeast2For(UnitType)({
+  'profile_unit.beast2': encodeUnit({
     work: variant('run', {
       program: 'profile_calls.beast2',
       inputs: [],
@@ -283,6 +283,13 @@ const fixtures = {
       }).toIR(),
     );
   })(),
+
+  // ---- A unit's type (#2162) --------------------------------------------
+
+  // The whole of it, as the element type of an empty array: a unit's own file
+  // names only what the unit holds, and east-py's tests write units of kinds no
+  // fixture is.
+  'unit_type.beast2': encodeBeast2For(ArrayType(UnitType))([]),
 };
 
 for (const dir of targets) {

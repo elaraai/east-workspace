@@ -16,7 +16,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { UNIT_LOST_EXIT_CODE, UNIT_REFUSED_EXIT_CODE, unitExitCode, unitOutcomeReport, unitSteps, type UnitResult } from '@elaraai/east';
+import { UNIT_LOST_EXIT_CODE, UNIT_REFUSED_EXIT_CODE, unitExitCode, unitOutcomeReport, unitSteps } from '@elaraai/east';
 import type { TaskObject } from '@elaraai/e3-types';
 import { RunnerNotFoundError } from '../errors.js';
 import { inputsHash, evaluateCommandIr } from '../executions.js';
@@ -31,7 +31,7 @@ import { probeExecutionCache as probeCache, type ExecuteOptions, type ExecutionI
 import { runIntake } from './intake.js';
 import { getBootId, getPidStartTime, isProcessAlive, processOwner } from './processHelpers.js';
 import { checkProcessSettings, giveDirectory, marshalInputsToDir, spawnAndCapture, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
-import { runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
+import { otherRelease, runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
 import { SegmentFetcher } from './segment-fetch.js';
 import { launchMutation, type MutationLaunch } from '../record-launch.js';
 import { storeDatasetFile } from '../store-collection-file.js';
@@ -41,7 +41,7 @@ import { executionScratchDir } from './scratch.js';
 import { unitThreads, type Budget, type Grant, type GrantKind } from './budget.js';
 import { unitCap, unitCgroups } from './cgroups.js';
 import {
-  LOCAL_DEFAULT_RUNNER, clearUnitOutput, readUnitResult, stageMergeUnit, stageRunUnit, storeUnitOutput, unitArgv, type TaskUnit,
+  LOCAL_DEFAULT_RUNNER, clearUnitOutput, readUnitResult, stageMergeUnit, stageRunUnit, storeUnitOutput, unitArgv, type LeftResult, type TaskUnit,
 } from './units.js';
 import { stepsSaid } from './unit-forms.js';
 import { patchAfter, storeExecution, type ExecutionStored, type ProgramPatched } from './program-patch.js';
@@ -990,17 +990,16 @@ export async function taskExecuteBody(
     const mib = (bytes: number): string => `${Math.round(bytes / 1024 ** 2)} MiB`;
 
     /** Runs an attempt's runner under what the attempt holds, and resolves
-     *  with how its process ended and what it recorded for its unit, `null`
-     *  for nothing that reads. */
-    const runUnder = async (held: Attempt): Promise<{ result: RunnerEnd; recorded: UnitResult | null }> => {
+     *  with how its process ended and what it left to say how its unit did. */
+    const runUnder = async (held: Attempt): Promise<{ result: RunnerEnd } & LeftResult> => {
       const { grant, cgroup } = held;
       const result = await runCommand(attempt, cgroup === null ? args : cgroups!.enter(cgroup, args),
         bootId, scratchDir, options, search, stock,
         (pid, stop) => grant?.watch({ pid, stop, ...(cgroup !== null && { cgroup }) }));
       grant?.unwatch();
-      const recorded = unit === null ? null : await readUnitResult(unit);
+      const { recorded, unread } = unit === null ? { recorded: null, unread: false } : await readUnitResult(unit);
       if (recorded !== null) peakBytes = Math.max(peakBytes ?? 0, Number(recorded.peakBytes));
-      return { result, recorded };
+      return { result, recorded, unread };
     };
 
     /** What a runner that was stopped comes to: the execution's record, or
@@ -1056,11 +1055,13 @@ export async function taskExecuteBody(
      *  the exit alone says so. A code that says a unit ended well, or was refused,
      *  where nothing recorded says it too is an error. So is one that says the
      *  runner could not read its unit, or could not write its result, where
-     *  nothing is recorded: the unit has not failed. A mutation's unit ends well
-     *  too where it recorded why the record refuses the write: its program ran,
-     *  and its delta is the execution's output either way. */
+     *  nothing is recorded: the unit has not failed. Of a runner that did not come
+     *  with e3, what may be wrong with its release goes below its words. A
+     *  mutation's unit ends well too where it recorded why the record refuses the
+     *  write: its program ran, and its delta is the execution's output either
+     *  way. */
     const spawnRunner = async (held: Attempt): Promise<ExecutionResult | Requeue | null> => {
-      const { result, recorded } = await runUnder(held);
+      const { result, recorded, unread } = await runUnder(held);
       if (patch !== null && unit !== null && recorded !== null) launchSaid = stepsSaid(unit.unit, recorded.steps);
       if (result.exitCode !== 0) {
         const stopped = await stoppedRunner(result, held);
@@ -1095,12 +1096,14 @@ export async function taskExecuteBody(
         return await attempt.recordFailed(code, `Exit code: ${code}\nstderr:\n${report}`, peakBytes);
       }
       if (result.exitCode === null && result.signal !== null) return await stoppedResult('failed', ended);
+      const other = unit === null || recorded !== null ? null : otherRelease(program, result.exitCode, unread);
+      const said = [result.error, other].filter((words) => words !== null);
       if (unit !== null && (result.exitCode === 0 || result.exitCode === UNIT_REFUSED_EXIT_CODE
         || (recorded === null && result.exitCode === UNIT_LOST_EXIT_CODE))) {
         const unsaid = done ? 'that its unit was refused' : 'how its unit ended';
-        return await errorResult(`${ended} without recording ${unsaid}${result.error === null ? '' : `\n${result.error}`}`, result.exitCode);
+        return await errorResult([`${ended} without recording ${unsaid}`, ...said].join('\n'), result.exitCode);
       }
-      return await attempt.recordFailed(result.exitCode, result.error, peakBytes);
+      return await attempt.recordFailed(result.exitCode, said.length === 0 ? null : said.join('\n'), peakBytes);
     };
 
     // Step 7.5: the process's budget. The runner spawns only once this

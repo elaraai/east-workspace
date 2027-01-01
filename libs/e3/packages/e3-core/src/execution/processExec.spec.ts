@@ -27,7 +27,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import crossSpawn from 'cross-spawn';
-import { ArrayType, DictType, East, FunctionType, IntegerType, NullType, SortedMap, StringType, UnitType, compareFor, decodeBeast2For, encodeBeast2For, encodeEastIR, variant } from '@elaraai/east';
+import { ArrayType, DictType, East, FunctionType, IntegerType, NullType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, encodeEastIR, encodeUnit, variant } from '@elaraai/east';
 import { decodeCollectionManifest } from '@elaraai/e3-types';
 import { LONGEST_TIMER_MS, afterWait, collectNodeModulesBins, collectVenvBins, jobLauncher, marshalInputsToDir, quoteWindowsArgument, spawnAndCapture } from './processExec.js';
 import { SegmentFetcher } from './segment-fetch.js';
@@ -906,7 +906,7 @@ describe('the stdin lifeline (#770)', () => {
     mkdirSync(scratch);
     writeFileSync(join(scratch, 'spin.beast2'), encodeEastIR(spin.toIR()));
     const unitPath = join(scratch, 'unit.beast2');
-    writeFileSync(unitPath, encodeBeast2For(UnitType)({
+    writeFileSync(unitPath, encodeUnit({
       work: variant('run', { program: 'spin.beast2', inputs: [], output: variant('set', 'output'), decode: variant('lazy', null) }),
       platforms: [],
       threads: 1n,

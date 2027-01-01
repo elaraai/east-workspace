@@ -29,7 +29,7 @@ import { manifestByteSize } from '@elaraai/e3-types';
 import { RunnerNotFoundError } from '../errors.js';
 import type { DetachedResult, DetachedRunOptions, DetachedSpec } from './interfaces.js';
 import { giveDirectory, spawnAndCapture, stageInput, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
-import { runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
+import { otherRelease, runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
 import { SegmentFetcher } from './segment-fetch.js';
 import { callScratchDir } from './scratch.js';
 import { localRunnerOf, stageCallUnit, unitArgv } from './units.js';
@@ -201,10 +201,14 @@ export async function runDetached(
       // A runner that never started also lands here: its words go on stderr,
       // so the caller sees why nothing ran.
       const unstarted = stock ? startFailure(args[0]!, result) : null;
+      // A call's unit leaves no result that is read, so its exit code says all
+      const other = stock ? otherRelease(args[0]!, result.exitCode, false) : null;
       if (unstarted !== null) {
         streams.stderr = `Error: ${unstarted}`;
       } else if (result.exitCode === null && result.error) {
         streams.stderr = streams.stderr ? `${streams.stderr}\n${result.error}` : result.error;
+      } else if (other !== null) {
+        streams.stderr = streams.stderr ? `${streams.stderr}\n${other}` : other;
       }
       return { kind: 'failed', exitCode: result.exitCode ?? -1, ...streams };
     }
