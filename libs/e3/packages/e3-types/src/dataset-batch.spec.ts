@@ -256,20 +256,13 @@ describe('a batch\'s body is held to its batch\'s limits as it is decoded', () =
   });
 
   it('a body naming one of its lists twice is refused, in both containers: no back-reference is read', () => {
-    // A read of runs and a placement hold one list each, so they have none to name again.
+    // Two searches' fields. The lists of every other batch's body are each of a type of its own, so it has none to name again.
     const shared: string[] = [];
-    const twice: readonly { batch: DatasetBatch; what: string; body: unknown }[] = [
-      { batch: 'findKeys', what: 'two searches\' fields', body: { queries: [0, 1].map(() => ({ key: none, prefix: none, fields: some(shared), from: none, to: none })) } },
-      { batch: 'rows', what: 'a keysOf path as its runs', body: variant('keysOf', { path: shared, index: 'i', hash: 'h', runs: shared }) },
-      { batch: 'within', what: 'the runs as the keys', body: { index: 'i', runs: shared, keys: shared } },
-    ];
-    for (const { batch, what, body } of twice) {
-      for (const version of [4, 5] as const) {
-        const bytes = encodeBeast2For(DATASET_BATCH_REQUESTS[batch].type as EastType, { version })(body as never);
-        const refused = refusal(() => decodeDatasetBatchBody(batch, bytes));
-        assert.equal(refused.refusal, 'not_beast2', `${what}, v${version}`);
-        assert.match(refused.message, /: beast2: the value names its container \d+ again, and this decode reads no back-reference$/, `${what}, v${version}`);
-      }
+    const body = { queries: [0, 1].map(() => ({ key: none, prefix: none, fields: some(shared), from: none, to: none })) };
+    for (const version of [4, 5] as const) {
+      const refused = refusal(() => decodeDatasetBatchBody('findKeys', encodeBeast2For(DatasetFindKeysRequestType, { version })(body)));
+      assert.equal(refused.refusal, 'not_beast2', `v${version}`);
+      assert.match(refused.message, /: beast2: the value names its container \d+ again, and this decode reads no back-reference$/, `v${version}`);
     }
   });
 });
