@@ -826,8 +826,9 @@ describeEast("Slice", (test) => {
         const state = $.const(Slice.state({
             range: some(variant("datetimePreset", variant("ytd", null))),
         }));
-        const thisYear = new Date().getFullYear();
-        const rIn  = $.const(East.value({ ts: new Date(`${thisYear}-01-01T12:00:00Z`)     }, RowType));
+        // The year's first instant: a later one is still to come early on 1 January.
+        const thisYear = new Date().getUTCFullYear();
+        const rIn  = $.const(East.value({ ts: new Date(Date.UTC(thisYear, 0, 1))          }, RowType));
         const rOut = $.const(East.value({ ts: new Date(`${thisYear - 5}-06-15T00:00:00Z`) }, RowType));
         $(Assert.equal(Slice.apply.matches([RowType], state, cfg, rIn),  true));
         $(Assert.equal(Slice.apply.matches([RowType], state, cfg, rOut), false));
