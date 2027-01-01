@@ -11,7 +11,7 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { OBJECT_CONCURRENCY } from '../concurrency.js';
@@ -162,6 +162,31 @@ describe('scratch directories', () => {
 
     assert.ok(!existsSync(dir));
     assert.deepEqual(readdirSync(root), ['kept']);
+    assert.deepEqual(readdirSync(kept), ['x']);
+  });
+
+  it('follows no link that takes a directory\'s place while the others go', async () => {
+    const dir = path.join(root, 'left'), kept = path.join(root, 'kept');
+    mkdirSync(kept);
+    writeFileSync(path.join(kept, 'x'), '');
+    for (let i = 0; i < 3 * OBJECT_CONCURRENCY; i++) {
+      mkdirSync(path.join(dir, `${i}`), { recursive: true });
+      for (let j = 0; j < 100; j++) writeFileSync(path.join(dir, `${i}`, `${j}`), '');
+    }
+    // The last that it comes to, by the order it reads them in
+    const order = readdirSync(dir), last = order.slice(-OBJECT_CONCURRENCY);
+
+    const removed = removeScratch(dir);
+    while (existsSync(path.join(dir, order[0]!))) await new Promise((resolve) => setImmediate(resolve));
+    const swapped = last.filter((name) => existsSync(path.join(dir, name)) && readdirSync(path.join(dir, name)).length === 100);
+    for (const name of swapped) {
+      renameSync(path.join(dir, name), path.join(root, `moved-${name}`));
+      symlinkSync(kept, path.join(dir, name), 'junction');
+    }
+    await removed;
+
+    assert.ok(swapped.length > 0, 'a link took the place of one not yet come to');
+    assert.ok(!existsSync(dir));
     assert.deepEqual(readdirSync(kept), ['x']);
   });
 

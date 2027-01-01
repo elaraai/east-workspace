@@ -634,7 +634,7 @@ requests; this file is the record of behaviour. Changes land under
   where it took 509, on a machine with four cores. *Wire:* none.
 - **Such a Save needs less memory of e3's own at its end** (#2045). It leaves
   some 285,000 files in its scratch directory, and e3 began to remove all of them
-  at once. It removes 16 at a time now: 100,000 files take it 28 MiB, where they
+  at once. It removes 16 at a time now: 100,000 files take it 22 MiB, where they
   took 96. The same goes for the scratch directory of a call, of an intake, and of
   a process that died. *Wire:* none.
 - **A deploy that stops part way no longer loses the workspace's records**
