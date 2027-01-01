@@ -13,6 +13,7 @@ Memory management rules:
 - c_value_to_py: does NOT consume the C value (caller still owns it)
 """
 
+cimport cython
 from cpython.bytes cimport PyBytes_AS_STRING, PyBytes_GET_SIZE
 from cpython.object cimport PyObject_TypeCheck, PyTypeObject
 from cpython.unicode cimport PyUnicode_AsUTF8AndSize, PyUnicode_DecodeUTF8
@@ -1110,11 +1111,61 @@ cdef int64_t _epoch_millis(object when) except? -1:
     return (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
 
 
+@cython.final
+@cython.no_gc
+cdef class _Remembered:
+    """A python container and the value made of it at a type, held for as long
+    as this is.
+
+    A conversion remembers each container by its address, and one may go
+    before the whole value is made: a Dict given one key twice lets the first
+    value go, and a sequence may make its items as they are read. What is made
+    next, in the same place, would be taken for it.
+
+    One container met at two types is two values to East. ``other`` is what was
+    made of it at another type; east-c keeps each type once, so its address
+    tells it. Only a conversion's map and another of these hold one, so no
+    cycle goes through it and the collector need not follow it."""
+
+    cdef object container
+    cdef _eastc.EastType* c_type
+    cdef _eastc.EastValue* value
+    cdef _Remembered other
+
+    def __dealloc__(self):
+        _eastc.east_value_release(self.value)
+
+
+cdef _eastc.EastValue* _remember(
+    object container, _eastc.EastType* c_type, _eastc.EastValue* value, dict identity_map,
+) except NULL:
+    """``value``, just made of ``container`` at ``c_type``: what ``container``
+    is wherever the conversion meets it again at that type. The caller's
+    reference to it is released when it cannot be remembered."""
+    cdef _Remembered held
+    cdef _Remembered first
+    try:
+        held = _Remembered.__new__(_Remembered)
+        held.container = container
+        held.c_type = c_type
+        _eastc.east_value_retain(value)
+        held.value = value
+        first = identity_map.setdefault(id(container), held)
+        if first is not held:  # met at another type before
+            held.other = first.other
+            first.other = held
+    except:
+        _eastc.east_value_release(value)
+        raise
+    return value
+
+
 cdef _eastc.EastValue* py_value_to_c(object val, _eastc.EastType *c_type) except NULL:
     """Convert a Python value to a C EastValue*.
 
     Returns a retained pointer. Caller must call east_value_release().
-    Tracks Python id() for mutable types to preserve identity (backreferences).
+    Tracks Python id() for mutable types to preserve identity (backreferences),
+    and holds what it tracks until the whole value is made (_Remembered).
     Raises MemoryError when east-c had no memory for the whole of it.
     """
     cdef dict identity_map = {}
@@ -1136,8 +1187,7 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
     cdef _eastc.EastValue* result
     cdef const char* str_data
     cdef Py_ssize_t str_len
-    cdef object py_id
-    cdef uintptr_t cached_ptr
+    cdef _Remembered held
 
     # Resolve recursive wrappers up front so the proxy kind-guards below
     # compare against the structural kind, not EAST_TYPE_RECURSIVE.
@@ -1187,14 +1237,15 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
         _eastc.east_value_retain(result)
         return result
 
-    # For mutable types (Array, Set, Dict, Ref), check identity map
+    # For mutable types (Array, Set, Dict, Ref), check identity map: what was
+    # made of this container at this type
     if kind in (_eastc.EAST_TYPE_ARRAY, _eastc.EAST_TYPE_SET, _eastc.EAST_TYPE_DICT, _eastc.EAST_TYPE_REF):
-        py_id = id(val)
-        cached = identity_map.get(py_id)
-        if cached is not None:
-            result = <_eastc.EastValue*><uintptr_t>cached
-            _eastc.east_value_retain(result)
-            return result
+        held = identity_map.get(id(val))
+        while held is not None:
+            if held.c_type == c_type:
+                _eastc.east_value_retain(held.value)
+                return held.value
+            held = held.other
 
     if kind == _eastc.EAST_TYPE_NULL:
         return _eastc.east_null()
@@ -1230,19 +1281,13 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
         ))
 
     elif kind == _eastc.EAST_TYPE_ARRAY:
-        result = _py_array_to_c(val, c_type, identity_map)
-        identity_map[id(val)] = <uintptr_t>result
-        return result
+        return _remember(val, c_type, _py_array_to_c(val, c_type, identity_map), identity_map)
 
     elif kind == _eastc.EAST_TYPE_SET:
-        result = _py_set_to_c(val, c_type, identity_map)
-        identity_map[id(val)] = <uintptr_t>result
-        return result
+        return _remember(val, c_type, _py_set_to_c(val, c_type, identity_map), identity_map)
 
     elif kind == _eastc.EAST_TYPE_DICT:
-        result = _py_dict_to_c(val, c_type, identity_map)
-        identity_map[id(val)] = <uintptr_t>result
-        return result
+        return _remember(val, c_type, _py_dict_to_c(val, c_type, identity_map), identity_map)
 
     elif kind == _eastc.EAST_TYPE_STRUCT:
         return _py_struct_to_c(val, c_type, identity_map)
@@ -1251,9 +1296,7 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
         return _py_variant_to_c(val, c_type, identity_map)
 
     elif kind == _eastc.EAST_TYPE_REF:
-        result = _py_ref_to_c(val, c_type, identity_map)
-        identity_map[id(val)] = <uintptr_t>result
-        return result
+        return _remember(val, c_type, _py_ref_to_c(val, c_type, identity_map), identity_map)
 
     elif kind == _eastc.EAST_TYPE_VECTOR:
         return <_eastc.EastValue*><uintptr_t>_tensors().py_vector_to_c(val, <uintptr_t>c_type)

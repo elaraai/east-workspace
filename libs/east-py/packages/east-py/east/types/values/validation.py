@@ -97,7 +97,7 @@ def is_value_of(
     value: EastValue,
     typ: EastType,
     type_ctx: dict[int, EastType] | None = None,
-    nodes_visited: set[int] | None = None,
+    nodes_visited: dict[tuple[int, int], EastValue] | None = None,
 ) -> bool:
     """Check if a value conforms to an East type.
 
@@ -106,7 +106,9 @@ def is_value_of(
         typ: The East type to validate against
         type_ctx: Internal map from recursive scope id to its wrapper type,
             used to resolve ``ref`` back-references
-        nodes_visited: Internal parameter for cycle detection in values
+        nodes_visited: Internal parameter for cycle detection in values: the
+            nodes met, by ``id`` and the scope id of the recursive type each
+            was met at, and held so that no other takes its place
 
     Returns:
         True if value matches type, False otherwise
@@ -230,12 +232,12 @@ def is_value_of(
             raise ValueError(f"is_value_of: unresolved Recursive ref({payload.value})")
 
         # Check for value cycles to avoid infinite recursion
-        value_id = id(value)
+        met = (id(value), payload.value)
         if nodes_visited is None:
-            nodes_visited = set()
-        if value_id in nodes_visited:
-            return True  # Already validated this object
-        nodes_visited.add(value_id)
+            nodes_visited = {}
+        if met in nodes_visited:
+            return True  # Already validated this object at this type
+        nodes_visited[met] = value
 
         return is_value_of(value, resolved_type, type_ctx, nodes_visited)
 

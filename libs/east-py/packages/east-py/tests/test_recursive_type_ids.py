@@ -273,6 +273,45 @@ def test_validation_resolves_refs_through_their_wrapper():
     assert not is_value_of(variant("cons", EastStruct({"head": 1, "tail": 2})), LinkedType)
 
 
+@pytest.mark.parametrize("leaves", range(6))
+def test_validation_looks_at_every_node_of_a_value_east_holds(leaves):
+    """A node met before is not looked at again, and is known by its address:
+    each read of a C-backed Array makes its element anew, so what was met is
+    held, or the next element made where it was would pass for it."""
+    Named = recursive_type(
+        lambda self: VariantType([
+            ("children", ArrayType(self)),
+            ("leaf", IntegerType),
+            ("name", StringType),
+        ])
+    )
+
+    def tree(*last):
+        row = EastArray(Named, [*(variant("leaf", n) for n in range(leaves)), *last])
+        return variant("children", EastArray(Named, [variant("children", row)]))
+
+    assert is_value_of(tree(), TreeType)
+    assert not is_value_of(tree(variant("name", "no leaf")), TreeType)
+
+
+def test_validation_looks_at_a_node_at_each_recursive_type_it_stands_at():
+    Named = recursive_type(lambda self: VariantType([("leaf", StringType), ("next", self)]))
+    Both = recursive_type(
+        lambda self: VariantType([
+            ("both", StructType([("number", self), ("name", Named)])),
+            ("leaf", IntegerType),
+            ("next", self),
+        ])
+    )
+
+    def holding(number, name):
+        return variant("next", variant("both", EastStruct({"number": number, "name": variant("next", name)})))
+
+    number = variant("leaf", 1)
+    assert is_value_of(holding(number, variant("leaf", "one")), Both)
+    assert not is_value_of(holding(number, number), Both)
+
+
 def test_assert_and_explain_resolve_recursive_refs():
     # The platform-function output-validation path: assert_value_of walks the
     # declared (recursive) output type. XmlNodeType and BsonValueType route

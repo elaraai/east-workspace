@@ -172,6 +172,23 @@ requests; this file is the record of behaviour. Changes land under
   `partition` is cut inside the row's segment. A dataset that is set is set
   again. A task's output is mended in the task, or in what it reads.
 
+### east-py
+
+- **What the bridge remembers by its address it holds until the value is made.**
+  A list, set, dict or `EastRef` met twice in one value is one container to
+  East, and its later place could be given a wrong value where a Dict before it
+  was given one key twice (two datetimes in one millisecond, two NaNs). So could
+  the rows of a sequence that makes them as they are read: each row of a numpy
+  array of two dimensions crossed as the first. A Dict given one key twice holds
+  the last value it was given, as before. *Wire:* none.
+- **One python list at two types in one value is a value at each**: an empty list
+  given for the numbers and for the names, or one list given as an Array and as a
+  Set. The second place was given the first's value, of another type, or the value
+  was refused. At one type it is one container to East, as before.
+- `is_value_of` looks at every node of a recursive value that east-c holds, and
+  at one that stands at two recursive types at each, where it could pass over
+  one that does not conform.
+
 ### east-py-std (breaking: text files keep their line endings)
 
 - **`FileSystem.readFile`, `writeFile` and `appendFile` change no line ending
