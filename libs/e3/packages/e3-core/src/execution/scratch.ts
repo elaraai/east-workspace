@@ -97,36 +97,39 @@ export async function callScratchDir(repo: string, callId: string): Promise<stri
  * `fs.rm` begins with every file of a directory at once, and each holds memory
  * until it is gone: the 285,000 that a Save of 10,000 rows spread over
  * 10,000,000 leaves took half of all that e3 held (#2045). Here
- * {@link OBJECT_CONCURRENCY} files of a directory go at once, and as many of the
- * directories in it. One that cannot be removed keeps none of the others. A link
- * is removed, and what it leads to is left alone.
+ * {@link OBJECT_CONCURRENCY} files of a directory go at once, in as many of the
+ * target's own directories side by side; one deeper waits for the one beside it.
+ * One that cannot be removed keeps none of the others. A link is removed, and
+ * what it leads to is left alone.
  *
  * @param target - The directory, or a file; one that is not there is removed
  * @throws {Error} When something of it cannot be removed, once the rest is.
  */
 export async function removeScratch(target: string): Promise<void> {
-  if (await removeDirectory(target)) return;
+  if (await removeDirectory(target, OBJECT_CONCURRENCY)) return;
   // A file, or a directory with something left in it, which says why
   await fs.rm(target, { recursive: true, force: true });
 }
 
-/** Removes a directory and all it can of what is in it.
+/** Removes a directory and all it can of what is in it, `sideBySide` of the
+ *  directories in it at once.
  *  @returns Whether it was a directory, and is gone */
-async function removeDirectory(directory: string): Promise<boolean> {
+async function removeDirectory(directory: string, sideBySide: number): Promise<boolean> {
   const { directories, files } = await namesIn(directory);
   await Promise.all([
     eachAtMost(files, OBJECT_CONCURRENCY, (name) => fs.unlink(path.join(directory, name)).catch(() => undefined)),
-    eachAtMost(directories, OBJECT_CONCURRENCY, (name) => removeDirectory(path.join(directory, name))),
+    eachAtMost(directories, sideBySide, (name) => removeDirectory(path.join(directory, name), 1)),
   ]);
   return fs.rmdir(directory).then(() => true, () => false);
 }
 
-/** The names in a directory: none where a link is in its place by now, which a
- *  process the runner left behind may have put there. */
+/** The names in a directory: none where a link stands in its place, which a
+ *  process the runner left behind may have put there. Looked at once they are
+ *  read, so names read through a link are never taken for the directory's. */
 async function namesIn(directory: string): Promise<{ directories: string[]; files: string[] }> {
+  const read = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
   const isDirectory = await fs.lstat(directory).then((stats) => stats.isDirectory(), () => false);
-  const entries = isDirectory ? await fs.readdir(directory, { withFileTypes: true }).catch(() => []) : [];
-  const names = (directories: boolean): string[] => entries.filter((entry) => entry.isDirectory() === directories).map((entry) => entry.name);
+  const names = (directories: boolean): string[] => (isDirectory ? read : []).filter((entry) => entry.isDirectory() === directories).map((entry) => entry.name);
   return { directories: names(true), files: names(false) };
 }
 
