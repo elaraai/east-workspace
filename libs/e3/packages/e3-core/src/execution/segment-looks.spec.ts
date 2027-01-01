@@ -39,8 +39,8 @@ describe("the segment fetcher's looks for an ask its watch missed", () => {
   let fails: Error | undefined;
   /** Whether the next read that finds a name gives its first one twice. */
   let twice: boolean;
-  /** The objects whose placement never ends. */
-  let hangs: Set<string>;
+  /** The objects whose first placement waits for a promise, and then fails. */
+  let failing: Map<string, Promise<void>>;
   let fetcher: SegmentFetcher;
   /** The segments of two collections, 16 each, in the order of each. */
   let a: string[];
@@ -54,7 +54,7 @@ describe("the segment fetcher's looks for an ask its watch missed", () => {
     held = undefined;
     fails = undefined;
     twice = false;
-    hangs = new Set();
+    failing = new Map();
     const readdir = fsPromises.readdir.bind(fsPromises) as (at: string) => Promise<string[]>;
     mock.method(fsPromises, 'readdir', async (at: string) => {
       reads.push(at);
@@ -93,7 +93,12 @@ describe("the segment fetcher's looks for an ask its watch missed", () => {
     const objects = {
       placement: 'download',
       materialize: async (_repo: string, hash: string, dest: string) => {
-        if (hangs.has(hash)) await new Promise(() => {});
+        const failure = failing.get(hash);
+        if (failure !== undefined) {
+          failing.delete(hash);
+          await failure;
+          throw new Error('Please reduce your request rate.');
+        }
         await writeFile(dest, hash);
       },
     };
@@ -208,18 +213,38 @@ describe("the segment fetcher's looks for an ask its watch missed", () => {
     await fetcher.stop();
   });
 
-  it('finds an ask while a segment read ahead of the runner does not come', async () => {
-    start('scan');
-    hangs = new Set(['a-2']);
+  /** Reads two segments in order, as a runner does, so that the third is on its
+   *  way, which `failing` holds. */
+  async function readTwo(): Promise<void> {
     for (const at of [0, 1]) {
       ask(a[at]!);
       await turn();
       assert.equal(await placed(a[at]!), true);
     }
-    // Two read in order, so the third is on its way
+    assert.equal(failing.size, 0, 'the third is on its way');
+  }
+
+  it('finds an ask while a segment read ahead of the runner does not come', async () => {
+    start('scan');
+    failing.set('a-2', new Promise(() => {}));
+    await readTwo();
     ask(b[5]!);
     await turn();
     assert.equal(await placed(b[5]!), true);
     // It is not stopped: that waits for what is on its way
+  });
+
+  it('places a segment asked for while it was read ahead, once that has failed', async () => {
+    start('scan');
+    let fail = (): void => {};
+    failing.set('a-2', new Promise((resolve) => { fail = resolve; }));
+    await readTwo();
+    ask(a[2]!);
+    await turn();
+    assert.ok(taken.includes(`${a[2]!}.want`), 'its ask is counted, so no look takes it up again');
+    fail();
+    await turn();
+    assert.equal(await placed(a[2]!), true);
+    await fetcher.stop();
   });
 });

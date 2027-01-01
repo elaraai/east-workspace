@@ -316,7 +316,9 @@ export class SegmentFetcher {
    * Nothing removes an ask before the unit's directory goes, neither its runner
    * nor its host: as many as before are the same ones. One that a read gives
    * twice is counted once, or it would hide the next. A directory that cannot be
-   * read shows none, and the next look reads it again.
+   * read shows none, and the next look reads it again. An ask for a segment
+   * whose placing ahead then fails has been counted, so {@link place} looks for
+   * it itself.
    */
   private async scan(dir: string): Promise<void> {
     const names = await fs.readdir(dir).catch((): string[] => []);

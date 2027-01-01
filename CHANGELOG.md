@@ -484,12 +484,13 @@ requests; this file is the record of behaviour. Changes land under
   each a second time, to the same bytes; it stores the runner's now. A load
   gains where it changes what the record holds. On every store, a Save makes one
   call less for each collection it changes. *Wire:* none.
-- **A Save that changes very many rows costs e3 itself less** (#2179): one of
-  10,000 rows spread over 10,000,000 takes 295 s where it took 327, and e3's own
-  process 297 s of processor time where it took 509. A runner asks for each
-  segment it reads by a file, and e3 looks through the folders for one that the
-  operating system did not tell it of. It now does so one look at a time, and
-  takes an ask up once. *Wire:* none.
+- **A Save that changes very many rows costs e3 itself less** (#2179). e3 places
+  the parts of a record that a runner asks for, and looks besides for a request
+  that the operating system did not tell it of. It now does so one look at a
+  time, and goes through them only where there are more than last time. With the
+  other changes of this release, a Save of 10,000 rows spread over 10,000,000
+  takes 295 s where it took 327, and e3's own process 297 s of processor time
+  where it took 509, on a machine with four cores. *Wire:* none.
 - **A deploy that stops part way no longer loses the workspace's records**
   (#1998). A deploy removed every dataset ref and then wrote them again, so
   one whose process was killed, whose host ran out of time, or whose store
