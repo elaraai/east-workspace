@@ -180,8 +180,10 @@ def test_node_gives_what_east_c_gives(label, sweep, on_node, tmp_path):
     raw, _ir1, ir2 = programs[label]
     node = on_node[label]
     if label.startswith("examples/"):
-        if any(v is None for v in raw["inputs"]) or _uses_platform(ir2):
-            return  # no plain-value inputs, or needs platform implementations
+        if any(v is None for v in raw["inputs"]):
+            pytest.skip("not run: an input of the example is no plain value")
+        if _uses_platform(ir2):
+            pytest.skip("not run: the example calls a platform function")
         waits = ir2.type == "AsyncFunction"
         got = compile_from_value(ir2, [], is_async=waits)(*_inputs(raw))
         if waits:

@@ -167,7 +167,8 @@ class _Analyzer:
         if self.plain and self.waits(node):
             what = f"Platform function '{p['name']}'" if kind == "Platform" else "A call of an AsyncFunction"
             self.fail(
-                f"{what} waits, and stands in a Function's body, where nothing may wait,", node)
+                f"{what} waits, and stands in a Function's body, where nothing may wait: "
+                "write an East.asyncFunction, and a for loop in place of a callback,", node)
         outer = self.plain
         if kind in ("Function", "AsyncFunction"):
             self.plain = kind == "Function"
@@ -195,7 +196,7 @@ class _Analyzer:
         name = p["name"]
         var = scope.lookup(name)
         if var is None:
-            self.fail(f"Variable {name} not in scope", node)
+            self.fail(f"Variable {name} not in scope: make it before the if, loop, match or try,", node)
         if not is_type_equal(var.type, p["type"]):
             self.fail(
                 f"Variable {name} has type {_print(var.type)} "

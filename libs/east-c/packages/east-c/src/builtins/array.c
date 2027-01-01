@@ -1103,8 +1103,8 @@ static EastValue *array_merge_impl(EastValue **args, size_t n)
     /* As TypeScript's `array[i] = merged` after the call. The array is not
      * locked, so the merger may have changed it: the value goes where index i
      * is now. An index just past the end extends the array by one, as the
-     * assignment does; further past, TypeScript leaves holes, which an Array
-     * here cannot hold, so that is refused. */
+     * assignment does; further past there would be a hole, which no Array
+     * holds, so both refuse that. */
     size_t live = arr->data.array.len;
     if ((size_t)index < live) {
         /* call_fn returns owned; store directly in slot (transfers

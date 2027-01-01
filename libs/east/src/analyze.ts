@@ -136,7 +136,8 @@ export function analyzeIR<T extends IR>(
     if (plain && waits(node)) {
       throw new Error(
         `${node.type === "Platform" ? `Platform function '${node.value.name}'` : "A call of an AsyncFunction"} ` +
-        `waits, and stands in a Function's body, where nothing may wait, ` +
+        `waits, and stands in a Function's body, where nothing may wait: ` +
+        `write an East.asyncFunction, and a for loop in place of a callback, ` +
         `at loc_id ${node.value.loc_id}`
       );
     }
@@ -185,7 +186,8 @@ export function analyzeIR<T extends IR>(
       // Validate variable is in scope
       if (varMeta === undefined) {
         throw new Error(
-          `Variable ${name} not in scope at loc_id ${node.value.loc_id}`
+          `Variable ${name} not in scope: make it before the if, loop, match or try, ` +
+          `at loc_id ${node.value.loc_id}`
         );
       }
 

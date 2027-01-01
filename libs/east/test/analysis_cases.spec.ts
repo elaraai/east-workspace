@@ -90,8 +90,9 @@ const matchOf = (of: IR): IR => plain(IntegerType, variant("Match", {
 
 // ─── The cases ─────────────────────────────────────────────────────────────
 
-const SLEEP_WAITS = "Platform function 'time_sleep' waits, and stands in a Function's body, where nothing may wait,";
-const NO_X = "Variable x not in scope";
+const WAITS = "waits, and stands in a Function's body, where nothing may wait: write an East.asyncFunction, and a for loop in place of a callback,";
+const SLEEP_WAITS = `Platform function 'time_sleep' ${WAITS}`;
+const NO_X = "Variable x not in scope: make it before the if, loop, match or try,";
 
 const cases: ValueTypeOf<typeof CaseType>[] = [];
 const say = (name: string, ir: IR, refused?: string, platform: ReturnType<typeof host> = []): void => {
@@ -104,7 +105,7 @@ say("a call of a host's function that waits, in a Function", plain(NullType, sle
 say("the same, in a Function made in an AsyncFunction", waiting(FunctionType([], NullType), plain(NullType, sleep(false))), SLEEP_WAITS, host(true));
 say("a call of an AsyncFunction, in a Function",
   plain(NullType, variant("CallAsync", { type: toEastTypeValue(NullType), loc_id, function: named("f", AsyncFunctionType([], NullType)), arguments: [] }), ["f", AsyncFunctionType([], NullType)]),
-  "A call of an AsyncFunction waits, and stands in a Function's body, where nothing may wait,");
+  `A call of an AsyncFunction ${WAITS}`);
 say("a call that does not wait, in a Function", plain(NullType, sleep(false)), undefined, host(false));
 say("a call that waits, in an AsyncFunction", waiting(NullType, sleep(true)), undefined, host(true));
 say("the same, in an AsyncFunction made in a Function", plain(AsyncFunctionType([], NullType), waiting(NullType, sleep(true))), undefined, host(true));

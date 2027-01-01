@@ -504,7 +504,7 @@ static void test_array(void)
         east_value_release(fn);
         east_value_release(arr);
 
-        /* Past the end after the call, TypeScript would leave holes. */
+        /* Past the end after the call there would be a hole, so it is refused. */
         arr = int_array(one_two_three, 3);
         cb = (Cb){.body = body_clear_array, .target = arr};
         fn = fn_of(&cb);

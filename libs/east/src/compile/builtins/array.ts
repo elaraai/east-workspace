@@ -119,6 +119,10 @@ export const array_builtins = {
       throw new EastError(`Array index ${key} out of bounds`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
     } else {
       const new_value = call_function(loc_id, source_map,merger, array[i], value, key);
+      // The merger may have taken rows out. Just past the end the value is added, and further past it there would be a hole.
+      if (i > array.length) {
+        throw new EastError(`Array index ${key} out of bounds`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+      }
       array[i] = new_value;
       return null;
     }

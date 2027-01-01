@@ -8,7 +8,8 @@
  * The suites are made from the table of builtins, one for each that takes a callback, so a new one is in them without
  * anybody thinking of it. Each test calls its builtin over no, one or three rows. The callbacks write down every argument
  * they are handed, and the program gives that log back, with the answer or the error and with the collections as they are
- * after it. In the last tests of a suite the callback takes a row out of the collection that is walked through.
+ * after it. In the last tests of a suite the callback clears the collection its builtin reads. A suite that never calls
+ * one of its callbacks holds nothing of it, so it fails as it is made.
  *
  * What Node says of a program stands in the test, so every other runner is held to Node. The suites find where two
  * runners differ, and not what both get wrong: that is for the suites of the types. */
@@ -26,14 +27,17 @@ type Program = CallableFunctionExpr<[], typeof Log>;
 const before = compareFor(StringType);
 
 const isCallback = (input: string | EastType): input is FunctionType => typeof input !== "string" && input.type === "Function";
+/** Whether an input is a collection, which a callback can change. */
+const isCollection = (input: string | EastType): boolean => typeof input !== "string" && ["Array", "Set", "Dict"].includes(input.type);
 
-/** A value of `type` with `n` entries. The second collection of a call shares two names with the first. */
-function given(type: EastType, n: number, second: boolean): Expr {
+/** A value of `type` with `n` entries. The second collection of a call shares two names with the first. A String or an
+ *  Integer is the name or the index of a row, where `held`. Else it is of none, and the Integer is how many there are. */
+function given(type: EastType, n: number, second: boolean, held: boolean): Expr {
   const names = (second ? ["d", "b", "a"] : ["c", "a", "b"]).slice(0, n);
   const floats = (size: number) => Float64Array.from({ length: size }, (_, i) => i + 0.5);
   switch (type.type) {
-    case "String": return East.value("a");
-    case "Integer": return East.value(BigInt(n));
+    case "String": return East.value(held ? "a" : "z");
+    case "Integer": return East.value(BigInt(held ? n - 1 : n));
     case "Float": return East.value(0.5);
     case "Array": return type.value.type === "Integer" ? East.value(names.map((_, i) => BigInt(i * 9)), ArrayType(IntegerType)) : East.value(names, Log);
     case "Set": return East.value(new SortedSet(names, before), SetType(StringType));
@@ -69,24 +73,23 @@ function answer($: BlockBuilder<EastType>, type: EastType, text: StringExpr, las
   }
 }
 
-/** Takes one row out of a collection. */
-function shrink($: BlockBuilder<EastType>, rows: Expr | undefined): void {
-  if (rows instanceof ArrayExpr) $(rows.popLast());
-  else if (rows instanceof SetExpr || rows instanceof DictExpr) $(rows.tryDelete("b"));
+/** Takes every row out of a collection. */
+function clear($: BlockBuilder<EastType>, rows: Expr | undefined): void {
+  if (rows instanceof ArrayExpr || rows instanceof SetExpr || rows instanceof DictExpr) $(rows.clear());
 }
 
-/** A program that calls `name` over `n` rows. Its callbacks answer `same` for every row, or what they were given as text,
- *  and the first call of one shrinks the input at `shrunk`. */
-const program = (name: BuiltinName, n: number, same: boolean, shrunk?: number): Program => East.function([], Log, $ => {
+/** A program that calls `name` over `n` rows, for a row that is `held` or for none of them. Its callbacks answer `same` for
+ *  every row, or what they were given as text, and the first call of one clears the input at `cleared`. */
+const program = (name: BuiltinName, n: number, same: boolean, held: boolean, cleared?: number): Program => East.function([], Log, $ => {
   const { type_parameters, inputs, output } = Builtins[name];
   const T = /^(Vector|Matrix)/.test(name) ? FloatType : StringType;
   const typed = (type: string | EastType): EastType => applyTypeParameters(type, new Map(type_parameters.map(p => [p, T])), [], []);
   const log = $.let([], Log);
-  const values = inputs.map((input, at) => isCallback(input) ? undefined : $.let(given(typed(input), n, at > 0)));
+  const values = inputs.map((input, at) => isCallback(input) ? undefined : $.let(given(typed(input), n, at > 0, held && inputs.some(isCollection))));
   const callback = (type: EastType, at: number) => ($: BlockBuilder<EastType>, ...args: Expr[]) => {
-    const text = $.let(args.reduce<StringExpr>((text, arg) => East.str`${text} ${East.print(arg)}`, East.value(`${at}`)));
+    const text = $.let(args.reduce<StringExpr>((text, arg) => East.str`${text} ${East.print(arg)}`, East.value(`callback ${at}`)));
     $(log.pushLast(text));
-    if (shrunk !== undefined) $.if(log.size().equal(1n), $ => shrink($, values[shrunk]));
+    if (cleared !== undefined) $.if(log.size().equal(1n), $ => clear($, values[cleared]));
     return answer($, type, same ? East.value("k") : text, log.size().greaterEqual(5n), args);
   };
   const args = inputs.map((input, at) => isCallback(input) ? callback(typed(input.output), at) : values[at]);
@@ -96,23 +99,37 @@ const program = (name: BuiltinName, n: number, same: boolean, shrunk?: number): 
   $.return(log);
 });
 
+/** The callbacks a log tells of, by their places among the inputs, in the order of their calls. */
+const called = (said: string[]): number[] => said.flatMap(line => /^callback (\d+)/.exec(line)?.slice(1).map(Number) ?? []);
+
 for (const name of Object.keys(Builtins) as BuiltinName[]) {
   const { inputs } = Builtins[name];
   if (!inputs.some(isCallback)) continue;
   await describe(`Callbacks of ${name}`, test => {
+    const reached = new Set<number>();
     /** Holds a program to what Node says of it. */
     const check = (title: string, call: Program) => {
       const said = East.compile(call, [])();
+      for (const at of called(said)) reached.add(at);
       test(title, $ => $(assert.equal(call(), said)));
     };
     for (const n of [0, 1, 3]) {
-      check(`${n} rows, one answer for all`, program(name, n, true));
-      check(`${n} rows, an answer for each`, program(name, n, false));
+      check(`${n} rows, one answer for all`, program(name, n, true, true));
+      check(`${n} rows, an answer for each`, program(name, n, false, true));
     }
     for (const [at, input] of inputs.entries()) {
-      if (typeof input !== "string" && ["Array", "Set", "Dict"].includes(input.type)) {
-        check(`input ${at}, shrunk by the callback`, program(name, 3, true, at));
+      if (!isCollection(input)) continue;
+      // By each callback that can be the first one called: a builtin may call one for a row that is held, and another for none.
+      const first = new Map<number, Program>();
+      for (const row of [false, true]) {
+        const call = program(name, 3, true, row, at);
+        for (const by of called(East.compile(call, [])()).slice(0, 1)) first.set(by, call);
       }
+      if (first.size === 0) throw new Error(`${name} calls no callback over three rows, so nothing holds what one may do to input ${at}: give it a value that calls one`);
+      for (const [by, call] of first) check(`input ${at}, cleared by callback ${by}`, call);
+    }
+    for (const [at, input] of inputs.entries()) {
+      if (isCallback(input) && !reached.has(at)) throw new Error(`${name} never calls its callback ${at}, so nothing holds it: give it a value that calls it`);
     }
   });
 }
