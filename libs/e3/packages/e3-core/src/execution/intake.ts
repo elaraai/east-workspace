@@ -40,7 +40,7 @@ import { uuidv7 } from '../uuid.js';
 import type { IntakeOptions, IntakeResult, IntakeSpec } from './interfaces.js';
 import { giveDirectory, spawnAndCapture, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
 import { runnerProgram, startFailure } from './runner-program.js';
-import { callScratchDir } from './scratch.js';
+import { callScratchDir, removeScratch } from './scratch.js';
 import { readUnitResult, runnerCommand, stageIntakeUnit, unitArgv, type StockRunner } from './units.js';
 import { unitThreads, type Budget, type Grant } from './budget.js';
 import { unitCgroups } from './cgroups.js';
@@ -103,7 +103,7 @@ export async function runIntake(
       return await stageAndRun(storage, repo, spec, options, scratchDir, grant);
     } finally {
       try {
-        await fs.rm(scratchDir, { recursive: true, force: true });
+        await removeScratch(scratchDir);
       } catch {
         // Left for the sweep
       }

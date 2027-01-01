@@ -26,6 +26,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
 import { getPidStartTime, processExited } from './processHelpers.js';
 
 /** The name prefix of every execution scratch directory. */
@@ -90,6 +91,40 @@ export async function callScratchDir(repo: string, callId: string): Promise<stri
 }
 
 /**
+ * Removes a scratch directory, or what a runner wrote in one.
+ *
+ * @remarks
+ * `fs.rm` begins with every file of a directory at once, and each holds memory
+ * until it is gone: the 285,000 that a Save of 10,000 rows spread over
+ * 10,000,000 leaves took half of all that e3 held (#2045). Here
+ * {@link OBJECT_CONCURRENCY} files go at once, a directory after another. One
+ * that cannot be removed keeps none of the others. A link is removed, and what
+ * it leads to is left alone.
+ *
+ * @param target - The directory, or a file; one that is not there is removed
+ * @throws {Error} When something of it cannot be removed, once the rest is.
+ */
+export async function removeScratch(target: string): Promise<void> {
+  const isDirectory = await fs.lstat(target).then((stats) => stats.isDirectory(), () => false);
+  if (isDirectory && await removeDirectory(target)) return;
+  // A file, or a directory with something left in it, which says why
+  await fs.rm(target, { recursive: true, force: true });
+}
+
+/** Removes a directory and all it can of what is in it.
+ *  @returns Whether the directory is gone */
+async function removeDirectory(directory: string): Promise<boolean> {
+  const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
+  await eachAtMost(entries, OBJECT_CONCURRENCY, async (entry) => {
+    if (!entry.isDirectory()) await fs.unlink(path.join(directory, entry.name)).catch(() => undefined);
+  });
+  for (const entry of entries) {
+    if (entry.isDirectory()) await removeDirectory(path.join(directory, entry.name));
+  }
+  return fs.rmdir(directory).then(() => true, () => false);
+}
+
+/**
  * Removes the execution and call scratch directories whose owner has exited.
  *
  * A directory's owner is gone when the pid in its name no longer has the
@@ -128,7 +163,7 @@ export async function sweepScratchDirs(repo: string): Promise<number> {
     }
     if (!await processExited(Number(owner[0]), Number(owner[1]))) continue;
     try {
-      await fs.rm(path.join(root, entry), { recursive: true, force: true });
+      await removeScratch(path.join(root, entry));
       removed++;
     } catch {
       // Left for the next sweep

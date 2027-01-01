@@ -5,15 +5,17 @@
 
 /**
  * Scratch directories of local executions (issue #770) and calls: where they
- * are created, how they are named, and which ones a sweep removes.
+ * are created, how they are named, which ones a sweep removes, and how one is
+ * removed.
  */
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { callScratchDir, executionScratchDir, scratchRoot, sweepScratchDirs } from './scratch.js';
+import { OBJECT_CONCURRENCY } from '../concurrency.js';
+import { callScratchDir, executionScratchDir, removeScratch, scratchRoot, sweepScratchDirs } from './scratch.js';
 import { getPidStartTime } from './processHelpers.js';
 import { deadPid } from '../test-helpers.js';
 
@@ -124,5 +126,64 @@ describe('scratch directories', () => {
   it('removes nothing when there is no scratch root', async () => {
     process.env.E3_SCRATCH_DIR = path.join(root, 'absent');
     assert.equal(await sweepScratchDirs(repo), 0);
+  });
+
+  it('removes a directory a few files at a time, however many it holds', async () => {
+    // What a Save of very many rows leaves: each file begun holds memory until it is gone (#2045)
+    const dir = path.join(root, `e3-exec-aaaaaaaa-bbbbbbbb-${deadPid()}-12345-01900000000070008000000000000006`);
+    const segments = path.join(dir, 'output.beast2.segments');
+    mkdirSync(segments, { recursive: true });
+    for (let i = 0; i < 2000; i++) writeFileSync(path.join(segments, `${i}.beast2`), '');
+    const underWay = (): number => process.getActiveResourcesInfo().filter((kind) => kind.startsWith('FSReq')).length;
+
+    let most = 0, looks = 0, done = false;
+    const look = (): void => { most = Math.max(most, underWay()); looks++; if (!done) setImmediate(look); };
+    setImmediate(look);
+    assert.equal(await sweepScratchDirs(repo), 1);
+    done = true;
+
+    assert.ok(!existsSync(dir));
+    assert.ok(looks > 10, `looked ${looks} times while they went`);
+    assert.ok(most <= OBJECT_CONCURRENCY, `${most} files were under way at once`);
+  });
+
+  it('removes directories in directories, and a link without what it leads to', async () => {
+    const dir = path.join(root, 'left'), kept = path.join(root, 'kept');
+    mkdirSync(path.join(dir, 'a', 'b'), { recursive: true });
+    mkdirSync(path.join(dir, 'empty'));
+    mkdirSync(kept);
+    for (const file of [path.join(dir, 'x'), path.join(dir, 'a', 'x'), path.join(dir, 'a', 'b', 'x'), path.join(kept, 'x')]) writeFileSync(file, '');
+    // A junction on Windows, where a link to a directory needs a right that one does not
+    symlinkSync(kept, path.join(dir, 'a', 'link'), 'junction');
+    symlinkSync(kept, path.join(root, 'link'), 'junction');
+
+    await removeScratch(dir);
+    await removeScratch(path.join(root, 'link'));
+
+    assert.ok(!existsSync(dir));
+    assert.deepEqual(readdirSync(root), ['kept']);
+    assert.deepEqual(readdirSync(kept), ['x']);
+  });
+
+  it('removes one file, and takes what is not there as removed', async () => {
+    const file = path.join(root, 'output.beast2');
+    writeFileSync(file, '');
+    await removeScratch(file);
+    await removeScratch(file);
+    assert.deepEqual(readdirSync(root), []);
+  });
+
+  it('removes the rest where one cannot go, and says so', { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'permissions hold nobody here' : false }, async () => {
+    const dir = path.join(root, 'left'), held = path.join(dir, 'held');
+    mkdirSync(held, { recursive: true });
+    mkdirSync(path.join(dir, 'other'));
+    for (const file of [path.join(held, 'x'), path.join(dir, 'other', 'x'), path.join(dir, 'x')]) writeFileSync(file, '');
+    chmodSync(held, 0o500);
+    try {
+      await assert.rejects(removeScratch(dir), { code: 'EACCES' });
+      assert.deepEqual(readdirSync(dir), ['held']);
+    } finally {
+      chmodSync(held, 0o700);
+    }
   });
 });
