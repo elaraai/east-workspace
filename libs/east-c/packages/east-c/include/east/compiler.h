@@ -157,8 +157,9 @@ EastCompiledFn *east_compile(IRNode *ir, PlatformRegistry *platform, BuiltinRegi
 /* east_compile with its checks reported. A compile walks `ir` once and
  * checks, at each node, what the evaluator relies on and never checks again
  * per call:
- *   - every Builtin node names a builtin that `builtins` holds, and is called
- *     with the number of arguments it takes (east_builtin_arities);
+ *   - every Builtin node names a builtin that `builtins` holds (the language's
+ *     own when it is NULL), and is called with the number of arguments it takes
+ *     (east_builtin_arities);
  *   - every Platform node whose registry entry carries declared types
  *     (platform_registry_add_typed) matches them, argument count, argument
  *     types and output type — when `platform` is given;

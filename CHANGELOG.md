@@ -24,10 +24,12 @@ requests; this file is the record of behaviour. Changes land under
     platform function that the host implements as async with
     `East.asyncPlatform`.
   - **Python: a variable made in an `if`, a `while` or a `try`, and read after
-    it.** Python refused that already, but for a body of that one statement, which
-    east-c ran and east-node did not. Make it before.
+    it.** Python refused that already, unless the body held only that one
+    statement. Then east-c ran it, and east-node did not. Make it before.
   - **A stored package whose Python calls `sorted()` with no key**, which
     east-node refused. Export it again: `sorted()` writes what `sort()` writes.
+    A function in a dataset or a record that calls it is refused at its call, also
+    on east-c, which ran it until now. Write that value again.
   - **A callback that adds to or takes from a collection while it is walked
     through.** Most builtins refused that already. So do now an Array's `sort`,
     `flatMap` and `getKeys`, a Dict's `getKeys`, `unionInPlace` and `mergeAll`,
@@ -63,15 +65,15 @@ requests; this file is the record of behaviour. Changes land under
     function that states an Option.
   - TypeScript writes one value that stands at two types, such as an empty list,
     as a value at each, where east-c refused the file. That is in beast2's current
-    version, 5. A file written before is written again.
+    version, 5. Write an older file again.
   - Python's old `sorted()`, and an `EastArray`'s `sort()` with no key, are an
     `ArraySort`, as elsewhere. They take longer: about a quarter to a third for
     10,000 rows, and up to twice as long for 100. An `EastArray` of a few rows
     takes at least twice as long: some 5 µs more for numbers and text, and 55 for
     rows of 60 fields.
 - *Migration:* a task that gave a wrong answer is answered from the cache until
-  it is run again with `--force`. What the builders mend takes a package exported
-  again.
+  it is run again with `--force`. For what is mended in the builders, export the
+  package again.
 - `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits
   between runners, machines and releases, and so may Random's log-normal,
   Weibull and Pareto draws. Don't make a key of one.
@@ -256,6 +258,7 @@ requests; this file is the record of behaviour. Changes land under
   written again.
 - C and python refuse a platform function that is not there after its arguments,
   as TypeScript does: what they do is done, and an error of theirs comes first.
+  As before, TypeScript does not start a program that needs one it lacks.
   *Wire:* none.
 
 ### east-py
