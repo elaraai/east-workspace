@@ -20,8 +20,11 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ArrayType, DictType, East, IntegerType, SortedMap, compareFor, decodeBeast2For, encodeEastIR, variant, type EastType } from '@elaraai/east';
 import e3, { type Runner, type TaskDef } from '@elaraai/e3';
+import { Budget } from './budget.js';
 import { LocalTaskRunner, taskExecute } from './LocalTaskRunner.js';
 import { SegmentFetcher, type SegmentReads } from './segment-fetch.js';
+import type { UnitRequeue } from './interfaces.js';
+import type { MemorySampler } from './memory.js';
 import { OBJECT_CONCURRENCY } from '../concurrency.js';
 import { DatasetSegments } from '../dataset-open.js';
 import { ObjectNotFoundError } from '../errors.js';
@@ -54,6 +57,8 @@ async function read(file: string): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
 }
+
+const MiB = 1024 ** 2;
 
 const TableType = ArrayType(IntegerType);
 const KeyedType = DictType(IntegerType, IntegerType);
@@ -179,6 +184,54 @@ describe('a unit whose collections are placed as its runner reads them', () => {
     assert.deepEqual(segments.filter((segment) => placed.includes(segment)), [segments.at(-1)], 'only the segment the read lands in');
   });
 
+  it('goes on placing for a unit that the guard stopped part way and runs again', async () => {
+    const values = Array.from({ length: 50_000 }, (_, i) => BigInt(i));
+    const total = e3.task('total', [e3.input('amounts', TableType)], East.function([TableType], IntegerType, ($, amounts) => amounts.sum()));
+    const { taskHash, inputHashes } = await prepare(total, [[TableType, values]]);
+    const segments = await segmentsOf(inputHashes[0]!);
+    assert.ok(segments.length > 4, `the table spans segments, not ${segments.length}`);
+
+    // Its first runner gets two segments, and no more until the guard has
+    // stopped it for its memory
+    let stopped = (): void => {};
+    const again = new Promise<void>((resolve) => { stopped = resolve; });
+    const placed: string[] = [];
+    const counted = counting(placed, 'download');
+    const store: StorageBackend = {
+      ...counted,
+      objects: Object.create(counted.objects, {
+        materialize: {
+          value: async (at: string, hash: string, dest: string, options?: { link?: boolean }): Promise<void> => {
+            if (segments.indexOf(hash) >= 2) await again;
+            return counted.objects.materialize(at, hash, dest, options);
+          },
+        },
+      }) as StorageBackend['objects'],
+    };
+    let first: number | undefined;
+    const sampler: MemorySampler = {
+      sample: async (runners) => new Map(runners.map(({ pid }) => {
+        first ??= pid;
+        return [pid, pid === first && placed.includes(segments[1]!) ? 150 * MiB : MiB];
+      })),
+      machine: async () => null,
+    };
+    const requeues: UnitRequeue[] = [];
+    const budget = new Budget({ cores: 2, memory: 100 * MiB }, { sampler, sampleMs: 10 });
+    const result = await new LocalTaskRunner(repo, budget).executeUnit(store, taskHash, { inputs: inputHashes, merge: null, own: false }, {
+      expectedPeakBytes: 10 * MiB,
+      signal: AbortSignal.timeout(60_000),
+      onRequeued: (requeue) => {
+        requeues.push(requeue);
+        stopped();
+      },
+    });
+    assert.equal(result.state, 'success', result.error ?? '');
+    assert.equal(requeues.length, 1, 'it was run again');
+    assert.equal(result.outputHash, await datasetWrite(storage, repo, values.reduce((sum, value) => sum + value, 0n), IntegerType));
+    assert.deepEqual(placed.filter((hash) => segments.includes(hash)).sort(), [...segments].sort(), 'each segment is placed once for both');
+  });
+
   it('opens a collection staged as its manifest at the first ask for a segment of it, once, and refuses what the manifest does not name', async () => {
     const table = await datasetWrite(storage, repo, Array.from({ length: 50_000 }, (_, i) => BigInt(i)), TableType);
     const segments = await segmentsOf(table);
@@ -229,7 +282,20 @@ describe('a unit whose collections are placed as its runner reads them', () => {
     ];
 
     for (const runner of runners) {
-      it(`${runner.runtime} reads an input whose segments are placed as it reads them as it reads one staged whole`, async () => {
+      it(`${runner.runtime} reads an input whose segments are placed as it reads them as it reads one staged whole, and removes no ask`, async (t) => {
+        // The fetcher's looks count the asks there are, which stands on that
+        const asks: string[] = [];
+        let gone: string[] = [];
+        const fetchers = SegmentFetcher.prototype as unknown as { ask(this: SegmentFetcher, want: string): void; stop(this: SegmentFetcher): Promise<void> };
+        const { ask, stop } = fetchers;
+        t.mock.method(fetchers, 'ask', function (this: SegmentFetcher, want: string) {
+          asks.push(want);
+          ask.call(this, want);
+        });
+        t.mock.method(fetchers, 'stop', function (this: SegmentFetcher) {
+          gone = asks.filter((want) => !existsSync(want));
+          return stop.call(this);
+        });
         const table = new SortedMap(Array.from({ length: 30_000 }, (_, i) => [BigInt(i), BigInt(3 * i)] as [bigint, bigint]), compareFor(IntegerType));
         const tally = e3.task(`tally_${runner.runtime.replace('-', '_')}`, [e3.input('ledger', KeyedType)],
           East.function([KeyedType], IntegerType, ($, table) => {
@@ -249,6 +315,8 @@ describe('a unit whose collections are placed as its runner reads them', () => {
         assert.equal(fetched.state, 'success', fetched.error ?? '');
         assert.equal(fetched.outputHash, whole.outputHash, 'the same output as the input staged whole');
         assert.deepEqual(segments.filter((segment) => placed.includes(segment)), segments, 'every segment the body read was asked for, and placed');
+        assert.ok(asks.length > 0, 'its asks were taken up');
+        assert.deepEqual(gone, [], 'and each is still there once it has ended');
       });
     }
   });

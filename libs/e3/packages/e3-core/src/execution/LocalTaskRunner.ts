@@ -1191,6 +1191,10 @@ export async function taskExecuteBody(
       peakBytes = undefined;
     }
 
+    // Nothing more is asked for once the runners have exited. What is still
+    // being placed is waited for below, before its directory goes.
+    void Promise.all([fetcher?.stop(), patching?.stop()]);
+
     // Step 9: take the output into the store through its door: a collection a
     // stock runner wrote is stored as the runner cut it, a segment at a time,
     // and one a custom command wrote is read and written again; any other

@@ -418,6 +418,31 @@ describe('a mutation\'s program and its apply in one launch', {
     }
   });
 
+  it('answers no ask once its east-c has ended, while what that made is stored', async () => {
+    const delta = await deltaOf(edited);
+    /** One more ask in each directory of segments there is, made as the first
+     *  thing is stored: a fetcher still at work refuses it, in words. */
+    const late: string[] = [];
+    let answered: string[] = [];
+    const result = await launch(new LocalTaskRunner(repo), delta, {}, withObjects(storage, {
+      placement: 'download',
+      adoptFile: async (at, file, hash) => {
+        if (late.length === 0) {
+          const [launched] = readdirSync(scratchRoot(repo));
+          const dir = join(scratchRoot(repo), launched!);
+          for (const name of readdirSync(dir)) if (name.endsWith('.segments')) late.push(join(dir, name, 'late.beast2'));
+          for (const segment of late) writeFileSync(`${segment}.want`, '');
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          answered = late.filter((segment) => existsSync(`${segment}.error`));
+        }
+        return storage.objects.adoptFile(at, file, hash);
+      },
+    }));
+    await assertApplied(result, delta);
+    assert.ok(late.length >= 3, `its input's, and each of the record's collections: ${late.join(', ')}`);
+    assert.deepEqual(answered, []);
+  });
+
   it('leaves the delta of an execution the cache served, which a launch of its own relays', async () => {
     const delta = await deltaOf(edited);
     const runner = new LocalTaskRunner(repo);
