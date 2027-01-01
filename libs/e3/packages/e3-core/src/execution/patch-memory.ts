@@ -16,8 +16,8 @@
  * land in, which East finds as the patch itself does (`patchUnitLandings`), and
  * those beside them a re-cut mostly looks into — the one before, whose size
  * decides where the next starts, and the {@link SEAM_READ_AHEAD} after. The
- * rest of a collection is never read from the store, so a Save costs what it
- * changes and not what the record holds.
+ * rest of a collection is never read from the store, so the segments a Save
+ * reads and writes follow what it changes and not what the record holds.
  *
  * A re-cut that goes on past those asks for the segment it was not given, by
  * the file the runner protocol asks by, and the unit fails. So the unit is run

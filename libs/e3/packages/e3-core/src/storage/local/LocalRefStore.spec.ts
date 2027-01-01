@@ -22,8 +22,8 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout } from 'node:timers/promises';
 import { NullType, StringType, decodeBeast2For, encodeBeast2For, variant, some, none } from '@elaraai/east';
-import { ExecutionOwnerType, type ExecutionOwner, type ExecutionStatus, type DataflowRun } from '@elaraai/e3-types';
-import { inWriteTurn } from './LocalLockService.js';
+import { ExecutionOwnerType, LockStateType, type ExecutionOwner, type ExecutionStatus, type DataflowRun } from '@elaraai/e3-types';
+import { acquireWorkspaceLock, inWriteTurn } from './LocalLockService.js';
 import { LocalRefStore } from './LocalRefStore.js';
 import { runsPath } from './localHelpers.js';
 import { InvalidNameError } from '../../errors.js';
@@ -400,6 +400,45 @@ describe('LocalRefStore records and names', () => {
     assert.deepStrictEqual(await store.workspaceList(repo), []);
     await assert.rejects(fs.access(join(repo, 'workspaces', 'main')), { code: 'ENOENT' });
     await assert.rejects(fs.access(join(repo, 'dataflows', 'main')), { code: 'ENOENT' });
+  });
+
+  it('removes what the dead left of a workspace\'s locks with it, and leaves what is held', async () => {
+    const store = new LocalRefStore();
+    await store.workspaceWrite(repo, 'main', new Uint8Array([1]), null);
+    const dead = encodeBeast2For(LockStateType)({
+      operation: variant('dataflow', null),
+      holder: variant('process', { pid: 99999999n, bootId: 'fake-boot-id', startTime: 0n, command: 'fake command' }),
+      acquiredAt: new Date(0),
+      expiresAt: none,
+    });
+    // A lock's file, the turn to remove it, and the turn to remove that one,
+    // each as a killed process leaves it, over the one before or alone; and a
+    // share's file
+    const left = {
+      'main': ['exclusive.beast2.stale'],
+      'main#dataflow': ['exclusive.beast2', 'exclusive.beast2.stale', 'progress.beast2'],
+      'main~a': ['exclusive.beast2.stale'],
+      'main~b': ['exclusive.beast2.stale.stale'],
+      'main~c': ['shared.99999999.0badc0de.beast2'],
+      'main~held': ['exclusive.beast2.stale'],
+      'mainland': ['exclusive.beast2'],
+    };
+    for (const [resource, files] of Object.entries(left)) {
+      await fs.mkdir(join(repo, 'locks', resource), { recursive: true });
+      for (const file of files) await fs.writeFile(join(repo, 'locks', resource, file), dead);
+    }
+    // The workspace's own lock, as whoever removes one holds it, and a write's
+    const own = await acquireWorkspaceLock(repo, 'main', variant('removal', null));
+    const held = await acquireWorkspaceLock(repo, 'main~held', variant('dataset_write', null));
+
+    await store.workspaceRemove(repo, 'main');
+    const files = (await fs.readdir(join(repo, 'locks'), { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile());
+    assert.deepStrictEqual(files.map((entry) => join(entry.parentPath, entry.name)).sort(),
+      ['main', 'mainland', 'main~held'].map((resource) => join(repo, 'locks', resource, 'exclusive.beast2')));
+
+    await held.release();
+    await own.release();
+    assert.deepStrictEqual(await fs.readdir(join(repo, 'locks')), ['mainland'], 'another workspace\'s is not its own');
   });
 
   it('removes a workspace\'s record in the record\'s turn, never between another writer\'s comparison and its write', async () => {

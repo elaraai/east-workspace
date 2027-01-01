@@ -328,8 +328,10 @@ export class LocalRefStore implements RefStore {
     await fs.rm(path.join(repo, 'workspaces', name), { recursive: true, force: true });
     await fs.rm(this.dataflowDir(repo, name), { recursive: true, force: true });
     // A workspace's name holds neither `#` nor `~`, which join the parts of
-    // the locks named after it, so only its own begin this way.
-    await removeStaleLocks(repo, (resource) => resource.startsWith(`${name}#`) || resource.startsWith(`${name}~`));
+    // the locks named after it, so only its own begin this way. The one by its
+    // own name is the caller's, and stays: what goes is a turn beside it, left
+    // by a process that was killed as it removed a dead one.
+    await removeStaleLocks(repo, (resource) => resource === name || resource.startsWith(`${name}#`) || resource.startsWith(`${name}~`));
   }
 
   /** A removal takes everything under the workspace's name at once — its

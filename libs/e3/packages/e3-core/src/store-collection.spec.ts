@@ -452,22 +452,60 @@ describe("the store's door", () => {
       assert.equal(writes, 0);
     });
 
-    it('is refused where it describes a segment of its base otherwise, or is cut under another rule, or holds another type', async () => {
+    it('is stored as the bytes the runner wrote, with nothing else asked of the store for it', async () => {
+      const base = await storedTable(tableOf(20_000));
+      const output = readFileSync(await runPatch(base, opsOf([rename(3)]), [0]));
+      const asked: [method: PropertyKey, given: unknown][] = [];
+      const objects = new Proxy(storage.objects, {
+        get(target, method) {
+          const member: unknown = Reflect.get(target, method, target);
+          if (typeof member !== 'function') return member;
+          return (...args: unknown[]): unknown => {
+            asked.push([method, args[1]]);
+            return Reflect.apply(member, target, args);
+          };
+        },
+      });
+      // The segment the job made is its caller's to place: what is asked here is the door's own
+      const placed: string[] = [];
+      const stored = await storePatchOutput(Object.create(storage, { objects: { value: objects } }) as StorageBackend, repo, base, output, (hash) => {
+        placed.push(hash);
+        return Promise.resolve(true);
+      });
+      assert.equal(placed.length, 1);
+      assert.deepEqual(asked.map(([method]) => method), ['write'], 'one object is written, and nothing read');
+      assert.ok(Object.is(asked[0]![1], output), "the runner's own bytes, and no others that say the same");
+      assert.deepEqual(new Uint8Array(await storage.objects.read(repo, stored)), new Uint8Array(output));
+    });
+
+    it('is refused where it describes a segment of its base otherwise, or says one it made holds no element, or is cut under another rule, or is of another type or level, before a segment is placed', async () => {
       const base = await storedTable(tableOf(20_000));
       const manifest = decodeCollectionManifest(readFileSync(await runPatch(base, opsOf(), [])));
-      const placed = (): Promise<boolean> => Promise.resolve(true);
+      let placed = 0;
+      const place = (): Promise<boolean> => {
+        placed++;
+        return Promise.resolve(true);
+      };
       const patch = `store: the patch of manifest ${base.stored.slice(0, 8)}`;
       const [first, ...rest] = manifest.entries;
       await assert.rejects(
-        storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, entries: [{ ...first!, count: first!.count + 1n }, ...rest] }), placed),
+        storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, entries: [{ ...first!, count: first!.count + 1n }, ...rest] }), place),
         { message: `${patch} describes segment ${first!.hash.slice(0, 8)} otherwise than its base does` });
+      // Two segments the base does not hold: the first said to be sound, the second to be of no element, or of fewer
+      const [sound, empty] = ['e', 'f'].map((digit) => digit.repeat(64));
+      for (const count of [0n, -1n]) {
+        await assert.rejects(
+          storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, entries: [{ ...first!, hash: sound! }, { ...first!, hash: empty!, count }, ...rest] }), place),
+          { message: `${patch} says segment ffffffff holds ${count} elements, and a segment holds at least one` });
+      }
       await assert.rejects(
-        storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, rule: 'test/as-encoded' }), placed),
+        storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, rule: 'test/as-encoded' }), place),
         { message: `${patch} was cut under test/as-encoded, not the current ${SEGMENT_RULE_KEYED}` });
       const names = await DatasetSegments.open(storage, repo, await storeCollection(storage, repo, SetType(StringType), [{ elements: ['a'] }]));
-      await assert.rejects(
-        storePatchOutput(storage, repo, base, await storage.objects.read(repo, names.hash), placed),
-        /store: manifest [0-9a-f]{8} holds \.Set .*, not \.Dict /);
+      const another = { message: `${patch} is of another type or level than its base` };
+      await assert.rejects(storePatchOutput(storage, repo, base, await storage.objects.read(repo, names.hash), place), another);
+      await assert.rejects(storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, level: 1n }), place), another);
+      assert.equal(placed, 0);
     });
   });
 });
