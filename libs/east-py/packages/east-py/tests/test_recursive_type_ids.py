@@ -43,6 +43,7 @@ from east import (
 from east.serialization.beast2 import decode_beast2_with_header_for, encode_beast2_with_header_for
 from east.serialization.east_parser import parse_east
 from east.serialization.east_printer import print_east
+from east.types.coercion import assert_value_of, explain_value_of
 from east.types.type_of_type import EastTypeType
 from east.types.types import PatchType, is_subtype, is_type_equal, type_equal
 from east.types.values import EastRef
@@ -441,12 +442,29 @@ def test_validation_ends_for_a_ref_that_holds_itself(as_given):
         ref.value = variant("leaf", 1)  # or it would hold itself for ever
 
 
+@pytest.mark.parametrize("check", [is_value_of, assert_value_of, explain_value_of])
+def test_validation_converts_a_type_once_however_many_rows_it_checks(monkeypatch, check):
+    """A recursive type inside a struct type read back from bytes is made anew
+    for each row: converted there, each row would leave a type in east-c."""
+    from east import _eastc_bridge
+
+    Row = StructType([("tree", NodeType)])
+    rows = EastArray(Row, [EastStruct({"tree": variant("leaf", n)}) for n in range(20)])
+    of, convert, converted = _read_back(ArrayType(Row)), _eastc_bridge.canonicalize_type, []
+
+    def counting(typ):
+        converted.append(typ)
+        return convert(typ)
+
+    monkeypatch.setattr(_eastc_bridge, "canonicalize_type", counting)
+    check(rows, of)
+    assert len(converted) == 1
+
+
 def test_assert_and_explain_resolve_recursive_refs():
     # The platform-function output-validation path: assert_value_of walks the
     # declared (recursive) output type. XmlNodeType and BsonValueType route
     # every east-py-io XML/Mongo result through exactly this.
-    from east.types.coercion import assert_value_of, explain_value_of
-
     good = _linked(1, 2)
     assert assert_value_of(good, LinkedType) is good
     assert explain_value_of(good, LinkedType) == []
@@ -525,9 +543,10 @@ def test_comparers_reject_a_detached_ref():
             factory(RecursiveTypeRef(9))
 
 
-def test_validation_rejects_a_detached_ref():
-    with pytest.raises(ValueError, match="unresolved Recursive ref"):
-        is_value_of(variant("nil", None), RecursiveTypeRef(9))
+@pytest.mark.parametrize("check", [is_value_of, assert_value_of, explain_value_of])
+def test_validation_rejects_a_detached_ref(check):
+    with pytest.raises(ValueError, match="Recursive ref 9 outside its wrapper scope"):
+        check(variant("nil", None), RecursiveTypeRef(9))
 
 
 def test_recursive_types_may_key_nothing_but_serve_as_data():

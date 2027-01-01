@@ -189,8 +189,9 @@ requests; this file is the record of behaviour. Changes land under
   at one that stands at two recursive types at each, where it could pass over
   one that does not conform. It goes once into what stands in several places of a
   recursive value, and ends for such a value that holds itself, where it raised
-  `RecursionError`. It marks more on its way: 200,000 leaves take it 0.3 s where
-  they took 0.2 s, or 0.07 s a level further down, and 25 MB more until it is done.
+  `RecursionError`. It marks more on its way: 200,000 leaves take it 1.7 times as
+  long, or 4.5 times where they are a level further down, and 25 MB more until it
+  is done.
 
 ### east-py-std (breaking: text files keep their line endings)
 
