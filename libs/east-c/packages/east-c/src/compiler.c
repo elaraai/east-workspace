@@ -2163,6 +2163,13 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             platform, node->data.platform.name, node->data.platform.name_hash,
             node->data.platform.type_params, node->data.platform.num_type_params);
         if (!pfn) {
+            /* Its arguments come first, as for one that is there: what they
+             * do is done, and an error of theirs is the call's. */
+            for (size_t i = 0; i < node->data.platform.num_args; i++) {
+                EvalResult arg_res = eval_ir(node->data.platform.args[i], env, platform, builtins);
+                if (arg_res.status != EVAL_OK) return arg_res;
+                east_value_release(arg_res.value);
+            }
             /* A function that was read has no platform (b2_decode_closure).
              * The words are the same on every runtime (compile/runtime.ts). */
             if (!platform) {

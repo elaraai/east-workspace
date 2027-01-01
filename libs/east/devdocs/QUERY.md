@@ -2007,7 +2007,7 @@ the engine groups the additions.
 | `position` | a step takes rows by position (`.[a:b]`, `first`, `last`), with no row work before it |
 | `every_row` | a step needs every row at once (`sort_by`, `reverse`, …), with no row work before it, and is not a sort whose first rows alone are read |
 | `state` | `foreach`, or a builtin that reads the program's further inputs |
-| `calls` | the row work calls a function value, which may call a platform function the runner does not load (§9) |
+| `calls` | the row work calls a function value (§9), which may carry state of its own from row to row |
 | `reads_again` | a binding before the stream reads the dataset it streams |
 | `key` | `group_by` or `unique_by` by a key that is not one immutable value |
 | `shape` | anything else: a `def` before the stream, or a binding of several values or patterns |

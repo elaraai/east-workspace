@@ -211,7 +211,7 @@ const WHOLES: readonly (readonly [program: string, explanation: string])[] = [
     [".orders | sort_by(.total) | reverse", "One call: a step needs every row at once, and no work is done row by row before it: «sort_by(.total)»"],
     [".orders | foreach .[] as $o (0; . + 1)", "One call: a step carries state from row to row: «foreach .[] as $o (0; . + 1)»"],
     [".model as $m | .orders | map(call($m; {price: .total, region: \"NSW\"}))",
-        "One call: the work on each row calls a function value, which may call a platform function the runner doesn't load: «call($m; {price: .total, region: \"NSW\"})»"],
+        "One call: the work on each row calls a function value, which may carry state of its own from row to row: «call($m; {price: .total, region: \"NSW\"})»"],
     [".orders as $all | .orders | map(.total / ($all | length))",
         "One call: it reads orders again, outside the rows it works through: «.orders as $all | .orders | map(.total / ($all | length))»"],
     [".orders | group_by(.lines) | map(length)", "One call: it groups by a key that isn't one value a lookup table can hold: «.lines»"],

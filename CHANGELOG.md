@@ -186,6 +186,9 @@ requests; this file is the record of behaviour. Changes land under
   *Migration:* Keep the function in your page or program, not in the row. Or let
   the stored one take yours as an argument: its type changes, so the rows must be
   written again.
+- C and python refuse a platform function that is not there after its arguments,
+  as TypeScript does: what they do is done, and an error of theirs comes first.
+  *Wire:* none.
 
 ### east-py
 

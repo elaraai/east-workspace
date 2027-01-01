@@ -62,7 +62,7 @@ export interface EvaluateJqOptions {
   root?: boolean;
   /** Allow the tooling-only builtins, whose platform functions `platform` gives (`devdocs/QUERY.md` §15.9). */
   tooling?: boolean;
-  /** Platform functions, for function values in the input that need them. */
+  /** The tooling-only builtins' platform functions; a function value in the input gets none of them. */
   platform?: PlatformFunction[];
 }
 
@@ -83,8 +83,8 @@ const printTypeValue = printFor(EastTypeType);
  *
  * @param program - the query's text, or what {@link checkJq} made of it
  * @param input - the input: a decoded value, or a lazy one
- * @param options - `inputType` with text; `root` for an e3 root; `tooling`;
- *   `platform` for function values that need one
+ * @param options - `inputType` with text; `root` for an e3 root; `tooling`, and
+ *   `platform` for its builtins' platform functions
  * @returns the result: the element for a `one` query, an option for `maybe`,
  *   an array for `many`
  * @throws {QueryError} When the query does not check, carrying the

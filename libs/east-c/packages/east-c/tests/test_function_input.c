@@ -45,13 +45,17 @@ static EAST_THREAD_ENTRY looks_up(void *found)
 static void test_threads(void)
 {
     EastThread threads[THREADS];
-    bool found[THREADS] = {false};
+    bool started[THREADS], found[THREADS] = {false};
+    for (int i = 0; i < THREADS; i++) {
+        started[i] = east_thread_start(&threads[i], looks_up, &found[i]);
+        CHECK(started[i], "thread %d does not start", i);
+        /* The others do not wait for one that never comes. */
+        if (!started[i]) __atomic_add_fetch(&arrived, 1, __ATOMIC_ACQ_REL);
+    }
     for (int i = 0; i < THREADS; i++)
-        CHECK(east_thread_start(&threads[i], looks_up, &found[i]), "thread %d does not start", i);
+        if (started[i]) east_thread_join(threads[i]);
     for (int i = 0; i < THREADS; i++)
-        east_thread_join(threads[i]);
-    for (int i = 0; i < THREADS; i++)
-        CHECK(found[i], "thread %d does not find every builtin", i);
+        CHECK(!started[i] || found[i], "thread %d does not find every builtin", i);
     CHECK(!builtin_registry_get(NULL, "NoSuchBuiltin", NULL, 0), "a builtin that there is not");
 }
 
