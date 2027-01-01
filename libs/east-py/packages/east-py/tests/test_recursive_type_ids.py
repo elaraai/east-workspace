@@ -26,9 +26,12 @@ from east import (
     ArrayType,
     DictType,
     EastArray,
+    EastDict,
+    EastSet,
     IntegerType,
     NullType,
     RecursiveTypeRef,
+    RefType,
     SetType,
     StringType,
     StructType,
@@ -37,9 +40,13 @@ from east import (
     recursive_type,
     variant,
 )
+from east.serialization.beast2 import decode_beast2_with_header_for, encode_beast2_with_header_for
 from east.serialization.east_parser import parse_east
 from east.serialization.east_printer import print_east
+from east.types.coercion import assert_value_of, explain_value_of
+from east.types.type_of_type import EastTypeType
 from east.types.types import PatchType, is_subtype, is_type_equal, type_equal
+from east.types.values import EastRef
 from east.types.values.structural import EastStruct, EastVariant
 from east.utils.ordering import (
     _py_compare_for,
@@ -273,12 +280,191 @@ def test_validation_resolves_refs_through_their_wrapper():
     assert not is_value_of(variant("cons", EastStruct({"head": 1, "tail": 2})), LinkedType)
 
 
+@pytest.mark.parametrize("leaves", range(6))
+def test_validation_looks_at_every_node_of_a_value_east_holds(leaves):
+    """A node met before is not looked at again, and is known by its address:
+    each read of a C-backed Array makes its element anew, so what was met is
+    held, or the next element made where it was would pass for it."""
+    Named = recursive_type(
+        lambda self: VariantType([
+            ("children", ArrayType(self)),
+            ("leaf", IntegerType),
+            ("name", StringType),
+        ])
+    )
+
+    def tree(*last):
+        row = EastArray(Named, [*(variant("leaf", n) for n in range(leaves)), *last])
+        return variant("children", EastArray(Named, [variant("children", row)]))
+
+    assert is_value_of(tree(), TreeType)
+    assert not is_value_of(tree(variant("name", "no leaf")), TreeType)
+
+
+def test_validation_looks_at_a_node_at_each_recursive_type_it_stands_at():
+    Named = recursive_type(lambda self: VariantType([("leaf", StringType), ("next", self)]))
+    Both = recursive_type(
+        lambda self: VariantType([
+            ("both", StructType([("number", self), ("name", Named)])),
+            ("leaf", IntegerType),
+            ("next", self),
+        ])
+    )
+
+    def holding(number, name):
+        return variant("next", variant("both", EastStruct({"number": number, "name": variant("next", name)})))
+
+    number = variant("leaf", 1)
+    assert is_value_of(holding(number, variant("leaf", "one")), Both)
+    assert not is_value_of(holding(number, number), Both)
+
+
+#: A recursive type whose value may share a part in every way there is: through
+#: each container, and through a struct alone.
+NodeType = recursive_type(
+    lambda self: VariantType([
+        ("array", ArrayType(self)),
+        ("dict", DictType(IntegerType, self)),
+        ("leaf", IntegerType),
+        ("pair", StructType([("left", self), ("right", self)])),
+        ("ref", RefType(self)),
+        ("set", SetType(IntegerType)),
+    ])
+)
+
+
+def _held_by_east(node):
+    """``node`` as east-c holds it: each read of a part of it makes a new python object."""
+    return EastArray(NodeType, [node])[0]
+
+
+def _pair(left, right):
+    return variant("pair", EastStruct({"left": left, "right": right}))
+
+
+def _one_ref_twice(below):
+    ref = EastRef(below)
+    return _held_by_east(_pair(variant("ref", ref), variant("ref", ref)))
+
+
+#: Each way for a value to hold ``below`` in two places.
+TWICE = {
+    "an Array of it twice": lambda below: variant("array", EastArray(NodeType, [below, below])),
+    "a Dict of it twice": lambda below: variant("dict", EastDict(IntegerType, NodeType, {0: below, 1: below})),
+    "a struct of it twice": lambda below: _pair(below, below),
+    "one Ref of it twice": _one_ref_twice,
+}
+
+
+def _read_back(of):
+    """The type ``of`` as it comes out of beast2, whose parts are made anew at each read."""
+    return decode_beast2_with_header_for(EastTypeType)(encode_beast2_with_header_for(EastTypeType)(of))
+
+
+AS_BUILT_OR_READ = pytest.mark.parametrize(
+    "as_given", [lambda of: of, _read_back], ids=["a type as built", "a type read back from bytes"])
+
+
+@pytest.fixture
+def looked_at(monkeypatch):
+    """How many values the check of a value at a type looks at."""
+    from east.types.values import validation
+
+    check = validation.is_value_of
+
+    def count(value, of):
+        looks = 0
+
+        def counting(*args):
+            nonlocal looks
+            looks += 1
+            return check(*args)
+
+        monkeypatch.setattr(validation, "is_value_of", counting)
+        assert counting(value, of)
+        return looks
+
+    return count
+
+
+@AS_BUILT_OR_READ
+@pytest.mark.parametrize("twice", TWICE)
+def test_validation_goes_once_into_what_stands_in_two_places(looked_at, twice, as_given):
+    """Each level of the value holds the one below it twice. Gone into at each
+    place, a level would double the work of the one below it."""
+    of = as_given(NodeType)
+
+    def at(levels):
+        value = variant("leaf", 1)
+        for _ in range(levels):
+            value = TWICE[twice](value)
+        return looked_at(value, of)
+
+    assert at(12) - at(8) == at(8) - at(4)
+
+
+def test_validation_goes_once_into_a_set_that_stands_in_several_places(looked_at):
+    def at(places, size):
+        shared = variant("set", EastSet(IntegerType, range(size)))
+        return looked_at(variant("array", EastArray(NodeType, [shared] * places)), NodeType)
+
+    assert at(9, 50) - at(1, 50) == at(9, 0) - at(1, 0)
+
+
+@AS_BUILT_OR_READ
+def test_validation_ends_for_a_value_that_holds_itself(as_given):
+    Named = recursive_type(
+        lambda self: VariantType([
+            ("children", ArrayType(self)),
+            ("leaf", IntegerType),
+            ("name", StringType),
+        ])
+    )
+    of = as_given(TreeType)
+    row = EastArray(Named, [variant("leaf", 1)])
+    row.push_last(variant("children", row))
+    try:
+        assert is_value_of(variant("children", row), of)
+        row.push_last(variant("name", "no leaf"))
+        assert not is_value_of(variant("children", row), of)
+    finally:
+        row.clear()  # or it would hold itself for ever
+
+
+@AS_BUILT_OR_READ
+def test_validation_ends_for_a_ref_that_holds_itself(as_given):
+    of = as_given(NodeType)
+    ref = _held_by_east(variant("ref", EastRef(variant("leaf", 1)))).value
+    ref.value = variant("ref", ref)
+    try:
+        assert is_value_of(variant("ref", ref), of)
+    finally:
+        ref.value = variant("leaf", 1)  # or it would hold itself for ever
+
+
+@pytest.mark.parametrize("check", [is_value_of, assert_value_of, explain_value_of])
+def test_validation_converts_a_type_once_however_many_rows_it_checks(monkeypatch, check):
+    """A recursive type inside a struct type read back from bytes is made anew
+    for each row: converted there, each row would leave a type in east-c."""
+    from east import _eastc_bridge
+
+    Row = StructType([("tree", NodeType)])
+    rows = EastArray(Row, [EastStruct({"tree": variant("leaf", n)}) for n in range(20)])
+    of, convert, converted = _read_back(ArrayType(Row)), _eastc_bridge.canonicalize_type, []
+
+    def counting(typ):
+        converted.append(typ)
+        return convert(typ)
+
+    monkeypatch.setattr(_eastc_bridge, "canonicalize_type", counting)
+    check(rows, of)
+    assert len(converted) == 1
+
+
 def test_assert_and_explain_resolve_recursive_refs():
     # The platform-function output-validation path: assert_value_of walks the
     # declared (recursive) output type. XmlNodeType and BsonValueType route
     # every east-py-io XML/Mongo result through exactly this.
-    from east.types.coercion import assert_value_of, explain_value_of
-
     good = _linked(1, 2)
     assert assert_value_of(good, LinkedType) is good
     assert explain_value_of(good, LinkedType) == []
@@ -357,9 +543,10 @@ def test_comparers_reject_a_detached_ref():
             factory(RecursiveTypeRef(9))
 
 
-def test_validation_rejects_a_detached_ref():
-    with pytest.raises(ValueError, match="unresolved Recursive ref"):
-        is_value_of(variant("nil", None), RecursiveTypeRef(9))
+@pytest.mark.parametrize("check", [is_value_of, assert_value_of, explain_value_of])
+def test_validation_rejects_a_detached_ref(check):
+    with pytest.raises(ValueError, match="Recursive ref 9 outside its wrapper scope"):
+        check(variant("nil", None), RecursiveTypeRef(9))
 
 
 def test_recursive_types_may_key_nothing_but_serve_as_data():
@@ -379,7 +566,6 @@ def test_dict_keyed_by_an_immutable_recursive_type():
     d_type = DictType(LinkedType, StringType)
     key_type = d_type.value["key"]
     assert key_type is LinkedType
-    from east import EastDict
 
     d = EastDict(LinkedType, StringType)
     d[_linked(1)] = "one"

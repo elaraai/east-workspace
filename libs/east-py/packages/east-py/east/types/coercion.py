@@ -117,8 +117,11 @@ def explain_value_of(value: EastValue, typ: EastType) -> list[tuple[str, str]]:
     An empty list means the value conforms. Example reason:
     ``("$.rows[2].price", "expected Float, got str")``.
     """
+    from east._eastc_bridge import canonicalize_type
+
     out: list[tuple[str, str]] = []
-    _explain(value, typ, "$", {}, out)
+    # In its canonical form, as is_value_of takes it where a check starts
+    _explain(value, canonicalize_type(typ), "$", {}, out)
     return out
 
 
@@ -128,8 +131,11 @@ def assert_value_of(value: EastValue, typ: EastType, *, path: str = "$") -> East
     ``path`` is the root label for reported positions (e.g. ``"$.inputs[0]"``).
     Returns ``value`` unchanged so it can be used inline.
     """
+    from east._eastc_bridge import canonicalize_type
+
     problems: list[tuple[str, str]] = []
-    _explain(value, typ, path, {}, problems)
+    # In its canonical form, as is_value_of takes it where a check starts
+    _explain(value, canonicalize_type(typ), path, {}, problems)
     if problems:
         bad_path, reason = problems[0]
         raise EastTypeError(f"{reason} (at {bad_path})", value=value, expected=typ, path=bad_path)
