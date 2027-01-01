@@ -633,9 +633,10 @@ class EagerEvaluator:
                 # KeyError, …) where East raises runtime errors — TryCatch
                 # parity treats any of them as the caught error; message
                 # differences surface in the corpus's own assertions.
-                # KeyError/IndexError repr-quote their str(); the message is
-                # args[0]
-                caught = e.args[0] if isinstance(e, LookupError) and e.args \
+                # KeyError/IndexError repr-quote their str(), and an EastError's
+                # holds its stack too, which East catches apart from the
+                # message; the message is args[0]
+                caught = e.args[0] if isinstance(e, (LookupError, EastError)) and e.args \
                     and isinstance(e.args[0], str) else str(e)
                 scope = Env(env)
                 scope.define(p["message"].value["name"], caught)
@@ -720,6 +721,10 @@ class EagerEvaluator:
         if name == "testFail":
             raise AssertionError(args[0])
         impl = self._platform_impls().get(name)
+        if impl is None and p["optional"]:
+            # every runner runs a program that names one it lacks, and refuses
+            # the call, after its arguments
+            raise EastError(f"Platform function '{name}' is not available", [])
         if impl is None:
             raise _Unsupported(f"platform function {name!r}")
         result = impl["fn"](*args)

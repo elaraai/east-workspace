@@ -667,11 +667,6 @@ static EvalResult eval_error_at(IRNode *node, const char *msg);
  * with. */
 #define EVAL_NO_MEMORY "out of memory"
 
-/* What a program that calls a builtin the registry lacks is refused with, in
- * the words both analyses use. Takes the builtin's name. */
-#define BUILTIN_GONE                                                                               \
-    "This runner has no builtin '%s': export the package again with the release that runs it"
-
 /* `r`, or the failure in its place when memory was refused on the way to it:
  * a value made then may be short of what could not be held (arena.h). An error
  * stands as it is, and takes the refusal with it. */
@@ -2168,6 +2163,21 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             platform, node->data.platform.name, node->data.platform.name_hash,
             node->data.platform.type_params, node->data.platform.num_type_params);
         if (!pfn) {
+            /* Its arguments come first, as for one that is there: what they
+             * do is done, and an error of theirs is the call's. */
+            for (size_t i = 0; i < node->data.platform.num_args; i++) {
+                EvalResult arg_res = eval_ir(node->data.platform.args[i], env, platform, builtins);
+                if (arg_res.status != EVAL_OK) return arg_res;
+                east_value_release(arg_res.value);
+            }
+            /* A function that was read has no platform (b2_decode_closure).
+             * The words are the same on every runtime (compile/runtime.ts). */
+            if (!platform) {
+                char *why = east_strfmt("Platform function '%s' is not available: this function "
+                                        "was read from stored data, and can only calculate",
+                                        node->data.platform.name);
+                return eval_error_at_owned(why ? why : strdup(EVAL_NO_MEMORY), node);
+            }
             if (node->data.platform.optional) {
                 char buf[256];
                 snprintf(buf, sizeof(buf), "Platform function '%s' is not available",
@@ -2338,9 +2348,13 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             for (size_t i = 0; i < nargs; i++)
                 east_value_release(args[i]);
             if (heap_args) free(args);
-            char buf[256];
-            snprintf(buf, sizeof(buf), BUILTIN_GONE, node->data.builtin.name);
-            return eval_error_at_owned(strdup(buf), node);
+            /* The compile found one of this name (check_ir): it could not be
+             * made, or takes another number of types. */
+            if (east_memory_take_refusal()) return eval_error_at(node, EVAL_NO_MEMORY);
+            size_t given = node->data.builtin.num_type_params;
+            char *why = east_strfmt("Builtin function '%s' does not take %zu type parameter%s",
+                                    node->data.builtin.name, given, given == 1 ? "" : "s");
+            return eval_error_at_owned(why ? why : strdup(EVAL_NO_MEMORY), node);
         }
 
         int64_t outer_read = paged_read ? prof_read_at(node) : 0;
@@ -3003,7 +3017,11 @@ static char *check_ir(IRNode *node, PlatformRegistry *platform, BuiltinRegistry 
 
     case IR_BUILTIN: {
         if (!builtin_registry_has(builtins, node->data.builtin.name)) {
-            return format_error(BUILTIN_GONE " at %s", node->data.builtin.name,
+            /* One that could not be made is not one the runner lacks. */
+            if (east_memory_take_refusal()) return strdup(EVAL_NO_MEMORY);
+            return format_error("This runner has no builtin '%s': export the package again with "
+                                "the release that runs it at %s",
+                                node->data.builtin.name,
                                 describe_loc_id(node->loc_id, loc, sizeof loc));
         }
         const EastBuiltinArity *arity = builtin_arity_of(node->data.builtin.name);
@@ -3178,15 +3196,6 @@ EastCompiledFn *east_compile_fn(IRNode *fn_node, PlatformRegistry *platform,
 static _Thread_local int east_call_depth = 0;
 static _Thread_local PlatformRegistry *current_platform = NULL;
 static _Thread_local BuiltinRegistry *current_builtins = NULL;
-
-PlatformRegistry *east_current_platform(void)
-{
-    return current_platform;
-}
-BuiltinRegistry *east_current_builtins(void)
-{
-    return current_builtins;
-}
 
 void east_set_thread_context(PlatformRegistry *p, BuiltinRegistry *b)
 {

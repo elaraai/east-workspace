@@ -229,15 +229,32 @@ static void test_decoded_closures(BuiltinRegistry *builtins)
         east_compiled_fn_free(fn);
     }
 
-    fn = decoded_closure(FN_X(CATCH(BUILTIN("IntegerGone", VAR_X), LIT("-1"))), NULL, builtins);
-    if (fn) {
-        EvalResult r = east_call(fn, &one, 1);
-        CHECK(r.status == EVAL_ERROR && r.error_message && strcmp(r.error_message, GONE) == 0,
-              "a decoded closure ran past a builtin no registry holds (status %d, %s)",
-              (int)r.status, r.error_message ? r.error_message : "");
-        if (r.status == EVAL_OK) east_value_release(r.value);
-        eval_result_free(&r);
-        east_compiled_fn_free(fn);
+    /* One that a program makes has its registry. One that is read has none, and
+     * finds the language's builtins. */
+    BuiltinRegistry *registries[] = {builtins, NULL};
+    for (int i = 0; i < 2; i++) {
+        const char *whose = registries[i] ? "a program's" : "one that is read";
+        fn = decoded_closure(FN_X(BUILTIN("IntegerAdd", VAR_X "," LIT("1"))), NULL, registries[i]);
+        if (fn) {
+            EvalResult r = east_call(fn, &one, 1);
+            CHECK(r.status == EVAL_OK && r.value && r.value->data.integer == 2,
+                  "%s: x + 1 did not run: %s", whose, r.error_message ? r.error_message : "");
+            if (r.status == EVAL_OK) east_value_release(r.value);
+            eval_result_free(&r);
+            east_compiled_fn_free(fn);
+        }
+
+        fn = decoded_closure(FN_X(CATCH(BUILTIN("IntegerGone", VAR_X), LIT("-1"))), NULL,
+                             registries[i]);
+        if (fn) {
+            EvalResult r = east_call(fn, &one, 1);
+            CHECK(r.status == EVAL_ERROR && r.error_message && strcmp(r.error_message, GONE) == 0,
+                  "%s: ran past a builtin there is not (status %d, %s)", whose, (int)r.status,
+                  r.error_message ? r.error_message : "");
+            if (r.status == EVAL_OK) east_value_release(r.value);
+            eval_result_free(&r);
+            east_compiled_fn_free(fn);
+        }
     }
 
     PlatformRegistry *platform = platform_registry_new();

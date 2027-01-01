@@ -28,14 +28,19 @@ typedef BuiltinImpl (*BuiltinFactory)(EastType **type_params, size_t num_type_pa
 
 typedef struct {
     Hashmap *factories; // name -> BuiltinFactory (cast via void*)
+    bool incomplete;    // memory ran out holding one of them
 } BuiltinRegistry;
 
 BuiltinRegistry *builtin_registry_new(void);
 void builtin_registry_register(BuiltinRegistry *reg, const char *name, BuiltinFactory factory);
-// Whether the registry holds a builtin of this name; false for a NULL registry.
-bool builtin_registry_has(BuiltinRegistry *reg, const char *name);
+/* The builtin `name`, or NULL. A NULL `reg` is the language's own builtins, made
+ * at the first lookup that asks for them: a function that a runner reads has no
+ * other. When they cannot be had for want of memory, it finds nothing and the
+ * refusal is noted (arena.h). */
 BuiltinImpl builtin_registry_get(BuiltinRegistry *reg, const char *name, EastType **type_params,
                                  size_t num_tp);
+/* Whether there is a builtin `name`, by the same rules. */
+bool builtin_registry_has(BuiltinRegistry *reg, const char *name);
 /* As builtin_registry_get, with `hash` = hashmap_hash(name) computed once by
  * the caller (the evaluator keeps it on the Builtin node). */
 BuiltinImpl builtin_registry_get_hashed(BuiltinRegistry *reg, const char *name, size_t hash,

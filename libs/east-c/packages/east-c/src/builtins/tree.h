@@ -97,8 +97,8 @@ bool east_flatten_into(EastValue *into, EastValue *mapped, EastValue *merge_fn,
  * Option-returning builtin's factory stamps its result with. Interned, so it
  * lives as long as the type registry. NULL when the registry cannot take it:
  * a factory whose builtin reads it then gives no implementation, and the
- * evaluator fails the call as it fails an unknown builtin, rather than the
- * builtin making a value with no type. */
+ * evaluator fails the call, rather than the builtin making a value with no
+ * type. */
 static inline EastType *east_builtin_option_type(EastType *inner)
 {
     const char *names[] = {"none", "some"};

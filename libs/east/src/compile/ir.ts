@@ -30,8 +30,8 @@ let _compile_source_map: SourceMap | null = null;
 *
 * @internal
 */
-export function compile_internal(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, asyncPlatformFns: Set<string>, platformDef: PlatformFunction[], fresh_ctx: boolean = true, compilingNodes: Set<IR> = new Set()): (ctx: RuntimeContext) => any {
-  return withControlFlow(ir, () => compile_ir(ir, ctx, asyncPlatformFns, platformDef, fresh_ctx, compilingNodes));
+export function compile_internal(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, platformDef: PlatformFunction[], fresh_ctx: boolean = true, compilingNodes: Set<IR> = new Set()): (ctx: RuntimeContext) => any {
+  return withControlFlow(ir, () => compile_ir(ir, ctx, platformDef, fresh_ctx, compilingNodes));
 }
 
 /** Compiles one node of the IR a {@link compile_internal} call was given — its
@@ -40,7 +40,7 @@ export function compile_internal(ir: AnalyzedIR, ctx: Record<string, EastTypeVal
 *
 * @internal
 */
-export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, asyncPlatformFns: Set<string>, platformDef: PlatformFunction[], fresh_ctx: boolean = true, compilingNodes: Set<IR> = new Set()): (ctx: RuntimeContext) => any {
+export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, platformDef: PlatformFunction[], fresh_ctx: boolean = true, compilingNodes: Set<IR> = new Set()): (ctx: RuntimeContext) => any {
   // Capture source map from the active scope on first call
   if (fresh_ctx) _compile_source_map = get_current_source_map();
   const source_map = _compile_source_map;
@@ -57,7 +57,7 @@ export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, a
     // All context values are variants - read via .value
     return (ctx: RuntimeContext) => getContextValue(ctx, name).value;
   } else if (ir.type === "Let") {
-    const compiled_statement = asStatement(ir.value.value, compile_ir(ir.value.value, ctx, asyncPlatformFns, platformDef, false, compilingNodes));
+    const compiled_statement = asStatement(ir.value.value, compile_ir(ir.value.value, ctx, platformDef, false, compilingNodes));
     const name = ir.value.variable.value.name;
     ctx[name] = ir.value.variable.value.type;
     const boxed = ir.value.variable.value.mutable;
@@ -95,7 +95,7 @@ export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, a
     }
   } else if (ir.type === "Assign") {
     const name = ir.value.variable.value.name;
-    const compiled_statement = asStatement(ir.value.value, compile_ir(ir.value.value, ctx, asyncPlatformFns, platformDef, false, compilingNodes));
+    const compiled_statement = asStatement(ir.value.value, compile_ir(ir.value.value, ctx, platformDef, false, compilingNodes));
     if (escapesOf(ir.value.value) !== NO_ESCAPES) {
       // A value a control statement leaves assigns nothing: its signal is the statement's.
       const assign = (ctx: RuntimeContext, value: unknown): unknown => {
@@ -120,15 +120,15 @@ export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, a
   } else if (ir.type === "As") {
     // in dynamically typed runtimes like Javascript, this is a no-op
     // (for statically typed runtimes this assists in unifying types in branches)
-    return compile_ir(ir.value.value, ctx, asyncPlatformFns, platformDef, fresh_ctx, compilingNodes);
+    return compile_ir(ir.value.value, ctx, platformDef, fresh_ctx, compilingNodes);
   } else if (ir.type === "UnwrapRecursive") {
     // in dynamically typed runtimes like Javascript, this is a no-op
     // (for statically typed runtimes this assists in e.g. typing a reference or pointer)
-    return compile_ir(ir.value.value, ctx, asyncPlatformFns, platformDef, fresh_ctx, compilingNodes);
+    return compile_ir(ir.value.value, ctx, platformDef, fresh_ctx, compilingNodes);
   } else if (ir.type === "WrapRecursive") {
     // in dynamically typed runtimes like Javascript, this is a no-op
     // (for statically typed runtimes this assists in e.g. typing a heap allocation)
-    return compile_ir(ir.value.value, ctx, asyncPlatformFns, platformDef, false, compilingNodes);
+    return compile_ir(ir.value.value, ctx, platformDef, false, compilingNodes);
   } else if (ir.type === "Block") {
     // A statement before the last that a control statement leaves ends the
     // block: its signal is the block's, as the last statement's is anyway.
@@ -141,7 +141,7 @@ export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, a
     if (fresh_ctx) {
       const compiled_statements: ((ctx: RuntimeContext) => any)[] = [];
       for (const statement of ir.value.statements) {
-        const compiled_statement = asStatement(statement, compile_ir(statement, ctx, asyncPlatformFns, platformDef, true, compilingNodes));
+        const compiled_statement = asStatement(statement, compile_ir(statement, ctx, platformDef, true, compilingNodes));
         compiled_statements.push(compiled_statement);
       }
       if (ir.value.isAsync) {
@@ -187,7 +187,7 @@ export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, a
       const ctx2 = Object.create(ctx);
       const compiled_statements: ((ctx: RuntimeContext) => any)[] = [];
       for (const statement of ir.value.statements) {
-        const compiled_statement = asStatement(statement, compile_ir(statement, ctx2, asyncPlatformFns, platformDef, true, compilingNodes));
+        const compiled_statement = asStatement(statement, compile_ir(statement, ctx2, platformDef, true, compilingNodes));
         compiled_statements.push(compiled_statement);
       }
       if (ir.value.isAsync) {
@@ -235,7 +235,7 @@ export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, a
       }
     }
   } else if (ir.type === "GetField") {
-    const struct = asValue(ir.value.struct, compile_ir(ir.value.struct, ctx, asyncPlatformFns, platformDef, false, compilingNodes));
+    const struct = asValue(ir.value.struct, compile_ir(ir.value.struct, ctx, platformDef, false, compilingNodes));
     const field = ir.value.field;
     if (ir.value.isAsync) {
       return async (ctx: RuntimeContext) => (await struct(ctx))[field];
@@ -243,11 +243,11 @@ export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, a
       return (ctx: RuntimeContext) => struct(ctx)[field];
     }
   } else if (ir.type === "Error" || ir.type === "TryCatch" || ir.type === "IfElse" || ir.type === "Match" || ir.type === "While" || ir.type === "ForArray" || ir.type === "ForSet" || ir.type === "ForDict" || ir.type === "Return" || ir.type === "Continue" || ir.type === "Break") {
-    return compile_control(ir, ctx, asyncPlatformFns, platformDef, compilingNodes, source_map);
+    return compile_control(ir, ctx, platformDef, compilingNodes, source_map);
   } else if (ir.type === "Function" || ir.type === "AsyncFunction" || ir.type === "Call" || ir.type === "CallAsync" || ir.type === "Builtin" || ir.type === "Platform") {
-    return compile_functions(ir, ctx, asyncPlatformFns, platformDef, compilingNodes, source_map);
+    return compile_functions(ir, ctx, platformDef, compilingNodes, source_map);
   } else if (ir.type === "Struct" || ir.type === "Variant" || ir.type === "NewRef" || ir.type === "NewArray" || ir.type === "NewSet" || ir.type === "NewDict" || ir.type === "NewVector" || ir.type === "NewMatrix") {
-    return compile_constructors(ir, ctx, asyncPlatformFns, platformDef, compilingNodes, source_map);
+    return compile_constructors(ir, ctx, platformDef, compilingNodes, source_map);
   } else {
     throw new Error(`Unhandled IR type ${(ir satisfies never as IR).type} at loc_id ${(ir as IR).value.loc_id}`); // The `satisfies never` here ensures that this branch is unreachable if all IR types are handled
   }

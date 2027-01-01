@@ -9,10 +9,9 @@ Three boundary defects, each pinned by the round trip it used to break:
 - ``compile_from_value`` attached ``_east_ir = None`` — the IR it was
   literally given — so east-py could not serialize its own compiled functions
   ("Cannot serialize function: no IR attached").
-- The eager funnel invoked builtin impls with no thread context installed.
-  A builtin that CONSTRUCTS function values (``BlobDecodeBeast2``) wires
-  them to the thread-current registries, so decoded functions captured NULL
-  and segfaulted on first call.
+- A function decoded through the eager funnel (``BlobDecodeBeast2``) had no
+  builtins to look its own up in. One that is read has the language's,
+  whatever the thread has as it is read.
 - ``type_of`` refused every callable, even though east-py function-ish
   objects all carry their declared signature.
 """
@@ -46,9 +45,7 @@ def test_a_compiled_function_round_trips_through_beast2():
     blob = call_builtin("BlobEncodeBeast2", [FT], [fn], BlobType)
     assert len(blob.data) > 0
     back = call_builtin("BlobDecodeBeast2", [FT], [blob], FT)
-    # The decoded function must be callable — the funnel installs its
-    # registries as the thread context for the decode, so the reconstructed
-    # function is wired to a live builtin registry, not NULL.
+    # The decoded function must be callable: it has the language's builtins.
     assert back(41) == 42
 
 

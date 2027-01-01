@@ -6,7 +6,7 @@ import type { AnalyzedIR } from "../analyze.js";
 import { builtin_evaluators } from "./builtins/index.js";
 import { compile_ir } from "./ir.js";
 import { asStatement, asValue, functionExit } from "./flow.js";
-import { callDepthErrorAt, EAST_CAPTURES_SYMBOL, EAST_IR_SYMBOL, EAST_SOURCE_MAP_SYMBOL, getContextValue, lazyReadErrorAt, type RuntimeContext } from "./runtime.js";
+import { callDepthErrorAt, EAST_CAPTURES_SYMBOL, EAST_IR_SYMBOL, EAST_SOURCE_MAP_SYMBOL, getContextValue, lazyReadErrorAt, missingPlatformMessage, type RuntimeContext } from "./runtime.js";
 import { variant } from "../containers/variant.js";
 import { EastError } from "../error.js";
 import type { AsyncFunctionIR, BuiltinIR, CallAsyncIR, CallIR, FunctionIR, IR, PlatformIR } from "../ir.js";
@@ -15,8 +15,8 @@ import type { PlatformFunction } from "../platform.js";
 import type { EastTypeValue } from "../type_of_type.js";
 
 /** An argument, or the function called, compiled: a signal it gives is thrown. */
-function argument(child: AnalyzedIR, ctx: Record<string, EastTypeValue>, asyncPlatformFns: Set<string>, platformDef: PlatformFunction[], compilingNodes: Set<IR>): (ctx: RuntimeContext) => any {
-  return asValue(child, compile_ir(child, ctx, asyncPlatformFns, platformDef, false, compilingNodes));
+function argument(child: AnalyzedIR, ctx: Record<string, EastTypeValue>, platformDef: PlatformFunction[], compilingNodes: Set<IR>): (ctx: RuntimeContext) => any {
+  return asValue(child, compile_ir(child, ctx, platformDef, false, compilingNodes));
 }
 
 /**
@@ -28,7 +28,7 @@ function argument(child: AnalyzedIR, ctx: Record<string, EastTypeValue>, asyncPl
  * a platform function computes a value from its arguments, so a control
  * statement an argument leaves is thrown (`asValue`, `flow.ts`).
  */
-export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | CallIR | CallAsyncIR | BuiltinIR | PlatformIR>, ctx: Record<string, EastTypeValue>, asyncPlatformFns: Set<string>, platformDef: PlatformFunction[], compilingNodes: Set<IR>, source_map: SourceMap | null): (ctx: RuntimeContext) => any {
+export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | CallIR | CallAsyncIR | BuiltinIR | PlatformIR>, ctx: Record<string, EastTypeValue>, platformDef: PlatformFunction[], compilingNodes: Set<IR>, source_map: SourceMap | null): (ctx: RuntimeContext) => any {
   if (ir.type === "Function") {
     // Compile-time type context for body compilation
     const typeCtx: Record<string, EastTypeValue> = {};
@@ -39,7 +39,7 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
       typeCtx[parameter.value.name] = parameter.value.type;
     }
 
-    const compiled_body = asStatement(ir.value.body, compile_ir(ir.value.body, typeCtx, asyncPlatformFns, platformDef, true, compilingNodes));
+    const compiled_body = asStatement(ir.value.body, compile_ir(ir.value.body, typeCtx, platformDef, true, compilingNodes));
     // A `return`'s signal the body gives is the function's value; undefined when the body can give none.
     const exit = functionExit(ir.value.body, ir.value.loc_id);
 
@@ -106,7 +106,7 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
       typeCtx[parameter.value.name] = parameter.value.type;
     }
 
-    const compiled_body = asStatement(ir.value.body, compile_ir(ir.value.body, typeCtx, asyncPlatformFns, platformDef, true, compilingNodes));
+    const compiled_body = asStatement(ir.value.body, compile_ir(ir.value.body, typeCtx, platformDef, true, compilingNodes));
     // A `return`'s signal the body gives is the function's value; undefined when the body can give none.
     const exit = functionExit(ir.value.body, ir.value.loc_id);
     const body_awaits = ir.value.body.value.isAsync;
@@ -171,8 +171,8 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
       return fn;
     }
   } else if (ir.type === "Call") {
-    const compiled_f = argument(ir.value.function, ctx, asyncPlatformFns, platformDef, compilingNodes);
-    const compiled_args = ir.value.arguments.map(a => argument(a, ctx, asyncPlatformFns, platformDef, compilingNodes));
+    const compiled_f = argument(ir.value.function, ctx, platformDef, compilingNodes);
+    const compiled_args = ir.value.arguments.map(a => argument(a, ctx, platformDef, compilingNodes));
     const loc_id = ir.value.loc_id;
 
     // A call nested too deeply is an East error at the call; the function
@@ -200,8 +200,8 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
       }
     }
   } else if (ir.type === "CallAsync") {
-    const compiled_f = argument(ir.value.function, ctx, asyncPlatformFns, platformDef, compilingNodes);
-    const compiled_args = ir.value.arguments.map(a => argument(a, ctx, asyncPlatformFns, platformDef, compilingNodes));
+    const compiled_f = argument(ir.value.function, ctx, platformDef, compilingNodes);
+    const compiled_args = ir.value.arguments.map(a => argument(a, ctx, platformDef, compilingNodes));
     const loc_id = ir.value.loc_id;
 
     return async (ctx: RuntimeContext) => {
@@ -222,7 +222,7 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
         argsAsync = true;
       }
 
-      return argument(a, ctx, asyncPlatformFns, platformDef, compilingNodes);
+      return argument(a, ctx, platformDef, compilingNodes);
     });
 
     const loc_id = ir.value.loc_id;
@@ -260,7 +260,7 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
         argsAsync = true;
       }
 
-      return argument(a, ctx, asyncPlatformFns, platformDef, compilingNodes);
+      return argument(a, ctx, platformDef, compilingNodes);
     });
 
     // Look up platform function definition to check if generic. Of two with one name the last stands, as on every
@@ -271,28 +271,17 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
 
     // Get evaluator - for generic functions, call factory with type params
     let evaluator: (...args: any[]) => any;
-    if (typeParams.length > 0 && platformFn?.type_parameters && platformFn.type_parameters.length > 0) {
+    if (platformFn?.fn === undefined) {
+      // Missing platform function - create stub that throws at runtime
+      const missing = missingPlatformMessage(ir.value.name, platformDef);
+      evaluator = () => {
+        throw new EastError(missing, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+      };
+    } else if (typeParams.length > 0 && platformFn.type_parameters && platformFn.type_parameters.length > 0) {
       // Generic platform function - fn is a factory that takes type params
-      if (!platformFn.fn) {
-        // Missing generic platform function - create stub that throws at runtime
-        const name = ir.value.name;
-        evaluator = () => {
-          throw new EastError(`Platform function '${name}' is not available`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
-        };
-      } else {
-        evaluator = platformFn.fn(...typeParams);
-      }
+      evaluator = platformFn.fn(...typeParams);
     } else {
-      const platformEvaluator = platformFn?.fn;
-      if (platformEvaluator === undefined) {
-        // Missing platform function - create stub that throws at runtime
-        const name = ir.value.name;
-        evaluator = () => {
-          throw new EastError(`Platform function '${name}' is not available`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
-        };
-      } else {
-        evaluator = platformEvaluator;
-      }
+      evaluator = platformFn.fn;
     }
 
     // A platform function that reads a lazy input can fail the read by

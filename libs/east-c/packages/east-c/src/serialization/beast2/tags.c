@@ -343,9 +343,8 @@ EastValue *b2_decode_closure(EastValue *ir_value, bool async, const uint8_t *dat
     fn->ir = NULL; /* lazy — converted from source_ir on first call */
     fn->captures = captures_env;
     fn->source_ir = ir_value;
-    fn->platform = east_current_platform();
-    if (fn->platform) platform_registry_retain(fn->platform);
-    fn->builtins = east_current_builtins();
+    fn->platform = NULL; /* what is read has none, whoever reads it */
+    fn->builtins = NULL; /* the language's own */
     /* The decode's source map, shared: the closure takes its own reference
      * (released with the function), so it still resolves — and re-encodes —
      * its loc_ids after the decode, reader or pager that read the map has

@@ -1240,12 +1240,8 @@ def call_builtin(str name, list type_params, list args, object output_type):
         bfn = _eastc.builtin_registry_get(_builtins, <const char*>name_bytes, c_tps, ntp)
         if bfn == NULL:
             raise ValueError(f"Unknown east-c builtin: {name}")
-        # Install the funnel's registries as the thread context for the
-        # invocation, exactly as east_call does around a compiled body. A
-        # builtin that CONSTRUCTS function values (BlobDecodeBeast2) wires
-        # them to the thread-current registries — invoked bare, they would
-        # capture NULL and the decoded function would crash on first call
-        # (#476 B).
+        # The funnel's builtins are the thread's for the invocation, as a
+        # compiled body's are while east_call runs it.
         _eastc.east_get_thread_context(&saved_platform, &saved_builtins)
         _eastc.east_set_thread_context(saved_platform, _builtins)
         try:

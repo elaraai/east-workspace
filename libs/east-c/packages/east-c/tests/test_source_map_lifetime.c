@@ -112,8 +112,6 @@ int main(void)
     BuiltinRegistry *builtins = builtin_registry_new();
     east_register_all_builtins(builtins);
     PlatformRegistry *platform = platform_registry_new();
-    /* Decoded closures wire themselves to the thread-current registries. */
-    east_set_thread_context(platform, builtins);
 
     /* 1. Decode the program: the IR plus one reference to its source map. */
     EastValue *ir_val = NULL;
@@ -179,7 +177,6 @@ int main(void)
     }
 
     east_type_release(fn_t);
-    east_set_thread_context(NULL, NULL);
     east_type_registry_clear();
     platform_registry_free(platform);
     builtin_registry_free(builtins);

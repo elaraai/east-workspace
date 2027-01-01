@@ -69,7 +69,7 @@ void east_builtin_error_why(const char *what)
 
 BuiltinRegistry *builtin_registry_new(void)
 {
-    BuiltinRegistry *reg = malloc(sizeof(BuiltinRegistry));
+    BuiltinRegistry *reg = east_alloc(sizeof(BuiltinRegistry));
     if (!reg) return NULL;
     /* A registry with no map would take no builtin and answer none: its
      * set-up fails instead. */
@@ -78,6 +78,7 @@ BuiltinRegistry *builtin_registry_new(void)
         free(reg);
         return NULL;
     }
+    reg->incomplete = false;
     return reg;
 }
 
@@ -88,13 +89,32 @@ void builtin_registry_register(BuiltinRegistry *reg, const char *name, BuiltinFa
      * is refused as it compiles (check_ir), and nothing reads a half-made
      * entry. Its prototype (include/east/builtins.h) gives it no
      * result to report that by, nor east_register_all_builtins one to fail
-     * the set-up with. */
-    if (!hashmap_set(reg->factories, name, (void *)(uintptr_t)factory)) return;
+     * the set-up with: the registry says that it is not whole. */
+    if (!hashmap_set(reg->factories, name, (void *)(uintptr_t)factory)) reg->incomplete = true;
+}
+
+/* The language's own builtins: made whole, then handed to every thread, and
+ * made again by the next lookup if memory ran out. */
+static BuiltinRegistry *language_builtins(void)
+{
+    static void *language = NULL;
+    BuiltinRegistry *all = east_publish(&language, NULL);
+    if (all) return all;
+    BuiltinRegistry *made = builtin_registry_new();
+    if (made) east_register_all_builtins(made);
+    if (!made || made->incomplete) {
+        builtin_registry_free(made);
+        return NULL;
+    }
+    all = east_publish(&language, made);
+    if (all != made) builtin_registry_free(made);
+    return all;
 }
 
 bool builtin_registry_has(BuiltinRegistry *reg, const char *name)
 {
-    return reg && hashmap_has(reg->factories, name);
+    if (!reg && !(reg = language_builtins())) return false;
+    return hashmap_has(reg->factories, name);
 }
 
 BuiltinImpl builtin_registry_get(BuiltinRegistry *reg, const char *name, EastType **type_params,
@@ -106,6 +126,7 @@ BuiltinImpl builtin_registry_get(BuiltinRegistry *reg, const char *name, EastTyp
 BuiltinImpl builtin_registry_get_hashed(BuiltinRegistry *reg, const char *name, size_t hash,
                                         EastType **type_params, size_t num_tp)
 {
+    if (!reg && !(reg = language_builtins())) return NULL;
     void *raw = hashmap_get_hashed(reg->factories, name, hash);
     if (!raw) return NULL;
     BuiltinFactory factory = (BuiltinFactory)(uintptr_t)raw;

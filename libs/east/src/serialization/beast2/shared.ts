@@ -14,7 +14,7 @@
 import { toEastTypeValue, type EastTypeValue } from "../../type_of_type.js";
 import { getTypeId } from "../../types.js";
 import { EAST_IR_SYMBOL, EAST_CAPTURES_SYMBOL, EAST_SOURCE_MAP_SYMBOL, compile_internal, type RuntimeContext } from "../../compile.js";
-import { printTypeValue } from "../../compile/runtime.js";
+import { NO_PLATFORM, printTypeValue } from "../../compile/runtime.js";
 import { IRType, type FunctionIR, type AsyncFunctionIR } from "../../ir.js";
 import type { AnalyzedIR } from "../../analyze.js";
 import { markAsync } from "../../analyze_async.js";
@@ -322,10 +322,6 @@ export function describeNoIrValue(value: unknown): string {
   return parts.join(" ");
 }
 
-/** The platform list of a decode given none: one list, so that such decodes
- *  share their compiled bodies ({@link CompiledBodies}). */
-const NO_PLATFORM = Object.freeze([]) as unknown as PlatformFunction[];
-
 /** At most this many compiled bodies are kept per platform list, the least
  *  recently used going first: the print works Plan's payload compiles 552,
  *  the operations Calendar's 352 (#1353). */
@@ -500,7 +496,7 @@ export function finishDecodedFunction(
     // under an empty one for the same reason (#626). A key holds the map, so a
     // body compiled under one serves only functions read under its like.
     return with_source_map(sourceMap ?? new SourceMap(), () =>
-      compile_internal(ir as AnalyzedIR, typeContext, platformCtx.asyncPlatformFns, platformCtx.platform, true, EMPTY_SET));
+      compile_internal(ir as AnalyzedIR, typeContext, platformCtx.platform, true, EMPTY_SET));
   };
   const compiled = key === undefined ? compile() : (platformCtx.compiled ??= compiledBodiesFor(platformCtx.platform)).bodyFor(key, compile);
   // The compiled function gives its value: a `return` is a signal its body

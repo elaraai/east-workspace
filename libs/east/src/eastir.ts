@@ -37,13 +37,11 @@ export class EastIR<Inputs extends any[], Output extends any> {
       ? with_source_map(this.source_map, analyze_fn)
       : analyze_fn();
 
-    // compile the function (with no variables in environment)
-    const asyncPlatformFns = new Set<string>();
-
+    // compile the function (with no variables in environment).
     // compile_internal reads the active SourceMap via get_current_source_map.
     // Activate the map stored on this IR so loc_ids resolve against the map
     // that was populated during East.function() body execution.
-    const compile_fn = () => compile_internal(analyzed_ir, {}, asyncPlatformFns, platform);
+    const compile_fn = () => compile_internal(analyzed_ir, {}, platform);
     const compiled_expr = this.source_map
       ? with_source_map(this.source_map, compile_fn)
       : compile_fn();
@@ -105,11 +103,7 @@ export class AsyncEastIR<Inputs extends any[], Output extends any> {
       : analyze_fn();
 
     // compile the function (with no variables in environment)
-    const asyncPlatformFns = new Set(
-      platform.filter(fn => fn.type === 'async').map(fn => fn.name)
-    );
-
-    const compile_fn = () => compile_internal(analyzed_ir, {}, asyncPlatformFns, platform);
+    const compile_fn = () => compile_internal(analyzed_ir, {}, platform);
     const compiled_expr = this.source_map
       ? with_source_map(this.source_map, compile_fn)
       : compile_fn();

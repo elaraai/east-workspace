@@ -436,7 +436,7 @@ if (irValue) {
   // Warmup: decode IR → compile → execute
   const warmupIR = irDecoder(irBlob) as any;
   const warmupAnalyzed = analyzeIR(warmupIR, []);
-  const warmupCompiled = compile_internal(warmupAnalyzed, {}, new Set(), [], true, new Set());
+  const warmupCompiled = compile_internal(warmupAnalyzed, {}, [], true, new Set());
   const warmupFn = warmupCompiled({});
   warmupFn();
 
@@ -448,7 +448,7 @@ if (irValue) {
     const t0 = performance.now();
     const ir = irDecoder(irBlob) as any;
     const t1 = performance.now();
-    const compiled = compile_internal(ir as any, {}, new Set(), [], true, new Set());
+    const compiled = compile_internal(ir as any, {}, [], true, new Set());
     const fn = compiled({});
     const t2 = performance.now();
     fn();
@@ -475,13 +475,13 @@ if (irValue) {
   console.log(`  Profiling IR compile (${EXEC_ITERS} iterations)...`);
   await cpuProfile("ir_compile", () => {
     for (let i = 0; i < EXEC_ITERS; i++) {
-      compile_internal(irForCompile as any, {}, new Set(), [], true, new Set());
+      compile_internal(irForCompile as any, {}, [], true, new Set());
     }
   });
   console.log(`  wrote ir_compile.cpuprofile`);
 
   // Profile execute phase
-  const compiledForExec = compile_internal(irForCompile as any, {}, new Set(), [], true, new Set());
+  const compiledForExec = compile_internal(irForCompile as any, {}, [], true, new Set());
   const fnForExec = compiledForExec({});
   console.log(`  Profiling IR execute (${EXEC_ITERS * 3} iterations)...`);
   await cpuProfile("ir_execute", () => {

@@ -527,10 +527,9 @@ call(.model; {price: 10.0, region: "NSW"})
 → `.some (price=12.0, demand=929.67)` · Option<Struct{price: Float, demand: Float}>, one
 
 - **Async functions** are `unsupported` in this version.
-- **Platform dependencies.** A function value runs in the runtime that runs
-  the query, compiled against that runtime's platform when the value is
-  decoded. A value whose IR calls a platform function the runtime has not
-  loaded fails, naming it (§17).
+- **It only calculates.** A function value in the data is read from stored
+  data, so it has East's builtins and no platform, in every runtime. One that
+  calls a platform function fails at that call, naming it (§17).
 - **Inspection is tooling.** `signature`, `source`, `calls` and `captures`
   need the TypeScript IR printers. They are tooling-only builtins: the checker
   refuses them with `unsupported` unless the query is checked with `tooling`,
@@ -1856,9 +1855,9 @@ runs a query: no runtime, and no server, has query code of its own.
   (§15.6). A query that reads the whole root is refused, naming the datasets
   to read instead (§12).
 - **Platform-free.** A translation calls East's builtins only, so it needs no
-  platform, unless a function value in its input calls a platform function
-  (§9) or the tooling builtins are translated (§15.9). In a runtime that has
-  not loaded it, that function fails the run, naming it.
+  platform, unless the tooling builtins are translated (§15.9). A function
+  value in its input that calls a platform function fails the run, naming it,
+  whatever the runtime has loaded (§9).
 - **In e3,** a translation runs as any function does: as a one-shot call
   (#1031), whose dataset arguments e3 pins by hash as the call starts and
   hands the runner by reference, reading nothing itself. A platform-free call
@@ -2008,7 +2007,7 @@ the engine groups the additions.
 | `position` | a step takes rows by position (`.[a:b]`, `first`, `last`), with no row work before it |
 | `every_row` | a step needs every row at once (`sort_by`, `reverse`, …), with no row work before it, and is not a sort whose first rows alone are read |
 | `state` | `foreach`, or a builtin that reads the program's further inputs |
-| `calls` | the row work calls a function value, which may call a platform function the runner does not load (§9) |
+| `calls` | the row work calls a function value (§9), which may carry state of its own from row to row |
 | `reads_again` | a binding before the stream reads the dataset it streams |
 | `key` | `group_by` or `unique_by` by a key that is not one immutable value |
 | `shape` | anything else: a `def` before the stream, or a binding of several values or patterns |
