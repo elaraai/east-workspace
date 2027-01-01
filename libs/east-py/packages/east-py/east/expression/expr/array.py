@@ -652,9 +652,7 @@ class ArrayExpression(Expression):
         return expr
 
     def sorted(self, key: Any = None, *, reverse: bool = False) -> ArrayExpression:
-        """Deprecated alias of :meth:`sort` (the TypeScript name). Without a
-        key it keeps emitting the python-only ArraySortDefault builtin it
-        always emitted, so IR built with it round-trips unchanged."""
+        """Deprecated alias of :meth:`sort` (the TypeScript name)."""
         import warnings
 
         warnings.warn(
@@ -662,14 +660,7 @@ class ArrayExpression(Expression):
             DeprecationWarning,
             stacklevel=2,
         )
-        if key is not None:
-            return self.sort(key, reverse=reverse)
-        elem_t = self._elem()
-        out = ArrayType(elem_t)
-        expr = self._expr(_builtin("ArraySortDefault", out, [elem_t], [self.ir]), out)
-        if reverse:
-            expr = self._expr(_builtin("ArrayReverse", out, [elem_t], [expr.ir]), out)
-        return expr
+        return self.sort(key, reverse=reverse)
 
     def is_sorted(self, key: Any = None) -> BooleanExpression:
         """Traced ArrayIsSorted: whether elements (or key projections) are in

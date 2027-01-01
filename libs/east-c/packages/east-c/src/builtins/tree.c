@@ -264,14 +264,18 @@ bool east_dict_merge_into(EastValue *into, EastValue *from, EastValue *merge_fn,
                           EastBuiltinCallFn call)
 {
     if (from->kind != EAST_VAL_DICT) return true;
-    for (size_t j = 0; j < east_dict_len(from); j++) {
-        /* Read at each step: a call before it may have changed `from`, and
+    /* Held still while it is walked: no call may add to it or take from it. */
+    from->iter_lock++;
+    bool ok = true;
+    for (size_t j = 0; ok && j < east_dict_len(from); j++) {
+        /* Read at each step: a call before it may have replaced an entry, and
          * a cache that then cannot be rebuilt reads as NULL. */
         EastValue *k = east_dict_key_at(from, j);
         EastValue *v = east_dict_val_at(from, j);
         if (!k || !v) {
             east_builtin_error("out of memory");
-            return false;
+            ok = false;
+            break;
         }
         /* `existing` is borrowed: the call it is given to holds it. */
         EastValue *existing = NULL;
@@ -299,9 +303,10 @@ bool east_dict_merge_into(EastValue *into, EastValue *from, EastValue *merge_fn,
         }
         east_value_release(v);
         east_value_release(k);
-        if (!merged) return false;
+        ok = merged != NULL;
     }
-    return true;
+    from->iter_lock--;
+    return ok;
 }
 
 EastValue *east_flatten_result(EastValueKind kind)

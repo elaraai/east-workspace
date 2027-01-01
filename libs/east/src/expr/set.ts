@@ -10,7 +10,7 @@ import type { BooleanExpr } from "./boolean.js";
 import { equal, notEqual } from "./block.js";
 import type { IntegerExpr } from "./integer.js";
 import { AstSymbol, Expr, TypeSymbol, type ToExpr } from "./expr.js";
-import type { ExprType, SubtypeExprOrValue, TypeOf } from "./types.js";
+import type { ExprType, SomeOf, SubtypeExprOrValue, TypeOf } from "./types.js";
 import type { NullExpr } from "./null.js";
 import type { DictExpr } from "./dict.js";
 import type { BlockBuilder } from "./block.js";
@@ -798,7 +798,7 @@ export class SetExpr<K extends any> extends Expr<SetType<K>> {
    * @see {@link filterMap} to collect all mapped values that return `some` (scans entire set).
    */
   firstMap<T2>(fn: Expr<FunctionType<[K], VariantType<{ none: NullType, some: T2 }>>>): Expr<VariantType<{ none: NullType, some: T2 }>>;
-  firstMap<F extends (($: BlockBuilder<NeverType>, key: ExprType<K>) => any)>(fn: F): ExprType<TypeOf<ReturnType<F>>>;
+  firstMap<F extends (($: BlockBuilder<NeverType>, key: ExprType<K>) => any)>(fn: F): ExprType<OptionType<SomeOf<TypeOf<ReturnType<F>>>>>;
   firstMap(fn: any): Expr {
     const fnAst = valueOrExprToAstTyped(fn, FunctionType([this.key_type], undefined));
 
@@ -814,7 +814,7 @@ export class SetExpr<K extends any> extends Expr<SetType<K>> {
 
     return Expr.fromAst({
       ast_type: "Builtin",
-      type: returnType as EastType,
+      type: OptionType(someType as EastType),
       loc_id: get_location_id(),
       builtin: "SetFirstMap",
       type_parameters: [this.key_type as EastType, someType as EastType],

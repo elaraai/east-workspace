@@ -500,7 +500,7 @@ void east_profile_finish(FILE *out)
     east_profile_reset();
 }
 
-static char *check_ir(IRNode *node, PlatformRegistry *platform);
+static char *check_ir(IRNode *node, PlatformRegistry *platform, BuiltinRegistry *builtins);
 static char *format_error(const char *fmt, ...) EAST_PRINTF_FMT(1, 2);
 
 /* Lazy IR compilation: convert source_ir EastValue → IRNode body on first
@@ -522,7 +522,7 @@ static char *east_compile_lazy(EastCompiledFn *fn)
         /* Its errors name nodes through the map the closure resolves by. */
         const EastSourceMap *outer_map = g_current_source_map;
         if (fn->source_map) g_current_source_map = fn->source_map;
-        err = check_ir(ir_node, fn->platform);
+        err = check_ir(ir_node, fn->platform, fn->builtins);
         g_current_source_map = outer_map;
     }
     if (!err) {
@@ -2348,11 +2348,13 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
             for (size_t i = 0; i < nargs; i++)
                 east_value_release(args[i]);
             if (heap_args) free(args);
-            /* One that could not be made is not one the language lacks. */
+            /* The compile found one of this name (check_ir): it could not be
+             * made, or takes another number of types. */
             if (east_memory_take_refusal()) return eval_error_at(node, EVAL_NO_MEMORY);
-            char buf[256];
-            snprintf(buf, sizeof(buf), "Unknown builtin function: %s", node->data.builtin.name);
-            return eval_error_at_owned(strdup(buf), node);
+            size_t given = node->data.builtin.num_type_params;
+            char *why = east_strfmt("Builtin function '%s' does not take %zu type parameter%s",
+                                    node->data.builtin.name, given, given == 1 ? "" : "s");
+            return eval_error_at_owned(why ? why : strdup(EVAL_NO_MEMORY), node);
         }
 
         int64_t outer_read = paged_read ? prof_read_at(node) : 0;
@@ -2867,11 +2869,12 @@ static char *function_type_error(IRNode *node)
 /* What a compile checks, once per node, in evaluation order — what the
  * evaluator relies on and never checks per call:
  *
+ *   - a Builtin node names a builtin the registry holds: met at run time, one
+ *     it lacks would be an error the program could catch, and answer past;
  *   - a Builtin node is called with the number of arguments its builtin takes
  *     (BUILTIN_ARITY), in the TS analyzer's words. A builtin's implementation
  *     reads its arguments at the positions its signature gives, so with this
- *     the argument array it is handed is always written that far. A name the
- *     table does not hold is left to the registry at run time;
+ *     the argument array it is handed is always written that far;
  *   - a Platform node whose registry entry carries a signature (a non-NULL
  *     output_type) matches it: argument count, argument types, output type,
  *     in the TS analyzer's words (analyze.ts Platform checks). Untyped
@@ -2882,7 +2885,7 @@ static char *function_type_error(IRNode *node)
  *     hands its type on (fn_type) to readers of its inputs and output.
  *
  * Returns a malloc'd error message, or NULL. */
-static char *check_ir(IRNode *node, PlatformRegistry *platform)
+static char *check_ir(IRNode *node, PlatformRegistry *platform, BuiltinRegistry *builtins)
 {
     if (!node) return NULL;
     char *err = NULL;
@@ -2907,7 +2910,7 @@ static char *check_ir(IRNode *node, PlatformRegistry *platform)
         }
         for (size_t i = 0; i < nargs; i++) {
             IRNode *arg = node->data.platform.args[i];
-            err = check_ir(arg, platform);
+            err = check_ir(arg, platform, builtins);
             if (err) return err;
             /* A node with no type (Break, Continue) diverges, as Never does. */
             if (typed && arg->type && arg->type->kind != EAST_TYPE_NEVER &&
@@ -2946,48 +2949,48 @@ static char *check_ir(IRNode *node, PlatformRegistry *platform)
         return NULL;
 
     case IR_LET:
-        return check_ir(node->data.let.value, platform);
+        return check_ir(node->data.let.value, platform, builtins);
     case IR_ASSIGN:
-        return check_ir(node->data.assign.value, platform);
+        return check_ir(node->data.assign.value, platform, builtins);
 
     case IR_BLOCK:
         for (size_t i = 0; i < node->data.block.num_stmts; i++) {
-            err = check_ir(node->data.block.stmts[i], platform);
+            err = check_ir(node->data.block.stmts[i], platform, builtins);
             if (err) return err;
         }
         return NULL;
 
     case IR_IF_ELSE:
-        err = check_ir(node->data.if_else.cond, platform);
-        if (!err) err = check_ir(node->data.if_else.then_branch, platform);
-        if (!err) err = check_ir(node->data.if_else.else_branch, platform);
+        err = check_ir(node->data.if_else.cond, platform, builtins);
+        if (!err) err = check_ir(node->data.if_else.then_branch, platform, builtins);
+        if (!err) err = check_ir(node->data.if_else.else_branch, platform, builtins);
         return err;
 
     case IR_MATCH:
-        err = check_ir(node->data.match.expr, platform);
+        err = check_ir(node->data.match.expr, platform, builtins);
         if (err) return err;
         for (size_t i = 0; i < node->data.match.num_cases; i++) {
-            err = check_ir(node->data.match.cases[i].body, platform);
+            err = check_ir(node->data.match.cases[i].body, platform, builtins);
             if (err) return err;
         }
         return NULL;
 
     case IR_WHILE:
-        err = check_ir(node->data.while_.cond, platform);
-        if (!err) err = check_ir(node->data.while_.body, platform);
+        err = check_ir(node->data.while_.cond, platform, builtins);
+        if (!err) err = check_ir(node->data.while_.body, platform, builtins);
         return err;
 
     case IR_FOR_ARRAY:
-        err = check_ir(node->data.for_array.array, platform);
-        if (!err) err = check_ir(node->data.for_array.body, platform);
+        err = check_ir(node->data.for_array.array, platform, builtins);
+        if (!err) err = check_ir(node->data.for_array.body, platform, builtins);
         return err;
     case IR_FOR_SET:
-        err = check_ir(node->data.for_set.set, platform);
-        if (!err) err = check_ir(node->data.for_set.body, platform);
+        err = check_ir(node->data.for_set.set, platform, builtins);
+        if (!err) err = check_ir(node->data.for_set.body, platform, builtins);
         return err;
     case IR_FOR_DICT:
-        err = check_ir(node->data.for_dict.dict, platform);
-        if (!err) err = check_ir(node->data.for_dict.body, platform);
+        err = check_ir(node->data.for_dict.dict, platform, builtins);
+        if (!err) err = check_ir(node->data.for_dict.body, platform, builtins);
         return err;
 
     case IR_FUNCTION:
@@ -2999,20 +3002,28 @@ static char *check_ir(IRNode *node, PlatformRegistry *platform)
         bool typed = t && (t->kind == EAST_TYPE_ASYNC_FUNCTION ||
                            (node->kind == IR_FUNCTION && t->kind == EAST_TYPE_FUNCTION));
         if (!typed) return function_type_error(node);
-        return check_ir(node->data.function.body, platform);
+        return check_ir(node->data.function.body, platform, builtins);
     }
 
     case IR_CALL:
     case IR_CALL_ASYNC:
-        err = check_ir(node->data.call.func, platform);
+        err = check_ir(node->data.call.func, platform, builtins);
         if (err) return err;
         for (size_t i = 0; i < node->data.call.num_args; i++) {
-            err = check_ir(node->data.call.args[i], platform);
+            err = check_ir(node->data.call.args[i], platform, builtins);
             if (err) return err;
         }
         return NULL;
 
     case IR_BUILTIN: {
+        if (!builtin_registry_has(builtins, node->data.builtin.name)) {
+            /* One that could not be made is not one the runner lacks. */
+            if (east_memory_take_refusal()) return strdup(EVAL_NO_MEMORY);
+            return format_error("This runner has no builtin '%s': export the package again with "
+                                "the release that runs it at %s",
+                                node->data.builtin.name,
+                                describe_loc_id(node->loc_id, loc, sizeof loc));
+        }
         const EastBuiltinArity *arity = builtin_arity_of(node->data.builtin.name);
         if (arity && arity->num_args != node->data.builtin.num_args) {
             return format_error("Builtin function '%s' expects %zu arguments, but got %zu at %s",
@@ -3021,71 +3032,71 @@ static char *check_ir(IRNode *node, PlatformRegistry *platform)
                                 describe_loc_id(node->loc_id, loc, sizeof loc));
         }
         for (size_t i = 0; i < node->data.builtin.num_args; i++) {
-            err = check_ir(node->data.builtin.args[i], platform);
+            err = check_ir(node->data.builtin.args[i], platform, builtins);
             if (err) return err;
         }
         return NULL;
     }
 
     case IR_RETURN:
-        return check_ir(node->data.return_.value, platform);
+        return check_ir(node->data.return_.value, platform, builtins);
     case IR_ERROR:
-        return check_ir(node->data.error.message, platform);
+        return check_ir(node->data.error.message, platform, builtins);
 
     case IR_TRY_CATCH:
-        err = check_ir(node->data.try_catch.try_body, platform);
-        if (!err) err = check_ir(node->data.try_catch.catch_body, platform);
-        if (!err) err = check_ir(node->data.try_catch.finally_body, platform);
+        err = check_ir(node->data.try_catch.try_body, platform, builtins);
+        if (!err) err = check_ir(node->data.try_catch.catch_body, platform, builtins);
+        if (!err) err = check_ir(node->data.try_catch.finally_body, platform, builtins);
         return err;
 
     case IR_NEW_ARRAY:
     case IR_NEW_SET:
         for (size_t i = 0; i < node->data.new_collection.num_items; i++) {
-            err = check_ir(node->data.new_collection.items[i], platform);
+            err = check_ir(node->data.new_collection.items[i], platform, builtins);
             if (err) return err;
         }
         return NULL;
 
     case IR_NEW_DICT:
         for (size_t i = 0; i < node->data.new_dict.num_pairs; i++) {
-            err = check_ir(node->data.new_dict.keys[i], platform);
-            if (!err) err = check_ir(node->data.new_dict.values[i], platform);
+            err = check_ir(node->data.new_dict.keys[i], platform, builtins);
+            if (!err) err = check_ir(node->data.new_dict.values[i], platform, builtins);
             if (err) return err;
         }
         return NULL;
 
     case IR_NEW_REF:
-        return check_ir(node->data.new_ref.value, platform);
+        return check_ir(node->data.new_ref.value, platform, builtins);
 
     case IR_NEW_VECTOR:
         for (size_t i = 0; i < node->data.new_vector.num_items; i++) {
-            err = check_ir(node->data.new_vector.items[i], platform);
+            err = check_ir(node->data.new_vector.items[i], platform, builtins);
             if (err) return err;
         }
         return NULL;
 
     case IR_NEW_MATRIX:
         for (size_t i = 0; i < node->data.new_matrix.num_items; i++) {
-            err = check_ir(node->data.new_matrix.items[i], platform);
+            err = check_ir(node->data.new_matrix.items[i], platform, builtins);
             if (err) return err;
         }
         return NULL;
 
     case IR_STRUCT:
         for (size_t i = 0; i < node->data.struct_.num_fields; i++) {
-            err = check_ir(node->data.struct_.field_values[i], platform);
+            err = check_ir(node->data.struct_.field_values[i], platform, builtins);
             if (err) return err;
         }
         return NULL;
 
     case IR_GET_FIELD:
-        return check_ir(node->data.get_field.expr, platform);
+        return check_ir(node->data.get_field.expr, platform, builtins);
     case IR_VARIANT:
-        return check_ir(node->data.variant.value, platform);
+        return check_ir(node->data.variant.value, platform, builtins);
 
     case IR_WRAP_RECURSIVE:
     case IR_UNWRAP_RECURSIVE:
-        return check_ir(node->data.recursive.value, platform);
+        return check_ir(node->data.recursive.value, platform, builtins);
     }
 
     return NULL;
@@ -3113,7 +3124,7 @@ EastCompiledFn *east_compile_checked(IRNode *ir, PlatformRegistry *platform,
     if (!ir) return compile_refused(strdup("there is no program to compile"), error_out);
 
     /* Once per compile, never per call: what the evaluator relies on. */
-    char *err = check_ir(ir, platform);
+    char *err = check_ir(ir, platform, builtins);
     if (err) return compile_refused(err, error_out);
 
     EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));

@@ -98,6 +98,21 @@ await describe("Function", (test) => {
         $(assert.equal(absValue(0n), 0n));
     });
 
+    test("function for an Option gives a variable that holds only some", $ => {
+        const returned = East.function([IntegerType], OptionType(IntegerType), ($, x) => {
+            const found = $.const(some(x));
+            $.return(found);
+        });
+        const body = East.function([IntegerType], OptionType(IntegerType), ($, x) => $.const(some(x)));
+        const later = East.asyncFunction([IntegerType], OptionType(IntegerType), ($, x) => {
+            const found = $.const(some(x));
+            $.return(found);
+        });
+        $(assert.equal(returned(5n), some(5n)));
+        $(assert.equal(body(5n), some(5n)));
+        $(assert.equal(later(5n), some(5n)));
+    });
+
     test("function capturing outer variable (closure)", $ => {
         const multiplier = $.const(3n);
         const multiplyByThree = East.function([IntegerType], IntegerType, ($, x) => {
@@ -244,6 +259,20 @@ await describe("Function", (test) => {
 
         // Chain operations
         $(assert.equal(mathOps.add(mathOps.multiply(2n, 3n), 4n), 10n));
+    });
+
+    test("a function prints as λ", $ => {
+        const double = $.let(East.function([IntegerType], IntegerType, ($, x) => x.multiply(2n)));
+        const later = $.let(East.asyncFunction([IntegerType], IntegerType, ($, x) => x.multiply(2n)));
+        $(assert.equal(East.print(double), "λ"));
+        $(assert.equal(East.print(later), "λ"));
+        $(assert.equal(East.print(East.value({ name: "double", run: double })), `(name="double", run=λ)`));
+    });
+
+    test("an optional platform function that the host lacks is refused when called, whatever its name", $ => {
+        // `toString` is a name that every JavaScript object answers to
+        const absent = East.platform("toString", [IntegerType], StringType, { optional: true });
+        $(assert.throws(absent(1n)));
     });
 
     test("variant Option containing a function - some case", $ => {

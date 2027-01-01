@@ -4,13 +4,13 @@
  */
 import type { AST } from "../ast.js";
 import { get_location_id } from "../location.js";
-import { ArrayType, BooleanType, FunctionType, IntegerType, NullType, StringType, type EastType, isSubtype, isTypeEqual, printType, NeverType, OptionType, isDataType, StructType, VariantType, SetType, FloatType, DictType, type ValueTypeOf, type SubType } from "../types.js";
+import { ArrayType, BooleanType, FunctionType, IntegerType, NullType, StringType, type EastType, isSubtype, isTypeEqual, printType, NeverType, OptionType, isDataType, StructType, SetType, FloatType, DictType, type ValueTypeOf, type SubType } from "../types.js";
 import { valueOrExprToAst, valueOrExprToAstTyped } from "./ast.js";
 import type { IntegerExpr } from "./integer.js";
 import type { NullExpr } from "./null.js";
 import { AstSymbol, Expr, FactorySymbol, TypeSymbol, type ToExpr } from "./expr.js";
 import type { StringExpr } from "./string.js";
-import type { SubtypeExprOrValue, ExprType, TypeOf } from "./types.js";
+import type { SubtypeExprOrValue, ExprType, SomeOf, TypeOf } from "./types.js";
 import type { BlockBuilder } from "./block.js";
 import { equal, notEqual } from "./block.js";
 import type { BooleanExpr } from "./boolean.js";
@@ -1319,7 +1319,7 @@ export class ArrayExpr<T extends any> extends Expr<ArrayType<T>> {
    * @see {@link filter} to only filter values, and {@link map} to only map values.
    */
   filterMap<T2>(fn: Expr<FunctionType<[T, IntegerType], OptionType<T2>>>): ArrayExpr<T2>;
-  filterMap<F extends (($: BlockBuilder<NeverType>, v: ExprType<T>, k: ExprType<IntegerType>) => any)>(fn: F): ArrayExpr<TypeOf<ReturnType<F>> extends VariantType<infer U> ? "some" extends keyof U ? U["some"] : NeverType : NeverType>;
+  filterMap<F extends (($: BlockBuilder<NeverType>, v: ExprType<T>, k: ExprType<IntegerType>) => any)>(fn: F): ArrayExpr<SomeOf<TypeOf<ReturnType<F>>>>;
   filterMap(fn: any): ArrayExpr<any> {
     const fnAst = valueOrExprToAstTyped(fn, FunctionType([this.value_type, IntegerType], undefined));
 
@@ -1357,7 +1357,7 @@ export class ArrayExpr<T extends any> extends Expr<ArrayType<T>> {
    * @see {@link filterMap} to collect all mapped values that return `some` (scans entire array).
    */
   firstMap<T2>(fn: Expr<FunctionType<[T, IntegerType], OptionType<T2>>>): ExprType<OptionType<T2>>;
-  firstMap<F extends (($: BlockBuilder<NeverType>, v: ExprType<T>, k: ExprType<IntegerType>) => any)>(fn: F): ExprType<TypeOf<ReturnType<F>>>;
+  firstMap<F extends (($: BlockBuilder<NeverType>, v: ExprType<T>, k: ExprType<IntegerType>) => any)>(fn: F): ExprType<OptionType<SomeOf<TypeOf<ReturnType<F>>>>>;
   firstMap(fn: any): Expr {
     const fnAst = valueOrExprToAstTyped(fn, FunctionType([this.value_type, IntegerType], undefined));
 
@@ -1373,7 +1373,7 @@ export class ArrayExpr<T extends any> extends Expr<ArrayType<T>> {
 
     return this[FactorySymbol]({
       ast_type: "Builtin",
-      type: returnType as EastType,
+      type: OptionType(someType as EastType),
       loc_id: get_location_id(),
       builtin: "ArrayFirstMap",
       type_parameters: [this.value_type as EastType, someType as EastType],

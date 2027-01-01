@@ -22,10 +22,11 @@
  *     before its body, a loop's label then its value/key variables then its
  *     body, a try's body then its message/stack variables then the catch
  *     and finally bodies — so a TypeScript-built program normalizes to
- *     itself, loc_ids aside;
+ *     itself, loc_ids and `captured` aside;
  *   - every Function's `captures` is recomputed as the outer variables its
- *     body reads, in first-resolution order (TypeScript's Set order), and
- *     every Variable's `captured` flag is whether some function captures it;
+ *     body reads, in first-resolution order (TypeScript's Set order);
+ *   - every Variable's `captured` is false: no runner reads it, and builders
+ *     set it differently;
  *   - recursive type ids are renumbered per type value, wrappers in
  *     pre-order from 0, so equal types encode equally.
  *

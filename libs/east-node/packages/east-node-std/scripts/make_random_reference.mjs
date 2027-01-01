@@ -43,6 +43,8 @@ const range37 = draws(37n, (rng) => uniformIntDist(rng, -(2n ** 63n), 2n ** 63n 
 const range41 = draws(41n, (rng) => uniformIntDist(rng, 2n ** 60n, 2n ** 60n + 2n ** 55n));
 const normal7 = draws(7n, (rng) => normalDist(rng, 0, 1));
 const logNormal11 = draws(11n, (rng) => logNormalDist(rng, 0.5, 0.25));
+// A sigma that is no power of two, and large: the order of the multiplying shows in the draws
+const logNormal43 = draws(43n, (rng) => logNormalDist(rng, 0, 50.1));
 
 const exponential13 = draws(13n, (rng) => exponentialDist(rng, 1.5));
 const counts = (seed, make) => draws(seed, make).map((x) => BigInt(x));
@@ -54,7 +56,7 @@ const poisson29 = counts(29n, (rng) => poissonDist(rng, 12));
 const poisson31 = counts(31n, (rng) => poissonDist(rng, 800));
 
 const integers = (xs) => xs.map((x) => `${x}n`).join(', ');
-const floats = (xs) => xs.map((x) => (Number.isInteger(x) ? `${x}.0` : String(x))).join(', ');
+const floats = (xs) => xs.map((x) => String(x)).join(', ');
 const out = `/**
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
@@ -79,6 +81,9 @@ export const normal7: number[] = [${floats(normal7)}];
 
 /** random_log_normal(0.5, 0.25) × ${N} after random_seed(11). */
 export const logNormal11: number[] = [${floats(logNormal11)}];
+
+/** random_log_normal(0, 50.1) × ${N} after random_seed(43). */
+export const logNormal43: number[] = [${floats(logNormal43)}];
 
 /** random_exponential(1.5) × ${N} after random_seed(13). */
 export const exponential13: number[] = [${floats(exponential13)}];

@@ -235,7 +235,9 @@ jobs:
   # normalizer, and the final IR executed on east-c. It needs node (the
   # east-node CLI's `transpile --rebuild` is the TypeScript leg) AND python
   # (the printer, the builder, the normalizer), so it is one Linux job rather
-  # than a leg of the per-OS matrix. EAST_SWEEP_REQUIRED=1 makes a missing CLI
+  # than a leg of the per-OS matrix. What python built of every suite and every
+  # example also runs on Node and on east-c here, which have to give the same
+  # (#2177). EAST_SWEEP_REQUIRED=1 makes a missing CLI
   # a failure rather than the local skip. The cross-import test rides here
   # too: TypeScript-authored functions exported by `east-node
   # export-functions` and imported, linked and run from python.

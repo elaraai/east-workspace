@@ -8,6 +8,77 @@ requests; this file is the record of behaviour. Changes land under
 
 ## Unreleased
 
+### One result on every runner (breaking: a few programs are refused)
+
+- **One program gives one result on every runner** (#2177). In nineteen places
+  it did not, or it ran on one runner and not on another. A new suite, made from
+  the table of builtins, holds every callback on every runner: what it is
+  handed, in what order, and what is made of its answer. *Wire:* no type
+  changes. Two builtins that only east-c and east-py had are gone
+  (`docs/conventions/WIRE_MIGRATION.md`).
+- **What is refused now**, and what to write in its place:
+  - **A plain function that waits**: a call of an async platform function or of
+    an async function in an `East.function`'s own body, or in a callback such as
+    a `map`'s. east-c ran it, and east-node did not wait. Write an
+    `East.asyncFunction`, and a `for` loop in place of the callback. Declare a
+    platform function that the host implements as async with
+    `East.asyncPlatform`.
+  - **Python: a variable made in an `if`, a `while` or a `try`, and read after
+    it.** Python refused that already, unless the body held only that one
+    statement. Then east-c ran it, and east-node did not. Make it before.
+  - **A stored package whose Python calls `sorted()` with no key**, which
+    east-node refused. Export it again: `sorted()` writes what `sort()` writes.
+    A function in a dataset or a record that calls it ran on east-c until now, and
+    is refused there at its call. east-node can't read it, as before. Write that
+    value again.
+  - **A callback that adds to or takes from a collection while it is walked
+    through.** Most builtins refused that already. So do now an Array's `sort`,
+    `flatMap` and `getKeys`, a Dict's `getKeys`, `unionInPlace` and `mergeAll`,
+    and `flattenToDict` of the dict its callback gives. Change it after.
+    Replacing a value stays allowed.
+  - **A builtin the runner does not have**, before the program starts. east-c
+    gave the answer of a `catch` around it, and no error.
+- **Mended on east-node**, and in a browser but for the last:
+  - `flatMap`, `flattenToSet` and `flattenToDict` of an Array hand their
+    callback the index, which was missing.
+  - A function that Python built sees the value a variable is given after the
+    function was made, where it saw the earlier one.
+  - `sort` asks its key once for each row, in order, as east-c does, so a shuffle
+    by a seeded random key gives the same order. Long lists sort three to five
+    times faster. A key that fails for a single row fails the sort.
+  - `findSortedRange` of a list that is not sorted gives what east-c gives.
+  - An Array's `merge` whose callback leaves fewer rows than stood before that one
+    fails, as on east-c, where it left holes in the list.
+  - An Integer to a huge power wraps, where no `catch` got the error.
+  - A seeded `Random.logNormal` multiplies as east-c and python do, so its draws
+    change in their last digits.
+  - An optional platform function that the host lacks is missing whatever its
+    name, `toString` among them.
+  - A function prints as `λ`.
+  - A run that ends without an answer, since what it waits for never came, says
+    so and exits 1, where it exited 0 and wrote nothing.
+- **Mended on east-c and east-py**: a file whose type has three recursive types
+  inside each other is read, and a Matrix's error writes its size as `2×3`.
+- **Mended in the builders**:
+  - `firstMap` states an Option where its callback gives only `some`, and so
+    finds `none` over no rows, where it failed.
+  - TypeScript takes a variable that holds only `some` as the answer of a
+    function that states an Option.
+  - TypeScript writes one value that stands at two types, such as an empty list,
+    as a value at each, where east-c refused the file. That is in beast2's current
+    version, 5. Write a file again that east-c refused.
+  - Python's old `sorted()`, and an `EastArray`'s `sort()` with no key, are an
+    `ArraySort`, as elsewhere. They take longer: about a quarter to a third for
+    10,000 rows, and up to twice as long for 100. An `EastArray` of a few rows
+    takes at least twice as long: some 5 µs more for numbers and text, and 55 for
+    rows of 60 fields.
+- *Migration:* a task that gave a wrong answer is answered from the cache until
+  it is run again with `--force`. For what is mended in the builders, export the
+  package again.
+- `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits
+  between runners, machines and releases, and so may Random's log-normal,
+  Weibull and Pareto draws. Don't make a key of one.
+
 ### east-c
 
 - **east-c-datascience is a package beside the runner, not a build of it.**
@@ -188,6 +259,7 @@ requests; this file is the record of behaviour. Changes land under
   written again.
 - C and python refuse a platform function that is not there after its arguments,
   as TypeScript does: what they do is done, and an error of theirs comes first.
+  As before, TypeScript does not start a program that needs one it lacks.
   *Wire:* none.
 
 ### east-py

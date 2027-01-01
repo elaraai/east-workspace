@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 import { compareFor } from "../../comparison.js";
-import { type BuiltinEvaluators, call_function, FROZEN_MESSAGE, iterationLocks, lockForIteration, unlockForIteration } from "../runtime.js";
+import { type BuiltinEvaluators, call_function, FROZEN_MESSAGE, iterationLocks, lockForIteration, mergeEntries, unlockForIteration } from "../runtime.js";
 import { SortedMap } from "../../containers/sortedmap.js";
 import { SortedSet } from "../../containers/sortedset.js";
 import { type option, variant } from "../../containers/variant.js";
@@ -14,6 +14,21 @@ import type { PlatformFunction } from "../../platform.js";
 import { printFor } from "../../serialization/east.js";
 import type { EastTypeValue } from "../../type_of_type.js";
 import { buildTree, treeOrder, walkTree } from "./tree.js";
+
+/** Where each row comes from in a sort by a key: the rows' places, in the order of their keys. A key is asked once for
+ *  each row, in the rows' order, before any two are compared, as east-c asks: it may count, or draw a random number. */
+function sortOrder(loc_id: bigint, source_map: SourceMap | null, rows: readonly unknown[], by: (row: unknown) => unknown, K: EastTypeValue): number[] {
+  const n = rows.length;
+  const keys = new Array<unknown>(n);
+  const order = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    keys[i] = call_function(loc_id, source_map, by, rows[i]);
+    order[i] = i;
+  }
+  if (n < 2) return order;
+  const compare = compareFor(K);
+  return order.sort((a, b) => compare(keys[a], keys[b]));
+}
 
 /** The builtins for Arrays. @internal */
 export const array_builtins = {
@@ -104,6 +119,10 @@ export const array_builtins = {
       throw new EastError(`Array index ${key} out of bounds`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
     } else {
       const new_value = call_function(loc_id, source_map,merger, array[i], value, key);
+      // The merger may have taken rows out. Just past the end the value is added, and further past it there would be a hole.
+      if (i > array.length) {
+        throw new EastError(`Array index ${key} out of bounds`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+      }
       array[i] = new_value;
       return null;
     }
@@ -220,12 +239,12 @@ export const array_builtins = {
     }
     lockForIteration(array);
     try {
-      const cmp = compareFor(T2);
-      array.sort((a, b) => {
-        const projectedA = call_function(loc_id, source_map,by, a);
-        const projectedB = call_function(loc_id, source_map,by, b);
-        return cmp(projectedA, projectedB);
-      });
+      // A single row stands where it is, and its key is not asked, as on east-c.
+      if (array.length > 1) {
+        const order = sortOrder(loc_id, source_map, array, by, T2);
+        const rows = array.slice();
+        for (let i = 0; i < rows.length; i++) array[i] = rows[order[i]!];
+      }
     } finally {
       unlockForIteration(array);
     }
@@ -242,14 +261,16 @@ export const array_builtins = {
     return null;
   },
   ArraySort: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue, T2: EastTypeValue) => (array: any[], by: (a: any) => any) => {
-    const cmp = compareFor(T2);
-    const newArray = [...array];
-    newArray.sort((a, b) => {
-      const projectedA = call_function(loc_id, source_map,by, a);
-      const projectedB = call_function(loc_id, source_map,by, b);
-      return cmp(projectedA, projectedB);
-    });
-    return newArray;
+    lockForIteration(array);
+    try {
+      const rows = [...array];
+      const order = sortOrder(loc_id, source_map, rows, by, T2);
+      const sorted = new Array<unknown>(rows.length);
+      for (let i = 0; i < rows.length; i++) sorted[i] = rows[order[i]!];
+      return sorted;
+    } finally {
+      unlockForIteration(array);
+    }
   },
   ArrayReverse: (_loc_id: bigint, _source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue) => (array: any[]) => {
     const newArray = [...array];
@@ -330,68 +351,11 @@ export const array_builtins = {
       return BigInt(low);
     };
   },
-  ArrayFindSortedRange: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue, T2: EastTypeValue) => {
-    const cmp = compareFor(T2);
-    return (array: any[], key: any, by: (a: any) => any) => {
-      let lo = -1;
-      let hi = array.length;
-      
-      lockForIteration(array);
-      try {
-        // Main search loop - find any equal element or determine the range doesn't exist
-        while (lo < hi - 1) {
-          const mid = Math.floor((lo + hi) / 2);
-          const projectedMid = call_function(loc_id, source_map,by, array[mid]!);
-
-          const cmpResult = cmp(projectedMid, key);
-          if (cmpResult < 0) {
-            lo = mid;
-          } else if (cmpResult > 0) {
-            hi = mid;
-          } else {
-            // Found an equal element! Now find the first and last positions
-            // within the constrained range
-
-            // Find first position in range [max(lo, -1), mid]
-            let firstLo = Math.max(lo, -1);
-            let firstHi = mid + 1;
-
-            while (firstLo < firstHi - 1) {
-              const firstMid = Math.floor((firstLo + firstHi) / 2);
-              const projectedFirst = call_function(loc_id, source_map,by, array[firstMid]!);
-
-              if (cmp(projectedFirst, key) < 0) {
-                firstLo = firstMid;
-              } else {
-                firstHi = firstMid;
-              }
-            }
-
-            // Find last position in range [mid, min(hi, array.length)]
-            let lastLo = mid - 1;
-            let lastHi = Math.min(hi, array.length);
-
-            while (lastLo < lastHi - 1) {
-              const lastMid = Math.floor((lastLo + lastHi) / 2);
-              const projectedLast = call_function(loc_id, source_map,by, array[lastMid]!);
-
-              if (cmp(projectedLast, key) <= 0) {
-                lastLo = lastMid;
-              } else {
-                lastHi = lastMid;
-              }
-            }
-
-            return { start: BigInt(firstLo + 1), end: BigInt(lastLo + 1) };
-          }
-        }
-      } finally {
-        unlockForIteration(array);
-      }
-
-      // No equal element found - return empty range
-      return { start: BigInt(lo + 1), end: BigInt(lo + 1) };
-    };
+  // Where the rows of a key start and where they end: the two searches beside it, as east-c has it.
+  ArrayFindSortedRange: (loc_id: bigint, source_map: SourceMap | null, platformDef: PlatformFunction[], T: EastTypeValue, T2: EastTypeValue): (array: unknown[], key: unknown, by: (row: unknown) => unknown) => { start: bigint, end: bigint } => {
+    const first = array_builtins.ArrayFindSortedFirst(loc_id, source_map, platformDef, T, T2);
+    const last = array_builtins.ArrayFindSortedLast(loc_id, source_map, platformDef, T, T2);
+    return (array, key, by) => ({ start: first(array, key, by), end: last(array, key, by) });
   },
   ArrayFindFirst: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue, T2: EastTypeValue) => {
     const cmp = compareFor(T2);
@@ -419,14 +383,19 @@ export const array_builtins = {
     return array.slice(startNum, endNum);
   },
   ArrayGetKeys: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue) => (array: any[], keys: bigint[], onMissing: (key: bigint) => any) => {
-    return keys.map(k => {
-      const i = Number(k);
-      if (i < 0 || i >= array.length) {
-        return call_function(loc_id, source_map,onMissing, k);
-      } else {
-        return array[i];
-      }
-    });
+    lockForIteration(keys);
+    try {
+      return keys.map(k => {
+        const i = Number(k);
+        if (i < 0 || i >= array.length) {
+          return call_function(loc_id, source_map,onMissing, k);
+        } else {
+          return array[i];
+        }
+      });
+    } finally {
+      unlockForIteration(keys);
+    }
   },
   ArrayForEach: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue, _T2: EastTypeValue) => (array: any[], f: (x: any, i: bigint) => any) => {
     lockForIteration(array);
@@ -572,19 +541,24 @@ export const array_builtins = {
       }
     }
   },
-  ArrayFlattenToArray: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue) => (array: any[], fn: (value: any) => any[]) => {
-    return array.flatMap(v => {
-      return call_function(loc_id, source_map,fn, v);
-    });
+  ArrayFlattenToArray: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue) => (array: any[], fn: (value: any, i: bigint) => any[]) => {
+    lockForIteration(array);
+    try {
+      return array.flatMap((v, i) => {
+        return call_function(loc_id, source_map,fn, v, BigInt(i));
+      });
+    } finally {
+      unlockForIteration(array);
+    }
   },
   ArrayFlattenToSet: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue, K2: EastTypeValue) => {
     const compare = compareFor(K2);
-    return (array: any[], fn: (value: any) => any[]) => {
+    return (array: any[], fn: (value: any, i: bigint) => any[]) => {
       const result = new SortedSet([], compare);
       lockForIteration(array);
       try {
-        for (const v of array) {
-          const subset = call_function(loc_id, source_map,fn, v);
+        for (let i = 0; i < array.length; i++) {
+          const subset = call_function(loc_id, source_map, fn, array[i], BigInt(i));
           for (const k of subset) {
             result.add(k);
           }
@@ -597,21 +571,12 @@ export const array_builtins = {
   },
   ArrayFlattenToDict: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue, K2: EastTypeValue, _T2: EastTypeValue) => {
     const compare = compareFor(K2);
-    return (array: any[], fn: (value: any) => any[], onConflict: (v1: any, v2: any, k: any) => null) => {
+    return (array: any[], fn: (value: any, i: bigint) => any[], onConflict: (v1: any, v2: any, k: any) => null) => {
       const result = new SortedMap([], compare);
       lockForIteration(array);
       try {
-        for (const v of array) {
-          const subdict = call_function(loc_id, source_map,fn, v);
-          for (const [k, val] of subdict.entries()) {
-            const existing = result.get(k);
-            if (existing === undefined) {
-              result.set(k, val);
-            } else {
-              const new_val = call_function(loc_id, source_map,onConflict, existing, val, k);
-              result.set(k, new_val);
-            }
-          }
+        for (let i = 0; i < array.length; i++) {
+          mergeEntries(loc_id, source_map, result, call_function(loc_id, source_map, fn, array[i], BigInt(i)), onConflict);
         }
         return result;
       } finally {

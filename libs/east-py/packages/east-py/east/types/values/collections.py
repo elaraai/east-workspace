@@ -466,18 +466,17 @@ class EastArray(MutableSequence, Generic[T]):
             A new array; the original is left unchanged.
 
         Note:
-            Ordering follows East's total order, not Python's ``<``. The keyless
-            path uses ``ArraySortDefault``; with ``by`` it is ``ArraySort``
-            over the key's captured result type.
+            Ordering follows East's total order, not Python's ``<``.
         """
         from east.types.types import ArrayType
 
         if by is None:
-            result = _call_builtin("ArraySortDefault", [self.element_type], [self], ArrayType(self.element_type))
+            t2 = self.element_type
+            callback = EastFunction(lambda _b, el: el, [self.element_type], t2)
         else:
             t2 = _function_out_type(by, [self.element_type])
             callback = EastFunction(by, [self.element_type], t2)
-            result = _call_builtin("ArraySort", [self.element_type, t2], [self, callback], ArrayType(self.element_type))
+        result = _call_builtin("ArraySort", [self.element_type, t2], [self, callback], ArrayType(self.element_type))
         return result.reverse() if reverse else result
 
     def sorted(self, key: Any = None, *, reverse: bool = False) -> EastArray:

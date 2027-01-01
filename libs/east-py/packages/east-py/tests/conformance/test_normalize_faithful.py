@@ -12,8 +12,8 @@ author did not carries ``_N`` with N the minting index. So over the whole
 exported compliance corpus: every unnamed slot must normalize to ITSELF
 (the same ``_N`` — the traversal orders agree, or the deviation names its
 path), every named slot to a canonical ``_k``, every binder to a fresh
-index, and labels, captured flags and structure must come back exactly as
-TypeScript wrote them.
+index, and labels and structure must come back exactly as TypeScript wrote
+them. No variable comes back marked ``captured``: no runner reads the mark.
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ def test_typescript_program_normalizes_in_the_lowerings_order(path):
     unnamed keeps its ``_N`` (the index the normalizer reaches it at is the
     index the lowering minted it at), every named slot becomes a canonical
     ``_k``, the binders take the indices 0..m-1 once each, and every label
-    and ``captured`` flag comes back exactly as TypeScript wrote it."""
+    comes back exactly as TypeScript wrote it."""
     with open(path, encoding="utf-8") as f:
         raw = json.load(f)
     ir = decode_json_for(IRType)(json.dumps(raw["ir"]))
@@ -108,8 +108,8 @@ def test_typescript_program_normalizes_in_the_lowerings_order(path):
     binders = _binders(normalized)
     assert sorted(int(name[1:]) for name in binders) == list(range(len(binders))), "one fresh index per binder"
     assert _labels(ir) == _labels(normalized), "labels are the lowering's"
-    before_json, after_json = _json(ir), _json(normalized)
-    assert CAPTURED.findall(before_json) == CAPTURED.findall(after_json), "captured flags"
+    after_json = _json(normalized)
+    assert set(CAPTURED.findall(after_json)) <= {"false"}, "no variable is marked captured"
     assert set(LOC.findall(after_json)) <= {"0"}, "every loc_id is 0"
     assert diff_ir(normalized, normalize_ir(normalized), normalize=False) is None, "idempotent"
     assert diff_ir(ir, normalized) is None, "a renaming of the same program"

@@ -58,35 +58,13 @@ export type PlatformDefinition = {
 export type AnalyzedIR<T extends IR = IR> = T & { value: { isAsync: boolean } };
 
 
-/**
- * Variable metadata tracked during analysis.
- *
- * Tracks type information and other properties needed for optimization
- * and code generation.
- */
+/** What the analysis knows of a variable in scope. */
 export interface VariableMetadata {
   /** The East type of this variable */
   type: EastTypeValue;
 
   /** Whether this variable can be mutated (let vs const) */
   mutable: boolean;
-
-  /** The IR node that defined this variable (VariableIR from Let or Function parameter) */
-  definedBy: IR;
-
-  /** Whether this variable is captured by a nested function (mutated during analysis) */
-  captured: boolean;
-
-  // Future additions for variable analysis:
-  //
-  // /** Whether this variable needs boxing (mutable + captured) */
-  // boxed?: boolean;
-  //
-  // /** Number of reads (for optimization) */
-  // readCount?: number;
-  //
-  // /** Number of writes (for optimization) */
-  // writeCount?: number;
 }
 
 /**
@@ -127,20 +105,6 @@ export function analyzeIR<T extends IR>(
   platformDef: PlatformDefinition[],
   ctx: VariableContext = {},
 ): AnalyzedIR<T> {
-  // Working data for tracking during analysis
-  const analysis = new Map<IR, { captured?: boolean }>();
-
-  // Pre-populate analysis Map with definedBy nodes from external context.
-  // This is needed when analyzing deserialized functions with captures - the external
-  // context contains variable metadata with definedBy references that need to be in
-  // the analysis Map so nested functions can properly mark them as captured.
-  for (const varName of Object.keys(ctx)) {
-    const varMeta = ctx[varName];
-    if (varMeta?.definedBy && !analysis.has(varMeta.definedBy)) {
-      analysis.set(varMeta.definedBy, { captured: varMeta.captured });
-    }
-  }
-
   // Build a lookup map for platform functions
   const platformMap = new Map<string, PlatformDefinition>();
   for (const p of platformDef) {
@@ -154,17 +118,38 @@ export function analyzeIR<T extends IR>(
   // Track circular references
   const visiting = new Set<IR>();
 
+  // Whether the node visited stands in a Function's own body, where nothing may
+  // wait: a Function gives its answer, not a promise of one. The body of an
+  // AsyncFunction made in it is that function's own.
+  let plain = false;
+
+  // Whether a node waits itself: by its own mark, or by what the host's function is.
+  const waits = (node: IR): boolean => node.type === "CallAsync"
+    || (node.type === "Platform" && (node.value.async || platformMap.get(node.value.name)?.type === "async"));
+
   function visit(node: IR, ctx: VariableContext, expectedReturnType?: EastTypeValue): AnalyzedIR {
     // Detect circular IR (we don't cache because we're building new nodes)
     if (visiting.has(node)) {
       throw new Error(`Circular IR reference detected at loc_id ${node.value.loc_id}`);
     }
 
+    if (plain && waits(node)) {
+      throw new Error(
+        `${node.type === "Platform" ? `Platform function '${node.value.name}'` : "A call of an AsyncFunction"} ` +
+        `waits, and stands in a Function's body, where nothing may wait: ` +
+        `write an East.asyncFunction, and a for loop in place of a callback, ` +
+        `at loc_id ${node.value.loc_id}`
+      );
+    }
+
     visiting.add(node);
+    const outer = plain;
+    if (node.type === "Function" || node.type === "AsyncFunction") plain = node.type === "Function";
     try {
       const result = visitNode(node, ctx, expectedReturnType);
       return result;
     } finally {
+      plain = outer;
       visiting.delete(node);
     }
   }
@@ -201,7 +186,8 @@ export function analyzeIR<T extends IR>(
       // Validate variable is in scope
       if (varMeta === undefined) {
         throw new Error(
-          `Variable ${name} not in scope at loc_id ${node.value.loc_id}`
+          `Variable ${name} not in scope: a variable ends with the block that makes it, so make it before that block, ` +
+          `at loc_id ${node.value.loc_id}`
         );
       }
 
@@ -221,31 +207,6 @@ export function analyzeIR<T extends IR>(
           `but IR expects ${node.value.mutable ? 'mutable' : 'const'} ` +
           `at loc_id ${node.value.loc_id}`
         );
-      }
-
-      // Detect capture: if variable is not in current scope but in parent, mark as captured
-      if (!Object.hasOwn(ctx, name)) {
-        // Variable is from a parent scope - walk up to find and mark it
-        let parentCtx = Object.getPrototypeOf(ctx) as VariableContext | null;
-        while (parentCtx) {
-          if (Object.hasOwn(parentCtx, name)) {
-            // Found the defining scope - mark as captured in working memory
-            const varMeta = parentCtx[name]!;
-            varMeta.captured = true;
-
-            // Also mark the defining VariableIR's analysis as captured
-            const defVarAnalysis = analysis.get(varMeta.definedBy);
-            if (!defVarAnalysis) {
-              throw new Error(
-                `Internal error: VariableIR node for ${name} not analyzed. ` +
-                `This should never happen - all VariableIR nodes should be analyzed when encountered.`
-              );
-            }
-            defVarAnalysis.captured = true;
-            break;
-          }
-          parentCtx = Object.getPrototypeOf(parentCtx) as VariableContext | null;
-        }
       }
 
       // Reading a variable is always synchronous
@@ -275,18 +236,11 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      // Analyze the VariableIR node itself (so it has an entry in the analysis map)
-      analysis.set(node.value.variable, {
-        captured: false
-      });
-
       // Add variable to context for subsequent statements
       const varName = node.value.variable.value.name;
       ctx[varName] = {
         type: node.value.variable.value.type,
         mutable: node.value.variable.value.mutable,
-        definedBy: node.value.variable,  // Store reference to the VariableIR
-        captured: false   // Initially not captured
       };
 
       // Return analyzed Let node with analyzed value
@@ -580,40 +534,17 @@ export function analyzeIR<T extends IR>(
           );
         }
 
-        // Mark the outer variable as captured (it's being closed over by this function)
-        const wasAlreadyCaptured = outerVar.captured;
-        outerVar.captured = true;
-        const defVarAnalysis = analysis.get(outerVar.definedBy);
-        if (defVarAnalysis) {
-          defVarAnalysis.captured = true;
-        } else if (!wasAlreadyCaptured) {
-          // Only error if this wasn't already marked as captured (from a synthetic/external context)
-          throw new Error(
-            `Internal error: VariableIR node for captured variable ${captureVar.value.name} not analyzed. ` +
-            `This should never happen - all VariableIR nodes should be analyzed when encountered.`
-          );
-        }
-
         fnCtx[captureVar.value.name] = {
           type: captureVar.value.type,
           mutable: captureVar.value.mutable,
-          definedBy: outerVar.definedBy,
-          captured: false  // In the function's context, they're not "captured" yet
         };
       }
 
       // Add parameters to context
       for (const param of node.value.parameters) {
-        // Analyze the parameter VariableIR node
-        analysis.set(param, {
-          captured: false
-        });
-
         fnCtx[param.value.name] = {
           type: param.value.type,
           mutable: param.value.mutable,
-          definedBy: param,  // Parameter VariableIR defines itself
-          captured: false
         };
       }
 
@@ -680,40 +611,17 @@ export function analyzeIR<T extends IR>(
           );
         }
 
-        // Mark the outer variable as captured (it's being closed over by this function)
-        const wasAlreadyCaptured = outerVar.captured;
-        outerVar.captured = true;
-        const defVarAnalysis = analysis.get(outerVar.definedBy);
-        if (defVarAnalysis) {
-          defVarAnalysis.captured = true;
-        } else if (!wasAlreadyCaptured) {
-          // Only error if this wasn't already marked as captured (from a synthetic/external context)
-          throw new Error(
-            `Internal error: VariableIR node for captured variable ${captureVar.value.name} not analyzed. ` +
-            `This should never happen - all VariableIR nodes should be analyzed when encountered.`
-          );
-        }
-
         fnCtx[captureVar.value.name] = {
           type: captureVar.value.type,
           mutable: captureVar.value.mutable,
-          definedBy: outerVar.definedBy,
-          captured: false  // In the function's context, they're not "captured" yet
         };
       }
 
       // Add parameters to context
       for (const param of node.value.parameters) {
-        // Analyze the parameter VariableIR node
-        analysis.set(param, {
-          captured: false
-        });
-
         fnCtx[param.value.name] = {
           type: param.value.type,
           mutable: param.value.mutable,
-          definedBy: param,  // Parameter VariableIR defines itself
-          captured: false
         };
       }
 
@@ -883,7 +791,17 @@ export function analyzeIR<T extends IR>(
       const builtin = Builtins[builtinName];
       if (!builtin) {
         throw new Error(
-          `Unknown builtin function '${builtinName}' ` +
+          `This runner has no builtin '${builtinName}': ` +
+          `export the package again with the release that runs it ` +
+          `at loc_id ${node.value.loc_id}`
+        );
+      }
+
+      const typeParameterCount = builtin.type_parameters.length;
+      if (node.value.type_parameters.length !== typeParameterCount) {
+        throw new Error(
+          `Builtin function '${builtinName}' takes ${typeParameterCount} type parameter${typeParameterCount === 1 ? "" : "s"}, ` +
+          `got ${node.value.type_parameters.length} ` +
           `at loc_id ${node.value.loc_id}`
         );
       }
@@ -1127,28 +1045,15 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      // Analyze the key and value VariableIR nodes
-      analysis.set(node.value.key, {
-        captured: false
-      });
-
-      analysis.set(node.value.value, {
-        captured: false
-      });
-
       // Create new scope for loop body with key and value variables
       const loopCtx = Object.create(ctx) as VariableContext;
       loopCtx[node.value.key.value.name] = {
         type: node.value.key.value.type,
         mutable: node.value.key.value.mutable,
-        definedBy: node.value.key,
-        captured: false
       };
       loopCtx[node.value.value.value.name] = {
         type: node.value.value.value.type,
         mutable: node.value.value.value.mutable,
-        definedBy: node.value.value,
-        captured: false
       };
 
       // Visit loop body
@@ -1189,18 +1094,11 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      // Analyze the key VariableIR node
-      analysis.set(node.value.key, {
-        captured: false
-      });
-
       // Create new scope for loop body with key variable
       const loopCtx = Object.create(ctx) as VariableContext;
       loopCtx[node.value.key.value.name] = {
         type: node.value.key.value.type,
         mutable: node.value.key.value.mutable,
-        definedBy: node.value.key,
-        captured: false
       };
 
       // Visit loop body
@@ -1243,28 +1141,15 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      // Analyze the key and value VariableIR nodes
-      analysis.set(node.value.key, {
-        captured: false
-      });
-
-      analysis.set(node.value.value, {
-        captured: false
-      });
-
       // Create new scope for loop body with key and value variables
       const loopCtx = Object.create(ctx) as VariableContext;
       loopCtx[node.value.key.value.name] = {
         type: node.value.key.value.type,
         mutable: node.value.key.value.mutable,
-        definedBy: node.value.key,
-        captured: false
       };
       loopCtx[node.value.value.value.name] = {
         type: node.value.value.value.type,
         mutable: node.value.value.value.mutable,
-        definedBy: node.value.value,
-        captured: false
       };
 
       // Visit loop body
@@ -1296,8 +1181,8 @@ export function analyzeIR<T extends IR>(
           );
         }
 
-        // Visit branch body and validate type
-        const bodyInfo = visit(branch.body, ctx, expectedReturnType);
+        // Visit branch body, in a scope of its own, and validate type
+        const bodyInfo = visit(branch.body, Object.create(ctx) as VariableContext, expectedReturnType);
         if (bodyInfo.value.isAsync) {
           isAsync = true;
         }
@@ -1319,8 +1204,8 @@ export function analyzeIR<T extends IR>(
         analyzedIfs.push({ predicate: predicateInfo, body: bodyInfo });
       }
 
-      // Visit else body and validate type
-      const elseInfo = visit(node.value.else_body, ctx, expectedReturnType);
+      // Visit else body, in a scope of its own, and validate type
+      const elseInfo = visit(node.value.else_body, Object.create(ctx) as VariableContext, expectedReturnType);
       if (elseInfo.value.isAsync) {
         isAsync = true;
       }
@@ -1379,8 +1264,8 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      // Visit loop body
-      const bodyInfo = visit(node.value.body, ctx, expectedReturnType);
+      // Visit loop body, in a scope of its own
+      const bodyInfo = visit(node.value.body, Object.create(ctx) as VariableContext, expectedReturnType);
 
       // While returns Null, is async if predicate or body is async
       return {
@@ -1421,8 +1306,8 @@ export function analyzeIR<T extends IR>(
     }
 
     else if (node.type === "TryCatch") {
-      // Visit try body
-      const tryInfo = visit(node.value.try_body, ctx, expectedReturnType);
+      // Visit try body, in a scope of its own
+      const tryInfo = visit(node.value.try_body, Object.create(ctx) as VariableContext, expectedReturnType);
 
       // Validate message variable is String type
       if (node.value.message.value.type.type !== "String") {
@@ -1441,28 +1326,15 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      // Analyze the message and stack VariableIR nodes
-      analysis.set(node.value.message, {
-        captured: false
-      });
-
-      analysis.set(node.value.stack, {
-        captured: false
-      });
-
       // Create new scope for catch body with message and stack variables
       const catchCtx = Object.create(ctx) as VariableContext;
       catchCtx[node.value.message.value.name] = {
         type: node.value.message.value.type,
         mutable: node.value.message.value.mutable,
-        definedBy: node.value.message,
-        captured: false
       };
       catchCtx[node.value.stack.value.name] = {
         type: node.value.stack.value.type,
         mutable: node.value.stack.value.mutable,
-        definedBy: node.value.stack,
-        captured: false
       };
 
       // Visit catch body
@@ -1495,8 +1367,8 @@ export function analyzeIR<T extends IR>(
         );
       }
 
-      // Visit finally body
-      const finallyInfo = visit(node.value.finally_body, ctx, expectedReturnType);
+      // Visit finally body, in a scope of its own
+      const finallyInfo = visit(node.value.finally_body, Object.create(ctx) as VariableContext, expectedReturnType);
 
       isAsync = tryInfo.value.isAsync || catchInfo.value.isAsync || finallyInfo.value.isAsync;
 
@@ -1684,18 +1556,11 @@ export function analyzeIR<T extends IR>(
           );
         }
 
-        // Analyze the variable VariableIR node
-        analysis.set(matchCase.variable, {
-        captured: false
-        });
-
         // Create new scope for case body with variable
         const caseCtx = Object.create(ctx) as VariableContext;
         caseCtx[matchCase.variable.value.name] = {
           type: matchCase.variable.value.type,
           mutable: matchCase.variable.value.mutable,
-          definedBy: matchCase.variable,
-          captured: false
         };
 
         // Visit case body
@@ -1875,14 +1740,11 @@ let stackTraceType: EastTypeValue | undefined;
  *
  * @param node - the builtin
  * @param translation - the type of its second argument
- * @throws {Error} When the builtin does not have one type parameter, the query
- *   is not a constant, or the translation's type does not fit it.
+ * @throws {Error} When the query is not a constant, or the translation's type
+ *   does not fit it.
  */
 function checkQueryBuiltin(node: Extract<IR, { type: "Builtin" }>, translation: EastTypeValue): void {
   const loc = node.value.loc_id;
-  if (node.value.type_parameters.length !== 1) {
-    throw new Error(`Builtin function 'Query' takes 1 type parameter, got ${node.value.type_parameters.length} at loc_id ${loc}`);
-  }
   const constant = node.value.arguments[0]!;
   const expected = queryCallType ??= toEastTypeValue(QueryCallType);
   if (!isTypeValueEqual(constant.value.type, expected)) {
@@ -1929,9 +1791,9 @@ const KEY_RANGE_BOUNDS: Readonly<Record<string, { readonly dict: boolean; readon
  *
  * @param node - the builtin
  * @param given - the types of its arguments
- * @throws {Error} When the builtin does not have its type parameters, a bound's
- *   type is no leading part of the key, or an argument, or what the builtin
- *   gives, is not of the type its type parameters say.
+ * @throws {Error} When a bound's type is no leading part of the key, or an
+ *   argument, or what the builtin gives, is not of the type its type
+ *   parameters say.
  */
 function checkKeyRangeBuiltin(node: Extract<IR, { type: "Builtin" }>, given: readonly EastTypeValue[]): void {
   const name = node.value.builtin;
@@ -1939,9 +1801,6 @@ function checkKeyRangeBuiltin(node: Extract<IR, { type: "Builtin" }>, given: rea
   const { dict, bounds } = KEY_RANGE_BOUNDS[name]!;
   const parameters = node.value.type_parameters;
   const first = dict ? 2 : 1;
-  if (parameters.length !== first + bounds.length) {
-    throw new Error(`Builtin function '${name}' takes ${first + bounds.length} type parameters, got ${parameters.length} at loc_id ${loc}`);
-  }
   const key = parameters[0]!;
   const collection: EastTypeValue = dict ? variant("Dict", { key, value: parameters[1]! }) : variant("Set", key);
   for (const [what, type] of [["its first argument", given[0]!], ["what it gives", node.value.type]] as const) {

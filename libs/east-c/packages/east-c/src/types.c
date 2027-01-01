@@ -838,7 +838,9 @@ static bool type_equal_ctx(EastType *a, EastType *b, TypeEqualCtx *ctx)
         ctx->pairs_a[ctx->depth] = a;
         ctx->pairs_b[ctx->depth] = b;
         ctx->depth++;
-        bool result = type_equal_ctx(a->data.recursive.node, b->data.recursive.node, ctx);
+        /* A wrapper still being read has no node yet, and equals only itself. */
+        bool result = a->data.recursive.node &&
+                      type_equal_ctx(a->data.recursive.node, b->data.recursive.node, ctx);
         ctx->depth--;
         return result;
     }

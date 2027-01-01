@@ -139,7 +139,8 @@ def _compliance_report(ir, path: Path):
                     encoding="utf-8")
     out = io.StringIO()
     counts = run_one(path, out)
-    failing = set(re.findall(r"^\s*\[x\]\s+(.+?)\s*\([\d.]+ms\)$", out.getvalue(), re.M))
+    # a test's line is indented, and its suite's own line, marked as failed with it, is not
+    failing = set(re.findall(r"^ +\[x\]\s+(.+?)\s*\([\d.]+ms\)$", out.getvalue(), re.M))
     return counts, failing
 
 

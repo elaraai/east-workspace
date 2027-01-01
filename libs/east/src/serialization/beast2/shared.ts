@@ -424,7 +424,6 @@ export function compiledBodiesFor(platform: readonly PlatformFunction[]): Compil
  *  {@link Beast2DecodeOptions} so per-function compiles don't re-derive them. */
 export interface PlatformDecodeContext {
   platform: PlatformFunction[];
-  platformFns: Record<string, any>;
   asyncPlatformFns: Set<string>;
   /** The bodies compiled against `platform`, which a keyed function compiles once into (#1353); found
    *  when the decode meets its first keyed function, so a decode of data pays nothing for them. */
@@ -442,7 +441,6 @@ export function buildPlatformContext(options?: Beast2DecodeOptions): PlatformDec
   const platform = options?.platform ?? NO_PLATFORM;
   return {
     platform,
-    platformFns: Object.fromEntries(platform.map(fn => [fn.name, fn.fn])),
     asyncPlatformFns: new Set(platform.filter(fn => fn.type === 'async').map(fn => fn.name)),
   };
 }
@@ -498,7 +496,7 @@ export function finishDecodedFunction(
     // under an empty one for the same reason (#626). A key holds the map, so a
     // body compiled under one serves only functions read under its like.
     return with_source_map(sourceMap ?? new SourceMap(), () =>
-      compile_internal(ir as AnalyzedIR, typeContext, platformCtx.platformFns, platformCtx.asyncPlatformFns, platformCtx.platform, true, EMPTY_SET));
+      compile_internal(ir as AnalyzedIR, typeContext, platformCtx.platform, true, EMPTY_SET));
   };
   const compiled = key === undefined ? compile() : (platformCtx.compiled ??= compiledBodiesFor(platformCtx.platform)).bodyFor(key, compile);
   // The compiled function gives its value: a `return` is a signal its body

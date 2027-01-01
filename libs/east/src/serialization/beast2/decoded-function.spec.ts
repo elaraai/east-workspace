@@ -183,6 +183,19 @@ describe("a decode compiles each body once (#1353)", () => {
     assert.equal(decodeBeast2For(Ask, { platform: given })(blob)(), 4n, "a list given the function it lacked");
   });
 
+  test("of two platform functions of one name the last stands, as a page puts its own after a standard one", () => {
+    const answer = East.platform("decoded_function_answer", [], IntegerType);
+    const first = East.genericPlatform("decoded_function_first", ["T"], [ArrayType("T")], "T");
+    const Ask = FunctionType([], IntegerType);
+    const decoded = (fn: () => bigint, platform: PlatformFunction[]) => decodeBeast2For(Ask, { platform })(encodeBeast2For(Ask)(fn))();
+    const standard = [answer.implement(() => 1n), first.implement((_T) => (_xs: unknown) => 1n)];
+    const own = [answer.implement(() => 2n), first.implement((_T) => (_xs: unknown) => 2n)];
+    const plain = East.compile(East.function([], IntegerType, () => answer()), standard);
+    const generic = East.compile(East.function([], IntegerType, () => first([IntegerType], [5n])), standard);
+    assert.equal(decoded(plain, [...standard, ...own]), 2n);
+    assert.equal(decoded(generic, [...standard, ...own]), 2n);
+  });
+
   test(`at most ${COMPILED_BODY_LIMIT} bodies are kept, the least recently used going first`, () => {
     const Const = FunctionType([], IntegerType);
     const Consts = ArrayType(Const);

@@ -26,7 +26,17 @@ export const primitives_builtins = {
     if (y === 0n) throw new EastError("Division by zero", { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
     return x % y;
   },
-  IntegerPow: (_loc_id: bigint, _source_map: SourceMap | null) => (x: bigint, y: bigint) => y >= 0n ? BigInt.asIntN(64, x ** y) : 0n,
+  IntegerPow: (_loc_id: bigint, _source_map: SourceMap | null) => (x: bigint, y: bigint) => {
+    if (y < 0n) return 0n;
+    // By squaring, cut to 64 bits at each step: the whole power may be past what a bigint holds.
+    let result = 1n;
+    while (y > 0n) {
+      if (y & 1n) result = BigInt.asIntN(64, result * x);
+      x = BigInt.asIntN(64, x * x);
+      y >>= 1n;
+    }
+    return result;
+  },
   IntegerAbs: (_loc_id: bigint, _source_map: SourceMap | null) => (x: bigint) => BigInt.asIntN(64, x < 0n ? -x : x),
   IntegerSign: (_loc_id: bigint, _source_map: SourceMap | null) => (x: bigint) => x > 0n ? 1n : x < 0n ? -1n : 0n,
   IntegerLog: (_loc_id: bigint, _source_map: SourceMap | null) => (value: bigint, base: bigint) => {

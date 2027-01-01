@@ -27,6 +27,8 @@ export default (random: RNG, mu = 0, sigma = 1) => {
             r = x * x + y * y;
         } while (r <= 0 || r >= 1);
 
-        return mu + sigma * x * Math.sqrt((-2 * fdlibmLog(r)) / r);
+        // The draw from N(0, 1) first, then sigma, in the order C and Python
+        // multiply: another order rounds to another last digit.
+        return mu + sigma * (x * Math.sqrt((-2 * fdlibmLog(r)) / r));
     };
 };

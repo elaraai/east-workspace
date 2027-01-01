@@ -22,9 +22,6 @@ declared signature on the ``EastFunction`` wrapper (or the compiled function's
 handle, checked at the native seam), so the funnel only needs to know the slot
 is a function. A name missing from this table is a hard error, not a fallback
 to the unsafe path — extend the table when a new builtin is exposed.
-
-``ArraySortDefault`` is east-c-only (the keyless sort spelling) and has no
-``builtins.ts`` row; its signature mirrors east-c's factory.
 """
 
 from __future__ import annotations
@@ -205,7 +202,6 @@ _SIGNATURES: dict[str, Any] = {
     "ArraySortInPlace": lambda T, T2: [ArrayType(T), FN],
     "ArrayReverseInPlace": lambda T: [ArrayType(T)],
     "ArraySort": lambda T, T2: [ArrayType(T), FN],
-    "ArraySortDefault": lambda T: [ArrayType(T)],
     "ArrayReverse": lambda T: [ArrayType(T)],
     "ArrayIsSorted": lambda T, T2: [ArrayType(T), FN],
     "ArrayFindSortedFirst": lambda T, T2: [ArrayType(T), T2, FN],
@@ -391,6 +387,13 @@ _SIGNATURES: dict[str, Any] = {
 }
 
 
+def type_parameter_count(name: str) -> int | None:
+    """How many type parameters a builtin takes: ``None`` for a name with no
+    declared signature here."""
+    sig = _SIGNATURES.get(name)
+    return None if sig is None else sig.__code__.co_argcount
+
+
 def builtin_inputs(name: str, type_params: list) -> list:
     """The declared input types for one builtin call, instanced with its type
     parameters. Entries are East types, or ``FN`` for a Function-typed slot.
@@ -399,15 +402,14 @@ def builtin_inputs(name: str, type_params: list) -> list:
         TypeError: If ``name`` has no declared signature here, or
             ``type_params`` does not match its declared type-parameter count.
     """
-    sig = _SIGNATURES.get(name)
-    if sig is None:
+    n = type_parameter_count(name)
+    if n is None:
         raise TypeError(
             f"east-c builtin {name!r} has no declared input signature — add it to "
             "east/runtime/builtin_signatures.py (mirroring libs/east/src/builtins.ts)"
         )
-    n = sig.__code__.co_argcount
     if n != len(type_params):
         raise TypeError(
             f"east-c builtin {name!r} takes {n} type parameter(s), got {len(type_params)}"
         )
-    return sig(*type_params)
+    return _SIGNATURES[name](*type_params)

@@ -412,5 +412,11 @@ export function main(): void {
         .option('-p, --package <package>', 'Platform package to check (can be repeated)', collect, [])
         .action(cmdVersion);
 
-    program.parse();
+    // A run whose answer waits for something that never comes leaves Node with
+    // nothing to do, and Node then ends as if all were well.
+    let answered = false;
+    process.once('beforeExit', () => {
+        if (!answered) void fail('Error: the run ended without an answer: what it waits for never came');
+    });
+    void program.parseAsync().finally(() => { answered = true; });
 }

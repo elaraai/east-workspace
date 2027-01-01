@@ -39,6 +39,8 @@ void builtin_registry_register(BuiltinRegistry *reg, const char *name, BuiltinFa
  * refusal is noted (arena.h). */
 BuiltinImpl builtin_registry_get(BuiltinRegistry *reg, const char *name, EastType **type_params,
                                  size_t num_tp);
+/* Whether there is a builtin `name`, by the same rules. */
+bool builtin_registry_has(BuiltinRegistry *reg, const char *name);
 /* As builtin_registry_get, with `hash` = hashmap_hash(name) computed once by
  * the caller (the evaluator keeps it on the Builtin node). */
 BuiltinImpl builtin_registry_get_hashed(BuiltinRegistry *reg, const char *name, size_t hash,

@@ -4,8 +4,8 @@
  * Each case runs an Array, Set or Dict builtin with a callback that deletes
  * from, clears, appends to or replaces entries of the very collection being
  * walked — through the builtins a program would call — and checks what the
- * TypeScript reference does with the same program: the error a locked walk
- * raises, or the result an unlocked one gives.
+ * TypeScript reference does with the same program: every walk refuses to have
+ * its collection added to or taken from, and lets an entry be replaced.
  *
  * The callbacks are host functions (east_foreign_function, as east-py passes
  * one), which hold no reference to their arguments: a builtin that keeps an
@@ -277,32 +277,25 @@ static EvalResult body_update_keep(Cb *cb, EastValue **args, size_t n)
     return eval_ok(east_boolean(true));
 }
 
-/* a sort key (x): clears the array on the first call, keys by value. */
-static EvalResult body_clear_then_key(Cb *cb, EastValue **args, size_t n)
+/* a sort key (x): replaces element 1 with 99 on the first call, keys by
+ * value. */
+static EvalResult body_replace_then_key(Cb *cb, EastValue **args, size_t n)
 {
     (void)n;
     int64_t x = int_of(args[0]);
     if (cb->calls == 1) {
         EvalResult e;
-        EastValue *a[] = {cb->target};
-        if (!call_in("ArrayClear", a, 1, &e)) return e;
+        EastValue *i = east_integer(1), *v = east_integer(99);
+        EastValue *a[] = {cb->target, i, v};
+        bool ok = call_in("ArrayUpdate", a, 3, &e);
+        east_value_release(i);
+        east_value_release(v);
+        if (!ok) return e;
     }
     return ok_int(x);
 }
 
-/* ArrayGetKeys' default (index): pops `target` on its first call. */
-static EvalResult body_pop_then_scaled(Cb *cb, EastValue **args, size_t n)
-{
-    (void)n;
-    int64_t index = int_of(args[0]);
-    if (cb->calls == 1) {
-        EvalResult e;
-        EastValue *a[] = {cb->target};
-        if (!call_in("ArrayPopLast", a, 1, &e)) return e;
-    }
-    return ok_int(index * 10);
-}
-
+/* ArrayGetKeys' default (index): clears `target` on its first call. */
 static EvalResult body_clear_then_scaled(Cb *cb, EastValue **args, size_t n)
 {
     (void)n;
@@ -313,20 +306,6 @@ static EvalResult body_clear_then_scaled(Cb *cb, EastValue **args, size_t n)
         if (!call_in("ArrayClear", a, 1, &e)) return e;
     }
     return ok_int(index * 10);
-}
-
-/* flatMap's fn (x, i): pops the array's last element on the first call, and
- * gives [x]. */
-static EvalResult body_pop_then_singleton(Cb *cb, EastValue **args, size_t n)
-{
-    (void)n;
-    int64_t x = int_of(args[0]);
-    if (cb->calls == 1) {
-        EvalResult e;
-        EastValue *a[] = {cb->target};
-        if (!call_in("ArrayPopLast", a, 1, &e)) return e;
-    }
-    return eval_ok(int_array(&x, 1));
 }
 
 /* flattenToDict's fn: the first call gives {1: 10, 2: 20}, every later one
@@ -391,6 +370,26 @@ static EvalResult body_raise(Cb *cb, EastValue **args, size_t n)
     return eval_error("key failed");
 }
 
+/* `builtin`, a flattenToDict over the two elements of `from` (released here),
+ * holds each dict its callback gives while it merges it: a merge that deletes
+ * from one is refused, the dict is as it was, and the hold ends with the
+ * walk. */
+static void flatten_to_dict_holds(const char *builtin, EastValue *from)
+{
+    const int64_t ks[] = {1, 2}, vs[] = {11, 22};
+    EastValue *second = int_dict(ks, vs, 2);
+    Cb fn_cb = {.body = body_dicts, .other = second};
+    Cb merge_cb = {.body = body_delete_key_merge, .target = second};
+    EastValue *fn = fn_of(&fn_cb), *merge = fn_of(&merge_cb);
+    run_fails(builtin, (EastValue *[]){from, fn, merge}, 3, DICT_LOCKED, builtin);
+    CHECK(dict_is(second, ks, vs, 2), "%s: the dict given is as it was", builtin);
+    run_ok("DictClear", (EastValue *[]){second}, 1, builtin);
+    east_value_release(fn);
+    east_value_release(merge);
+    east_value_release(second);
+    east_value_release(from);
+}
+
 /* ------------------------------------------------------------------ */
 /* Array                                                               */
 /* ------------------------------------------------------------------ */
@@ -414,10 +413,12 @@ static void test_array(void)
             {"ArrayFilterMap", body_pop_array, 2},
             {"ArrayFirstMap", body_push_array, 2},
             {"ArrayToSet", body_clear_array, 2},
+            {"ArrayFlattenToArray", body_pop_array, 2},
             {"ArrayFlattenToSet", body_pop_array, 2},
             {"ArrayFlattenToDict", body_push_array, 3},
             {"ArrayGroupFold", body_clear_array, 4},
             {"ArrayToDict", body_pop_array, 4},
+            {"ArraySort", body_clear_array, 2},
             {"ArraySortInPlace", body_clear_array, 2},
             {"ArrayIsSorted", body_push_array, 2},
             {"ArrayFindFirst", body_pop_array, 3},
@@ -472,17 +473,17 @@ static void test_array(void)
         east_value_release(arr);
     }
 
-    /* ArraySort sorts a copy and does not lock the array: a key function
-     * that clears it leaves the copy whole. */
+    /* ArraySort sorts a copy: an element its key function replaces in the
+     * array does not reach the result. */
     {
-        const int64_t xs[] = {3, 1, 2};
+        const int64_t xs[] = {3, 1, 2}, replaced[] = {3, 99, 2};
         EastValue *arr = int_array(xs, 3);
-        Cb cb = {.body = body_clear_then_key, .target = arr};
+        Cb cb = {.body = body_replace_then_key, .target = arr};
         EastValue *fn = fn_of(&cb);
         char *err = NULL;
         EastValue *r = run("ArraySort", (EastValue *[]){arr, fn}, 2, &err);
         CHECK(array_is(r, one_two_three, 3), "sort: the copy, sorted");
-        CHECK(east_array_len(arr) == 0, "sort: the array was cleared");
+        CHECK(array_is(arr, replaced, 3), "sort: the update stands");
         free(err);
         east_value_release(r);
         east_value_release(fn);
@@ -503,7 +504,7 @@ static void test_array(void)
         east_value_release(fn);
         east_value_release(arr);
 
-        /* Past the end after the call, TypeScript would leave holes. */
+        /* Past the end after the call there would be a hole, so it is refused. */
         arr = int_array(one_two_three, 3);
         cb = (Cb){.body = body_clear_array, .target = arr};
         fn = fn_of(&cb);
@@ -552,16 +553,18 @@ static void test_array(void)
         east_value_release(arr);
     }
 
-    /* ArrayGetKeys locks neither array and reads both as they stand. */
+    /* ArrayGetKeys walks the indices, which it locks. The array it reads as it
+     * stands. */
     {
         const int64_t xs[] = {10, 20, 30}, keys[] = {0, 5, 1};
         EastValue *arr = int_array(xs, 3);
         EastValue *indices = int_array(keys, 3);
-        Cb cb = {.body = body_pop_then_scaled, .target = indices};
+        Cb cb = {.body = body_pop_array, .target = indices};
         EastValue *fn = fn_of(&cb);
-        /* The default function popped index 2: a hole in TypeScript. */
-        run_fails("ArrayGetKeys", (EastValue *[]){arr, indices, fn}, 3,
-                  "Array index 2 out of bounds", "getKeys popped");
+        run_fails("ArrayGetKeys", (EastValue *[]){arr, indices, fn}, 3, ARRAY_LOCKED,
+                  "getKeys popped");
+        CHECK(array_is(indices, keys, 3), "getKeys: the indices are as they were");
+        run_ok("ArrayClear", (EastValue *[]){indices}, 1, "getKeys popped");
         east_value_release(fn);
         east_value_release(indices);
 
@@ -579,43 +582,7 @@ static void test_array(void)
         east_value_release(arr);
     }
 
-    /* ArrayFlattenToArray (flatMap) does not lock: an element removed before
-     * its turn is skipped. */
-    {
-        const int64_t expected[] = {1, 2};
-        EastValue *arr = int_array(one_two_three, 3);
-        Cb cb = {.body = body_pop_then_singleton, .target = arr};
-        EastValue *fn = fn_of(&cb);
-        char *err = NULL;
-        EastValue *r = run("ArrayFlattenToArray", (EastValue *[]){arr, fn}, 2, &err);
-        CHECK(array_is(r, expected, 2), "flattenToArray: the removed element is skipped");
-        free(err);
-        east_value_release(r);
-        east_value_release(fn);
-        east_value_release(arr);
-    }
-
-    /* ArrayFlattenToDict walks each returned dict unlocked: a merge that
-     * deletes from it shifts the rest down a position. */
-    {
-        const int64_t ks[] = {1, 2}, later[] = {11, 22}, expected[] = {100, 20}, rest_k[] = {2},
-                      rest_v[] = {22};
-        EastValue *arr = int_array(one_two_three, 2);
-        EastValue *second = int_dict(ks, later, 2);
-        Cb fn_cb = {.body = body_dicts, .other = second};
-        Cb merge_cb = {.body = body_delete_key_merge, .target = second};
-        EastValue *fn = fn_of(&fn_cb), *merge = fn_of(&merge_cb);
-        char *err = NULL;
-        EastValue *r = run("ArrayFlattenToDict", (EastValue *[]){arr, fn, merge}, 3, &err);
-        CHECK(dict_is(r, ks, expected, 2), "flattenToDict: merged, then the shifted key skipped");
-        CHECK(dict_is(second, rest_k, rest_v, 1), "flattenToDict: the merge's delete stands");
-        free(err);
-        east_value_release(r);
-        east_value_release(fn);
-        east_value_release(merge);
-        east_value_release(second);
-        east_value_release(arr);
-    }
+    flatten_to_dict_holds("ArrayFlattenToDict", int_array(one_two_three, 2));
 
     /* ArrayRange ends where the next step passes `end`, as TypeScript's
      * BigInt loop does, even when that step passes the Integer range. */
@@ -831,25 +798,7 @@ static void test_set(void)
         east_value_release(s);
     }
 
-    /* SetFlattenToDict walks each returned dict unlocked, as Array's does. */
-    {
-        const int64_t ks[] = {1, 2}, later[] = {11, 22}, expected[] = {100, 20};
-        EastValue *s = int_set(xs, 2);
-        EastValue *second = int_dict(ks, later, 2);
-        Cb fn_cb = {.body = body_dicts, .other = second};
-        Cb merge_cb = {.body = body_delete_key_merge, .target = second};
-        EastValue *fn = fn_of(&fn_cb), *merge = fn_of(&merge_cb);
-        char *err = NULL;
-        EastValue *r = run("SetFlattenToDict", (EastValue *[]){s, fn, merge}, 3, &err);
-        CHECK(dict_is(r, ks, expected, 2),
-              "set flattenToDict: merged, then the shifted key skipped");
-        free(err);
-        east_value_release(r);
-        east_value_release(fn);
-        east_value_release(merge);
-        east_value_release(second);
-        east_value_release(s);
-    }
+    flatten_to_dict_holds("SetFlattenToDict", int_set(xs, 2));
 
     /* SetFirstMap<K, T2>: a `none` is an Option<T2>, whatever a callback set
      * the shared type to. */
@@ -1139,73 +1088,52 @@ static void test_dict(void)
         east_value_release(d);
     }
 
-    /* DictUnionInPlace and DictMergeAll lock neither dict: a callback that
-     * deletes from `other` shifts the rest of it down a position. */
+    /* DictUnionInPlace and DictMergeAll walk `other`, which they lock: a
+     * callback that deletes from it is refused, and both dicts are as they
+     * were. */
     {
-        const int64_t one[] = {1}, a[] = {1}, others_k[] = {1, 2}, others_v[] = {10, 20},
-                      merged[] = {100}, rest_k[] = {2}, rest_v[] = {20};
+        const int64_t one[] = {1}, a[] = {1}, others_k[] = {1, 2}, others_v[] = {10, 20};
         EastValue *d = int_dict(one, a, 1);
         EastValue *other = int_dict(others_k, others_v, 2);
         Cb merge_cb = {.body = body_delete_key_merge, .target = other};
         EastValue *merge = fn_of(&merge_cb);
-        run_ok("DictUnionInPlace", (EastValue *[]){d, other, merge}, 3, "unionInPlace");
-        CHECK(dict_is(d, one, merged, 1), "unionInPlace: merged, then the shifted key skipped");
-        CHECK(dict_is(other, rest_k, rest_v, 1), "unionInPlace: the delete stands");
+        run_fails("DictUnionInPlace", (EastValue *[]){d, other, merge}, 3, DICT_LOCKED,
+                  "unionInPlace");
+        CHECK(dict_is(d, one, a, 1), "unionInPlace: the dict is as it was");
+        CHECK(dict_is(other, others_k, others_v, 2), "unionInPlace: the other is as it was");
         east_value_release(merge);
-        east_value_release(other);
         east_value_release(d);
 
-        const int64_t ten[] = {10};
         d = east_dict_new(&east_integer_type, &east_integer_type);
-        other = int_dict(others_k, others_v, 2);
         Cb default_cb = {.body = body_delete_key_default, .target = other},
            sum_cb = {.body = body_merge_sum};
         EastValue *def = fn_of(&default_cb), *sum = fn_of(&sum_cb);
-        run_ok("DictMergeAll", (EastValue *[]){d, other, sum, def}, 4, "mergeAll");
-        CHECK(dict_is(d, one, ten, 1), "mergeAll: the merge gets the entry the default deleted");
+        run_fails("DictMergeAll", (EastValue *[]){d, other, sum, def}, 4, DICT_LOCKED, "mergeAll");
+        CHECK(east_dict_len(d) == 0, "mergeAll: the dict is as it was");
+        CHECK(dict_is(other, others_k, others_v, 2), "mergeAll: the other is as it was");
+        run_ok("DictClear", (EastValue *[]){other}, 1, "mergeAll");
         east_value_release(def);
         east_value_release(sum);
         east_value_release(other);
         east_value_release(d);
     }
 
-    /* DictGetKeys walks its key set unlocked. */
+    /* DictGetKeys walks the keys, which it locks. */
     {
-        const int64_t set_xs[] = {1, 2}, one[] = {1}, hundred[] = {100};
+        const int64_t set_xs[] = {1, 2};
         EastValue *d = east_dict_new(&east_integer_type, &east_integer_type);
         EastValue *keys = int_set(set_xs, 2);
         Cb cb = {.body = body_delete_set_key_default, .target = keys};
         EastValue *fn = fn_of(&cb);
-        char *err = NULL;
-        EastValue *r = run("DictGetKeys", (EastValue *[]){d, keys, fn}, 3, &err);
-        CHECK(dict_is(r, one, hundred, 1),
-              "getKeys: the deleted key kept, the shifted one skipped");
-        free(err);
-        east_value_release(r);
+        run_fails("DictGetKeys", (EastValue *[]){d, keys, fn}, 3, SET_LOCKED, "getKeys");
+        CHECK(set_is(keys, set_xs, 2), "getKeys: the keys are as they were");
+        run_ok("SetClear", (EastValue *[]){keys}, 1, "getKeys");
         east_value_release(fn);
         east_value_release(keys);
         east_value_release(d);
     }
 
-    /* DictFlattenToDict walks each returned dict unlocked. */
-    {
-        const int64_t two_k[] = {1, 2}, later[] = {11, 22}, expected[] = {100, 20};
-        EastValue *d = int_dict(ks, vs, 2);
-        EastValue *second = int_dict(two_k, later, 2);
-        Cb fn_cb = {.body = body_dicts, .other = second};
-        Cb merge_cb = {.body = body_delete_key_merge, .target = second};
-        EastValue *fn = fn_of(&fn_cb), *merge = fn_of(&merge_cb);
-        char *err = NULL;
-        EastValue *r = run("DictFlattenToDict", (EastValue *[]){d, fn, merge}, 3, &err);
-        CHECK(dict_is(r, two_k, expected, 2),
-              "dict flattenToDict: merged, then the shifted key skipped");
-        free(err);
-        east_value_release(r);
-        east_value_release(fn);
-        east_value_release(merge);
-        east_value_release(second);
-        east_value_release(d);
-    }
+    flatten_to_dict_holds("DictFlattenToDict", int_dict(ks, vs, 2));
 
     /* DictToTree builds from the entries it took before any callback. */
     {

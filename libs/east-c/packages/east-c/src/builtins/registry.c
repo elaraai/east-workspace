@@ -86,8 +86,8 @@ void builtin_registry_register(BuiltinRegistry *reg, const char *name, BuiltinFa
 {
     /* Store factory function pointer as void* in the hashmap. Out of memory,
      * the map stays as it was and the name unbound: a program that calls it
-     * fails with the evaluator's unknown-builtin error, and nothing reads a
-     * half-made entry. Its prototype (include/east/builtins.h) gives it no
+     * is refused as it compiles (check_ir), and nothing reads a half-made
+     * entry. Its prototype (include/east/builtins.h) gives it no
      * result to report that by, nor east_register_all_builtins one to fail
      * the set-up with: the registry says that it is not whole. */
     if (!hashmap_set(reg->factories, name, (void *)(uintptr_t)factory)) reg->incomplete = true;
@@ -109,6 +109,12 @@ static BuiltinRegistry *language_builtins(void)
     all = east_publish(&language, made);
     if (all != made) builtin_registry_free(made);
     return all;
+}
+
+bool builtin_registry_has(BuiltinRegistry *reg, const char *name)
+{
+    if (!reg && !(reg = language_builtins())) return false;
+    return hashmap_has(reg->factories, name);
 }
 
 BuiltinImpl builtin_registry_get(BuiltinRegistry *reg, const char *name, EastType **type_params,

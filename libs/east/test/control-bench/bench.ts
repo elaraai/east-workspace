@@ -435,7 +435,7 @@ for (const continues of [false, true]) {
         // Analysed afresh: each compile is of nodes it has not seen.
         const analysed = analyzeIR(ir, []);
         const start = performance.now();
-        compile_internal(analysed, {}, {}, new Set(), []);
+        compile_internal(analysed, {}, []);
         if (i > 0) times.push(performance.now() - start);
       }
       return median(times);

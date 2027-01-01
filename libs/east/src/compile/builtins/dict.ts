@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 import { compareFor } from "../../comparison.js";
-import { type BuiltinEvaluators, call_function, FROZEN_MESSAGE, iterationLocks, lockForIteration, unlockForIteration } from "../runtime.js";
+import { type BuiltinEvaluators, call_function, FROZEN_MESSAGE, iterationLocks, lockForIteration, mergeEntries, unlockForIteration } from "../runtime.js";
 import { SortedMap } from "../../containers/sortedmap.js";
 import { SortedSet } from "../../containers/sortedset.js";
 import { type option, variant } from "../../containers/variant.js";
@@ -218,15 +218,7 @@ export const dict_builtins = {
     if ((iterationLocks.get(d1) || 0) > 0) {
       throw new EastError("Cannot modify Dict during iteration", { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
     }
-    d2.forEach((v2, k) => {
-      const v1 = d1.get(k);
-      if (v1 === undefined) {
-        d1.set(k, v2);
-      } else {
-        const new_value = call_function(loc_id, source_map,onConflict, v1, v2, k);
-        d1.set(k, new_value);
-      }
-    });
+    mergeEntries(loc_id, source_map, d1, d2, onConflict);
     return null;
   },
   DictMergeAll: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _K: EastTypeValue, _V: EastTypeValue) => (d1: SortedMap<any, any>, d2: SortedMap<any, any>, mergeFn: (v1: any, v2: any, key: any) => any, initialFn: (key: any) => any) => {
@@ -236,15 +228,20 @@ export const dict_builtins = {
     if ((iterationLocks.get(d1) || 0) > 0) {
       throw new EastError("Cannot modify Dict during iteration", { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
     }
-    d2.forEach((v2, k) => {
-      let v1 = d1.get(k);
-      if (v1 === undefined) {
-        v1 = call_function(loc_id, source_map,initialFn, k);
-      }
-      const new_value = call_function(loc_id, source_map,mergeFn, v1, v2, k);
-      d1.set(k, new_value);
-    });
-    return null;
+    lockForIteration(d2);
+    try {
+      d2.forEach((v2, k) => {
+        let v1 = d1.get(k);
+        if (v1 === undefined) {
+          v1 = call_function(loc_id, source_map,initialFn, k);
+        }
+        const new_value = call_function(loc_id, source_map,mergeFn, v1, v2, k);
+        d1.set(k, new_value);
+      });
+      return null;
+    } finally {
+      unlockForIteration(d2);
+    }
   },
   DictKeys: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], K: EastTypeValue, _V: EastTypeValue) => {
     const compare = compareFor(K);
@@ -256,16 +253,21 @@ export const dict_builtins = {
     const compare = compareFor(K);
     return (d: SortedMap<any, any>, keys: SortedSet<any>, onMissing: (key: any) => any) => {
       const result = new SortedMap([], compare);
-      for (const k of keys) {
-        const v = d.get(k);
-        if (v !== undefined) {
-          result.set(k, v);
-        } else {
-          const new_v = call_function(loc_id, source_map,onMissing, k);
-          result.set(k, new_v);
+      lockForIteration(keys);
+      try {
+        for (const k of keys) {
+          const v = d.get(k);
+          if (v !== undefined) {
+            result.set(k, v);
+          } else {
+            const new_v = call_function(loc_id, source_map,onMissing, k);
+            result.set(k, new_v);
+          }
         }
+        return result;
+      } finally {
+        unlockForIteration(keys);
       }
-      return result;
     }
   },
   // A key range (#1616): the entries from the first key at or past `from` up to the first at or
@@ -494,16 +496,7 @@ export const dict_builtins = {
       lockForIteration(d);
       try {
         for (const [k, v] of d.entries()) {
-          const subdict = call_function(loc_id, source_map,fn, v, k);
-          for (const [k2, v2] of subdict.entries()) {
-            const existing = result.get(k2);
-            if (existing === undefined) {
-              result.set(k2, v2);
-            } else {
-              const new_v2 = call_function(loc_id, source_map,onConflict, existing, v2, k2);
-              result.set(k2, new_v2);
-            }
-          }
+          mergeEntries(loc_id, source_map, result, call_function(loc_id, source_map, fn, v, k), onConflict);
         }
         return result;
       } finally {

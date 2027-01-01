@@ -42,6 +42,7 @@
 
 import { type EastTypeValue } from "../../../type_of_type.js";
 import type { EastType } from "../../../types.js";
+import { isTypeValueEqual } from "../../../type_value_equal.js";
 import { markFrozen } from "../../../frozen.js";
 import { variant } from "../../../containers/variant.js";
 import { ref } from "../../../containers/ref.js";
@@ -76,11 +77,19 @@ export const TAG_REF = 0x01;
 // Contexts
 // =============================================================================
 
+/** A container object as written: its definition index, the type it was written
+ *  at, and its definition at another type before that, if it has one. */
+export interface WrittenContainer {
+  def: number;
+  type: EastTypeValue;
+  before: WrittenContainer | undefined;
+}
+
 /** Mutable state threaded through a v5 encode pass. */
 export interface V5EncodeContext {
-  /** Identity map: container object → definition index. Cleared at every root
+  /** Identity map: container object → its definitions. Cleared at every root
    *  element of a segmented collection, so no REF reaches past its element. */
-  containerIndex: Map<any, number>;
+  containerIndex: Map<any, WrittenContainer>;
   /** Count of container definitions so far (the definition counter). */
   containerCount: number;
   /** Definition count at the start of the current root element — REFs
@@ -405,17 +414,20 @@ type V5Encoder = (value: any, writer: BufferWriter, ctx: V5EncodeContext) => voi
 export type V5Decoder = (reader: BufferReader, ctx: V5DecodeContext) => any;
 
 /** Emits the NEW tag and registers a container definition; returns false when
- *  the container was already defined and a REF was written instead. */
-function beginContainer(value: any, writer: BufferWriter, ctx: V5EncodeContext): boolean {
-  const idx = ctx.containerIndex.get(value);
-  if (idx !== undefined) {
+ *  the container was already defined at an equal type and a REF was written
+ *  instead. One object may stand at two types, as an empty list does, and is
+ *  then defined at each: a REF names a container of its own type. */
+function beginContainer(value: any, type: EastTypeValue, writer: BufferWriter, ctx: V5EncodeContext): boolean {
+  const last = ctx.containerIndex.get(value);
+  for (let written = last; written !== undefined; written = written.before) {
+    if (!isTypeValueEqual(written.type, type)) continue;
     writer.writeUint8(TAG_REF);
-    writer.writeVarint(ctx.containerCount - idx);
-    if (idx < ctx.segmentBaseDef) ctx.crossSegmentRef = true;
+    writer.writeVarint(ctx.containerCount - written.def);
+    if (written.def < ctx.segmentBaseDef) ctx.crossSegmentRef = true;
     return false;
   }
   writer.writeUint8(TAG_NEW);
-  ctx.containerIndex.set(value, ctx.containerCount++);
+  ctx.containerIndex.set(value, { def: ctx.containerCount++, type, before: last });
   return true;
 }
 
@@ -491,7 +503,7 @@ export function buildV5Encoder(type: EastTypeValue, typeCtx: Map<bigint, V5Encod
     case "Array": {
       let elem: V5Encoder;
       const ret: V5Encoder = (value, writer, ctx) => {
-        if (!beginContainer(value, writer, ctx)) return;
+        if (!beginContainer(value, type, writer, ctx)) return;
         const n = value.length;
         if (n > 0) {
           writer.writeVarint(n);
@@ -507,7 +519,7 @@ export function buildV5Encoder(type: EastTypeValue, typeCtx: Map<bigint, V5Encod
       let elem: V5Encoder;
       const cmp = compareFor(type.value);
       const ret: V5Encoder = (value, writer, ctx) => {
-        if (!beginContainer(value, writer, ctx)) return;
+        if (!beginContainer(value, type, writer, ctx)) return;
         const n = value.size;
         if (n > 0) {
           writer.writeVarint(n);
@@ -529,7 +541,7 @@ export function buildV5Encoder(type: EastTypeValue, typeCtx: Map<bigint, V5Encod
       let val: V5Encoder;
       const cmpKey = compareFor(type.value.key);
       const ret: V5Encoder = (value, writer, ctx) => {
-        if (!beginContainer(value, writer, ctx)) return;
+        if (!beginContainer(value, type, writer, ctx)) return;
         const n = value.size;
         if (n > 0) {
           writer.writeVarint(n);
@@ -552,7 +564,7 @@ export function buildV5Encoder(type: EastTypeValue, typeCtx: Map<bigint, V5Encod
     case "Ref": {
       let inner: V5Encoder;
       const ret: V5Encoder = (value, writer, ctx) => {
-        if (!beginContainer(value, writer, ctx)) return;
+        if (!beginContainer(value, type, writer, ctx)) return;
         inner(value.value, writer, ctx);
       };
       inner = buildV5Encoder(type.value, typeCtx);
@@ -1070,8 +1082,7 @@ export function encodeBeast2V5For(type: EastTypeValue | EastType, options?: Beas
 
     // Indexed layout: tag frame, one segment frame, terminator frame — every
     // indexed segment frame holds exactly `varint(n) + n elements`.
-    ctx.containerCount++;
-    ctx.containerIndex.set(value, 0);
+    const root: WrittenContainer = { def: ctx.containerCount++, type: typeValue, before: undefined };
     ctx.segmentBaseDef = 1;
 
     const count = typeValue.type === "Array" ? value.length : value.size;
@@ -1079,7 +1090,7 @@ export function encodeBeast2V5For(type: EastTypeValue | EastType, options?: Beas
     if (count > 0) {
       logical = new BufferWriter();
       logical.writeVarint(count);
-      encodeSegmentElements(typeValue, value, logical, ctx, setupTypeCtx);
+      encodeSegmentElements(root, value, logical, ctx, setupTypeCtx);
     }
     writer.writeBytes(headBytes);
     writeSourceMapSectionV5(sourceMap === null ? null : ctx.merged ?? sourceMap, writer);
@@ -1100,12 +1111,13 @@ export function encodeBeast2V5For(type: EastTypeValue | EastType, options?: Beas
   // element's bytes depend on the element alone. The root stays registered,
   // so an element that reaches back to it is still a REF — which marks the
   // blob as not self-contained, rather than writing the root out again.
-  function encodeSegmentElements(rootType: EastTypeValue, value: any, logical: BufferWriter, ctx: V5EncodeContext, typeCtx: Map<bigint, V5Encoder>): void {
+  function encodeSegmentElements(root: WrittenContainer, value: any, logical: BufferWriter, ctx: V5EncodeContext, typeCtx: Map<bigint, V5Encoder>): void {
+    const rootType = root.type;
     if (rootType.type === "Array" || rootType.type === "Set") {
       const elem = getElemEncoder(rootType.value, typeCtx);
       for (const item of value) {
         ctx.containerIndex.clear();
-        ctx.containerIndex.set(value, 0);
+        ctx.containerIndex.set(value, root);
         ctx.segmentBaseDef = ctx.containerCount;
         elem(item, logical, ctx);
       }
@@ -1114,7 +1126,7 @@ export function encodeBeast2V5For(type: EastTypeValue | EastType, options?: Beas
       const val = getElemEncoder(rootType.value.value, typeCtx);
       for (const [k, v] of value) {
         ctx.containerIndex.clear();
-        ctx.containerIndex.set(value, 0);
+        ctx.containerIndex.set(value, root);
         ctx.segmentBaseDef = ctx.containerCount;
         key(k, logical, ctx);
         val(v, logical, ctx);

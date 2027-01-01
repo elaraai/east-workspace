@@ -6,15 +6,18 @@
 
 The compliance corpus + the eager replay pin what every builtin COMPUTES,
 program by program; the codegen conformance suite pins that every corpus
-and example program is expressible through the python surface. Six builtins
-the retired suites exercised are called by no corpus or example program —
-``StringRepeat``, ``ArrayFindFirst``, ``ArrayFindSortedLast``,
-``ArraySortDefault`` (the east-c-only keyless sort), ``DictMapReduce`` and
-``DictTryGet`` — so their python spellings are pinned here: the builtin each
-method emits, and the typing rule the search family carries (#525).
+and example program is expressible through the python surface. Five builtins
+the retired suites exercised were called by no corpus or example program when
+they went — ``StringRepeat``, ``ArrayFindFirst``, ``ArrayFindSortedLast``,
+``DictMapReduce`` and ``DictTryGet`` — so their python spellings are pinned
+here: the builtin each method emits, and the typing rule the search family
+carries (#525). So is ``sorted()``, python's own name for ``sort()``.
 """
 
 from __future__ import annotations
+
+import pytest
+from east.runtime._compiler_eastc import diff_ir
 
 from east import (
     ArrayType,
@@ -78,21 +81,16 @@ def test_find_first_targets_type_from_the_projection_not_the_target():
     assert k2(rows) == none
 
 
-def test_sorted_without_a_key_is_the_keyless_builtin():
-    """The deprecated python spelling keeps emitting the east-c-only keyless
-    builtin, so IR built with it round-trips unchanged; the TypeScript
-    ``sort()`` is ArraySort over the identity key."""
-    import warnings
-
+@pytest.mark.parametrize("reverse", [False, True])
+def test_sorted_writes_what_sort_writes(reverse):
+    """The deprecated python spelling builds the program ``sort()`` builds, an
+    ArraySort over the element itself, which every runner has."""
     t = ArrayType(IntegerType)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        k = East.function([t], t, lambda _b, a: a.sorted())
-    assert "ArraySortDefault" in _builtins(k)
-    assert list(k(EastArray(IntegerType, [3, 1, 2]))) == [1, 2, 3]
-    k2 = East.function([t], t, lambda _b, a: a.sort())
-    assert "ArraySort" in _builtins(k2) and "ArraySortDefault" not in _builtins(k2)
-    assert list(k2(EastArray(IntegerType, [3, 1, 2]))) == [1, 2, 3]
+    new = East.function([t], t, lambda _b, a: a.sort(reverse=reverse))
+    with pytest.warns(DeprecationWarning, match="the spelling is .sort"):
+        old = East.function([t], t, lambda _b, a: a.sorted(reverse=reverse))
+    assert diff_ir(old._east_ir, new._east_ir) is None
+    assert list(old(EastArray(IntegerType, [3, 1, 2]))) == ([3, 2, 1] if reverse else [1, 2, 3])
 
 
 def test_dict_map_reduce_spelling():

@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 import { compareFor } from "../../comparison.js";
-import { type BuiltinEvaluators, call_function, FROZEN_MESSAGE, iterationLocks, lockForIteration, unlockForIteration } from "../runtime.js";
+import { type BuiltinEvaluators, call_function, FROZEN_MESSAGE, iterationLocks, lockForIteration, mergeEntries, unlockForIteration } from "../runtime.js";
 import { SortedMap } from "../../containers/sortedmap.js";
 import { SortedSet } from "../../containers/sortedset.js";
 import { type option, variant } from "../../containers/variant.js";
@@ -337,16 +337,7 @@ export const set_builtins = {
       lockForIteration(s);
       try {
         for (const k of s) {
-          const subdict = call_function(loc_id, source_map,fn, k);
-          for (const [k2, v2] of subdict.entries()) {
-            const existing = result.get(k2);
-            if (existing === undefined) {
-              result.set(k2, v2);
-            } else {
-              const new_v2 = call_function(loc_id, source_map,onConflict, existing, v2, k2);
-              result.set(k2, new_v2);
-            }
-          }
+          mergeEntries(loc_id, source_map, result, call_function(loc_id, source_map, fn, k), onConflict);
         }
         return result;
       } finally {

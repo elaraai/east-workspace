@@ -17,7 +17,7 @@ import {
   NullType, BooleanType, IntegerType, FloatType, StringType, DateTimeType, BlobType,
   ArrayType, SetType, DictType, StructType, VariantType, OptionType,
   RefType, VectorType, MatrixType, FunctionType, AsyncFunctionType, RecursiveType,
-  type EastType,
+  type EastType, type ValueTypeOf,
 } from "../../../types.js";
 import { toEastTypeValue, isTypeValueEqual, EastTypeType, EastTypeValueType, type EastTypeValue } from "../../../type_of_type.js";
 import { IRType } from "../../../ir.js";
@@ -176,15 +176,14 @@ describe("Beast2 v5 — Aliasing", () => {
 
   test("a true cycle (root array containing a ref back to itself) round-trips", () => {
     // Ref<Array<Ref<...>>> pointing back at the root array — decode must
-    // create-then-fill so the cycle reconnects in a single pass.
-    const T = ArrayType(RefType(ArrayType(NullType)));
-    const root: any[] = [];
-    const cell = ref(root as any);
-    root.push(cell);
-    const bytes = encodeBeast2For(T, V5_PLAIN)(root as any);
-    const decoded = decodeBeast2For(T)(bytes) as any[];
+    // create-then-fill so the cycle reconnects in a single pass. The cell
+    // holds the root at the root's own type, or nothing points back at it.
+    const T = ArrayType(RefType(RecursiveType((self) => ArrayType(RefType(self)))));
+    const root: ValueTypeOf<typeof T> = [];
+    root.push(ref(root));
+    const decoded = decodeBeast2For(T)(encodeBeast2For(T, V5_PLAIN)(root));
     assert.equal(decoded.length, 1);
-    assert.ok(decoded[0].value === decoded, "cycle reconnected to the decoded root");
+    assert.ok(decoded[0]!.value === decoded, "cycle reconnected to the decoded root");
   });
 
   test("aliased ref cells decode to one shared cell", () => {

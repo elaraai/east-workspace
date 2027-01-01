@@ -1018,7 +1018,7 @@ def call_builtin(str name, list type_params, list args, object output_type):
     decodes the result.
 
     Args:
-        name: undotted builtin name, e.g. "ArraySortDefault", "FloatSqrt".
+        name: undotted builtin name, e.g. "ArraySort", "FloatSqrt".
         type_params: Python EastTypes for the builtin's type parameters.
         args: Python values; each one marshals against the builtin's DECLARED
             input type for its slot (east.runtime.builtin_signatures).

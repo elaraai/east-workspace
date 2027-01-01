@@ -88,12 +88,11 @@ def _expand(t: EastType) -> EastType:
 
 
 class _Var:
-    __slots__ = ("type", "mutable", "captured")
+    __slots__ = ("type", "mutable")
 
     def __init__(self, t: EastType, mutable: bool) -> None:
         self.type = t
         self.mutable = mutable
-        self.captured = False
 
 
 class _Scope:
@@ -125,6 +124,9 @@ class _Analyzer:
     def __init__(self, platforms: Any, source_map: Any, trusted: Any = None) -> None:
         self.source_map = source_map
         self.trusted: dict[int, Any] = trusted if trusted is not None else {}
+        # Whether the node visited stands in a Function's own body, where
+        # nothing may wait (TS ``plain``).
+        self.plain = False
         self.platforms: dict[str, Any] | None = None
         if platforms is not None:
             self.platforms = {}
@@ -162,7 +164,26 @@ class _Analyzer:
         method = getattr(self, "v_" + kind, None)
         if method is None:
             self.fail(f"Unhandled IR type: {kind}", node)
-        return method(node, p, scope, ret)
+        if self.plain and self.waits(node):
+            what = f"Platform function '{p['name']}'" if kind == "Platform" else "A call of an AsyncFunction"
+            self.fail(
+                f"{what} waits, and stands in a Function's body, where nothing may wait: "
+                "write an East.asyncFunction, and a for loop in place of a callback,", node)
+        outer = self.plain
+        if kind in ("Function", "AsyncFunction"):
+            self.plain = kind == "Function"
+        try:
+            return method(node, p, scope, ret)
+        finally:
+            self.plain = outer
+
+    def waits(self, node: Any) -> bool:
+        """Whether ``node`` waits itself: by its own mark, or by what the
+        host's function is."""
+        if node.type != "Platform":
+            return node.type == "CallAsync"
+        platform = self.platforms.get(node.value["name"]) if self.platforms is not None else None
+        return bool(node.value["async"]) or (platform is not None and _pf(platform, "type") == "async")
 
     def v_Value(self, node, p, scope, ret):  # noqa: ARG002
         if p["type"].type != p["value"].type:
@@ -175,7 +196,9 @@ class _Analyzer:
         name = p["name"]
         var = scope.lookup(name)
         if var is None:
-            self.fail(f"Variable {name} not in scope", node)
+            self.fail(
+                f"Variable {name} not in scope: a variable ends with the block that makes it, "
+                "so make it before that block,", node)
         if not is_type_equal(var.type, p["type"]):
             self.fail(
                 f"Variable {name} has type {_print(var.type)} "
@@ -185,8 +208,6 @@ class _Analyzer:
                 f"Variable {name} mutability mismatch: context has "
                 f"{'mutable' if var.mutable else 'const'} but IR expects "
                 f"{'mutable' if p['mutable'] else 'const'}", node)
-        if name not in scope.vars:
-            var.captured = True
         return p["type"]
 
     def v_Let(self, node, p, scope, ret):
@@ -308,7 +329,6 @@ class _Analyzer:
                     f"Captured variable {c['name']} mutability mismatch: context has "
                     f"{'mutable' if outer.mutable else 'const'} but IR expects "
                     f"{'mutable' if c['mutable'] else 'const'}", node)
-            outer.captured = True
             fn_scope.bind(cap)
         for param in p["parameters"]:
             fn_scope.bind(param)
@@ -356,14 +376,22 @@ class _Analyzer:
         return self._call(node, p, scope, ret, "AsyncFunction")
 
     def v_Builtin(self, node, p, scope, ret):
-        from east.runtime.builtin_signatures import builtin_inputs
+        from east.runtime.builtin_signatures import builtin_inputs, type_parameter_count
 
         name = p["builtin"]
+        type_parameters = list(p["type_parameters"])
+        count = type_parameter_count(name)
+        if count is None:
+            self.fail(
+                f"This runner has no builtin '{name}': "
+                "export the package again with the release that runs it", node)
+        if len(type_parameters) != count:
+            self.fail(
+                f"Builtin function '{name}' takes {count} type parameter{'' if count == 1 else 's'}, "
+                f"got {len(type_parameters)}", node)
         try:
-            inputs = builtin_inputs(name, list(p["type_parameters"]))
-        except TypeError as e:
-            if "no declared input signature" in str(e):
-                self.fail(f"Unknown builtin function '{name}'", node)
+            inputs = builtin_inputs(name, type_parameters)
+        except TypeError:  # an element type that no Vector or Matrix holds
             inputs = None
         if inputs is not None and len(p["arguments"]) != len(inputs):
             self.fail(
@@ -393,10 +421,6 @@ class _Analyzer:
         is_dict, bounds = _KEY_RANGE_BOUNDS[name]
         type_parameters = list(p["type_parameters"])
         first = 2 if is_dict else 1
-        if len(type_parameters) != first + len(bounds):
-            self.fail(
-                f"Builtin function '{name}' takes {first + len(bounds)} type parameters, "
-                f"got {len(type_parameters)}", node)
         key = type_parameters[0]
         collection = DictType(key, type_parameters[1]) if is_dict else SetType(key)
         for what, t in (("its first argument", arg_types[0]), ("what it gives", p["type"])):
@@ -430,9 +454,6 @@ class _Analyzer:
         from east.ir.builders import const_value_of
         from east.query.types import QueryCallType
 
-        type_parameters = list(p["type_parameters"])
-        if len(type_parameters) != 1:
-            self.fail(f"Builtin function 'Query' takes 1 type parameter, got {len(type_parameters)}", node)
         constant = p["arguments"][0]
         constant_t = constant.value["type"]
         if not is_type_equal(constant_t, QueryCallType):
@@ -445,7 +466,7 @@ class _Analyzer:
             self.fail("Builtin function 'Query' takes its query as a constant", node)
         names = query.value["inputs"]
         count = len(names.value) if names.type == "some" else 1
-        given = type_parameters[0]
+        given = p["type_parameters"][0]
         if given.type != "Function" or len(given.value["inputs"]) != count:
             if names.type == "none":
                 takes = "one input"
@@ -583,14 +604,15 @@ class _Analyzer:
             if pred_t.type != "Boolean":
                 self.fail(
                     f"IfElse predicate {i} must be Boolean type, got {_print(pred_t)}", node)
-            body_t = self.visit(case["body"], scope, ret)
+            # A body is a scope of its own: nothing after it reads what it makes.
+            body_t = self.visit(case["body"], _Scope(scope), ret)
             if body_t.type != "Never":
                 all_never = False
                 if not is_type_equal(body_t, p["type"]):
                     self.fail(
                         f"IfElse branch {i} returns type {_print(body_t)} "
                         f"but IfElse expects {_print(p['type'])}", node)
-        else_t = self.visit(p["else_body"], scope, ret)
+        else_t = self.visit(p["else_body"], _Scope(scope), ret)
         if else_t.type != "Never":
             all_never = False
             if not is_type_equal(else_t, p["type"]):
@@ -609,7 +631,7 @@ class _Analyzer:
         pred_t = self.visit(p["predicate"], scope, ret)
         if pred_t.type != "Boolean":
             self.fail(f"While predicate must be Boolean type, got {_print(pred_t)}", node)
-        self.visit(p["body"], scope, ret)
+        self.visit(p["body"], _Scope(scope), ret)
         return p["type"]
 
     def v_Continue(self, node, p, scope, ret):  # noqa: ARG002
@@ -625,7 +647,7 @@ class _Analyzer:
         return p["type"]
 
     def v_TryCatch(self, node, p, scope, ret):
-        try_t = self.visit(p["try_body"], scope, ret)
+        try_t = self.visit(p["try_body"], _Scope(scope), ret)
         if p["message"].value["type"].type != "String":
             self.fail(
                 "TryCatch message variable must be String type, got "
@@ -650,7 +672,7 @@ class _Analyzer:
             self.fail(
                 "TryCatch has both try and catch bodies returning Never, so it must "
                 f"have type Never, but has type {_print(p['type'])}", node)
-        self.visit(p["finally_body"], scope, ret)
+        self.visit(p["finally_body"], _Scope(scope), ret)
         return p["type"]
 
     def v_Struct(self, node, p, scope, ret):
@@ -679,11 +701,12 @@ class _Analyzer:
         return p["type"]
 
     def v_GetField(self, node, p, scope, ret):
+        # A struct as it is written: one of a recursive type is unwrapped first
+        # (UnwrapRecursive), as TypeScript asks.
         struct_t = self.visit(p["struct"], scope, ret)
-        expanded = _expand(struct_t)
-        if expanded.type != "Struct":
+        if struct_t.type != "Struct":
             self.fail(f"GetField expects Struct type, got {_print(struct_t)}", node)
-        field = next((f for f in expanded.value if f["name"] == p["field"]), None)
+        field = next((f for f in struct_t.value if f["name"] == p["field"]), None)
         if field is None:
             self.fail(f"Struct does not have field {p['field']}", node)
         if not is_type_equal(p["type"], field["type"]):
@@ -709,11 +732,11 @@ class _Analyzer:
         return p["type"]
 
     def v_Match(self, node, p, scope, ret):
+        # As a field read: a variant of a recursive type is unwrapped first.
         variant_t = self.visit(p["variant"], scope, ret)
-        expanded = _expand(variant_t)
-        if expanded.type != "Variant":
+        if variant_t.type != "Variant":
             self.fail(f"Match expects Variant type, got {_print(variant_t)}", node)
-        cases = list(expanded.value)
+        cases = list(variant_t.value)
         if len(cases) != len(p["cases"]):
             self.fail(
                 f"Match has {len(p['cases'])} cases but variant type has "

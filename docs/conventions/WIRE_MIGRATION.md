@@ -19,7 +19,7 @@ e3-types' `E3_RELEASE` with them (`scripts/set-npm-version.mjs`, guarded by
 
 | Kind | Examples | At a change |
 |---|---|---|
-| **Package-borne** — written by the SDK at export and carried in a package | task objects, package objects, function objects, record, mutation and index objects, IR bundles, environment specs and the files they name (each a Blob), and the package zip's package ref and release (each a String) | A package an older SDK exported keeps working, as it was written: what its objects lack reads as empty ([A field added to a package's object](#a-field-added-to-a-packages-object)). Any other change to an object's type is one an older package does not read under: it fails with an error that says to re-export it. An import refuses a zip a newer release exported, naming that release. |
+| **Package-borne** — written by the SDK at export and carried in a package | task objects, package objects, function objects, record, mutation and index objects, IR bundles, environment specs and the files they name (each a Blob), and the package zip's package ref and release (each a String) | A package an older SDK exported keeps working, as it was written: what its objects lack reads as empty ([A field added to a package's object](#a-field-added-to-a-packages-object)). A program that calls a builtin that is gone deploys, and is refused when it runs, with an error that says to export it again. Any other change to an object's type is one an older package does not read under: it fails with an error that says to re-export it. An import refuses a zip a newer release exported, naming that release. |
 | **Stored state** — written by e3 as it runs and kept in a repository | datasets and their segment manifests, record states, commits and deltas, execution status, the dataflow's execution state and its events, unit plans, kept function calls, and the repository's own records: its repository record and the upgrade under way, package refs, workspace state, dataset refs, execution owners and plan pointers, the adoption memo, locks and run records | The release that changes a stored form ships a repository upgrade step, and a repository an older release wrote is upgraded in place when that release first opens it: its records keep their states and histories. A reader refuses a stored form no step carried forward, naming the release that wrote it. A repository from before repositories recorded their upgrades is re-created: deployed again, and its data imported again. |
 
 No reader keeps an earlier type, or a decoder for one. Readers read the current
@@ -3073,3 +3073,11 @@ Each wire changed under this rule, with the kind it is.
   earlier lacks `changes`, which sorts second, and is told so for all but an
   array's unit; an array's it runs, and its result, which has other fields, does
   not read. e3 says below its words what to do.
+- **Two builtins that only east-c and east-py had are gone: `ArraySortDefault`
+  and `StringPrintError` (#2177)** — package-borne, and no type changes. Python's
+  old `sorted()` with no key wrote the first, and writes the `ArraySort` that
+  `sort()` writes; no builder wrote the second. A program that calls either
+  deploys, and every runner refuses it as it starts, though the call may stand
+  where the program never comes, or under a `catch`: `This runner has no builtin
+  'ArraySortDefault': export the package again with the release that runs it`.
+  Exported again, it runs. No repository upgrade step ships.

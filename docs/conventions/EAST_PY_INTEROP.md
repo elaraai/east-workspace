@@ -34,7 +34,7 @@ from east import compare_for, equal_for, less_for, make_east_key, FloatType, Int
 
 less_for(FloatType)(a, b)
 equal_for(IntegerType)(x, y)
-arr.sort()                              # EastArray.sort already uses East order (ArraySortDefault)
+arr.sort()                              # EastArray.sort already uses East order (ArraySort)
 sorted(py_list, key=make_east_key(FloatType))   # when you must sort a plain list
 ```
 
@@ -83,7 +83,7 @@ per-element-Python fallback behind it.
 
 ### Do
 ```python
-arr.sort()                              # ArraySortDefault, in east-c
+arr.sort()                              # ArraySort, in east-c
 s1.union(s2)                            # SetUnion, in east-c
 East.String.upper_case(s)               # StringUpperCase, in east-c
 arr.map(lambda b, r: r.price * r.qty)   # a body — the block first; the loop runs in east-c
