@@ -28,8 +28,9 @@ requests; this file is the record of behaviour. Changes land under
     statement. Then east-c ran it, and east-node did not. Make it before.
   - **A stored package whose Python calls `sorted()` with no key**, which
     east-node refused. Export it again: `sorted()` writes what `sort()` writes.
-    A function in a dataset or a record that calls it is refused at its call, also
-    on east-c, which ran it until now. Write that value again.
+    A function in a dataset or a record that calls it ran on east-c until now, and
+    is refused there at its call. east-node can't read it, as before. Write that
+    value again.
   - **A callback that adds to or takes from a collection while it is walked
     through.** Most builtins refused that already. So do now an Array's `sort`,
     `flatMap` and `getKeys`, a Dict's `getKeys`, `unionInPlace` and `mergeAll`,
@@ -65,7 +66,7 @@ requests; this file is the record of behaviour. Changes land under
     function that states an Option.
   - TypeScript writes one value that stands at two types, such as an empty list,
     as a value at each, where east-c refused the file. That is in beast2's current
-    version, 5. Write an older file again.
+    version, 5. Write a file again that east-c refused.
   - Python's old `sorted()`, and an `EastArray`'s `sort()` with no key, are an
     `ArraySort`, as elsewhere. They take longer: about a quarter to a third for
     10,000 rows, and up to twice as long for 100. An `EastArray` of a few rows
