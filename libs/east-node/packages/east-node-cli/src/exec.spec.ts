@@ -108,6 +108,18 @@ interface RunnerCase {
     unchanged: bigint[][];
 }
 
+/** The name of a case's unit: one whose programs call platform functions holds
+ *  a unit for each runner. */
+const unitOf = (dir: string): string => existsSync(join(dir, 'unit.east-node.beast2')) ? 'unit.east-node.beast2' : 'unit.beast2';
+
+/** What a unit runs under: a program finds its case's files by the first, and
+ *  the platform package is found by the second — in a pnpm layout it is not a
+ *  dependency of this package. */
+const caseEnv = (dir: string): Record<string, string> => ({
+    EAST_RUNNER_CASE: dir,
+    E3_RUNNER_SEARCH_DIRS: fileURLToPath(new URL('../../east-node-std', import.meta.url)),
+});
+
 describe('exec: the runner protocol corpus', () => {
     let corpus: string;
     let generated: string | undefined;
@@ -146,7 +158,7 @@ describe('exec: the runner protocol corpus', () => {
             // A copy per case: a unit writes beside itself.
             const dir = join(scratch, name);
             cpSync(join(corpus, name), dir, { recursive: true });
-            const run = spawnSync(process.execPath, [bin, 'exec', join(dir, 'unit.beast2')], { encoding: 'utf8' });
+            const run = spawnSync(process.execPath, [bin, 'exec', join(dir, unitOf(dir))], { env: { ...process.env, ...caseEnv(dir) }, encoding: 'utf8' });
             // A failure exits 1, and a patch's conflict or refusal 4.
             const exits = { ok: 0, failed: 1, conflict: 4, refused: 4 }[expected.outcome.type];
             assert.equal(run.status, exits, `${name}: exit ${run.status}\n${run.stderr.slice(-2_000)}`);
@@ -167,8 +179,9 @@ describe('exec: the runner protocol corpus', () => {
         const names = decodeBeast2For(ArrayType(StringType))(readFileSync(join(corpus, 'index.beast2')));
         const equalOutcome = equalFor(UnitOutcomeType);
         // The file wrapper turns the fetch variable on or off for its process,
-        // as its unit says: this one's is put back after.
-        const fetching = process.env[FETCH_SEGMENTS_ENV];
+        // as its unit says, and each case sets what its unit runs under: this
+        // process's own are put back after.
+        const kept = Object.fromEntries([FETCH_SEGMENTS_ENV, ...Object.keys(caseEnv(''))].map((name) => [name, process.env[name]]));
         try {
             for (const name of names) {
                 const expected = decodeBeast2(readFileSync(join(corpus, name, 'case.beast2'))).value as RunnerCase;
@@ -177,12 +190,13 @@ describe('exec: the runner protocol corpus', () => {
                 // it records and the exit status, which the case above holds.
                 const dir = join(scratch, 'in-memory', name);
                 cpSync(join(corpus, name), dir, { recursive: true });
-                const onDisk = await execUnit(readUnit(join(dir, 'unit.beast2')));
+                Object.assign(process.env, caseEnv(dir));
+                const onDisk = await execUnit(readUnit(join(dir, unitOf(dir))));
 
                 // In memory: the case's files as the corpus holds them, the
                 // platforms resolved as the file wrapper resolves them.
                 const io = new InMemoryUnitIO(filesUnder(join(corpus, name)));
-                const unit = decodeBeast2For(UnitType)(io.read('unit.beast2'));
+                const unit = decodeBeast2For(UnitType)(io.read(unitOf(dir)));
                 const inMemory = await executeUnit(unit, io, { platforms: loadPlatform });
                 assert.ok(equalOutcome(inMemory.outcome, onDisk.outcome), `${name}: in memory ${printOutcome(inMemory.outcome)}, on disk ${printOutcome(onDisk.outcome)}`);
                 assert.ok(equalOutcome(inMemory.outcome, expected.outcome), `${name}: ${printOutcome(inMemory.outcome)}`);
@@ -192,8 +206,10 @@ describe('exec: the runner protocol corpus', () => {
                 assertHoldsTree(io, dir, name);
             }
         } finally {
-            if (fetching === undefined) delete process.env[FETCH_SEGMENTS_ENV];
-            else process.env[FETCH_SEGMENTS_ENV] = fetching;
+            for (const [name, value] of Object.entries(kept)) {
+                if (value === undefined) delete process.env[name];
+                else process.env[name] = value;
+            }
         }
     });
 });

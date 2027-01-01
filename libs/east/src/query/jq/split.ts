@@ -301,8 +301,8 @@ export interface JqWhole {
  * - `every_row`: a step needs every row at once, as a sort does, and no work
  *   is done row by row before it.
  * - `state`: a step carries state from row to row.
- * - `calls`: the work done row by row calls a function value, which may call a
- *   platform function the runner does not load.
+ * - `calls`: the work done row by row calls a function value, which may carry
+ *   state of its own from row to row.
  * - `reads_again`: it reads the dataset it works through again, outside the
  *   stream.
  * - `key`: it groups by a key that is not one value a dict can hold.

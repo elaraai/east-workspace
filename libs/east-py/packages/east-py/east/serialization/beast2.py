@@ -37,10 +37,11 @@ _SEGMENTED = ("Array", "Set", "Dict")
 
 
 class Beast2DecodeOptions(TypedDict, total=False):
-    """Options for decoding, allowing function compilation.
+    """Options that the decoders take; none changes what they give.
 
     Attributes:
-        platform: List of platform functions available for function compilation
+        platform: Platform functions. A function that is read has none,
+            whatever is given here.
     """
 
     platform: list[PlatformFunction]
@@ -421,7 +422,7 @@ def iter_beast2_segments_for(collection_type, options: Beast2DecodeOptions | Non
     readable binary stream (streams are read fully into memory first; pass an
     ``mmap`` for large files to keep resident memory at one segment).
     """
-    del options  # decoded functions are compiled by east-c's own registries
+    del options  # a function that is read has no platform
     _check_segmented(collection_type)
 
     def segments(source) -> Iterator:
@@ -525,7 +526,7 @@ def open_beast2_pages_for(collection_type, options: Beast2DecodeOptions | None =
     readable binary stream. The east-c counterpart of TypeScript's
     ``openBeast2PagesFor``.
     """
-    del options  # decoded functions are compiled by east-c's own registries
+    del options  # a function that is read has no platform
     _check_segmented(collection_type)
 
     def opener(source) -> Beast2Pages:

@@ -1124,7 +1124,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "LINKER:--wrap=posix_memalign")
     add_test(NAME out_of_memory COMMAND test_out_of_memory)
     set_tests_properties(out_of_memory PROPERTIES TIMEOUT 300)
+
+    # The language's builtins, which the first function from an input makes, are
+    # made whole or not at all, and a call that has no memory for them says so.
+    add_executable(test_builtins_out_of_memory tests/test_builtins_out_of_memory.c)
+    target_link_libraries(test_builtins_out_of_memory east-c)
+    target_link_options(test_builtins_out_of_memory PRIVATE
+        "LINKER:--wrap=malloc" "LINKER:--wrap=calloc" "LINKER:--wrap=realloc"
+        "LINKER:--wrap=strdup")
+    add_test(NAME builtins_out_of_memory COMMAND test_builtins_out_of_memory)
+    set_tests_properties(builtins_out_of_memory PROPERTIES TIMEOUT 300)
 endif()
+
+# A function that is read, by a runner or by the program itself, has the
+# language's builtins and no platform, whatever the thread has: it computes, and
+# is refused a platform function in the words of every runtime. Four threads at
+# once make the builtins.
+add_executable(test_function_input tests/test_function_input.c)
+target_link_libraries(test_function_input east-c)
+add_test(NAME function_input COMMAND test_function_input)
 
 # A beast2 section is read to its length exactly: a type table whose entries
 # leave bytes of its section unread is refused in TypeScript's words by every

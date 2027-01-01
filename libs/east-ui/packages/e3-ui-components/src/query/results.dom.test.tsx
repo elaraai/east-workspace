@@ -268,9 +268,12 @@ describe("<Query.Builder> — a run that gives no result (#938 R4)", () => {
 
     test("the time limit, a platform function the server lacks, and a failure the runner gave no words for, each worded from e3's answer", () => {
         expect(bannerFor(variant("timed_out", { ms: 30_000n }))).toBe("Stopped after 30 sNarrow the query, or ask for fewer rows.");
-        // A runner that cannot find a platform function the data calls says so on stderr.
+        // A runner that cannot find a platform function says so on stderr.
         expect(bannerFor(variant("failed", { exitCode: 1n }), "Error: Unknown platform function: sales_lookup\n"))
             .toBe("Not run — the query calls a function this server can't runIt needs sales_lookup.");
+        // One that a function in the data calls is the runner's words.
+        const words = "Platform function 'sales_lookup' is not available: this function was read from stored data, and can only calculate";
+        expect(bannerFor(variant("failed", { exitCode: 1n }), `Error: ${words}\n`)).toBe(`Not runruntime: ${words}`);
         // A failure the runner gave no words for is Not run, with its exit code.
         expect(bannerFor(variant("failed", { exitCode: 3n }))).toMatch(/^Not run.*exit code 3/);
     });

@@ -5,8 +5,9 @@
 """``east-py exec``, held to the runner protocol's conformance corpus
 (``east/test/runner_corpus.spec.ts``).
 
-Each case is a directory — ``unit.beast2`` beside the files it names, under
-relative paths — and a ``case.beast2`` naming what executing it must come to:
+Each case is a directory — ``unit.beast2``, or ``unit.east-py.beast2`` where its
+programs call platform functions, beside the files it names, under relative
+paths — and a ``case.beast2`` naming what executing it must come to:
 the outcome, every file the unit writes besides its result, byte for byte,
 paths it must not write, and for each step it begins the patch jobs that had
 nothing to apply. Every case is copied and executed with ``exec``,
@@ -85,9 +86,12 @@ def test_a_unit_comes_to_typescripts_outputs_and_outcome(name, tmp_path):
     # A copy per case: a unit writes beside itself.
     unit_dir = tmp_path / name
     shutil.copytree(CORPUS_DIR / name, unit_dir)
+    # A case whose programs call platform functions holds a unit for each
+    # runner, and a program finds its case's files by the variable.
+    own = unit_dir / "unit.east-py.beast2"
     proc = subprocess.run(
-        [sys.executable, "-m", "east_py_cli", "exec", str(unit_dir / "unit.beast2")],
-        capture_output=True, encoding="utf-8",
+        [sys.executable, "-m", "east_py_cli", "exec", str(own if own.exists() else unit_dir / "unit.beast2")],
+        capture_output=True, encoding="utf-8", env={**os.environ, "EAST_RUNNER_CASE": str(unit_dir)},
     )
     ok = case["outcome"].type == "ok"
     # A failure exits 1, and a patch's conflict or refusal 4.

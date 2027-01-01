@@ -2,8 +2,9 @@
  * CLI exec gate: the runner protocol's conformance corpus.
  *
  * TypeScript writes the corpus beside the compliance IR
- * (east/test/runner_corpus.spec.ts): each case a directory — unit.beast2
- * beside the files it names, under relative paths — and a case.beast2 naming
+ * (east/test/runner_corpus.spec.ts): each case a directory — unit.beast2, or
+ * unit.east-c.beast2 where its programs call platform functions, beside the
+ * files it names, under relative paths — and a case.beast2 naming
  * what executing it must come to: the outcome, every file the unit writes
  * besides its result with its bytes, paths it must not write, and for each step
  * it begins the patch jobs that had nothing to apply. This gate copies each case
@@ -369,8 +370,12 @@ static void test_case(const char *bin, const char *corpus, const char *scratch, 
     }
     CHECK(copy_tree(case_dir, dir), "%s: cannot copy the case to %s", name, dir);
 
+    /* A case whose programs call platform functions holds a unit for each
+     * runner, and a program finds its case's files by the variable. */
     char unit[8192], err[8192];
-    if (fmt_path(unit, sizeof(unit), "%s/unit.beast2", dir) &&
+    setenv("EAST_RUNNER_CASE", dir, 1);
+    if (fmt_path(unit, sizeof(unit), "%s/unit.east-c.beast2", dir) &&
+        (file_exists(unit) || fmt_path(unit, sizeof(unit), "%s/unit.beast2", dir)) &&
         fmt_path(err, sizeof(err), "%s.stderr.txt", dir))
         hold_case(name, dir, expected, run_exec(bin, unit, err), false);
     east_value_release(expected);

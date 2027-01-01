@@ -14,7 +14,7 @@
 import { toEastTypeValue, type EastTypeValue } from "../../type_of_type.js";
 import { getTypeId } from "../../types.js";
 import { EAST_IR_SYMBOL, EAST_CAPTURES_SYMBOL, EAST_SOURCE_MAP_SYMBOL, compile_internal, type RuntimeContext } from "../../compile.js";
-import { printTypeValue } from "../../compile/runtime.js";
+import { NO_PLATFORM, printTypeValue } from "../../compile/runtime.js";
 import { IRType, type FunctionIR, type AsyncFunctionIR } from "../../ir.js";
 import type { AnalyzedIR } from "../../analyze.js";
 import { markAsync } from "../../analyze_async.js";
@@ -321,10 +321,6 @@ export function describeNoIrValue(value: unknown): string {
   }
   return parts.join(" ");
 }
-
-/** The platform list of a decode given none: one list, so that such decodes
- *  share their compiled bodies ({@link CompiledBodies}). */
-const NO_PLATFORM = Object.freeze([]) as unknown as PlatformFunction[];
 
 /** At most this many compiled bodies are kept per platform list, the least
  *  recently used going first: the print works Plan's payload compiles 552,

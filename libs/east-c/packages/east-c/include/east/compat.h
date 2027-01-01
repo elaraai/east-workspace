@@ -506,6 +506,23 @@ static inline void east_cond_broadcast(EastCond *c)
 
 #endif /* _WIN32 */
 
+/* The pointer at `at`, where `made` is put if there is none yet: of threads
+ * that each made one, one is kept, and each is told which. A NULL `made` only
+ * reads. What the pointer leads to is seen whole. */
+static inline void *east_publish(void **at, void *made)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    void *there = __atomic_load_n(at, __ATOMIC_ACQUIRE);
+    if (there || !made) return there;
+    return __atomic_compare_exchange_n(at, &there, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
+               ? made
+               : there;
+#else
+    void *there = _InterlockedCompareExchangePointer(at, made, NULL);
+    return there ? there : made;
+#endif
+}
+
 /* How many CPUs this process may use, at least 1 — the count Node's
  * os.availableParallelism() reports, so east-c and the TypeScript runtime size
  * their worker pools alike: the scheduler affinity mask, capped on Linux by the

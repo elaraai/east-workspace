@@ -75,8 +75,9 @@ export const blob_builtins = {
       return encodeBeast2(value);
     }
   },
-  BlobDecodeBeast2: (loc_id: bigint, source_map: SourceMap | null, platformDef: PlatformFunction[], type: EastTypeValue) => {
-    const decodeBeast2 = decodeBeast2For(type, { platform: platformDef });
+  // A function that a program reads has no platform, as one that its runner reads
+  BlobDecodeBeast2: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], type: EastTypeValue) => {
+    const decodeBeast2 = decodeBeast2For(type);
     return (data: Uint8Array) => {
       try {
         return decodeBeast2(data);
@@ -85,7 +86,7 @@ export const blob_builtins = {
       }
     }
   },
-  BlobOpenBeast2: (loc_id: bigint, source_map: SourceMap | null, platformDef: PlatformFunction[], type: EastTypeValue) => {
+  BlobOpenBeast2: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], type: EastTypeValue) => {
     // The frozen lazy open a runner gives a task input, at the expression
     // level. The header names the wire type (both container versions), and
     // paging or decoding by any other type would read garbage, so a mismatch
@@ -94,7 +95,7 @@ export const blob_builtins = {
     // gated element shape — decodes whole, frozen, with the same semantics.
     // The whole decoder is built on first use: a paged blob never needs it.
     let whole: ((data: Uint8Array) => unknown) | null = null;
-    const open = openBeast2LazyFor(type, { platform: platformDef, frozen: true });
+    const open = openBeast2LazyFor(type, { frozen: true });
     const lazySafe = isBeast2LazySafe(type, { frozen: true });
     return (data: Uint8Array) => {
       try {
@@ -112,7 +113,7 @@ export const blob_builtins = {
           throw new Error(`beast2: cannot open a blob of type ${printTypeValue(wire)} as ${printTypeValue(type)}`);
         }
         if (lazySafe && extents !== null && extents.selfContained) return open(data);
-        whole ??= decodeBeast2For(type, { platform: platformDef, frozen: true });
+        whole ??= decodeBeast2For(type, { frozen: true });
         return whole(data);
       } catch (e: unknown) {
         throw new EastError(`Failed to open Beast2 data: ${(e as Error).message}`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });

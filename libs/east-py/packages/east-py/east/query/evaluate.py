@@ -89,7 +89,8 @@ def evaluate_jq(program: str | CheckJqResult, input_: Any, *, input_type: EastTy
         root: The input is an e3 root, a struct of datasets: each field the
             query reads is passed alone, so a lazy one stays lazy.
         tooling: Allow the tooling-only builtins.
-        platform: Platform functions, for function values in the input that need them.
+        platform: The tooling-only builtins' platform functions; a function
+            value in the input gets none of them.
 
     Returns:
         The result: the element for a ``one`` query, an option for ``maybe``,

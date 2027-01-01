@@ -664,7 +664,7 @@ export const queryMessages: QueryMessages = {
             case "position": return `One call: it takes rows by their position, and one call reads only as far as it needs${end}`;
             case "every_row": return `One call: a step needs every row at once, and no work is done row by row before it${end}`;
             case "state": return `One call: a step carries state from row to row${end}`;
-            case "calls": return `One call: the work on each row calls a function value, which may call a platform function the runner doesn't load${end}`;
+            case "calls": return `One call: the work on each row calls a function value, which may carry state of its own from row to row${end}`;
             case "reads_again": return `One call: it reads ${name ?? "a data source"} again, outside the rows it works through${end}`;
             case "key": return `One call: it groups by a key that isn't one value a lookup table can hold${end}`;
             case "shape": return `One call: it isn't a pipeline the planner splits${end}`;

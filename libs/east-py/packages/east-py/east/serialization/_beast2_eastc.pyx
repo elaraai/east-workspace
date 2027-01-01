@@ -22,8 +22,6 @@ from east._eastc_bridge cimport check_memory, message_text, take_message, well_f
 
 
 # ─── East-c runtime initialization ────────────────────────────────────────
-# East-c's beast2 decoder for function values needs builtins and platform
-# registries to be set up (used by east_ir_from_value and EastCompiledFn).
 
 cdef bint _eastc_initialized = False
 cdef _eastc.BuiltinRegistry* _builtins = NULL

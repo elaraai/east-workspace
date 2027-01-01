@@ -282,8 +282,6 @@ int main(int argc, char **argv)
     g_builtins = builtin_registry_new();
     east_register_all_builtins(g_builtins);
     g_platform = platform_registry_new();
-    /* The fixture's demand model is a function value: decoding it compiles. */
-    east_set_thread_context(g_platform, g_builtins);
 
     char path[1200];
     snprintf(path, sizeof(path), "%s/query-fixture.beast2", dir);

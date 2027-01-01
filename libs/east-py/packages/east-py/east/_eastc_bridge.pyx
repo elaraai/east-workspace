@@ -1589,9 +1589,9 @@ cdef _eastc.EastValue* _py_function_to_c(object val, _eastc.EastType *c_type, di
             and unwrapped.value.kind == _eastc.EAST_VAL_FUNCTION:
         closure_fn = unwrapped.value.data.function.compiled
         if closure_fn != NULL:
-            # The closure inherited the carrier's NULL registries; wire the
-            # thread-current ones so a later call executes (same contract as
-            # the funnel's decode wiring).
+            # The closure inherited the carrier's NULL registries: it is
+            # python's own, never read from stored data, so it takes the
+            # thread's, and its platform calls are found.
             _eastc.east_get_thread_context(&cur_p, &cur_b)
             if closure_fn.builtins == NULL:
                 closure_fn.builtins = cur_b

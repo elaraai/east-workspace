@@ -6,7 +6,7 @@ import type { AnalyzedIR } from "../analyze.js";
 import { builtin_evaluators } from "./builtins/index.js";
 import { compile_ir } from "./ir.js";
 import { asStatement, asValue, functionExit } from "./flow.js";
-import { callDepthErrorAt, EAST_CAPTURES_SYMBOL, EAST_IR_SYMBOL, EAST_SOURCE_MAP_SYMBOL, getContextValue, lazyReadErrorAt, type RuntimeContext } from "./runtime.js";
+import { callDepthErrorAt, EAST_CAPTURES_SYMBOL, EAST_IR_SYMBOL, EAST_SOURCE_MAP_SYMBOL, getContextValue, lazyReadErrorAt, missingPlatformMessage, type RuntimeContext } from "./runtime.js";
 import { variant } from "../containers/variant.js";
 import { EastError } from "../error.js";
 import type { AsyncFunctionIR, BuiltinIR, CallAsyncIR, CallIR, FunctionIR, IR, PlatformIR } from "../ir.js";
@@ -286,9 +286,9 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
       const platformEvaluator = platform[ir.value.name];
       if (platformEvaluator === undefined) {
         // Missing platform function - create stub that throws at runtime
-        const name = ir.value.name;
+        const missing = missingPlatformMessage(ir.value.name, platformDef);
         evaluator = () => {
-          throw new EastError(`Platform function '${name}' is not available`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+          throw new EastError(missing, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
         };
       } else {
         evaluator = platformEvaluator;

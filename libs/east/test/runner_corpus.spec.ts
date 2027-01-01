@@ -8,15 +8,16 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
     ArrayType, BlobType, BooleanType, DateTimeType, DictType, FloatType, FunctionType, IntegerType, NullType, OptionType, SetType, StringType, StructType, VariantType,
-    ConflictError, East, EastError, EastTypeValueType, SortedMap, SortedSet, applyFor, compareFor, dictPatchOpsType, diffFor, equalFor, none, printFor, setPatchOpsType, some, toEastTypeValue, variant,
+    ConflictError, CsvParseConfigType, East, EastError, EastTypeValueType, SortedMap, SortedSet, applyFor, compareFor, dictPatchOpsType, diffFor, equalFor, none, printFor, setPatchOpsType, some, toEastTypeValue, variant,
     Beast2ElementWriter, Beast2ManifestWriter, Beast2RunSorter, RUN_MAX_COUNT, RUN_MERGE_FAN_IN, UnitOutcomeType, UnitType, InMemoryUnitIO, encodeUnit, executeUnit, unitSteps,
     ELEMENT_MAX_BYTES, SEGMENT_MAX_BYTES, SEGMENT_MAX_COUNT, SEGMENT_MIN_BYTES, SEGMENT_MIN_COUNT, SEGMENT_READ_MAX_BYTES, SEGMENT_TARGET_BYTES, SEGMENT_TARGET_COUNT, segmentBoundaryHash, sha256Hex,
     decodeBeast2FenceFor, decodeBeast2For, decodeCollectionManifest, encodeBeast2FenceFor, encodeBeast2For, encodeBeast2PagedFor, encodeBeast2SegmentsFor, encodeCollectionManifest, encodeEastIR,
     intakeBeast2For, mergeBeast2For, openBeast2LazyFor, readBeast2Extents, spliceBeast2, spliceBeast2Tail,
-    type AsyncEastIR, type Beast2ManifestSink, type Beast2ManifestSource, type Beast2MergeOptions, type Beast2RunSorterOptions, type CollectionManifest, type EastIR, type EastType, type EastTypeValue,
-    type UnitDecode, type UnitOutput, type UnitPatchOps, type UnitStep, type ValueTypeOf,
+    type AsyncEastIR, type Beast2ManifestSink, type Beast2ManifestSource, type Beast2MergeOptions, type Beast2RunSorterOptions, type BlockBuilder, type CollectionManifest, type EastIR, type EastType, type EastTypeValue,
+    type UnitDecode, type UnitOutput, type UnitPatchOps, type UnitStep, type UnitWork, type ValueTypeOf,
 } from "../src/index.js";
 import { generateFuzzValues, randomType, randomValueFor, seedFuzz } from "../src/fuzz.js";
+import type { PlatformFunction } from "../src/platform.js";
 import { canonicalTypeValue } from "../src/type_of_type.js";
 import { BufferWriter } from "../src/serialization/binary-utils.js";
 import { buildV5Encoder, createV5EncodeContext } from "../src/serialization/beast2/v5/codec.js";
@@ -35,7 +36,18 @@ import { buildV5Encoder, createV5EncodeContext } from "../src/serialization/beas
  * <dir>/runner_corpus/<case>/, with their names in <dir>/runner_corpus/
  * index.beast2, where each runner's tests execute every case with `exec`.
  * Here every case is also executed by the TypeScript runner, `executeUnit`,
- * over its files held in memory, as a browser holds them. */
+ * over its files held in memory, as a browser holds them.
+ *
+ * A case whose programs call platform functions holds a unit for each runner,
+ * `unit.<runner>.beast2`, that names the runner's own standard package. No
+ * package is at hand here: east-node's tests execute those cases in memory. */
+
+/** Each runner, and the package its platform functions are in. */
+const RUNNER_PACKAGES = { "east-c": "east-c-std", "east-node": "@elaraai/east-node-std", "east-py": "east-py-std" };
+
+/** The environment variable a runner's tests give a case's directory in, for a
+ *  program that opens a file of the case. */
+const RUNNER_CASE_ENV = "EAST_RUNNER_CASE";
 
 /** What executing a case's unit must come to. How its inputs are read is the
  *  unit's own `decode`. */
@@ -157,11 +169,11 @@ function addPart(files: Map<string, Uint8Array>, dir: string, type: EastType, el
     return runs;
 }
 
-/** What a program emits when TypeScript runs it on `inputs`: elements, or
- *  `[key, value]` pairs for a dict's emit. */
-function emissionsOf(program: Program, inputs: unknown[], pairs: boolean): unknown[] {
+/** What a program emits when TypeScript runs it on `inputs`, with the platform
+ *  functions given: elements, or `[key, value]` pairs for a dict's emit. */
+function emissionsOf(program: Program, inputs: unknown[], pairs: boolean, platform: PlatformFunction[] = []): unknown[] {
     const emitted: unknown[] = [];
-    program.compile([])(...inputs, pairs
+    program.compile(platform)(...inputs, pairs
         ? (key: unknown, value: unknown) => { emitted.push([key, value]); return null; }
         : (value: unknown) => { emitted.push(value); return null; });
     return emitted;
@@ -1827,6 +1839,281 @@ describe("runner protocol corpus", () => {
             failed("steps-failed-first", "the first of two steps fails", [fail, emitWrites()], 1, err.eastMessage, err.location, ["failed.beast2", "writes/0.beast2"]);
             failed("steps-failed-middle", "the second of three steps fails", [emitWrites(), fail, sumWrites()], 2, err.eastMessage, err.location, ["failed.beast2", "added.beast2"]);
             failed("steps-none", "a unit whose steps are none", [], 0, "exec: a unit does at least one step, and its steps are none", [], []);
+        });
+    });
+
+    describe("a function from an input, on each runner", () => {
+        const Add = FunctionType([IntegerType], IntegerType);
+        const Adds = DictType(StringType, Add);
+        const Name = FunctionType([StringType], StringType);
+        const basename = East.platform("path_basename", [StringType], StringType);
+        /** What TypeScript runs a program with here, where no package is at
+         *  hand. */
+        const names = [basename.implement((path) => path.split("/").at(-1)!)];
+        /** What a program with no input returns, as the file that holds it. */
+        const returned = <T extends EastType>(type: T, program: { toIR(): Program }): Uint8Array => encodeBeast2For(type)(program.toIR().compile(names)() as never);
+        const adding = (n: bigint) => East.function([], Add, (_$) => East.function([IntegerType], IntegerType, (_$, x) => x.add(n)));
+        const add = (n: bigint): Uint8Array => returned(Add, adding(n));
+        /** The last part of a path, by the platform function. */
+        const nameOf = East.function([], Name, (_$) => East.function([StringType], StringType, (_$, path) => basename(path)));
+        const name = returned(Name, nameOf);
+        const run = (inputs: string[], output: UnitOutput): UnitStep => variant("run", { program: "program.beast2", inputs, output, decode: variant("lazy", null) });
+        /** A case that ends `ok`, of a unit over these files. One whose programs
+         *  call platform functions has a unit for each runner. */
+        const calling = (dir: string, title: string, work: UnitWork, files: [string, Uint8Array][], out: Map<string, Uint8Array>, options: { platforms?: boolean; absent?: string[] } = {}): void => {
+            const unit = (platforms: string[]): Uint8Array => encodeUnit({ work, platforms, threads: 1n, fetch: false, result: "result.beast2" });
+            const units: [string, Uint8Array][] = options.platforms
+                ? Object.entries(RUNNER_PACKAGES).map(([runner, name]) => [`unit.${runner}.beast2`, unit([name])])
+                : [["unit.beast2", unit([])]];
+            cases.push({
+                dir,
+                files: new Map([...files, ...units]),
+                expected: { name: title, outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: options.absent ?? [] },
+                unchanged: (work.type === "steps" ? work.value : [work]).map(() => []),
+            });
+        };
+
+        test("in each kind of value", () => {
+            const Row = StructType({ f: Add });
+            const Rows = DictType(StringType, Row);
+            const At = FunctionType([IntegerType, IntegerType], IntegerType);
+            const Higher = FunctionType([Add, IntegerType], IntegerType);
+            const files: [string, Uint8Array][] = [
+                ["itself.beast2", add(1n)],
+                ["array.beast2", returned(ArrayType(Add), East.function([], ArrayType(Add), ($) => { const f = $.const(adding(2n)); return [f()]; }))],
+                ["rows.beast2", returned(Rows, East.function([], Rows, ($) => { const f = $.const(adding(3n)); return new Map([["k", { f: f() }]]); }))],
+                ["option.beast2", returned(OptionType(Add), East.function([], OptionType(Add), ($) => { const f = $.const(adding(4n)); return some(f()); }))],
+                ["at.beast2", returned(At, East.function([], At, (_$) => East.function([IntegerType, IntegerType], IntegerType, (_$, x, i) => x.multiply(5n).add(i))))],
+                ["captures.beast2", returned(Add, East.function([], Add, ($) => {
+                    const f = $.const(adding(6n));
+                    const inner = $.const(f());
+                    return East.function([IntegerType], IntegerType, (_$, x) => inner(x).multiply(2n));
+                }))],
+                ["higher.beast2", returned(Higher, East.function([], Higher, (_$) => East.function([Add, IntegerType], IntegerType, (_$, f, x) => f(x).add(7n))))],
+            ];
+            const Answers = ArrayType(IntegerType);
+            const program = East.function([Add, ArrayType(Add), Rows, OptionType(Add), At, Add, Higher], Answers, ($, itself, array, rows, option, at, captures, higher) => {
+                const first = $.const(array.get(0n));
+                const row = $.const(rows.get("k"));
+                const held = $.const(option.unwrap("some"));
+                const xs = $.const([1n, 2n, 3n], Answers);
+                const called = $.const([itself(1n), first(1n), row.f(1n), held(1n), captures(1n), higher(itself, 1n)], Answers);
+                // Called by the program, and as a builtin's callback.
+                return called.concat(xs.map((_$, x) => itself(x))).concat(xs.map(at));
+            }).toIR();
+            const out = new Map<string, Uint8Array>();
+            addValue(out, "output.beast2", Answers, [2n, 3n, 4n, 5n, 14n, 9n, 2n, 3n, 4n, 5n, 11n, 17n]);
+            calling("function-input", "a program calls a function from an input, in each kind of value", run(files.map(([path]) => path), variant("value", "output.beast2")), [["program.beast2", encodeEastIR(program)], ...files], out);
+        });
+
+        test("in a fold's zero and parts, and in the rows of a merge's parts", () => {
+            // The one that answers more is kept, so each fold calls both.
+            const greater = East.function([Add, Add], Add, ($, held, next) => {
+                $.if(held(0n).greaterThan(next(0n)), ($) => {
+                    $.return(held);
+                });
+                return next;
+            });
+            const merge = East.function([StringType, Add, Add], Add, ($, _key, held, next) => {
+                const more = $.const(greater);
+                return more(held, next);
+            }).toIR();
+            const most = add(9n);
+            const folded = new Map<string, Uint8Array>();
+            addValue(folded, "folded.beast2", Add, decodeBeast2For(Add)(most));
+            const parts: [string, Uint8Array][] = [["part-0.beast2", most], ["part-1.beast2", add(4n)]];
+            calling("function-fold", "a fold whose zero and parts are functions, which it calls", variant("merge", { parts: parts.map(([path]) => path), range: none, output: variant("fold", { path: "folded.beast2", zero: "zero.beast2", combine: "combine.beast2" }) }),
+                [["combine.beast2", encodeEastIR(greater.toIR())], ["zero.beast2", add(1n)], ...parts], folded);
+
+            const emitOf = (n: bigint, other: string): Program => East.function([FunctionType([StringType, Add], NullType)], NullType, ($, emit) => {
+                const f = $.const(adding(n));
+                $(emit("k", f()));
+                $(emit(other, f()));
+            }).toIR();
+            const [first, second] = [emitOf(9n, "a"), emitOf(4n, "z")];
+            const staged = new Map<string, Uint8Array>();
+            for (const [dir, program] of [["a", first], ["b", second]] as const) addPart(staged, dir, Adds, emissionsOf(program, [], true), { sourceMap: program.source_map });
+            const merged = new Map<string, Uint8Array>();
+            addMerged(merged, "out/0.beast2", Adds, ["a", "b"].map((dir) => manifestSource(staged, `${dir}/0.beast2`)), { merge: merge.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown, sourceMap: first.source_map });
+            calling("function-merge", "a merge of parts whose rows hold functions, which it calls", variant("merge", { parts: ["a/0.beast2", "b/0.beast2"], range: none, output: variant("dict", { dir: "out", merge: some("merge.beast2") }) }),
+                [["merge.beast2", encodeEastIR(merge)], ...staged], merged);
+        });
+
+        test("in rows emitted into a Dict, folded as the program ends, and as it runs", () => {
+            // A run closes once it is full, inside `emit`, and a key emitted
+            // twice within it is folded there: past the element cap the merge
+            // calls the rows' functions while the program runs.
+            const Row = StructType({ f: Add, n: IntegerType });
+            const Rows = DictType(IntegerType, Row);
+            const merge = East.function([IntegerType, Row, Row], Row, (_$, _key, held, next) => ({ f: held.f, n: held.f(held.n).add(next.f(next.n)) })).toIR();
+            for (const [dir, title, rows] of [
+                ["function-emitted", "a program emits a function from an input, a key twice: the merge calls it", 10n],
+                ["function-emitted-full-run", "a program emits a function from an input past a full run, a key twice: the merge calls it", BigInt(RUN_MAX_COUNT) + 10n],
+            ] as const) {
+                const program = East.function([Add, FunctionType([IntegerType, Row], NullType)], NullType, ($, f, emit) => {
+                    $(emit(-1n, { f, n: 1n }));
+                    $(emit(-1n, { f, n: 2n }));
+                    $.for(East.Array.range(0n, rows), ($, i) => {
+                        $(emit(i, { f, n: i }));
+                    });
+                }).toIR();
+                const out = new Map<string, Uint8Array>();
+                addPart(out, "out", Rows, emissionsOf(program, [decodeBeast2For(Add)(add(40n))], true), { merge: merge.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown, sourceMap: program.source_map });
+                const [entry] = decodeCollectionManifest(out.get("out/0.beast2")!).entries;
+                assert.equal(decodeBeast2For(Rows)(out.get(`out/0.beast2.segments/${entry!.hash}.beast2`)!).get(-1n)!.n, 83n, "(1 + 40) + (2 + 40)");
+                calling(dir, title, run(["f.beast2"], variant("dict", { dir: "out", merge: some("merge.beast2") })),
+                    [["program.beast2", encodeEastIR(program)], ["merge.beast2", encodeEastIR(merge)], ["f.beast2", add(40n)]], out, { absent: ["out/1.beast2", "out.runs/0-0.beast2"] });
+            }
+        });
+
+        test("in a patch's change, before a run and after one", () => {
+            const Base = DictType(StringType, IntegerType);
+            const Held = OptionType(IntegerType);
+            const fold = East.function([StringType, Held, Add], Held, (_$, _key, held, f) => some(f(held.unwrap("some")))).toIR();
+            const program = East.function([Add], IntegerType, (_$, f) => f(1n)).toIR();
+            const staged = new Map<string, Uint8Array>();
+            addManifest(staged, "base.beast2", Base, new SortedMap([["k", 1n]], compareFor(StringType)).entries());
+            const change = returned(Adds, East.function([], Adds, ($) => { const f = $.const(adding(41n)); return new Map([["k", f()]]); }));
+            const patch = (output: string): UnitStep => variant("patch", { jobs: [{ base: "base.beast2", ops: variant("file", "change.beast2"), fold: some("fold.beast2"), output }] });
+            const out = new Map<string, Uint8Array>();
+            for (const path of ["before.beast2", "after.beast2"]) {
+                const written = new Map<string, Uint8Array>();
+                addManifest(written, path, Base, new SortedMap([["k", 42n]], compareFor(StringType)).entries());
+                const manifest = decodeCollectionManifest(written.get(path)!);
+                for (const file of [path, ...manifest.entries.map((entry) => `${path}.segments/${entry.hash}.beast2`)]) out.set(file, written.get(file)!);
+            }
+            addValue(out, "output.beast2", IntegerType, 6n);
+            calling("function-patch", "a patch whose change holds a function, which its fold calls, before a run and after it", variant("steps", [patch("before.beast2"), run(["f.beast2"], variant("value", "output.beast2")), patch("after.beast2")]),
+                [["fold.beast2", encodeEastIR(fold)], ["program.beast2", encodeEastIR(program)], ["f.beast2", add(5n)], ["change.beast2", change], ...staged], out);
+        });
+
+        // Programs that call platform functions, whose words for one that is
+        // not there differ from runner to runner: each says "refused" for it.
+        const Said = StructType({ computed: ArrayType(IntegerType), said: ArrayType(StringType) });
+        /** What a function says of a path. */
+        const said = East.function([Name], StringType, ($, f) => {
+            const said = $.let("refused");
+            $.try(($) => {
+                $.assign(said, f("in/it"));
+            }).catch((_$) => { /* it stays "refused" */ });
+            return said;
+        });
+        /** A function that the program reads itself, in its body. */
+        const reads = <R extends EastType>($: BlockBuilder<R>) => {
+            const bytes = $.const(name, BlobType);
+            return $.const(bytes.decodeBeast(Name, "v2"));
+        };
+
+        test("beside the platform functions that its program calls", () => {
+            const Asks = FunctionType([Name, StringType], StringType);
+            const asks = returned(Asks, East.function([], Asks, (_$) => East.function([Name, StringType], StringType, (_$, f, path) => f(path))));
+            const program = East.function([Add, Name, ArrayType(Name)], Said, ($, add, f, array) => {
+                const saidBy = $.const(said);
+                const mine = $.const(nameOf);
+                const itsOwn = $.const(mine());
+                const words = $.const([basename("in/program"), saidBy(itsOwn), saidBy(f), saidBy(array.get(0n))], ArrayType(StringType));
+                $(words.append(array.map((_$, f) => saidBy(f))));
+                const read = reads($);
+                $(words.pushLast(saidBy(read)));
+                // One that it reads can call a function that the program lends it.
+                const bytes = $.const(asks, BlobType);
+                const ask = $.const(bytes.decodeBeast(Asks, "v2"));
+                $(words.pushLast(ask(itsOwn, "in/lent")));
+                return { computed: [add(1n)], said: words };
+            }).toIR();
+            const files: [string, Uint8Array][] = [
+                ["add.beast2", add(1n)],
+                ["name.beast2", name],
+                ["array.beast2", returned(ArrayType(Name), East.function([], ArrayType(Name), ($) => { const f = $.const(nameOf); return [f()]; }))],
+            ];
+            const out = new Map<string, Uint8Array>();
+            addValue(out, "output.beast2", Said, { computed: [2n], said: ["program", "it", "refused", "refused", "refused", "refused", "lent"] });
+            calling("function-platform", "a program calls platform functions, functions from its inputs, and functions that it reads itself, one of which it lends its own", run(files.map(([path]) => path), variant("value", "output.beast2")),
+                [["program.beast2", encodeEastIR(program)], ...files], out, { platforms: true });
+        });
+
+        test("in rows emitted past a full run, beside the platform functions that the program and the merge call", () => {
+            const Row = StructType({ f: OptionType(Name), said: StringType });
+            const Rows = DictType(IntegerType, Row);
+            const merge = East.function([IntegerType, Row, Row], Row, ($, _key, held, next) => {
+                const saidBy = $.const(said);
+                return { f: none, said: East.str`${basename("in/merge")}, ${saidBy(held.f.unwrap("some"))}, ${saidBy(next.f.unwrap("some"))}` };
+            }).toIR();
+            const program = East.function([Name, FunctionType([IntegerType, Row], NullType)], NullType, ($, f, emit) => {
+                $(emit(-1n, { f: some(f), said: "" }));
+                $(emit(-1n, { f: some(f), said: "" }));
+                $.for(East.Array.range(0n, BigInt(RUN_MAX_COUNT) + 10n), ($, i) => {
+                    $(emit(i, { f: none, said: "" }));
+                });
+                const saidBy = $.const(said);
+                const read = reads($);
+                $(emit(-2n, { f: none, said: East.str`${saidBy(read)}, ${basename("in/program")}` }));
+            }).toIR();
+            const out = new Map<string, Uint8Array>();
+            addPart(out, "out", Rows, emissionsOf(program, [decodeBeast2For(Name)(name)], true, names), { merge: merge.compile(names) as (key: unknown, acc: unknown, value: unknown) => unknown, sourceMap: program.source_map });
+            const [entry] = decodeCollectionManifest(out.get("out/0.beast2")!).entries;
+            const rows = decodeBeast2For(Rows)(out.get(`out/0.beast2.segments/${entry!.hash}.beast2`)!);
+            assert.deepEqual([rows.get(-2n)!.said, rows.get(-1n)!.said], ["refused, program", "merge, refused, refused"]);
+            calling("function-platform-emitted", "a program emits a function from an input past a full run, a key twice, and then calls one that it reads itself", run(["name.beast2"], variant("dict", { dir: "out", merge: some("merge.beast2") })),
+                [["program.beast2", encodeEastIR(program)], ["merge.beast2", encodeEastIR(merge)], ["name.beast2", name]], out, { platforms: true, absent: ["out/1.beast2", "out.runs/0-0.beast2"] });
+        });
+
+        test("in a file that the program opens", () => {
+            const Row = StructType({ add: Add, name: Name });
+            const Rows = DictType(StringType, Row);
+            const environment = East.platform("env_get", [StringType], OptionType(StringType));
+            const openBeast = East.genericPlatform("fs_open_beast", ["T"], [StringType], "T");
+            const program = East.function([], Said, ($) => {
+                const saidBy = $.const(said);
+                const at = $.const(environment(RUNNER_CASE_ENV));
+                const rows = $.const(openBeast([Rows], East.str`${at.unwrap("some")}/opened.beast2`));
+                const row = $.const(rows.get("k"));
+                const words = $.const([saidBy(row.name)], ArrayType(StringType));
+                const read = reads($);
+                $(words.pushLast(saidBy(read)));
+                $(words.pushLast(basename("in/program")));
+                return { computed: [row.add(1n)], said: words };
+            }).toIR();
+            const opened = returned(Rows, East.function([], Rows, ($) => {
+                const add = $.const(adding(41n));
+                const name = $.const(nameOf);
+                return new Map([["k", { add: add(), name: name() }]]);
+            }));
+            const out = new Map<string, Uint8Array>();
+            addValue(out, "output.beast2", Said, { computed: [42n], said: ["refused", "refused", "program"] });
+            calling("function-file-opened", "a program calls the functions in a file that it opens, and then one that it reads itself", run([], variant("value", "output.beast2")),
+                [["program.beast2", encodeEastIR(program)], ["opened.beast2", opened]], out, { platforms: true });
+        });
+
+        test("beside a program that reads JSON and CSV", () => {
+            const Row = StructType({ n: IntegerType });
+            const jsonValue = East.genericPlatform("json_value_text", ["T"], [StringType, StringType], "T");
+            const csvOpen = East.genericPlatform("csv_open_text", ["T"], [StringType, CsvParseConfigType], StringType);
+            const csvNext = East.genericPlatform("csv_next", ["T"], [StringType], "T");
+            const csvClose = East.platform("csv_close", [StringType], NullType);
+            const program = East.function([Name], Said, ($, f) => {
+                const saidBy = $.const(said);
+                const words = $.const([saidBy(f)], ArrayType(StringType));
+                const json = $.const(jsonValue([Row], `{"n":"7"}`, ""));
+                const afterJson = reads($);
+                $(words.pushLast(saidBy(afterJson)));
+                $(words.pushLast(basename("in/json")));
+                const config = $.const({
+                    delimiter: none, quoteChar: none, escapeChar: none, newline: none, hasHeader: none, nullStrings: none,
+                    skipEmptyLines: none, skipShortRows: none, trimFields: none, columnMapping: none, strict: none, defaults: none,
+                }, CsvParseConfigType);
+                const rows = $.const(csvOpen([Row], "n\r\n8\r\n", config));
+                const csv = $.const(csvNext([Row], rows));
+                $(csvClose(rows));
+                const afterCsv = reads($);
+                $(words.pushLast(saidBy(afterCsv)));
+                $(words.pushLast(basename("in/csv")));
+                return { computed: [json.n, csv.n], said: words };
+            }).toIR();
+            const out = new Map<string, Uint8Array>();
+            addValue(out, "output.beast2", Said, { computed: [7n, 8n], said: ["refused", "refused", "json", "refused", "csv"] });
+            calling("function-readers", "a program reads JSON and CSV, and after each calls a function that it reads itself", run(["name.beast2"], variant("value", "output.beast2")),
+                [["program.beast2", encodeEastIR(program)], ["name.beast2", name]], out, { platforms: true });
         });
     });
 
@@ -4154,8 +4441,10 @@ describe("runner protocol corpus", () => {
             const printOutcome = printFor(UnitOutcomeType);
             let fetching = 0;
             for (const c of cases) {
+                const bytes = c.files.get("unit.beast2");
+                if (bytes === undefined) continue; // a unit for each runner, naming its package
                 const io = new AskedIO(c.files);
-                const unit = decodeBeast2For(UnitType)(c.files.get("unit.beast2")!);
+                const unit = decodeBeast2For(UnitType)(bytes);
                 const result = await executeUnit(unit, io, {
                     platforms: (name) => { throw new Error(`the corpus names no platform package, not ${name}`); },
                 });
