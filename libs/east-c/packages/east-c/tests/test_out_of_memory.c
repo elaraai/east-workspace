@@ -15,6 +15,9 @@
  * the value's one encoding, or nothing. e3 names data by its bytes, so the
  * same value in other bytes would be other data.
  *
+ * And a patch that runs out of memory never calls another function the same:
+ * a change would be dropped, or written over somebody else's (#2165).
+ *
  * The allocations are refused through the linker's --wrap of the allocators
  * (CMakeLists.txt), so this gate builds where the GNU linker does. Run under
  * ASan/LSan it also holds every failure path to what it allocated.
@@ -501,6 +504,64 @@ static void sweep_encoders(void)
     east_type_release(row);
 }
 
+/* ----- patches ------------------------------------------------------------ */
+
+#define INTEGER "{\"type\":\"Integer\",\"value\":null}"
+/* () => n */
+#define PROGRAM(n)                                                                                 \
+    "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],"  \
+    "\"output\":" INTEGER "}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{"       \
+    "\"type\":\"Value\",\"value\":{\"type\":" INTEGER                                              \
+    ",\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"" n "\"}}}}}"
+
+static EastValue *function_of(const char *program)
+{
+    EastCompiledFn *fn = calloc(1, sizeof(EastCompiledFn));
+    fn->source_ir = east_json_decode(program, east_ir_type);
+    fn->captures = env_new(NULL);
+    CHECK(fn->source_ir != NULL, "a function's program does not decode");
+    return east_function_value(fn);
+}
+
+/* A patch made against a row of another function is refused, whichever
+ * allocation is. Each run has a type of its own, since what a type holds is
+ * found out once. */
+static void sweep_patch(void)
+{
+    EastValue *held = function_of(PROGRAM("1")), *other = function_of(PROGRAM("2"));
+    EastType *rule = east_function_type(NULL, 0, INT);
+    at_least = 1;
+    bool done = false;
+    for (long k = 0; !done && k < 1000; k++) {
+        char field[32];
+        snprintf(field, sizeof field, "rule_%ld", k);
+        const char *name = field;
+        EastType *row = east_struct_type(&name, &rule, 1);
+        EastValue *base = east_struct_new(&name, &held, 1, row);
+        EastValue *before = east_struct_new(&name, &other, 1, row);
+        EastValue *both = east_struct_new((const char *[]){"before", "after"},
+                                          (EastValue *[]){before, before}, 2, NULL);
+        EastValue *patch = east_variant_new("replace", both, NULL);
+        refused = false;
+        countdown = k;
+        EastValue *written = east_patch_apply(row, base, patch);
+        countdown = -1;
+        CHECK(!written, "allocation %ld refused: a patch is written over another function", k + 1);
+        done = !refused;
+        free(east_builtin_get_error());
+        if (written) east_value_release(written);
+        east_value_release(patch);
+        east_value_release(both);
+        east_value_release(before);
+        east_value_release(base);
+        east_type_release(row);
+    }
+    CHECK(done, "a patch always had one more allocation to refuse");
+    east_type_release(rule);
+    east_value_release(held);
+    east_value_release(other);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -556,6 +617,7 @@ int main(void)
     }
 
     sweep_encoders();
+    sweep_patch();
 
     platform_registry_release(platform);
     builtin_registry_free(builtins);

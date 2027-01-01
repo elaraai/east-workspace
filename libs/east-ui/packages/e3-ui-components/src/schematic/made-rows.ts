@@ -11,7 +11,7 @@
  *
  * - **Each row made once.** What a maker made of a row is kept by the row's
  *   key while the row reads again as it was — the same object, or one East
- *   holds equal (`equalFor`), as a window into finer cells decodes it — so a
+ *   holds unchanged (`unchangedFor`), as a window into finer cells decodes it — so a
  *   window over rows another window made, a zoom into finer cells, which
  *   searches anew, or a pan back makes only the rows it adds, and the rows it
  *   made before are the same stored rows, which the drawing keeps. Past
@@ -25,7 +25,7 @@
  * @packageDocumentation
  */
 
-import { ArrayType, SortedMap, StringType, StructType, compareFor, encodeBeast2For, equalFor, fromEastTypeValue, type StructType as StructTypeOf } from "@elaraai/east";
+import { ArrayType, SortedMap, StringType, StructType, compareFor, encodeBeast2For, fromEastTypeValue, unchangedFor, type StructType as StructTypeOf } from "@elaraai/east";
 import { SCHEMATIC_WINDOW_READ_ROWS } from "@elaraai/e3-ui/internal";
 
 const compareString = compareFor(StringType);
@@ -176,7 +176,7 @@ export class RowMaking {
     private equalOf(maker: RowMaker): RowEqual {
         let equal = this.equals.get(maker);
         if (equal === undefined) {
-            equal = equalFor(fromEastTypeValue(maker.rowType)) as RowEqual;
+            equal = unchangedFor(fromEastTypeValue(maker.rowType)) as RowEqual;
             this.equals.set(maker, equal);
         }
         return equal;

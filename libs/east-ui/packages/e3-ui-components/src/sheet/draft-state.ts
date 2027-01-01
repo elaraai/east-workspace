@@ -10,7 +10,7 @@
  *
  * @packageDocumentation
  */
-import { equalFor, none, variant, type EastType } from "@elaraai/east";
+import { none, unchangedFor, variant, type EastType } from "@elaraai/east";
 import { CLEAN_DRAFT, baselineOf, conflictMarks, presentDraft, type DraftPresentation as EntryPresentation } from "@elaraai/east-ui-components/internal";
 import { type BatchReadiness } from "@elaraai/east-ui-components";
 import type { SheetConflictCells } from "./conflict-cells.js";
@@ -107,10 +107,10 @@ export function draftPresentation(session: SheetTransactions, type: EastType, fi
  */
 export function draftChanges(type: EastType): (before: unknown, current: unknown) => number {
     if (type.type !== "Struct") {
-        const equal = equalFor(type);
+        const equal = unchangedFor(type);
         return (before, current) => (equal(before, current) ? 0 : 1);
     }
-    const fields = Object.entries(type.fields).map(([name, field]) => ({ name, equal: equalFor(field) }));
+    const fields = Object.entries(type.fields).map(([name, field]) => ({ name, equal: unchangedFor(field) }));
     return (before, current) => {
         const was = before as Record<string, unknown>;
         const now = current as Record<string, unknown>;

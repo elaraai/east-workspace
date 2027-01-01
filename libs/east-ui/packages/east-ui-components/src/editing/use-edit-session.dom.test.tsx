@@ -15,6 +15,8 @@ import { registerSettledSources } from "../platform/settled-source.js";
 import { initializeStore } from "../platform/state-runtime.js";
 import { UIStore } from "../platform/state-store.js";
 import { autosaveChoiceKey, autosaveChoiceOf } from "./autosave-choice.js";
+import { liftDraft } from "./draft.js";
+import { Ruled, ruled } from "./functions.test-utils.js";
 import { useEditSession, type EditingValue, type EditSource } from "./use-edit-session.js";
 
 afterEach(cleanup);
@@ -57,6 +59,18 @@ test("an entry's place among the collection's rows, and its original version, ar
     expect(b.wire).toEqual({ key: "b", end: 2n });
     expect(b.draft).toEqual({ id: variant("value", "b"), end: variant("value", 2n) });
     expect(hook.result.current.available).toBe(true);
+});
+
+test("a collection tells a draft with another function from the one it began from, and not one with the same function made again (#2165)", () => {
+    initializeStore(new UIStore());
+    const RuledDraft = Editing.Types.Draft(Ruled);
+    const editing: EditingValue = {
+        ...editingOf(true), sourceId: "rules", entryType: toEastTypeValue(Ruled), draftType: toEastTypeValue(RuledDraft),
+        snapshot: some(encodeBeast2For(DictType(StringType, Ruled))(new Map())),
+    };
+    const hook = renderHook(() => useEditSession<Bar>(editing, undefined, [], [], "rules", { idOf }));
+    const draft = (n: bigint) => some(liftDraft(RuledDraft, ruled(n)));
+    expect([2n, 1n].map((n) => hook.result.current.codecs.draftEqual(draft(1n), draft(n)))).toEqual([false, true]);
 });
 
 test("a gesture on a row the collection draws begins from the entry its window read with the row — never a read at the revision now, which is on its way while the row's page is read again (#1599)", () => {

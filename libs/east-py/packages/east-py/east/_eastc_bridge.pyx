@@ -658,8 +658,14 @@ cdef object _c_value_to_py_impl(_eastc.EastValue *val, _eastc.EastType *c_type, 
         return _tensors().c_matrix_to_py(<uintptr_t>val, <uintptr_t>c_type)
 
     elif kind == _eastc.EAST_TYPE_RECURSIVE:
-        # Resolve through recursive wrapper — value tree is finite so no loop
-        return _c_value_to_py_impl(val, c_type.data.recursive.node, alias_map)
+        # Resolve through recursive wrapper — value tree is finite so no loop.
+        # Each is read once: one that names a child twice at every level has
+        # two to the power of its levels paths to the last.
+        key = (<uintptr_t>val, <uintptr_t>c_type)
+        cached = alias_map.get(key)
+        if cached is None:
+            cached = alias_map[key] = _c_value_to_py_impl(val, c_type.data.recursive.node, alias_map)
+        return cached
 
     elif kind == _eastc.EAST_TYPE_FUNCTION or kind == _eastc.EAST_TYPE_ASYNC_FUNCTION:
         return _c_function_to_py(val, c_type, alias_map)
@@ -1193,6 +1199,7 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
     # Resolve recursive wrappers up front so the proxy kind-guards below
     # compare against the structural kind, not EAST_TYPE_RECURSIVE.
     cdef _eastc.EastTypeKind kind = c_type.kind
+    cdef bint recursive = kind == _eastc.EAST_TYPE_RECURSIVE
     while kind == _eastc.EAST_TYPE_RECURSIVE and c_type.data.recursive.node != NULL:
         c_type = c_type.data.recursive.node
         kind = c_type.kind
@@ -1239,10 +1246,19 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
         return result
 
     # For mutable types (Array, Set, Dict, Ref), check identity map: what was
-    # made of this container at this type. A type has one address, but for the
-    # type of IR, which has another where it is read back from bytes. So every
-    # address is asked first, and the types compared only where none is this one
-    if kind in (_eastc.EAST_TYPE_ARRAY, _eastc.EAST_TYPE_SET, _eastc.EAST_TYPE_DICT, _eastc.EAST_TYPE_REF):
+    # made of this container at this type. So too for a Struct or a Variant of a
+    # recursive type: one that names a child twice at every level has two to the
+    # power of its levels paths to the last. Of those only an EastStruct or an
+    # EastVariant, which python refuses to change: a sequence may give one plain
+    # dict for every row, filled again for each
+    cdef bint remembered = (
+        kind in (_eastc.EAST_TYPE_ARRAY, _eastc.EAST_TYPE_SET, _eastc.EAST_TYPE_DICT, _eastc.EAST_TYPE_REF)
+        or (recursive and (PyObject_TypeCheck(val, <PyTypeObject*>EastStruct)
+                           or PyObject_TypeCheck(val, <PyTypeObject*>EastVariant))))
+    # A type has one address, but for the type of IR, which has another where it
+    # is read back from bytes. So every address is asked first, and the types
+    # compared only where none is this one
+    if remembered:
         first = identity_map.get(id(val))
         held = first
         while held is not None and held.c_type != c_type:
@@ -1297,11 +1313,12 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
     elif kind == _eastc.EAST_TYPE_DICT:
         return _remember(val, c_type, _py_dict_to_c(val, c_type, identity_map), identity_map)
 
-    elif kind == _eastc.EAST_TYPE_STRUCT:
-        return _py_struct_to_c(val, c_type, identity_map)
-
-    elif kind == _eastc.EAST_TYPE_VARIANT:
-        return _py_variant_to_c(val, c_type, identity_map)
+    elif kind == _eastc.EAST_TYPE_STRUCT or kind == _eastc.EAST_TYPE_VARIANT:
+        if kind == _eastc.EAST_TYPE_STRUCT:
+            result = _py_struct_to_c(val, c_type, identity_map)
+        else:
+            result = _py_variant_to_c(val, c_type, identity_map)
+        return _remember(val, c_type, result, identity_map) if remembered else result
 
     elif kind == _eastc.EAST_TYPE_REF:
         return _remember(val, c_type, _py_ref_to_c(val, c_type, identity_map), identity_map)

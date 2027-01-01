@@ -29,14 +29,7 @@ EastValue *beast2_decode_value(const uint8_t *data, size_t len, size_t *offset, 
 {
     if (ctx->depth >= BEAST2_MAX_DEPTH) return beast2_too_deep();
     ctx->depth++;
-    /* Function subtrees never decode frozen: the IR is stamped in place
-     * before compiling, and captured values stay mutable (a closure owns its
-     * own state). */
-    bool was_frozen = ctx->frozen;
-    if (type && (type->kind == EAST_TYPE_FUNCTION || type->kind == EAST_TYPE_ASYNC_FUNCTION))
-        ctx->frozen = false;
     EastValue *result = beast2_decode_value_inner(data, len, offset, type, ctx);
-    ctx->frozen = was_frozen;
     ctx->depth--;
     return result;
 }
@@ -57,7 +50,8 @@ static EastValue *beast2_decode_function(const uint8_t *data, size_t len, size_t
     EastValue *ir_value = beast2_decode_value(data, len, offset, east_ir_type, ctx);
     if (!ir_value) return NULL;
     return b2_decode_closure(ir_value, async, data, len, offset, beast2_read_capture, ctx,
-                             ctx->source_map, "beast2: out of memory binding a closure's capture");
+                             ctx->frozen, ctx->source_map,
+                             "beast2: out of memory binding a closure's capture");
 }
 
 static EastValue *beast2_decode_value_inner(const uint8_t *data, size_t len, size_t *offset,

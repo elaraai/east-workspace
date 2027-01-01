@@ -158,14 +158,15 @@ describe("walkPatch: primitives", () => {
 // ============================================================================
 
 describe("walkPatch: Function types", () => {
-    test("Function: diffFor always emits unchanged → walker sees no leaves", () => {
-        // East functions are opaque — `diffFor` returns unchanged regardless,
-        // so the walker has nothing to emit.
+    test("Function: another function is one leaf, replaced whole; the same one is none", () => {
         const T = FunctionType([IntegerType], IntegerType);
         const f1 = (x: bigint) => x + 1n;
         const f2 = (x: bigint) => x + 2n;
         const c = capture(T, f1, f2);
-        assert.equal(c.leaves.length, 0);
+        assert.equal(c.leaves.length, 1);
+        assert.equal(c.leaves[0]!.op, "update");
+        assert.equal(c.leaves[0]!.after, f2);
+        assert.equal(capture(T, f1, f1).leaves.length, 0);
     });
 });
 

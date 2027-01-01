@@ -14,7 +14,7 @@
  * @packageDocumentation
  */
 
-import { NullType, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
+import { NullType, decodeBeast2For, encodeBeast2For, fromEastTypeValue, isTypeEqual, unchangedFor, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import type { Sheet } from "@elaraai/e3-ui/internal";
 import type { SheetColumnMeta } from "../model.js";
@@ -59,7 +59,7 @@ export interface ActionCase {
     readonly encode: (value: unknown) => Uint8Array;
     /** Its value, decoded. */
     readonly decode: (bytes: Uint8Array) => unknown;
-    /** Whether two of its values, decoded, are the same: East's equality at its type. */
+    /** Whether two of its values, decoded, are the same: as a patch asks it, at its type. */
     readonly equal: (a: unknown, b: unknown) => boolean;
 }
 
@@ -110,7 +110,7 @@ export function actionColumnOf(meta: SheetColumnMeta | undefined): ActionColumn 
         const isNull = isTypeEqual(valueType, NullType);
         const encode = isNull ? () => NULL_BYTES : (encodeBeast2For(valueType) as (value: unknown) => Uint8Array);
         const decode = decodeBeast2For(valueType) as (bytes: Uint8Array) => unknown;
-        const equal = equalFor(valueType) as (a: unknown, b: unknown) => boolean;
+        const equal = unchangedFor(valueType) as (a: unknown, b: unknown) => boolean;
         return {
             name: c.case,
             label: c.label,

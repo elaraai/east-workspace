@@ -37,7 +37,7 @@
  *
  * @packageDocumentation
  */
-import { ArrayType, BlobType, ConflictError, DictType, East, EastTypeType, OptionType, StringType, StructType, applyFor, decodeBeast2For, diffFor, encodeBeast2For, equalFor, none, parseFor, pathFromString, printFor, some, toEastTypeValue, variant, type EastType, type PatchPath, type ValueTypeOf, type option } from "@elaraai/east";
+import { ArrayType, BlobType, ConflictError, DictType, East, EastTypeType, OptionType, StringType, StructType, applyFor, decodeBeast2For, diffFor, encodeBeast2For, equalFor, none, parseFor, pathFromString, printFor, some, toEastTypeValue, unchangedFor, variant, type EastType, type PatchPath, type ValueTypeOf, type option } from "@elaraai/east";
 import {
     applyEditing, EditingAppliedTypeFor, EditingApplyResultType, EditingBaseTypeFor, EditingChangeSetTypeFor,
     EditingChangeTypeFor, EditingPlacementType, EditingIssueType, EditingOriginType, EditingPatchEventTypeWith,
@@ -930,8 +930,8 @@ export class EditSession<W> {
         const idField = binding.idField;
         this.compileTransform = keyType !== undefined ? () => transformOver(entry, keyType, undefined)
             : idField === undefined ? undefined : () => transformOver(entry, undefined, idField);
-        this.draftEqual = equalFor(toEastTypeValue(OptionType(draft)));
-        this.domainEqual = equalFor(toEastTypeValue(OptionType(entry)));
+        this.draftEqual = unchangedFor(toEastTypeValue(OptionType(draft)));
+        this.domainEqual = unchangedFor(toEastTypeValue(OptionType(entry)));
         this.draftDiff = diffFor(toEastTypeValue(OptionType(draft)));
         this.domainDiff = diffFor(toEastTypeValue(OptionType(entry)));
         this.domainApply = applyFor(toEastTypeValue(OptionType(entry)));
@@ -948,7 +948,7 @@ export class EditSession<W> {
         const encodeBase = encodeBeast2For(baseType) as (value: Base) => Uint8Array;
         const decodeBase = decodeBeast2For(baseType) as (bytes: Uint8Array) => Base;
         this.cloneBase = value => decodeBase(encodeBase(value));
-        this.baseEqual = equalFor(baseType) as (a: Base, b: Base) => boolean;
+        this.baseEqual = unchangedFor(baseType) as (a: Base, b: Base) => boolean;
         this.encodeCollection = encodeBeast2For(keyType !== undefined ? DictType(keyType, entry) : ArrayType(entry)) as (value: unknown) => Uint8Array;
         this.encodeEntry = encodeBeast2For(entry) as (value: unknown) => Uint8Array;
         this.merger = new EntryMerger(binding.draftType);

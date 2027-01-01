@@ -20,7 +20,7 @@
 import { toEastTypeValue, type EastTypeValue } from "../type_of_type.js";
 import type { EastType } from "../types.js";
 import { isVariant } from "../containers/variant.js";
-import { equalFor } from "../comparison.js";
+import { equalFor, unchangedFor } from "../comparison.js";
 import { printFor } from "../serialization/east.js";
 import {
   type PatchPath,
@@ -66,7 +66,7 @@ function walk(t: EastTypeValue, base: any, patch: any, path: PatchPath, out: Pat
   if (!patch || patch.type === "unchanged") return;
 
   if (patch.type === "replace") {
-    if (!equalFor(t)(base, patch.value.before)) {
+    if (!unchangedFor(t)(base, patch.value.before)) {
       out.push({ path, op: "replace", expected: patch.value.before, actual: base });
     }
     return;
@@ -95,7 +95,7 @@ function walkStruct(t: EastTypeValue, base: any, sub: any, path: PatchPath, out:
 
 function walkArray(t: EastTypeValue, base: any[], ops: any[], path: PatchPath, out: PatchConflict[]): void {
   const elemT = t.value as EastTypeValue;
-  const elemEqual = equalFor(elemT);
+  const elemEqual = unchangedFor(elemT);
   // Track the running offset so subsequent ops see the right destination
   // index — same as applyFor's logic. We don't actually mutate `base`.
   let runningOffset = 0;
@@ -132,7 +132,7 @@ function walkDict(t: EastTypeValue, base: any, ops: any, path: PatchPath, out: P
   const keyT = dictTypes.key;
   const valueT = dictTypes.value;
   const keyPrint = printFor(keyT);
-  const valueEqual = equalFor(valueT);
+  const valueEqual = unchangedFor(valueT);
   const has = (k: any): boolean => base instanceof Map ? base.has(k) : (base != null && k in base);
   const get = (k: any): any => base instanceof Map ? base.get(k) : base?.[k];
   // ops is a SortedMap or Map iterating [key, op] pairs.

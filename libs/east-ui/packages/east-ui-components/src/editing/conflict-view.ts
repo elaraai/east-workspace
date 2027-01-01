@@ -11,6 +11,7 @@
  * absence said in words. Where two of the three — Yours, Theirs and what both
  * began from — would read the same — numbers alike to the digits shown, dates
  * alike to the day — all three are written in full, so they read apart. A
+ * function has no fuller form than its type, so two of them read alike. A
  * range written in full writes its date once where it falls in one day, and a
  * moment, its two ends the same, once.
  *
@@ -30,7 +31,7 @@
  *
  * @packageDocumentation
  */
-import { DateTimeType, StringType, equalFor, parseFor, printFor, toEastTypeValue, type EastType, type PatchPath, type option, type variant } from "@elaraai/east";
+import { DateTimeType, StringType, equalFor, parseFor, printFor, toEastTypeValue, unchangedFor, type EastType, type PatchPath, type option, type variant } from "@elaraai/east";
 import { isDraftField } from "./merge.js";
 import { sentenceOf, type EditingWords } from "./messages.js";
 import type { ConflictRange } from "./session.js";
@@ -369,7 +370,7 @@ function entryView(draftType: EastType, conflict: ConflictValues, words: Editing
         : removedHere ? [entryFields(draftType, conflict.source), entryFields(draftType, conflict.was)]
             : addedByBoth ? [entryFields(draftType, conflict.draft), entryFields(draftType, conflict.source)] : [undefined, undefined];
     if (a === undefined || b === undefined) return undefined;
-    const changed = Object.keys(a.types).filter((name) => !(name in b.types) || !equalFor(toEastTypeValue(a.types[name]!))(a.held[name], b.held[name]));
+    const changed = Object.keys(a.types).filter((name) => !(name in b.types) || !unchangedFor(toEastTypeValue(a.types[name]!))(a.held[name], b.held[name]));
     if (changed.length === 0) return undefined;
     // Each field read on both sides: one whose two readings are alike is written in full in both, so they read apart.
     const read = changed.slice(0, MOST_FIELDS).map((name) => {

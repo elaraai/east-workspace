@@ -42,8 +42,8 @@ EastValue *east_beast2_decode_full(const uint8_t *data, size_t len, EastType *ty
 // Matrix carries the frozen flag from construction (inherited by nested
 // allocations, no post-walk) — the mutating builtins refuse them with
 // EAST_FROZEN_MUTATION_MSG and frozen collections compare as value types
-// under Is. Function values and their captures stay mutable (a closure owns
-// its own state).
+// under Is. What a function captured is frozen with it: one that assigns a
+// variable it captured is refused with EAST_FROZEN_FUNCTION_MSG.
 EastValue *east_beast2_decode_full_frozen(const uint8_t *data, size_t len, EastType *type);
 // Purge the type-table section skip-cache (#417). Called by
 // east_type_registry_clear (cached tables retain arena-backed types); useful

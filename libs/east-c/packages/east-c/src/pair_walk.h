@@ -131,6 +131,9 @@ size_t east_pair_hash(const EastValue *a, const EastValue *b);
  * compared again wherever it comes, as values that hold no cycle need. */
 bool east_pair_met(EastPairWalk *w, EastValue *a, EastValue *b);
 
+/* east_value_unchanged (values.h), one of several that share the pairs met. */
+bool east_value_unchanged_within(EastPairWalk *w, EastValue *a, EastValue *b);
+
 typedef int (*EastPairEnter)(EastPairWalk *w, EastType **type, EastValue **a, EastValue **b);
 typedef int (*EastPairStep)(EastPairFrame *f, EastType **type, EastValue **a, EastValue **b);
 typedef int (*EastPairNested)(EastPairWalk *w, EastType *type, EastValue *a, EastValue *b,

@@ -58,7 +58,7 @@
 
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Box, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
-import { StringType, defaultValue, equalFor, fromEastTypeValue, none, some, variant, type EastType } from "@elaraai/east";
+import { StringType, defaultValue, equalFor, fromEastTypeValue, none, some, unchangedFor, variant, type EastType } from "@elaraai/east";
 import { Field, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
     EastChakraComponent, EastChakraField, FieldForm, fieldFormMessages, getSomeorUndefined, type FieldLineChoice,
@@ -282,7 +282,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
     const title = titleKey === undefined ? nameOf(target.row, columns, rowKeys) : titleCell?.type === "String" ? titleCell.value.trim() : "";
 
     // How many of its fields its drafts change (IN2), each compared by East at its type: what the chip counts.
-    const equals = useMemo(() => Object.entries(edit.struct.fields as Record<string, EastType>).map(([name, type]) => [name, equalFor(type)] as const), [edit.struct]);
+    const equals = useMemo(() => Object.entries(edit.struct.fields as Record<string, EastType>).map(([name, type]) => [name, unchangedFor(type)] as const), [edit.struct]);
     const changed = useMemo(() => {
         const now = target.value;
         const was = target.baseline;

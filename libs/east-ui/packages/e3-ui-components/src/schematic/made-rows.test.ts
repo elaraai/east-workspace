@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
     ArrayType, BlobType, DictType, East, FloatType, StringType, StructType, decodeBeast2For, equalFor, toEastTypeValue, type ValueTypeOf,
 } from "@elaraai/east";
+import { Ruled, ruled } from "../shared/functions.test-utils.js";
 import { MAKE_BATCH, MAKE_BUDGET_MS, RowMaking, type RowMaker, type StoredRows } from "./made-rows.js";
 
 const Rack = StructType({ name: StringType, x: FloatType, y: FloatType });
@@ -107,6 +108,24 @@ describe("RowMaking", () => {
         expect(second.get("R0001")).toBe(first.get("R0001"));
         expect(second.get("R0002")).not.toBe(first.get("R0002"));
         expect(sameRoles(second.get("R0002")!.roles as ValueTypeOf<typeof Roles>, { label: "Rack 2", x: 9 })).toBe(true);
+    });
+
+    test("a row read again with another function is made again, and one with the same function made again is the same stored row (#2165)", () => {
+        const making = new RowMaking();
+        const RuledRead = ArrayType(StructType({ key: StringType, row: Ruled }));
+        const maker: RowMaker = {
+            rowType: toEastTypeValue(Ruled),
+            rowsOf: East.compile(East.function([BlobType], Stored, ($, bytes) => {
+                const read = $.const(bytes.decodeBeast(RuledRead, "v2"));
+                return read.toDict(($2, entry) => entry.key, ($2, entry) => ({ roles: { label: entry.row.name, x: 0.0 }, row: East.Blob.encodeBeast(entry.row, "v2") }));
+            }), []),
+        };
+        const [first, same, another] = [1n, 1n, 2n].map((n) => {
+            making.begin();
+            return making.make(maker, new Map([["P1", ruled(n)]]))!.get("P1");
+        });
+        expect(same).toBe(first);
+        expect(another).not.toBe(first);
     });
 
     test("a read makes rows until its budget is spent, a batch a call, and leaves the rest to the next — every row made once, the last read whole", () => {

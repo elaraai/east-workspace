@@ -28,7 +28,7 @@ struct EastCompiledFn {
     size_t num_params;
     PlatformRegistry *platform;
     BuiltinRegistry *builtins;
-    EastValue *source_ir;      // original IR variant value for serialization
+    EastValue *source_ir;      // original IR variant value: what is written, and compared
     EastType *fn_type;         // Function/AsyncFunction type (inputs + output), not owned
     EastSourceMap *source_map; // one reference (east_source_map_retain), released by
                                // east_compiled_fn_free; resolves loc_ids at error time

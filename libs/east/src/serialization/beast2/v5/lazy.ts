@@ -933,8 +933,7 @@ function isLazySafeElement(type: EastTypeValue): boolean {
  *  as value types under `Is`, so fresh per-segment decodes are unobservable
  *  for every shape except `Ref` (the explicit identity cell — identity
  *  across fresh decodes cannot be kept without pinning) and functions
- *  (a decoded closure re-creates any mutable state it captured, and its
- *  captures stay mutable even in a frozen decode). */
+ *  (a closure can hold a `Ref` that it captured). */
 function isLazySafeElementFrozen(type: EastTypeValue): boolean {
   switch (type.type) {
     case "Ref":

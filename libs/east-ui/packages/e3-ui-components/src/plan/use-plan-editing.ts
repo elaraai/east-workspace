@@ -40,7 +40,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
     DateTimeType, NullType, StringType, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, none, parseFor, printFor, some,
-    toEastTypeValue, variant, type PatchPath, type ValueTypeOf,
+    toEastTypeValue, unchangedFor, variant, type PatchPath, type ValueTypeOf,
 } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
 import {
@@ -343,7 +343,7 @@ export function usePlanEditing(args: PlanEditingArgs): PlanEditing {
     const codec = useMemo(() => (entryTypeValue === undefined ? undefined : {
         encode: encodeBeast2For(entryTypeValue),
         decode: decodeBeast2For(entryTypeValue),
-        equal: equalFor(entryTypeValue),
+        equal: unchangedFor(entryTypeValue),
     }), [entryTypeValue]);
 
     // ── The resident entries ─────────────────────────────────────────────
@@ -383,9 +383,9 @@ export function usePlanEditing(args: PlanEditingArgs): PlanEditing {
     const sessionRef = useRef<EditSession<PlanEntryRef> | undefined>(undefined);
     const ready = useMemo<EditSessionBinding<PlanEntryRef>["ready"]>(() => {
         const check = editing?.ready.type === "some" ? editing.ready.value : undefined;
-        if (check === undefined || codec === undefined) return undefined;
-        return wholeEntryReadiness(check, () => sessionRef.current?.originals, codec);
-    }, [editing, codec]);
+        if (check === undefined || entryTypeValue === undefined) return undefined;
+        return wholeEntryReadiness(check, () => sessionRef.current?.originals, entryTypeValue);
+    }, [editing, entryTypeValue]);
 
     // ── The paged source a reconcile reads ───────────────────────────────
     // Where no slice gives the rows, a Save's entries are read by key from the source's own rows (#1596).

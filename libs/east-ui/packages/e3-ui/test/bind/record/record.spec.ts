@@ -507,6 +507,36 @@ describe("Record.onApply over one entry read by key", () => {
         if (refused.type !== "conflict") assert.fail(`expected a conflict, got ${refused.type}`);
         assert.deepEqual(refused.value.map((issue) => issue.message), ["The entry changed since this edit began"]);
     });
+
+    hostTest("a row's function is checked as its other fields are (#2165): another is a change, one another write changed is a conflict, and one the entry holds already is no change", () => {
+        const Rule = FunctionType([IntegerType], IntegerType);
+        const Row = StructType({ key: StringType, rule: Rule });
+        const Rows = ArrayType(Row);
+        const Ruled = DictType(StringType, Rows);
+        const RuledBatch = Editing.Types.ChangeSet(Row);
+        const RuledHandle = StructType({
+            read: FunctionType([], Ruled),
+            history: FunctionType([], OptionType(ArrayType(RecordCommitInfoType))),
+            draft: StructType({ patch: FunctionType([PatchType(Ruled)], FuncDraftType) }),
+        });
+        // The draft form, which answers what the plan it shares with the Save comes to.
+        const draftOf = East.compile(East.function([RuledHandle, Rows, RuledBatch], RecordToDraftResultType, ($, handle, held, batch) => {
+            const draft = $.const(Record.toDraft(handle, {
+                entry: "home", idField: "key", current: (_$) => some(held),
+                get: East.function([Rows], Rows, (_$, rows) => rows), set: East.function([Rows, Rows], Rows, (_$, _held, rows) => rows),
+            }));
+            return draft(batch);
+        }), []);
+        const adder = East.compile(East.function([IntegerType], Rule, ($, n) => $.const(East.function([IntegerType], IntegerType, (_$, x) => x.add(n)))), []);
+        const row = (n: bigint) => ({ key: "a", rule: adder(n) });
+        const handle = { ...recordOf().handle, draft: { patch: () => ({ record: "ruled", mutation: "patch", args: [] }) } };
+        /** What a batch that takes the row's function from adding 1 to adding `to` comes to, over an entry whose function adds `held`. */
+        const answer = (held: bigint, to: bigint) => draftOf(handle, [row(held)], {
+            requestId: "", base: variant("snapshot", [row(1n)]), label: "",
+            changes: [{ id: "a", patch: diffFor(OptionType(Row))(some(row(1n)), some(row(to))), place: none }],
+        }).type;
+        assert.deepEqual([answer(1n, 2n), answer(3n, 2n), answer(2n, 2n), answer(1n, 1n)], ["draft", "conflict", "unchanged", "unchanged"]);
+    });
 });
 
 // The examples of `Record.toDraft` and of the draft form a Save carries run against the platform whose every read,

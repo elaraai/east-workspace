@@ -25,6 +25,7 @@ import {
     type EastType, type ExprType, type FunctionType, type PatchTypeOf, type StructType,
 } from "@elaraai/east";
 import { RecordSliceWhereType } from "@elaraai/east-ui/internal";
+import { whereChanged } from "@elaraai/e3-types";
 import { FuncBindingType, boundFuncSignature } from "../bind/func.js";
 
 /**
@@ -232,8 +233,7 @@ export function optimiseChangesFor<D extends DictType<EastType, EastType>>(recor
                 $2.for(both.before, ($3, row, key) => {
                     $3.if(both.after.has(key), ($4) => {
                         const next = $4.const(both.after.get(key));
-                        // The rows are of the record's row type, which East holds them to as it runs.
-                        $4.if(East.notEqual(row as never, next as never), ($5) => { $5(changes.insert(key, variant("update", East.diff(row as never, next as never)))); });
+                        whereChanged($4, East.diff, row, next, ($5, rowPatch) => { $5(changes.insert(key, variant("update", rowPatch))); });
                     }).else(($4) => { $4(changes.insert(key, variant("delete", row))); });
                 });
                 $2.for(both.after, ($3, row, key) => {

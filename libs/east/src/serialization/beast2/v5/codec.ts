@@ -283,8 +283,8 @@ export interface V5DecodeContext extends PlatformDecodeContext {
   sourceMap: SourceMap;
   /** Freeze every decoded value at construction (task-input decodes). Lives
    *  on the context, not the decoder closures, so the shared decoder caches
-   *  serve frozen and mutable decodes alike. Cleared around Function capture
-   *  decoding — a closure owns its own state. */
+   *  serve frozen and mutable decodes alike. Cleared around a function's IR,
+   *  which it compiles. */
   frozen: boolean;
   /** What the decode keys each function by, its content, so that functions
    *  over one body share one compiled body (#1353). A whole-value decode
@@ -920,9 +920,7 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
         if (keys !== undefined && newStacks > 0) keys.addStacks(reader.buffer, stacksFrom, reader.offset);
 
         // The IR itself must never decode frozen — decoded functions compile
-        // their IR — and captured values stay mutable (a closure owns its own
-        // state). Containers a capture merely aliases from the frozen graph
-        // resolve by REF and keep their brand.
+        // their IR. What the function captured is frozen as all else is.
         const wasFrozen = ctx.frozen;
         ctx.frozen = false;
         try {
@@ -954,6 +952,7 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
 
           const captureContext: RuntimeContext = {};
           const typeContext: Record<string, EastTypeValue> = {};
+          ctx.frozen = wasFrozen;
 
           for (const captureVar of ir.value.captures) {
             const name = captureVar.value.name;
@@ -969,6 +968,7 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
             captureContext[name] = captureVar.value.mutable
               ? variant("boxed", captureValue)
               : variant("value", captureValue);
+            if (wasFrozen) Object.freeze(captureContext[name]);
             typeContext[name] = captureType;
           }
 

@@ -272,6 +272,9 @@ export {
   type DeltaTarget,
 } from './record.js';
 
+// Whether a record's value changed, as a write's program asks it
+export { differs, whereChanged } from './record-changed.js';
+
 // Pure stored-data and collection-key type validators
 export {
   checkPureDataType,

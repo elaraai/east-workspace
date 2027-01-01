@@ -31,6 +31,7 @@ Environment *env_new_scoped(Environment *parent, IRScope *scope)
     if (parent) env_retain(parent);
     env->ref_count = 1;
     env->gc_index = 0;
+    env->frozen = false;
     return env;
 }
 
@@ -103,20 +104,22 @@ void env_set(Environment *env, const char *name, EastValue *value)
     overflow_set(env, name, value);
 }
 
-void env_update(Environment *env, const char *name, EastValue *value)
+bool env_update(Environment *env, const char *name, EastValue *value)
 {
-    if (!env || !name) return;
+    if (!env || !name) return true;
 
     /* Walk scope chain to find existing binding and update it. */
     for (Environment *cur = env; cur != NULL; cur = cur->parent) {
         if (frame_has(cur, name)) {
+            if (cur->frozen) return false;
             env_set(cur, name, value);
-            return;
+            return true;
         }
     }
 
     /* Fallback: create new binding in current scope. */
     env_set(env, name, value);
+    return true;
 }
 
 EastValue *env_get(Environment *env, const char *name)

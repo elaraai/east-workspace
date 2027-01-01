@@ -32,13 +32,18 @@ from east import (
     East,
     FloatType,
     IntegerType,
+    NullType,
+    OptionType,
     RefType,
     SetType,
     StringType,
     StructType,
     VariantType,
     equal_for,
+    none,
     recursive_type,
+    some,
+    struct,
     variant,
 )
 from east.serialization.beast2 import decode_beast2_with_header_for, encode_beast2_with_header_for
@@ -146,6 +151,33 @@ def test_rows_made_as_they_are_read_are_each_their_own(rows, crossing):
     assert [list(row) for row in crossed] == [[0, 1], [2, 3], [4, 5], [6, 7]]
 
 
+class OneDictForEachRow(Sequence):
+    """Rows read as a cursor may give them: in one dict, filled again at each read."""
+
+    def __init__(self) -> None:
+        self.row: dict[str, Any] = {}
+
+    def __len__(self) -> int:
+        return 4
+
+    def __getitem__(self, at):
+        self.row.update(n=at, children=[])
+        return self.row
+
+
+Numbered = recursive_type(lambda self: StructType([("n", IntegerType), ("children", ArrayType(self))]))
+
+
+@EACH_CROSSING
+@pytest.mark.parametrize(("of", "given", "rows_of"), [
+    pytest.param(ArrayType(Numbered), OneDictForEachRow(), lambda crossed: crossed, id="rows"),
+    pytest.param(Numbered, {"n": 9, "children": OneDictForEachRow()}, lambda crossed: crossed.children, id="children"),
+])
+def test_one_dict_filled_again_for_each_recursive_row_is_each_row(of, given, rows_of, crossing):
+    crossed = CROSSINGS[crossing](of)(given)
+    assert [row.n for row in rows_of(crossed)] == [0, 1, 2, 3]
+
+
 @EACH_CROSSING
 @pytest.mark.parametrize(("second_type", "second"), [
     pytest.param(ArrayType(FloatType), "[2.0, 1.0, 2.0]", id="an Array of Integers, then of Floats"),
@@ -210,6 +242,29 @@ def test_a_list_in_a_recursive_value_and_beside_it_is_one(crossing):
     crossed = CROSSINGS[crossing](Given)({"tree": variant("children", shared), "rows": shared})
     crossed.rows.push_last(variant("leaf", 2))
     assert [leaf.value for leaf in crossed.tree.value] == [1, 2]
+
+
+@pytest.mark.parametrize(("tree_type", "leaf", "named_twice", "named"), [
+    pytest.param(
+        recursive_type(lambda self: StructType([("left", OptionType(self)), ("right", OptionType(self))])),
+        struct({"left": none, "right": none}), lambda child: struct({"left": some(child), "right": some(child)}),
+        lambda tree: (tree.left.value, tree.right.value), id="a Struct"),
+    pytest.param(
+        recursive_type(lambda self: VariantType([("leaf", NullType), ("pair", StructType([("left", self), ("right", self)]))])),
+        variant("leaf", None), lambda child: variant("pair", {"left": child, "right": child}),
+        lambda tree: (tree.value.left, tree.value.right), id="a Variant"),
+])
+def test_a_recursive_value_that_names_a_child_twice_at_each_level_comes_back_naming_one(tree_type, leaf, named_twice, named):
+    # Made by its paths, which each level doubles, one of 64 levels would never end
+    levels = 10
+    tree = leaf
+    for _ in range(levels):
+        tree = named_twice(tree)
+    crossed = same(tree_type)(tree)
+    for _ in range(levels):
+        left, right = named(crossed)
+        assert left is right
+        crossed = left
 
 
 class Watched(list):

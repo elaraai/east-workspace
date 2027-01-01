@@ -175,7 +175,7 @@ EastVector(FloatType, np.array([1, 2], dtype=np.int64))   # int storage for a Fl
 Task inputs always decode **deeply frozen** (and `load_frozen_value` /
 `freeze_value` produce frozen values directly). The frozen flag lives on
 the east-c value and is enforced by the native builtins the eager methods
-delegate to — two semantics change, nothing else:
+delegate to — three semantics change, nothing else:
 
 - **East `Is` compares frozen collections by value.** `Is` on two frozen
   Array/Set/Dict/Vector/Matrix values is deep value equality (the Blob
@@ -184,6 +184,10 @@ delegate to — two semantics change, nothing else:
   encode are unchanged.
 - **Mutation raises** `cannot mutate a frozen value (task inputs are
   immutable) — copy first`. `.copy()` is the escape hatch.
+- **A frozen function's captures are frozen with it.** One that changes a
+  collection it captured raises as above, and one that assigns a variable it
+  captured raises `cannot assign a variable that a frozen function captured
+  (task inputs are immutable)`. Make the function anew from the values it needs.
 
 ---
 

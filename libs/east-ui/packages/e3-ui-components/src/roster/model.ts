@@ -17,7 +17,7 @@
 
 import {
     BlobType, DateTimeType, DictType, East, EastTypeType, IntegerType, OptionType, SortedMap, SortedSet, StringType, StructType, compareFor, decodeBeast2For,
-    encodeBeast2For, equalFor, fromEastTypeValue, none, parseFor, printFor, some, variant, type EastType, type EastTypeValue, type ValueTypeOf, type option,
+    encodeBeast2For, equalFor, fromEastTypeValue, none, parseFor, printFor, some, unchangedFor, variant, type EastType, type EastTypeValue, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { ColorTokenType } from "@elaraai/east-ui";
 import {
@@ -430,8 +430,8 @@ export function rosterDomain(rowType: EastTypeValue): RosterDomain {
         rowType: row,
         encodeRow: encodeBeast2For(row) as (value: unknown) => Uint8Array,
         decodeRow: decodeBeast2For(row) as (bytes: Uint8Array) => unknown,
-        sameAssignment: equalFor(assignmentType) as unknown as RosterDomain["sameAssignment"],
-        sameWeek: equalFor(weekType) as unknown as RosterDomain["sameWeek"],
+        sameAssignment: unchangedFor(assignmentType) as unknown as RosterDomain["sameAssignment"],
+        sameWeek: unchangedFor(weekType) as unknown as RosterDomain["sameWeek"],
         placement: East.compile(rosterPlacement(row), []) as unknown as RosterDomain["placement"],
         coverage: East.compile(rosterCoverage(row), []) as unknown as RosterDomain["coverage"],
         check: East.compile(rosterCheck(row), []) as unknown as RosterDomain["check"],

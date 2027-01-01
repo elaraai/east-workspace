@@ -34,7 +34,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
-    ArrayType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, none, some, variant, type EastType,
+    ArrayType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, none, some, unchangedFor, variant,
+    type EastType,
 } from "@elaraai/east";
 import { EditingPlacementType, SnapGrid } from "@elaraai/east-ui/internal";
 import { useEditSession, type EditingValue } from "../../editing/use-edit-session.js";
@@ -222,7 +223,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
         const rowsType = ArrayType(fromEastTypeValue(editing.entryType));
         return {
             encode: encodeBeast2For(editing.entryType),
-            equal: equalFor(editing.entryType),
+            equal: unchangedFor(editing.entryType),
             decodeEntry: decodeBeast2For(editing.entryType),
             encodeRows: encodeBeast2For(rowsType),
             decodeRows: decodeBeast2For(rowsType),
@@ -236,7 +237,7 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
         const types: Record<string, EastType> = entry.type === "Struct" ? entry.fields : {};
         const placed = new Set([fields.key, fields.parent, fields.width, fields.height]);
         return new Map(Object.entries(types).filter(([name]) => !placed.has(name))
-            .map(([name, type]) => [name, { decode: decodeBeast2For(type), equal: equalFor(type) }] as const));
+            .map(([name, type]) => [name, { decode: decodeBeast2For(type), equal: unchangedFor(type) }] as const));
     }, [editing.entryType, fields]);
 
     // ── The source's rows — the base every batch checks ─────────────────
@@ -250,8 +251,8 @@ export function useSnapGridEditing(value: SnapGridEditorValue, storageKey: strin
     const sessionRef = useRef<EditSession<SnapGridEntryRef> | undefined>(undefined);
     const ready = useMemo<EditSessionBinding<SnapGridEntryRef>["ready"]>(() => {
         const check = editing.ready.type === "some" ? editing.ready.value : undefined;
-        return check === undefined ? undefined : wholeEntryReadiness(check, () => sessionRef.current?.originals, codec);
-    }, [editing.ready, codec]);
+        return check === undefined ? undefined : wholeEntryReadiness(check, () => sessionRef.current?.originals, editing.entryType);
+    }, [editing.ready, editing.entryType]);
 
     const { session, observed, original, available, version } = useEditSession<SnapGridEntryRef>(
         editing as unknown as EditingValue, undefined, refs, positions, storageKey, { idOf: idOfRef, ready, wireType: EntryRefType });

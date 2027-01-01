@@ -16,9 +16,12 @@
  */
 
 import { describe, test, expect, vi } from "vitest";
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, waitFor } from "@testing-library/react";
 import { faLink } from "@fortawesome/free-solid-svg-icons";
-import { IntegerType, StringType, encodeBeast2For, some, variant } from "@elaraai/east";
+import { ArrayType, East, IntegerType, OptionType, StringType, StructType, encodeBeast2For, none, some, variant } from "@elaraai/east";
+import { Editing, SnapGrid, Text, UIComponentType } from "@elaraai/east-ui/internal";
+import { Rule, adds } from "../../editing/functions.test-utils.js";
+import { getRegisteredPlatformImplementations } from "../../platform/registry.js";
 import { initializeStore } from "../../platform/state-runtime.js";
 import { resetKept } from "../../platform/kept.js";
 import { UIStore } from "../../platform/state-store.js";
@@ -28,6 +31,8 @@ import {
     PAGE_FOOT, announced, boxOf, clickTile, drop, history, historyButton, hostWrites, key, marks,
     mountSnapGrid, pageEl, selectedTile, tileEl, tilesDrawn,
 } from "./snap-grid-editing.test-utils.js";
+import type { SnapGridEditorValue } from "./index.js";
+import { useSnapGridEditing } from "./use-snap-grid-editing.js";
 
 canvasTestSetup();
 
@@ -213,6 +218,29 @@ describe("what a tile shows, and its copies (#1672)", () => {
         // The value of another type is said as it is refused.
         expect(error).toHaveBeenCalledWith('[SnapGrid] the value asked for "name" could not be read:', expect.anything());
     }, 30_000);
+
+    test("a field request for another function is an edit, marked as one, and one for the function the tile holds, made again, is not (#2165)", () => {
+        const Chart = StructType({ id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size, rule: Rule });
+        const page = East.compile(East.function([ArrayType(Chart)], UIComponentType, ($, charts) => {
+            const onApply = $.const(East.function([Editing.Types.ChangeSet(Chart)], Editing.Types.ApplyResult, () => variant("applied", { revision: none })));
+            return SnapGrid.Root(charts, {
+                cell: (chart) => SnapGrid.cell({ key: chart.id, parent: chart.parent, width: chart.width, height: chart.height, content: Text.Root(chart.id) }),
+                edit: { key: "id", parent: "parent", width: "width", height: "height" },
+                editing: { onApply },
+            });
+        }), getRegisteredPlatformImplementations())([{ id: "trend", parent: none, width: shareOf(100), height: fixedOf(100), rule: adds(1n) }]);
+        if (page.type !== "SnapGrid") throw new Error(`Expected a SnapGrid, got ${page.type}`);
+        const value = page.value as SnapGridEditorValue;
+        const hook = renderHook(() => useSnapGridEditing(value, "snap-grid-2165"));
+        const encodeRule = encodeBeast2For(Rule);
+        /** Asks for a rule that adds `n`: whether it was drafted, and the marks then. */
+        const ask = (n: bigint) => {
+            let drafted = false;
+            act(() => { drafted = hook.result.current.field("trend", "rule", encodeRule(adds(n))); });
+            return [drafted, [...hook.result.current.marks]];
+        };
+        expect([ask(1n), ask(2n), ask(1n)]).toEqual([[false, []], [true, [["trend", "pending"]]], [true, []]]);
+    });
 
     test("a duplicate request copies the tile to its right — a row of the two, edit.group's — one insert, selected and said — and Save keeps it, the original's entry under its own key", async () => {
         const seed: TileValue[] = [tileOf("kpi", "KPI", shareOf(100), fixedOf(100))];

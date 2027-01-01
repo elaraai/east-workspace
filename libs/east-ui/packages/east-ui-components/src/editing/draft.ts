@@ -10,7 +10,7 @@
  *
  * @packageDocumentation
  */
-import { OptionType, StringType, equalFor, none, some, variant, type EastType, type VariantType, type ValueTypeOf } from "@elaraai/east";
+import { OptionType, StringType, encodeBeast2For, equalFor, none, some, unchangedFor, variant, type EastType, type EastTypeValue, type VariantType, type ValueTypeOf } from "@elaraai/east";
 import { EditingBatchReadinessType, EditingIssueType, EditingReadinessType, type EditingDraftFieldType } from "@elaraai/east-ui/internal";
 import { DRAFT_ISSUE_TEXT } from "./messages.js";
 import { conflictSteps, type ConflictPoint, type ConflictStep } from "./merge.js";
@@ -143,14 +143,16 @@ const AUTHOR_TEXT = {
  *
  * @param check - The wire's check — one readiness per `{ id, entry }`, in order
  * @param originals - The entries as the source holds them (the session's `originals`)
- * @param codec - The entry type's encoder and equality
+ * @param entryType - The entry's type
  * @returns The session's `ready`
  */
 export function wholeEntryReadiness(
     check: (batch: { id: string; entry: Uint8Array }[]) => readonly Readiness[],
     originals: () => ReadonlyMap<string, { draft: unknown }> | undefined,
-    codec: { encode: (value: unknown) => Uint8Array; equal: (a: unknown, b: unknown) => boolean },
+    entryType: EastTypeValue,
 ): (entries: ReadonlyMap<string, { draft: unknown }>) => BatchReadiness {
+    const encode = encodeBeast2For(entryType);
+    const same = unchangedFor(entryType);
     const valueOf = (entry: { draft: unknown } | undefined): { value: unknown } | undefined => {
         const draft = entry?.draft as { type: string; value: unknown } | undefined;
         return draft?.type === "value" ? { value: draft.value } : undefined;
@@ -162,8 +164,8 @@ export function wholeEntryReadiness(
             const now = valueOf(entry);
             if (now === undefined) continue;
             const before = valueOf(was?.get(id));
-            if (before !== undefined && codec.equal(before.value, now.value)) continue;
-            batch.push({ id, entry: codec.encode(now.value) });
+            if (before !== undefined && same(before.value, now.value)) continue;
+            batch.push({ id, entry: encode(now.value) });
         }
         if (batch.length === 0) return variant("ready", null);
         let results: readonly Readiness[];
@@ -205,7 +207,7 @@ export function boundedReadiness<E extends { readonly draft: unknown }>(
     originals: () => ReadonlyMap<string, { readonly draft: unknown }> | undefined,
     ready?: ((entries: ReadonlyMap<string, E>) => BatchReadiness) | undefined,
 ): (entries: ReadonlyMap<string, E>) => BatchReadiness {
-    const same = equalFor(OptionType(type));
+    const same = unchangedFor(OptionType(type));
     const optionOf = (draft: unknown) => (draft === undefined ? none : some(draft));
     return (entries) => {
         const own = ready?.(entries);
@@ -345,7 +347,7 @@ export function presentDraft(d: DraftToPresent): DraftPresentation {
     const invalid = checked.type === "invalid" || (readiness !== undefined && readiness.type !== "ready"
         && related.some(issue => kindOfIssue(issue, readiness) === "invalid"));
     return {
-        pending: !equalFor(OptionType(d.type))(d.before === undefined ? none : some(d.before), some(d.current)),
+        pending: !unchangedFor(OptionType(d.type))(d.before === undefined ? none : some(d.before), some(d.current)),
         invalid, incomplete: !invalid && (checked.type === "incomplete" || related.length > 0), issues,
         discardable: d.before === undefined && d.writable,
     };

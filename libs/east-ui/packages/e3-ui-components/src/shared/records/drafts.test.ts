@@ -20,6 +20,7 @@ import {
     DateTimeType, DictType, East, NullType, SortedMap, StringType, StructType, applyFor, compareFor, decodeBeast2For, equalFor, none, some, variant,
     type EastType, type ValueTypeOf,
 } from "@elaraai/east";
+import e3 from "@elaraai/e3";
 import { datasetGetPage } from "@elaraai/e3-api-client";
 import { RecordSummaryOpType, RecordSummaryTotalsType, indexCollectionType, indexWindowType } from "@elaraai/e3-types";
 import { Editing } from "@elaraai/east-ui/internal";
@@ -28,9 +29,17 @@ import { Data } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/fixtures/bind/data/data-drafts";
 import * as nested from "@elaraai/e3-ui/fixtures/bind/data/data-nested";
 import { e3Harness, settle } from "../../e3-web-mount.test-utils.js";
+import { Rule, adds } from "../functions.test-utils.js";
 import { RecordDrafts, setRecordDraftsProbe, type PreviewedRow, type RecordDraftsBinding } from "./drafts.js";
 
-const h = e3Harness({ "bind/data/data-drafts.fixtures": ex, "bind/data/data-nested.fixtures": nested }, { measure: false });
+/** Jobs at a press, each with a function in its row; each press's jobs totalled a month at a time. */
+const ruledJobs = e3.record("ruled_jobs", DictType(StringType, StructType({ press: StringType, start: DateTimeType, end: DateTimeType, rule: Rule })), {
+    initial: () => new Map([["J-1", { press: "P1", start: new Date("2026-11-02T00:00:00Z"), end: new Date("2026-11-04T00:00:00Z"), rule: adds(1n) }]]),
+    indexes: (index) => ({ ruled_jobs_by_press_month: index.summary({ key: "press", from: "start", to: "end", tile: "month" }) }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
+
+const h = e3Harness({ "bind/data/data-drafts.fixtures": ex, "bind/data/data-nested.fixtures": nested, "records/ruled": { ruledJobs } }, { measure: false });
 
 afterEach(() => { setRecordDraftsProbe(undefined); });
 
@@ -42,7 +51,7 @@ const stringEqual = equalFor(StringType);
 type NestedEntry = { readonly ik: { readonly run: { readonly type: string; readonly value: unknown }; readonly level: { readonly type: string } } };
 
 /** A record as the fixtures declare it: its name, its path, its Dict type and its indexes. */
-type Rec = typeof ex.draftLedgers | typeof ex.draftJobs | typeof nested.nestedAssemblies;
+type Rec = typeof ex.draftLedgers | typeof ex.draftJobs | typeof nested.nestedAssemblies | typeof ruledJobs;
 /** A record's row. */
 type RowOf<R extends Rec> = R extends { type: DictType<StringType, infer V extends EastType> } ? ValueTypeOf<V> : never;
 
@@ -58,6 +67,7 @@ async function bound(fn: ReturnType<typeof East.function>): Promise<RecordDrafts
 const ledgersBinding = East.function([], undefined, () => Data.bindPaged(ex.draftLedgers, { indexes: ["draft_ledgers_by_name", "draft_ledgers_in_time"] }));
 const jobsBinding = East.function([], undefined, () => Data.bindPaged(ex.draftJobs, { indexes: ["draft_jobs_by_press", "draft_jobs_by_press_month"] }));
 const assembliesBinding = East.function([], undefined, () => Data.bindPaged(nested.nestedAssemblies, { indexes: ["assemblies_by_name", "assemblies_in_time"] }));
+const ruledBinding = East.function([], undefined, () => Data.bindPaged(ruledJobs, { indexes: ["ruled_jobs_by_press_month"] }));
 
 /** The revision a binding reads. */
 function revisionOf(binding: RecordDraftsBinding): string {
@@ -247,6 +257,22 @@ describe("a record's drafts in what e3 keeps", () => {
         expect(ran).toEqual(["L-1", "L-2", "L-1"]);
         drafts.preview();
         expect(ran).toEqual(["L-1", "L-2", "L-1"]);
+    });
+
+    test("runs a row again where another session's commit gave it another function (#2165)", async () => {
+        const binding = await bound(ruledBinding);
+        const { session, draft } = sessionOf(ruledJobs, binding);
+        const ran: unknown[] = [];
+        setRecordDraftsProbe({ ran: (key) => ran.push(key) });
+        const drafts = new RecordDrafts(binding, session);
+        const jobs = await h.read(ruledJobs);
+        const held = jobs.get("J-1")!;
+        draft([["J-1", held, { ...held, press: "P2" }]]);
+        drafts.preview();
+        await h.patch(ruledJobs, withEntry(jobs, "J-1", { ...held, rule: adds(2n) }));
+        expect(drafts.preview().get("J-1")?.state).toBe("reading");
+        await settle();
+        expect([drafts.preview().get("J-1")?.state, ran]).toEqual(["previewed", ["J-1", "J-1"]]);
     });
 
     test("reads every drafted row it does not hold in one request, each reading until it lands", async () => {

@@ -14,6 +14,7 @@ import {
   StringType, StructType, VariantType,
 } from "../types.js";
 import { compareFor, equalFor } from "../comparison.js";
+import { East } from "../expr/index.js";
 import { ref } from "../containers/ref.js";
 
 import { diffFor } from "./diff.js";
@@ -684,7 +685,7 @@ describe("mergeFor — Recursive (replace-only)", () => {
 });
 
 // ============================================================================
-// FUNCTION / ASYNC FUNCTION — non-comparable; conflicts on diverging replace
+// FUNCTION / ASYNC FUNCTION — replaced whole; two changes to one conflict
 // ============================================================================
 
 describe("mergeFor — Function / AsyncFunction", () => {
@@ -697,9 +698,39 @@ describe("mergeFor — Function / AsyncFunction", () => {
     );
   });
 
-  // Function values can't be structurally compared; any divergent replace
-  // pair is a conflict by definition. Only the unchanged-passthrough cases
-  // are reliably exercisable from outside.
+  /** A function that adds n; each call builds and compiles it again. */
+  const adds = (n: bigint) => East.compile(East.function([IntegerType], IntegerType, (_$, x) => x.add(n)), []);
+
+  test("two changes to one function conflict; a change of it merges with one of another field", () => {
+    const Row = StructType({ name: StringType, rule: F });
+    const base = { name: "a", rule: adds(1n) };
+    const [renamed, two] = diffsFor(Row, base, { name: "b", rule: adds(1n) }, { name: "a", rule: adds(2n) });
+    const merged = applyFor(Row)(base, mergeFor(Row)(renamed, two));
+    assert.equal(merged.name, "b");
+    assert.equal(merged.rule(5n), 7n);
+
+    const [other] = diffsFor(Row, base, { name: "a", rule: adds(3n) }, base);
+    assert.deepEqual(detectConflictsFor(Row)(two, other).map((c) => c.path), ["rule"]);
+    assert.throws(() => mergeFor(Row)(two, other), ConflictError);
+  });
+
+  test("two functions added at one place of a list conflict, and the same one added twice does not", () => {
+    const Rules = ArrayType(F);
+    const [one, two] = diffsFor(Rules, [adds(9n)], [adds(9n), adds(1n)], [adds(9n), adds(2n)]);
+    assert.equal(detectConflictsFor(Rules)(one, two).length, 1);
+    const [same, too] = diffsFor(Rules, [adds(9n)], [adds(9n), adds(1n)], [adds(9n), adds(1n)]);
+    assert.deepEqual(detectConflictsFor(Rules)(same, too), []);
+  });
+
+  test("two rows added under one key that differ only in their function conflict", () => {
+    const Rows = DictType(StringType, StructType({ rule: F }));
+    const none = new SortedMap<string, { rule: (x: bigint) => bigint }>([], compareFor(StringType));
+    const row = (n: bigint) => new SortedMap<string, { rule: (x: bigint) => bigint }>([["r", { rule: adds(n) }]], compareFor(StringType));
+    const [one, two] = diffsFor(Rows, none, row(1n), row(2n));
+    assert.equal(detectConflictsFor(Rows)(one, two).length, 1);
+    const [same, too] = diffsFor(Rows, none, row(1n), row(1n));
+    assert.deepEqual(detectConflictsFor(Rows)(same, too), []);
+  });
 });
 
 // ============================================================================

@@ -24,6 +24,7 @@ import {
     type EastType, type ExprType, type FunctionExpr,
 } from "@elaraai/east";
 import { EditingChangeSetTypeFor } from "@elaraai/east-ui/internal";
+import { whereChanged } from "@elaraai/e3-types";
 import type { PlanNestedDeclaration, PlanNestedIndex } from "./nested-checks.js";
 
 /** A patch's restatement: `(PatchType(T)) → PatchType(T)`. */
@@ -53,8 +54,8 @@ function dictByKey(type: DictType<EastType, EastType>, inner: Restatement | unde
                     $3.match((whole.after as unknown as { tryGet(k: unknown): ExprType<EastType> }).tryGet(key) as never, {
                         none: ($4: typeof $) => { $4((ops as unknown as { insert(k: unknown, v: unknown): ExprType<EastType> }).insert(key, East.value(variant("delete", was) as never, opType))); },
                         some: ($4: typeof $, now: ExprType<EastType>) => {
-                            $4.if(East.notEqual(was as never, now as never), ($5) => {
-                                $5((ops as unknown as { insert(k: unknown, v: unknown): ExprType<EastType> }).insert(key, East.value(variant("update", East.diff(was as never, now as never)) as never, opType)));
+                            whereChanged($4, East.diff, was, now, ($5, valuePatch) => {
+                                $5((ops as unknown as { insert(k: unknown, v: unknown): ExprType<EastType> }).insert(key, East.value(variant("update", valuePatch) as never, opType)));
                             });
                         },
                     });

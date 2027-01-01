@@ -29,7 +29,7 @@
  */
 import {
     IntegerType, OptionType, StringType, applyFor, detectConflictsFor, diffFor, equalFor, mergeWithResolutionsFor, pathFromString,
-    prunePatchFor, toEastTypeValue, type EastType, type PatchPath, type PatchPathSegment, type Resolution, type option,
+    prunePatchFor, toEastTypeValue, unchangedFor, type EastType, type PatchPath, type PatchPathSegment, type Resolution, type option,
 } from "@elaraai/east";
 
 /** What a conflict is: both sides changed a part of the entry; one side removed it while the other changed it; or both added it. */
@@ -116,7 +116,7 @@ export class EntryMerger {
         this.detect = detectConflictsFor(type);
         this.mergeWith = mergeWithResolutionsFor(type);
         this.prune = prunePatchFor(type) as unknown as EntryMerger["prune"];
-        this.equal = equalFor(type);
+        this.equal = unchangedFor(type);
     }
 
     /**

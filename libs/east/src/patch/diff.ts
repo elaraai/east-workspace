@@ -12,7 +12,7 @@
 import { toEastTypeValue, type EastTypeValue } from "../type_of_type.js";
 import type { EastType, ValueTypeOf } from "../types.js";
 import { isVariant, variant, type variant as VariantValue } from "../containers/variant.js";
-import { equalFor, isFor, compareFor } from "../comparison.js";
+import { unchangedFor, isFor, compareFor } from "../comparison.js";
 import { SortedMap } from "../containers/sortedmap.js";
 import { SortedSet } from "../containers/sortedset.js";
 import type { ref } from "../containers/ref.js";
@@ -37,9 +37,11 @@ export function diffFor(type: EastTypeValue | EastType, ctx: DiffContext = { dif
     t.type === "DateTime" ||
     t.type === "Blob" ||
     t.type === "Vector" ||
-    t.type === "Matrix"
+    t.type === "Matrix" ||
+    t.type === "Function" ||
+    t.type === "AsyncFunction"
   ) {
-    const equal = equalFor(t);
+    const equal = unchangedFor(t);
     return (before: any, after: any) => {
       if (equal(before, after)) {
         return variant("unchanged", null);
@@ -150,7 +152,7 @@ export function diffFor(type: EastTypeValue | EastType, ctx: DiffContext = { dif
 
     ctx.diff.push(ret);
     ctx.types.push(t);
-    elementEqual = equalFor(t.value as EastTypeValue, ctx.equal);
+    elementEqual = unchangedFor(t.value as EastTypeValue, ctx.equal);
     elementDiff = diffFor(t.value as EastTypeValue, ctx);
     ctx.diff.pop();
     ctx.types.pop();
@@ -199,12 +201,12 @@ export function diffFor(type: EastTypeValue | EastType, ctx: DiffContext = { dif
   } else if (t.type === "Dict") {
     let valueDiff: (a: any, b: any) => any;
     let valueEqual: (a: any, b: any) => boolean;
-    let is: (a: any, b: any) => boolean;
     // Dict keys cannot contain recursive types, so no context needed for keyCompare
     const keyCompare = compareFor(t.value.key);
 
     const ret = (before: SortedMap<any, any>, after: SortedMap<any, any>) => {
-      if (is(before, after)) {
+      // The very same dict is unchanged; any other two are told apart by their entries.
+      if (Object.is(before, after)) {
         return variant("unchanged", null);
       }
 
@@ -247,9 +249,8 @@ export function diffFor(type: EastTypeValue | EastType, ctx: DiffContext = { dif
 
     ctx.diff.push(ret);
     ctx.types.push(t);
-    is = isFor(t, undefined, ctx.equal);
     valueDiff = diffFor(t.value.value, ctx);
-    valueEqual = equalFor(t.value.value as EastTypeValue, ctx.equal);
+    valueEqual = unchangedFor(t.value.value as EastTypeValue, ctx.equal);
     ctx.diff.pop();
     ctx.types.pop();
 
@@ -289,7 +290,7 @@ export function diffFor(type: EastTypeValue | EastType, ctx: DiffContext = { dif
     ctx.types.push(t);
     for (const { name, type: fieldType } of t.value) {
       fieldDiffs[name] = diffFor(fieldType, ctx);
-      fieldEquals[name] = equalFor(fieldType as EastTypeValue, ctx.equal);
+      fieldEquals[name] = unchangedFor(fieldType as EastTypeValue, ctx.equal);
     }
     ctx.diff.pop();
     ctx.types.pop();
@@ -326,7 +327,7 @@ export function diffFor(type: EastTypeValue | EastType, ctx: DiffContext = { dif
     ctx.types.push(t);
     for (const { name, type: caseType } of t.value) {
       caseDiffs[name] = diffFor(caseType, ctx);
-      caseEquals[name] = equalFor(caseType as EastTypeValue, ctx.equal);
+      caseEquals[name] = unchangedFor(caseType as EastTypeValue, ctx.equal);
     }
     ctx.diff.pop();
     ctx.types.pop();
@@ -359,7 +360,7 @@ export function diffFor(type: EastTypeValue | EastType, ctx: DiffContext = { dif
     ctx.types.push(t);
     is = isFor(t, undefined, ctx.equal);
     innerDiff = diffFor(t.value, ctx);
-    innerEqual = equalFor(t.value as EastTypeValue, ctx.equal);
+    innerEqual = unchangedFor(t.value as EastTypeValue, ctx.equal);
     ctx.diff.pop();
     ctx.types.pop();
 
@@ -376,9 +377,9 @@ export function diffFor(type: EastTypeValue | EastType, ctx: DiffContext = { dif
       return variant("replace", { before, after });
     };
 
-    const selfEqual = equalFor(t, ctx.equal);
+    const selfEqual = unchangedFor(t, ctx.equal);
     ctx.equal.set((t.value as any).value.id as bigint, selfEqual);
-    innerEqual = equalFor((t.value as any).value.inner as EastTypeValue, ctx.equal);
+    innerEqual = unchangedFor((t.value as any).value.inner as EastTypeValue, ctx.equal);
 
     return ret;
   } else if (t.type === "Recursive" && (t.value as any).type === "ref") {
@@ -394,8 +395,6 @@ export function diffFor(type: EastTypeValue | EastType, ctx: DiffContext = { dif
       }
       return variant("replace", { before, after });
     };
-  } else if (t.type === "Function" || t.type === "AsyncFunction") {
-    return (_before: any, _after: any) => variant("unchanged", null);
   } else {
     throw new Error(`Unhandled type in diffFor: ${(t as EastTypeValue).type}`);
   }

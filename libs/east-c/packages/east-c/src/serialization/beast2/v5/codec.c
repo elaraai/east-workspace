@@ -1134,17 +1134,10 @@ EastValue *b2v5_decode_value(const uint8_t *data, size_t len, size_t *offset, Ea
 {
     if (ctx->depth >= BEAST2_MAX_DEPTH) return b2v5_too_deep();
     ctx->depth++;
-    /* Function subtrees never decode frozen: the IR is stamped in place
-     * before compiling, and captured values stay mutable (a closure owns its
-     * own state). Containers a capture merely aliases from the frozen graph
-     * resolve by REF and keep their brand. */
-    bool was_frozen = ctx->frozen;
     bool function =
         type && (type->kind == EAST_TYPE_FUNCTION || type->kind == EAST_TYPE_ASYNC_FUNCTION);
     size_t weight = ctx->weight;
-    if (function) ctx->frozen = false;
     EastValue *result = b2v5_decode_value_inner(data, len, offset, type, ctx);
-    ctx->frozen = was_frozen;
     /* A function weighs a constant: nothing its IR or captures built counts. */
     if (function) ctx->weight = weight + B2V5_WEIGHT_FUNCTION;
     ctx->depth--;
@@ -1657,7 +1650,7 @@ static EastValue *b2v5_decode_value_inner(const uint8_t *data, size_t len, size_
         EastValue *ir_value = b2v5_decode_value(data, len, offset, east_ir_type, ctx);
         if (!ir_value) return NULL;
         return b2_decode_closure(ir_value, type->kind == EAST_TYPE_ASYNC_FUNCTION, data, len,
-                                 offset, b2v5_read_capture, ctx, ctx->sm,
+                                 offset, b2v5_read_capture, ctx, ctx->frozen, ctx->sm,
                                  "beast2 v5: out of memory binding a closure's capture");
     }
     }

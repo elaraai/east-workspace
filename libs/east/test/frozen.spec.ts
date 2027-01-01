@@ -113,6 +113,46 @@ describe("frozen mutation — the uniform runtime error", () => {
     }
   });
 
+  test("a function is frozen with what it captured: a variable that it assigns, a collection that it changes", () => {
+    const Step = FunctionType([], IntegerType);
+    const counter = East.function([], Step, ($) => {
+      const count = $.let(0n);
+      return East.function([], IntegerType, ($) => { $.assign(count, count.add(1n)); return count; });
+    });
+    const gatherer = East.function([], Step, ($) => {
+      const held = $.let([], ArrayType(IntegerType));
+      return East.function([], IntegerType, ($) => { $(held.pushLast(1n)); return held.size(); });
+    });
+    const cases = [
+      { make: counter, says: /cannot assign a variable that a frozen function captured \(task inputs are immutable\)/ },
+      { make: gatherer, says: FROZEN_PATTERN },
+    ];
+    for (const { make, says } of cases) {
+      const made = compileMutator(make)() as () => bigint;
+      const frozen = freezeVia(Step, made as never) as unknown as () => bigint;
+      assert.throws(() => frozen(), says);
+      assert.equal(made(), 1n);
+      assert.equal(made(), 2n);
+      const thawed = decodeBeast2For(Step)(encodeBeast2For(Step)(made as never)) as unknown as () => bigint;
+      assert.equal(thawed(), 3n, "a mutable twin goes on from what it was written with");
+      assert.equal(made(), 3n);
+    }
+  });
+
+  test("beast2 v5 and v4: what a frozen function gives of what it captured is frozen too", () => {
+    const Arr = ArrayType(IntegerType);
+    const Give = FunctionType([], Arr);
+    const made = compileMutator(East.function([Arr], Give, (_$, held) => East.function([], Arr, () => held)))([1n, 2n]) as () => bigint[];
+    const push = compileMutator(East.function([Give], IntegerType, ($, give) => { const held = $.const(give()); $(held.pushLast(3n)); return held.size(); }));
+    for (const version of [5, 4] as const) {
+      const frozen = freezeVia(Give, made as never, version);
+      assert.ok(isFrozenValue((frozen as unknown as () => bigint[])()), `v${version}`);
+      assert.throws(() => push(frozen), FROZEN_PATTERN, `v${version}`);
+      const blob = encodeBeast2For(Give, version === 4 ? { version: 4 } : undefined)(made as never);
+      assert.equal(push(decodeBeast2For(Give)(blob)), 3n, `v${version}: a mutable twin`);
+    }
+  });
+
   test("copy is the escape hatch", () => {
     const Arr = ArrayType(IntegerType);
     const fn = East.function([Arr], Arr, ($, a) => {

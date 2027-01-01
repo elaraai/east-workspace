@@ -5,18 +5,20 @@
 
 /**
  * `equivalentFor` — `equalFor` everywhere except on functions, where it
- * compares the IR and the captured values (#809).
+ * compares the IR and the captured values (#809) — and `unchangedFor`, a
+ * patch's question, where a function counts by its program, wherever that was
+ * written and whatever it names, and by the values it captured (#2165).
  */
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { East } from "./expr/index.js";
 import { variant, some } from "./containers/variant.js";
-import { equalFor, equivalentFor } from "./comparison.js";
+import { equalFor, equivalentFor, unchangedFor } from "./comparison.js";
 import {
     ArrayType, AsyncFunctionType, DictType, FunctionType, IntegerType, NullType, OptionType,
     RecursiveType, StringType, StructType, VariantType,
 } from "./types.js";
-import { decodeBeast2For, encodeBeast2For } from "./serialization/beast2/index.js";
+import { decodeBeast2For, encodeBeast2For, encodeBeast2SegmentsFor } from "./serialization/beast2/index.js";
 
 const Counter = FunctionType([], IntegerType);
 
@@ -157,6 +159,104 @@ describe("equivalentFor — functions inside data", () => {
         for (const x of values) {
             for (const y of values) {
                 assert.equal(equivalent(x, y), equal(x, y));
+            }
+        }
+    });
+});
+
+describe("unchangedFor — functions", () => {
+    const unchanged = unchangedFor(Counter);
+
+    test("one program written at two places is unchanged; another program is not", () => {
+        const { here, there, other } = East.compile(East.function([], StructType({ here: Counter, there: Counter, other: Counter }), _$ => ({
+            here: East.function([], IntegerType, _$ => East.value(1n)),
+            there: East.function([], IntegerType, _$ => East.value(1n)),
+            other: East.function([], IntegerType, _$ => East.value(2n)),
+        })), [])();
+        assert.equal(unchanged(here, there), true);
+        assert.equal(unchanged(here, other), false);
+    });
+
+    test("one function made in two programs, whose variables have other names there, is unchanged", () => {
+        // `n` is captured as `n` here, and as `n_2` where the program has an `n` of its own
+        const makeAgain = East.compile(
+            East.function([IntegerType], Counter, (_$, n) => {
+                const inner = East.function([IntegerType], Counter, (_$, n) => East.function([], IntegerType, (_$2) => n));
+                return inner(n);
+            }),
+            [],
+        );
+        assert.equal(unchanged(makeCounter(1n), makeAgain(1n)), true);
+        assert.equal(unchanged(makeCounter(1n), makeAgain(2n)), false);
+    });
+
+    test("a function counts by what it captured", () => {
+        assert.equal(unchanged(makeCounter(1n), makeCounter(1n)), true);
+        assert.equal(unchanged(makeCounter(1n), makeCounter(2n)), false);
+    });
+
+    test("a captured variable counts by the value it holds now", () => {
+        const Pair = StructType({ next: Counter, read: Counter });
+        const makePair = East.compile(
+            East.function([IntegerType], Pair, ($, n) => {
+                const at = $.let(n);
+                return {
+                    next: East.function([], IntegerType, $ => { $.assign(at, at.add(1n)); return at; }),
+                    read: East.function([], IntegerType, _$ => at),
+                };
+            }),
+            [],
+        );
+        const a = makePair(1n);
+        const b = makePair(1n);
+        assert.equal(unchanged(a.read, b.read), true);
+        a.next();
+        assert.equal(unchanged(a.read, b.read), false);
+        b.next();
+        assert.equal(unchanged(a.read, b.read), true);
+    });
+
+    test("a function that another captured is asked the same, whichever question came first", () => {
+        const makeHolder = East.compile(
+            East.function([IntegerType], Counter, ($, n) => {
+                const at = $.let(n);
+                const held = $.const(East.function([], IntegerType, _$ => at));
+                return East.function([], IntegerType, _$ => held());
+            }),
+            [],
+        );
+        const [a, b] = [makeHolder(1n), makeHolder(1n)];
+        assert.equal(equivalentFor(Counter)(a, b), false);
+        assert.equal(unchanged(a, b), true);
+        assert.equal(equivalentFor(Counter)(a, b), false);
+    });
+
+    test("a function written and read again is unchanged, whole and a segment at a time", () => {
+        const Rows = DictType(StringType, StructType({ name: StringType, run: Counter }));
+        const make = (n: bigint) => new Map([["a", { name: "a", run: makeCounter(3n) }], ["b", { name: "b", run: makeCounter(n) }]]);
+        const decode = decodeBeast2For(Rows);
+        const rows = make(4n);
+        for (const bytes of [encodeBeast2For(Rows)(rows), encodeBeast2SegmentsFor(Rows)([rows])]) {
+            const once = decode(bytes);
+            assert.equal(unchangedFor(Rows)(rows, once), true);
+            assert.equal(unchangedFor(Rows)(once, decode(encodeBeast2For(Rows)(once))), true);
+            assert.equal(unchangedFor(Rows)(make(5n), once), false);
+        }
+    });
+
+    test("a host function is unchanged only as itself", () => {
+        const host = () => 1n;
+        assert.equal(unchanged(host, host), true);
+        assert.equal(unchanged(host, () => 1n), false);
+        assert.equal(unchanged(host, makeCounter(1n)), false);
+    });
+
+    test("a type that holds no function compares exactly as equalFor does", () => {
+        const T = StructType({ a: IntegerType, b: ArrayType(StringType) });
+        const values = [{ a: 1n, b: ["x"] }, { a: 1n, b: ["x"] }, { a: 2n, b: ["x"] }, { a: 1n, b: ["y", "z"] }];
+        for (const x of values) {
+            for (const y of values) {
+                assert.equal(unchangedFor(T)(x, y), equalFor(T)(x, y));
             }
         }
     });

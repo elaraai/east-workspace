@@ -307,6 +307,7 @@ static int run_suite(void *arg)
     platform_registry_add(platform, "freezeRef", plat_freeze, false);
     platform_registry_add(platform, "freezeVector", plat_freeze, false);
     platform_registry_add(platform, "freezeMatrix", plat_freeze, false);
+    platform_registry_add(platform, "freezeFunction", plat_freeze, false);
 
     /* Stage 1: Read JSON file */
     struct timespec t0, t1;

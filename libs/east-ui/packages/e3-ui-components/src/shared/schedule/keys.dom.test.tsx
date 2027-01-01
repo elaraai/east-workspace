@@ -43,6 +43,7 @@ import { getRegisteredPlatformImplementations, useTrackedEvaluation, type EditHi
 import { Data, KindSideFields, Record, Schedule, recordSide, type KindBinding } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
 import { e3Harness, reloadPage, settle } from "../../e3-web-mount.test-utils.js";
+import { Ruled, ruled } from "../functions.test-utils.js";
 import {
     useScheduleEditing, type ScheduleEditing, type ScheduleEditingKind, type ScheduleEntryRef, type ScheduleFollowing, type ScheduleKindRows,
 } from "./editing.js";
@@ -101,7 +102,15 @@ const shownTickets = e3.record("shown_key_tickets", DictType(StringType, Job), {
     }),
 });
 
-const h = e3Harness({ "schedule/key-field": { racks, jobs, tickets, visits, shownTickets } }, { measure: false });
+/** The presses, each with a function in its row. */
+const presses = e3.record("ruled_presses", DictType(StringType, Ruled), {
+    initial: () => new Map([["P-1", ruled(1n)]]),
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+});
+
+const h = e3Harness({ "schedule/key-field": { racks, jobs, tickets, visits, shownTickets, presses } }, { measure: false });
 /** The visits' kind, which builds a visit's key from its row: its reference. */
 const visitsKind = East.function([], Schedule.Types.Kind, ($) => {
     const handle = $.let(Record.bind(visits));
@@ -131,6 +140,12 @@ const racksSide = East.function([], RackSide, ($) => {
     const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType: StringType, rowType: Rack, sources: [] };
     return recordSide(bound, undefined, undefined, { keyField: "code" } as never, [], "Spec.racks") as never;
 });
+/** The presses' side of a kind. */
+const pressesSide = East.function([], RackSide, ($) => {
+    const handle = $.let(Record.bind(presses));
+    const bound: KindBinding = { form: "record", handle: handle as unknown as ExprType<EastType>, keyType: StringType, rowType: Ruled, sources: [] };
+    return recordSide(bound, undefined, undefined, {} as never, [], "Spec.presses") as never;
+});
 /**
  * The shown tickets' side of a kind, read by key through a paged read of the record's own entries — its session holds
  * none of the record's keys but those it meets — and told the app's rule for a new ticket's key: one past the largest
@@ -155,14 +170,14 @@ const NO_JOINED: readonly EditHistoryJoined<ScheduleEntryRef>[] = [];
 /** The editing the probe mounted, as its last render handed it. */
 const probe: { editing: ScheduleEditing | undefined } = { editing: undefined };
 
-/** The racks as a record a builder writes beside its kinds, under the shared editing: what the test drives. */
-function Probe() {
+/** The racks, or another record, as a builder writes one beside its kinds, under the shared editing: what the test drives. */
+function Probe({ side: fn = racksSide, name = "racks" }: { readonly side?: typeof racksSide; readonly name?: string }) {
     // Built again as the record it reads moves, as a builder's payload is.
-    const run = useMemo(() => racksSide.toIR().compile(getRegisteredPlatformImplementations()), []);
+    const run = useMemo(() => fn.toIR().compile(getRegisteredPlatformImplementations()), [fn]);
     const { result } = useTrackedEvaluation(run);
     if (!result.ok) throw result.error;
     const side = result.value;
-    const records = useMemo(() => (side.editing.type !== "some" ? [] : [{ key: "racks", name: "Racks", editing: side.editing.value, entries: side.entries }]), [side]);
+    const records = useMemo(() => (side.editing.type !== "some" ? [] : [{ key: name, name, editing: side.editing.value, entries: side.entries }]), [side, name]);
     probe.editing = useScheduleEditing({ kinds: NO_KINDS, records, storageKey: "schedule-key-field", joined: NO_JOINED, autosave: false });
     return null;
 }
@@ -291,6 +306,19 @@ describe("the shared editing over a record whose rows hold their own key in a fi
         const saved = await h.read(jobs);
         expect([jobEqual(saved.get("J-1-2")!, theirs), jobEqual(saved.get("J-1-3")!, { ...copy, ref: "J-1-3" })], printJobs(saved)).toEqual([true, true]);
     });
+});
+
+test("the shared editing over rows that hold a function: another one is a draft, and the same one made again is none (#2165)", async () => {
+    await h.mount({ fn: pressesSide }, { view: <Probe side={pressesSide} name="presses" /> });
+    await waitFor(() => expect(editing().available("presses")).toBe(true));
+    const encodePress = encodeBeast2For(Ruled);
+    /** The keys drafted once a gesture has given P-1 a function that adds `n`. */
+    const draftedBy = async (n: bigint) => {
+        act(() => { editing().record([{ kind: "presses", id: "P-1", row: encodePress(ruled(n)) }], "typed", "Another rule"); });
+        await settle();
+        return [...editing().draftsOf("presses").keys()];
+    };
+    expect([await draftedBy(2n), await draftedBy(1n)]).toEqual([["P-1"], []]);
 });
 
 describe("the shared editing over an event kind told the app's rule for a new key", () => {

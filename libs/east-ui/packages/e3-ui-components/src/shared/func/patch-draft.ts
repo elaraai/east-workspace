@@ -17,7 +17,7 @@
  * @packageDocumentation
  */
 
-import { DictType, PatchType, SortedMap, compareFor, diffFor, encodeBeast2For, equalFor, variant, type EastType } from "@elaraai/east";
+import { DictType, PatchType, SortedMap, compareFor, diffFor, encodeBeast2For, unchangedFor, variant, type EastType } from "@elaraai/east";
 import { SCHEDULE_PATCH_DOOR } from "@elaraai/e3-ui/internal";
 import type { FuncCallDraft } from "./use-func-call.js";
 
@@ -42,7 +42,7 @@ export interface EntryChange {
 export function recordPatchDrafts(record: string, keyType: EastType, rowType: EastType): (changes: readonly EntryChange[]) => FuncCallDraft | undefined {
     const encode = encodeBeast2For(PatchType(DictType(keyType, rowType))) as (patch: unknown) => Uint8Array;
     const byKey = compareFor(keyType) as (a: unknown, b: unknown) => number;
-    const sameRow = equalFor(rowType) as (a: unknown, b: unknown) => boolean;
+    const sameRow = unchangedFor(rowType) as (a: unknown, b: unknown) => boolean;
     const rowDiff = diffFor(rowType) as (before: unknown, after: unknown) => unknown;
     return (changes) => {
         // Each entry's operation, as a Save's patch holds it: the record's whole patch is never made of some entries' rows.

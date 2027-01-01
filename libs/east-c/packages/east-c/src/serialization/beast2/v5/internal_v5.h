@@ -413,8 +413,7 @@ typedef struct {
      * whenever a level stands outside it (stack_guard.h). */
     EastStackRoom stack;
     /* Brand every constructed container/Ref/Vector/Matrix at construction
-     * (task-input decodes). Cleared around Function subtrees — a decoded
-     * closure and its captures stay mutable. */
+     * (task-input decodes), those of a function's IR and captures too. */
     bool frozen;
     /* Column projection (issue #599). When a projection drives the decode,
      * every definition records the SHAPE it decoded under (`def_plans`,

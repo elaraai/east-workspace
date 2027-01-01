@@ -1582,12 +1582,13 @@ EvalResult eval_ir(IRNode *node, Environment *env, PlatformRegistry *platform,
         Environment *f = node->data.assign.scope
                              ? resolved_frame(env, node->data.assign.hops, node->data.assign.scope)
                              : NULL;
+        bool assigned = true;
         if (f && f->slots[node->data.assign.slot])
             env_bind_slot(f, node->data.assign.slot, val_res.value);
         else
-            env_update(env, node->data.assign.var.name, val_res.value);
+            assigned = env_update(env, node->data.assign.var.name, val_res.value);
         east_value_release(val_res.value);
-        return eval_ok(east_null());
+        return assigned ? eval_ok(east_null()) : eval_error_at(node, EAST_FROZEN_FUNCTION_MSG);
     }
 
     /* ----- IR_BLOCK ------------------------------------------------ */

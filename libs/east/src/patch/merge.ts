@@ -22,7 +22,7 @@
 import { toEastTypeValue, type EastTypeValue } from "../type_of_type.js";
 import type { EastType } from "../types.js";
 import { isVariant, variant, type variant as VariantValue } from "../containers/variant.js";
-import { equalFor, compareFor } from "../comparison.js";
+import { equalFor, unchangedFor, compareFor } from "../comparison.js";
 import { printFor } from "../serialization/east.js";
 import { SortedMap } from "../containers/sortedmap.js";
 import { type MergeContext, type Conflict, type Resolution, ConflictError, equalWithin } from "./types.js";
@@ -95,13 +95,14 @@ function buildWalker(t: EastTypeValue, ctx: MergeContext): MergeWalker {
     return () => { throw new Error("Cannot merge patches for type Never"); };
   }
 
-  // ----- Primitives + Vector + Matrix -----
+  // ----- Primitives + Vector + Matrix + Function / AsyncFunction -----
   if (
     t.type === "Null"     || t.type === "Boolean" || t.type === "Integer" ||
     t.type === "Float"    || t.type === "String"  || t.type === "DateTime" ||
-    t.type === "Blob"     || t.type === "Vector"  || t.type === "Matrix"
+    t.type === "Blob"     || t.type === "Vector"  || t.type === "Matrix" ||
+    t.type === "Function" || t.type === "AsyncFunction"
   ) {
-    const valueEqual = equalFor(t, ctx.equal);
+    const valueEqual = unchangedFor(t, ctx.equal);
     return (a, b, path, acc, lookup) => {
       if (a.type === "unchanged" && b.type === "unchanged") return variant("unchanged", null);
       if (a.type === "unchanged") return b;
@@ -236,7 +237,7 @@ function buildWalker(t: EastTypeValue, ctx: MergeContext): MergeWalker {
     // element's and its walker's reuse a recursive type the array's registered (`equalWithin`).
     ctx.merge.push(ret);
     ctx.types.push(t);
-    arrayValueEqual = equalFor(t, ctx.equal);
+    arrayValueEqual = unchangedFor(t, ctx.equal);
     elementEqual = equalWithin(t.value, ctx.equal);
     elementMerge = buildWalker(t.value, ctx);
     ctx.merge.pop();
@@ -369,7 +370,7 @@ function buildWalker(t: EastTypeValue, ctx: MergeContext): MergeWalker {
 
     ctx.merge.push(ret);
     ctx.types.push(t);
-    dictValueEqual = equalFor(t, ctx.equal);
+    dictValueEqual = unchangedFor(t, ctx.equal);
     valueEqual = equalWithin(t.value.value, ctx.equal);
     valueMerge = buildWalker(t.value.value, ctx);
     ctx.merge.pop();
@@ -418,7 +419,7 @@ function buildWalker(t: EastTypeValue, ctx: MergeContext): MergeWalker {
 
     ctx.merge.push(ret);
     ctx.types.push(t);
-    structValueEqual = equalFor(t, ctx.equal);
+    structValueEqual = unchangedFor(t, ctx.equal);
     for (const { name, type: fieldType } of t.value) {
       fieldMerges[name] = buildWalker(fieldType, ctx);
     }
@@ -474,7 +475,7 @@ function buildWalker(t: EastTypeValue, ctx: MergeContext): MergeWalker {
 
     ctx.merge.push(ret);
     ctx.types.push(t);
-    variantValueEqual = equalFor(t, ctx.equal);
+    variantValueEqual = unchangedFor(t, ctx.equal);
     for (const { name, type: caseType } of t.value) {
       caseMerges[name] = buildWalker(caseType, ctx);
     }
@@ -516,7 +517,7 @@ function buildWalker(t: EastTypeValue, ctx: MergeContext): MergeWalker {
 
     ctx.merge.push(ret);
     ctx.types.push(t);
-    refValueEqual = equalFor(t, ctx.equal);
+    refValueEqual = unchangedFor(t, ctx.equal);
     innerMerge = buildWalker(t.value, ctx);
     ctx.merge.pop();
     ctx.types.pop();
@@ -539,21 +540,6 @@ function buildWalker(t: EastTypeValue, ctx: MergeContext): MergeWalker {
         return a;
       }
       throw new Error(`Invalid patch types for recursive merge: ${a.type}, ${b.type}`);
-    };
-  }
-
-  // ----- Function / AsyncFunction -----
-  if (t.type === "Function" || t.type === "AsyncFunction") {
-    return (a, b, path, acc, lookup) => {
-      if (a.type === "unchanged" && b.type === "unchanged") return variant("unchanged", null);
-      if (a.type === "unchanged") return b;
-      if (b.type === "unchanged") return a;
-      // Function values aren't structurally comparable — always conflict on
-      // diverging replaces; resolution flow handles.
-      const r = applyResolution(a, b, path, lookup);
-      if (r.resolved) return r.value;
-      acc(path, a, b);
-      return a;
     };
   }
 

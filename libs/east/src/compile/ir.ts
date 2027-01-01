@@ -96,11 +96,12 @@ export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, p
   } else if (ir.type === "Assign") {
     const name = ir.value.variable.value.name;
     const compiled_statement = asStatement(ir.value.value, compile_ir(ir.value.value, ctx, platformDef, false, compilingNodes));
+    const loc_id = ir.value.loc_id;
     if (escapesOf(ir.value.value) !== NO_ESCAPES) {
       // A value a control statement leaves assigns nothing: its signal is the statement's.
       const assign = (ctx: RuntimeContext, value: unknown): unknown => {
         if (value instanceof ControlSignal) return value;
-        assignVariable(ctx, name, value);
+        assignVariable(ctx, name, value, loc_id, source_map);
         return null;
       };
       return ir.value.isAsync
@@ -108,12 +109,12 @@ export function compile_ir(ir: AnalyzedIR, ctx: Record<string, EastTypeValue>, p
         : (ctx: RuntimeContext) => assign(ctx, compiled_statement(ctx));
     } else if (ir.value.isAsync) {
       return async (ctx: RuntimeContext) => {
-        assignVariable(ctx, name, await compiled_statement(ctx));
+        assignVariable(ctx, name, await compiled_statement(ctx), loc_id, source_map);
         return null;
       };
     } else {
       return (ctx: RuntimeContext) => {
-        assignVariable(ctx, name, compiled_statement(ctx));
+        assignVariable(ctx, name, compiled_statement(ctx), loc_id, source_map);
         return null;
       };
     }

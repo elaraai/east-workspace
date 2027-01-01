@@ -26,7 +26,7 @@
  * @packageDocumentation
  */
 
-import { East, PatchType, encodeBeast2For, equalFor, parseFor, printFor, type DictType, type EastType, type option } from "@elaraai/east";
+import { East, PatchType, encodeBeast2For, parseFor, printFor, unchangedFor, type DictType, type EastType, type option } from "@elaraai/east";
 import { optimiseChangesFor } from "@elaraai/e3-ui/internal";
 import type { ScheduleChange, ScheduleEditing } from "../schedule/editing.js";
 import { keyRefusedText } from "../schedule/words.js";
@@ -160,7 +160,7 @@ function landingOf(record: DictType<EastType, EastType>): RecordLanding {
             changesOf: East.compile(optimiseChangesFor(record), []) as unknown as RecordLanding["changesOf"],
             patchRow: East.compile(East.function([rowType, PatchType(rowType)], rowType, (_$, row, rowPatch) => East.applyPatch(row as never, rowPatch as never)), []) as
                 unknown as RecordLanding["patchRow"],
-            same: equalFor(rowType) as RecordLanding["same"],
+            same: unchangedFor(rowType) as RecordLanding["same"],
             encode: encodeBeast2For(rowType) as RecordLanding["encode"],
         };
         landings.set(record, landing);

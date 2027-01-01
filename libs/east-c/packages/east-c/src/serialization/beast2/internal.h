@@ -265,14 +265,15 @@ typedef EastValue *(*B2CaptureReader)(const uint8_t *data, size_t len, size_t *o
  * b2_function_ir_parts accepts (`async` for an AsyncFunction); then comes the
  * capture count at data[*offset], which must be the IR's, and each capture's
  * value, read by `read` as its variable's type and bound by its name. The
- * function resolves its loc_ids against `sm`, holding its own reference.
+ * function resolves its loc_ids against `sm`, holding its own reference. One
+ * read `frozen` assigns no variable it captured (EAST_FROZEN_FUNCTION_MSG).
  * NULL, with the refusal posted, for an IR that is no function's, a count
  * that is not its own, or memory that cannot be had — `bind_failed` the words
  * for a capture that could not be bound. The v4 and v5 decoders build every
  * closure through this (tags.c). */
 EastValue *b2_decode_closure(EastValue *ir_value, bool async, const uint8_t *data, size_t len,
-                             size_t *offset, B2CaptureReader read, void *ctx, EastSourceMap *sm,
-                             const char *bind_failed);
+                             size_t *offset, B2CaptureReader read, void *ctx, bool frozen,
+                             EastSourceMap *sm, const char *bind_failed);
 
 /* ================================================================== */
 /*  String Table (string_table.c)                                       */
@@ -525,8 +526,7 @@ typedef struct {
      * whenever a level stands outside it (stack_guard.h). */
     EastStackRoom stack;
     /* Brand every constructed container/Ref/Vector/Matrix at construction
-     * (task-input decodes). Cleared around Function subtrees — a decoded
-     * closure and its captures stay mutable. */
+     * (task-input decodes), those of a function's IR and captures too. */
     bool frozen;
 #ifdef BEAST2_PROFILE_DEDUP
     struct {

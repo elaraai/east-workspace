@@ -31,9 +31,15 @@ Each section has **Do** / **Don't**, and §7 says what holds each one.
 equality and total order, for any two values of one type. Comparing the fields
 of two values yourself is a second definition of both.
 
+They call every two functions equal. Whether a value *changed* is what a patch
+asks, and a patch keeps another function (#2165): `east_value_unchanged`, which
+is `east_value_equal` but that two functions are the same only where they are
+one program and captured the same values. It is TypeScript's `unchangedFor`.
+
 ### Do
 ```c
 if (east_value_equal(a, b)) …
+if (!east_value_unchanged(stored, next)) …          /* there is something to write */
 if (east_value_compare(a, b) < 0) …                 /* a sorts before b */
 if (strcmp(key->data.string.data, "id") == 0) …     /* a value against plain text is C's to compare */
 if (v->data.float64 > 0.5) …                        /* and a float against a number */

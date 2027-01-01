@@ -14,7 +14,7 @@
  * @packageDocumentation
  */
 import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { ArrayType, DictType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, none, printFor, some, toEastTypeValue, variant, type EastType, type option, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, DictType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, none, printFor, some, toEastTypeValue, unchangedFor, variant, type EastType, type option, type ValueTypeOf } from "@elaraai/east";
 import type { SeekQueryType, SeekRangeType } from "@elaraai/east-ui";
 import type { EditingType } from "@elaraai/east-ui/internal";
 import { getStore } from "../platform/state-runtime.js";
@@ -298,7 +298,7 @@ export function useEditSession<W>(editing: EditingValue, source: EditSource<W> |
         decodeEntry: decodeBeast2For(editing.entryType),
         // An inline source's whole collection — an Array, or a keyed source's Dict.
         decodeSnapshot: decodeBeast2For(toEastTypeValue(keyType !== undefined ? DictType(keyType, entryType) : ArrayType(entryType))),
-        draftEqual: equalFor(toEastTypeValue(OptionType(draftType))),
+        draftEqual: unchangedFor(toEastTypeValue(OptionType(draftType))),
     }), [entryType, draftType, keyType, editing.entryType]);
     const read = useCallback(() => {
         // The author's checks run here, tracked: what they read (a State, a
