@@ -186,7 +186,7 @@ export function analyzeIR<T extends IR>(
       // Validate variable is in scope
       if (varMeta === undefined) {
         throw new Error(
-          `Variable ${name} not in scope: make it before the if, loop, match or try, ` +
+          `Variable ${name} not in scope: a variable ends with the block that makes it, so make it before that block, ` +
           `at loc_id ${node.value.loc_id}`
         );
       }

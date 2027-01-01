@@ -8,8 +8,9 @@
  * The suites are made from the table of builtins, one for each that takes a callback, so a new one is in them without
  * anybody thinking of it. Each test calls its builtin over no, one or three rows. The callbacks write down every argument
  * they are handed, and the program gives that log back, with the answer or the error and with the collections as they are
- * after it. In the last tests of a suite the callback clears the collection its builtin reads. A suite that never calls
- * one of its callbacks holds nothing of it, so it fails as it is made.
+ * after it. In the last tests of a suite each callback clears each collection, at its own first call and at its second. A
+ * suite that never calls one of its callbacks holds nothing of it, so it fails as it is made, and so does a builtin that
+ * takes a function in a form that no suite calls.
  *
  * What Node says of a program stands in the test, so every other runner is held to Node. The suites find where two
  * runners differ, and not what both get wrong: that is for the suites of the types. */
@@ -20,6 +21,7 @@ import {
   StringType, VectorType, compareFor, none, ref, some,
 } from "../src/index.js";
 import { applyTypeParameters, type BuiltinName, Builtins } from "../src/builtins.js";
+import { isDataType } from "../src/types.js";
 import { assertEast as assert, describeEast as describe } from "./platforms.spec.js";
 
 const Log = ArrayType(StringType);
@@ -29,6 +31,12 @@ const before = compareFor(StringType);
 const isCallback = (input: string | EastType): input is FunctionType => typeof input !== "string" && input.type === "Function";
 /** Whether an input is a collection, which a callback can change. */
 const isCollection = (input: string | EastType): boolean => typeof input !== "string" && ["Array", "Set", "Dict"].includes(input.type);
+
+/** What every type parameter of a builtin is here. */
+const parameter = (name: BuiltinName): EastType => /^(Vector|Matrix)/.test(name) ? FloatType : StringType;
+/** A type of the builtins' table, with its type parameters put in. */
+const typed = (name: BuiltinName, type: string | EastType): EastType =>
+  applyTypeParameters(type, new Map(Builtins[name].type_parameters.map(p => [p, parameter(name)])), [], []);
 
 /** A value of `type` with `n` entries. The second collection of a call shares two names with the first. A String or an
  *  Integer is the name or the index of a row, where `held`. Else it is of none, and the Integer is how many there are. */
@@ -78,58 +86,66 @@ function clear($: BlockBuilder<EastType>, rows: Expr | undefined): void {
   if (rows instanceof ArrayExpr || rows instanceof SetExpr || rows instanceof DictExpr) $(rows.clear());
 }
 
+/** The callback `by`, at its own call number `call`, clears the input `at`. */
+type Clearing = { by: number, call: bigint, at: number };
+
 /** A program that calls `name` over `n` rows, for a row that is `held` or for none of them. Its callbacks answer `same` for
- *  every row, or what they were given as text, and the first call of one clears the input at `cleared`. */
-const program = (name: BuiltinName, n: number, same: boolean, held: boolean, cleared?: number): Program => East.function([], Log, $ => {
+ *  every row, or what they were given as text, and one of them clears an input if `clearing` says so. */
+const program = (name: BuiltinName, n: number, same: boolean, held: boolean, clearing?: Clearing): Program => East.function([], Log, $ => {
   const { type_parameters, inputs, output } = Builtins[name];
-  const T = /^(Vector|Matrix)/.test(name) ? FloatType : StringType;
-  const typed = (type: string | EastType): EastType => applyTypeParameters(type, new Map(type_parameters.map(p => [p, T])), [], []);
   const log = $.let([], Log);
-  const values = inputs.map((input, at) => isCallback(input) ? undefined : $.let(given(typed(input), n, at > 0, held && inputs.some(isCollection))));
+  const calls = $.let(ref(0n), RefType(IntegerType));
+  const values = inputs.map((input, at) => isCallback(input) ? undefined : $.let(given(typed(name, input), n, at > 0, held && inputs.some(isCollection))));
   const callback = (type: EastType, at: number) => ($: BlockBuilder<EastType>, ...args: Expr[]) => {
     const text = $.let(args.reduce<StringExpr>((text, arg) => East.str`${text} ${East.print(arg)}`, East.value(`callback ${at}`)));
     $(log.pushLast(text));
-    if (cleared !== undefined) $.if(log.size().equal(1n), $ => clear($, values[cleared]));
+    if (clearing?.by === at) {
+      $(calls.update(calls.get().add(1n)));
+      $.if(calls.get().equal(clearing.call), $ => clear($, values[clearing.at]));
+    }
     return answer($, type, same ? East.value("k") : text, log.size().greaterEqual(5n), args);
   };
-  const args = inputs.map((input, at) => isCallback(input) ? callback(typed(input.output), at) : values[at]);
-  $.try($ => $(log.pushLast(East.print(East.builtin(name, type_parameters.map(() => T), args, typed(output))))))
+  const args = inputs.map((input, at) => isCallback(input) ? callback(typed(name, input.output), at) : values[at]);
+  $.try($ => $(log.pushLast(East.print(East.builtin(name, type_parameters.map(() => parameter(name)), args, typed(name, output))))))
     .catch(($, message) => $(log.pushLast(message)));
   for (const value of values) if (value !== undefined) $(log.pushLast(East.print(value)));
   $.return(log);
 });
 
-/** The callbacks a log tells of, by their places among the inputs, in the order of their calls. */
-const called = (said: string[]): number[] => said.flatMap(line => /^callback (\d+)/.exec(line)?.slice(1).map(Number) ?? []);
-
 for (const name of Object.keys(Builtins) as BuiltinName[]) {
   const { inputs } = Builtins[name];
+  for (const [at, input] of inputs.entries()) {
+    if (!isCallback(input) && !isDataType(typed(name, input))) throw new Error(`${name} takes a function in its input ${at}, which no suite calls: a suite calls an input that is a Function itself, so teach it this one`);
+  }
   if (!inputs.some(isCallback)) continue;
   await describe(`Callbacks of ${name}`, test => {
-    const reached = new Set<number>();
     /** Holds a program to what Node says of it. */
     const check = (title: string, call: Program) => {
       const said = East.compile(call, [])();
-      for (const at of called(said)) reached.add(at);
       test(title, $ => $(assert.equal(call(), said)));
     };
     for (const n of [0, 1, 3]) {
       check(`${n} rows, one answer for all`, program(name, n, true, true));
       check(`${n} rows, an answer for each`, program(name, n, false, true));
     }
-    for (const [at, input] of inputs.entries()) {
-      if (!isCollection(input)) continue;
-      // By each callback that can be the first one called: a builtin may call one for a row that is held, and another for none.
-      const first = new Map<number, Program>();
-      for (const row of [false, true]) {
-        const call = program(name, 3, true, row, at);
-        for (const by of called(East.compile(call, [])()).slice(0, 1)) first.set(by, call);
+    for (const [by, input] of inputs.entries()) {
+      if (!isCallback(input)) continue;
+      // Over one row too: an index that is held is then just past the end of what is left, and over three further past it.
+      for (const n of [1, 3]) {
+        // A builtin may call this callback only for a row that is held, or for none, or where two answers are the same, or
+        // where none are: the program is the one that calls it most.
+        const { same, held, calls } = [true, false].flatMap(same => [true, false].map(held => {
+          const said = East.compile(program(name, n, same, held), [])();
+          return { same, held, calls: said.filter(line => line.startsWith(`callback ${by}`)).length };
+        })).reduce((most, way) => way.calls > most.calls ? way : most);
+        if (n === 3 && calls === 0) throw new Error(`${name} never calls its callback ${by}, so nothing holds it: give it a value that calls it`);
+        for (const [at, rows] of inputs.entries()) {
+          if (!isCollection(rows)) continue;
+          for (const call of [1n, 2n]) {
+            if (call <= calls) check(`${n} rows, input ${at} cleared by callback ${by} at its call ${call}`, program(name, n, same, held, { by, call, at }));
+          }
+        }
       }
-      if (first.size === 0) throw new Error(`${name} calls no callback over three rows, so nothing holds what one may do to input ${at}: give it a value that calls one`);
-      for (const [by, call] of first) check(`input ${at}, cleared by callback ${by}`, call);
-    }
-    for (const [at, input] of inputs.entries()) {
-      if (isCallback(input) && !reached.has(at)) throw new Error(`${name} never calls its callback ${at}, so nothing holds it: give it a value that calls it`);
     }
   });
 }

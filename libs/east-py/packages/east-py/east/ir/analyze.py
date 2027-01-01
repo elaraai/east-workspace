@@ -196,7 +196,9 @@ class _Analyzer:
         name = p["name"]
         var = scope.lookup(name)
         if var is None:
-            self.fail(f"Variable {name} not in scope: make it before the if, loop, match or try,", node)
+            self.fail(
+                f"Variable {name} not in scope: a variable ends with the block that makes it, "
+                "so make it before that block,", node)
         if not is_type_equal(var.type, p["type"]):
             self.fail(
                 f"Variable {name} has type {_print(var.type)} "

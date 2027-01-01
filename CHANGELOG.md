@@ -44,8 +44,8 @@ requests; this file is the record of behaviour. Changes land under
     by a seeded random key gives the same order. Long lists sort three to five
     times faster. A key that fails for a single row fails the sort.
   - `findSortedRange` of a list that is not sorted gives what east-c gives.
-  - An Array's `merge` whose callback takes that row and more away fails, as on
-    east-c, where it left holes in the list.
+  - An Array's `merge` whose callback leaves fewer rows than stood before that one
+    fails, as on east-c, where it left holes in the list.
   - An Integer to a huge power wraps, where no `catch` got the error.
   - A seeded `Random.logNormal` multiplies as east-c and python do, so its draws
     change in their last digits.

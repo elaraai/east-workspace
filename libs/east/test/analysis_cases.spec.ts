@@ -92,7 +92,7 @@ const matchOf = (of: IR): IR => plain(IntegerType, variant("Match", {
 
 const WAITS = "waits, and stands in a Function's body, where nothing may wait: write an East.asyncFunction, and a for loop in place of a callback,";
 const SLEEP_WAITS = `Platform function 'time_sleep' ${WAITS}`;
-const NO_X = "Variable x not in scope: make it before the if, loop, match or try,";
+const NO_X = "Variable x not in scope: a variable ends with the block that makes it, so make it before that block,";
 
 const cases: ValueTypeOf<typeof CaseType>[] = [];
 const say = (name: string, ir: IR, refused?: string, platform: ReturnType<typeof host> = []): void => {
@@ -117,6 +117,8 @@ say("a variable made in a while, read after it", readsXAfter(variant("While", { 
 say("a variable made in a try, read after it", readsXAfter(tryCatch(makesX, nothing, nothing)), NO_X);
 say("a variable made in a catch, read after it", readsXAfter(tryCatch(nothing, makesX, nothing)), NO_X);
 say("a variable made in a finally, read after it", readsXAfter(tryCatch(nothing, nothing, makesX)), NO_X);
+say("a variable made in a block, read after it", readsXAfter(block(NullType, makesX, nothing)), NO_X);
+say("a variable made in another function, read after it", readsXAfter(readsXAfter(makesX)), NO_X);
 say("a variable made before an if, read in it and after it", readsXAfter(makesX, ifElse(block(NullType, named("x", IntegerType), nothing), nothing)));
 
 // A builtin takes the types it declares, and is one the runner has.
