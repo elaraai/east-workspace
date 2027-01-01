@@ -1187,6 +1187,7 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
     cdef _eastc.EastValue* result
     cdef const char* str_data
     cdef Py_ssize_t str_len
+    cdef _Remembered first
     cdef _Remembered held
 
     # Resolve recursive wrappers up front so the proxy kind-guards below
@@ -1239,14 +1240,20 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
 
     # For mutable types (Array, Set, Dict, Ref), check identity map: what was
     # made of this container at this type. A type has one address, but for the
-    # type of IR, which has another where it is read back from bytes
+    # type of IR, which has another where it is read back from bytes. So every
+    # address is asked first, and the types compared only where none is this one
     if kind in (_eastc.EAST_TYPE_ARRAY, _eastc.EAST_TYPE_SET, _eastc.EAST_TYPE_DICT, _eastc.EAST_TYPE_REF):
-        held = identity_map.get(id(val))
-        while held is not None:
-            if held.c_type == c_type or _eastc.east_type_equal(held.c_type, c_type):
-                _eastc.east_value_retain(held.value)
-                return held.value
+        first = identity_map.get(id(val))
+        held = first
+        while held is not None and held.c_type != c_type:
             held = held.other
+        if held is None:
+            held = first
+            while held is not None and not _eastc.east_type_equal(held.c_type, c_type):
+                held = held.other
+        if held is not None:
+            _eastc.east_value_retain(held.value)
+            return held.value
 
     if kind == _eastc.EAST_TYPE_NULL:
         return _eastc.east_null()

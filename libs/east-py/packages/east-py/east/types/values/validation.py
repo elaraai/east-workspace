@@ -254,9 +254,15 @@ def is_value_of(
     if typ["type"] == "Recursive":
         payload = typ["value"]
         if payload.type == "wrapper":
-            type_ctx[payload.value["id"]] = typ
             if nodes_visited is None:
+                # A type read back from bytes makes its parts anew at each read,
+                # so no mark at one would be met again: its canonical form keeps them
+                from east._eastc_bridge import canonicalize_type
+
                 nodes_visited = {}
+                typ = canonicalize_type(typ)
+                payload = typ["value"]
+            type_ctx[payload.value["id"]] = typ
             return is_value_of(value, payload.value["inner"], type_ctx, nodes_visited)
 
         resolved_type = type_ctx.get(payload.value)
