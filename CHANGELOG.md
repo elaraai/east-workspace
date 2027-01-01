@@ -187,7 +187,9 @@ requests; this file is the record of behaviour. Changes land under
   was refused. At one type it is one container to East, as before.
 - `is_value_of` looks at every node of a recursive value that east-c holds, and
   at one that stands at two recursive types at each, where it could pass over
-  one that does not conform.
+  one that does not conform. It goes once into what stands in several places, and
+  ends for such a value that holds itself, where it raised `RecursionError`. A
+  recursive value takes it some 1.6 times as long.
 
 ### east-py-std (breaking: text files keep their line endings)
 

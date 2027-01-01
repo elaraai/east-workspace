@@ -312,6 +312,48 @@ def test_validation_looks_at_a_node_at_each_recursive_type_it_stands_at():
     assert not is_value_of(holding(number, number), Both)
 
 
+def test_validation_goes_once_into_what_stands_in_two_places(monkeypatch):
+    """Each level of the value holds the one below it twice. Gone into at each
+    place, a level would double the work of the one below it."""
+    from east.types.values import validation
+
+    check = validation.is_value_of
+
+    def looked_at(levels):
+        value, count = variant("leaf", 1), 0
+        for _ in range(levels):
+            value = variant("children", EastArray(TreeType, [value, value]))
+
+        def counting(*args):
+            nonlocal count
+            count += 1
+            return check(*args)
+
+        monkeypatch.setattr(validation, "is_value_of", counting)
+        assert counting(value, TreeType)
+        return count
+
+    assert looked_at(12) - looked_at(8) == looked_at(8) - looked_at(4)
+
+
+def test_validation_ends_for_a_value_that_holds_itself():
+    Named = recursive_type(
+        lambda self: VariantType([
+            ("children", ArrayType(self)),
+            ("leaf", IntegerType),
+            ("name", StringType),
+        ])
+    )
+    row = EastArray(Named, [variant("leaf", 1)])
+    row.push_last(variant("children", row))
+    try:
+        assert is_value_of(variant("children", row), TreeType)
+        row.push_last(variant("name", "no leaf"))
+        assert not is_value_of(variant("children", row), TreeType)
+    finally:
+        row.clear()  # or it would hold itself for ever
+
+
 def test_assert_and_explain_resolve_recursive_refs():
     # The platform-function output-validation path: assert_value_of walks the
     # declared (recursive) output type. XmlNodeType and BsonValueType route

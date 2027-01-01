@@ -45,7 +45,9 @@ from east.serialization.beast2 import decode_beast2_with_header_for, encode_beas
 from east.serialization.east_parser import parse_east
 from east.serialization.east_printer import print_east
 from east.serialization.json import decode_json_for, encode_json_for
+from east.types.type_of_type import EastTypeType, IRType
 from east.types.values import EastRef
+from east.utils._identity import same_value
 
 Ints = ArrayType(IntegerType)
 Rows = ArrayType(Ints)
@@ -179,6 +181,25 @@ def test_a_list_met_again_at_a_type_is_the_one_made_at_it(crossing):
     assert list(crossed.integers) == list(crossed.integers_again) == [7, 8]
     assert list(crossed.floats) == list(crossed.floats_again) == [7.0, 0.5]
     assert list(crossed.set) == list(crossed.set_again) == [7, 9]
+
+
+@EACH_CROSSING
+@pytest.mark.parametrize(("of", "given"), [
+    pytest.param(DictType(StringType, IntegerType), {"a": 1}, id="a Dict"),
+    pytest.param(RefType(IntegerType), EastRef(1), id="a Ref"),
+])
+def test_a_dict_or_a_ref_met_twice_is_one(of, given, crossing):
+    crossed = CROSSINGS[crossing](StructType([("first", of), ("again", of)]))({"first": given, "again": given})
+    assert same_value(crossed.first, crossed.again)
+
+
+def test_a_list_is_one_at_a_type_that_has_two_addresses():
+    # A type that holds the type of IR, read back from bytes, is made anew in east-c
+    write, read = encode_beast2_with_header_for(EastTypeType), decode_beast2_with_header_for(EastTypeType)
+    Given = StructType([("first", ArrayType(IRType)), ("again", read(write(ArrayType(IRType))))])
+    shared = []
+    crossed = CROSSINGS["beast2"](Given)({"first": shared, "again": shared})
+    assert same_value(crossed.first, crossed.again)
 
 
 @EACH_CROSSING

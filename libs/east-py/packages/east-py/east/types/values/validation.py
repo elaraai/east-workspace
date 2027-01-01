@@ -93,11 +93,37 @@ def _declared_function_type(value: EastValue) -> EastType | None:
     return None
 
 
+#: What a walk met below a recursive type: each type by its ``id`` → that type,
+#: and the identity of each value met at it → that value.
+_Marks = dict[int, tuple["EastType", dict[int, "EastValue"]]]
+
+
+def _met(nodes_visited: _Marks, value: EastValue, typ: EastType) -> bool:
+    """Whether a walk met ``value`` at the type ``typ`` before, marking it if not.
+
+    Below a recursive type a value may be met again: one that stands in two
+    places, or that holds itself. It is known by East's identity of it, since
+    each read of a container that east-c holds is a new python object
+    (``east/utils/_identity.py``). The marks hold the value and the type, so
+    that nothing else takes the address of either while the walk runs.
+    """
+    from east.utils._identity import east_identity
+
+    marks = nodes_visited.get(id(typ))
+    if marks is None:
+        marks = nodes_visited[id(typ)] = (typ, {})
+    identity = east_identity(value)
+    if identity in marks[1]:
+        return True
+    marks[1][identity] = value
+    return False
+
+
 def is_value_of(
     value: EastValue,
     typ: EastType,
     type_ctx: dict[int, EastType] | None = None,
-    nodes_visited: dict[tuple[int, int], EastValue] | None = None,
+    nodes_visited: _Marks | None = None,
 ) -> bool:
     """Check if a value conforms to an East type.
 
@@ -106,9 +132,9 @@ def is_value_of(
         typ: The East type to validate against
         type_ctx: Internal map from recursive scope id to its wrapper type,
             used to resolve ``ref`` back-references
-        nodes_visited: Internal parameter for cycle detection in values: the
-            nodes met, by ``id`` and the scope id of the recursive type each
-            was met at, and held so that no other takes its place
+        nodes_visited: Internal parameter for what the walk met below a
+            recursive type, each at its type (``_met``): none is gone into
+            twice, so a value that holds itself ends the walk
 
     Returns:
         True if value matches type, False otherwise
@@ -154,6 +180,10 @@ def is_value_of(
             and value.element_type.type == typ["value"]["type"]
             and dtype_matches_element(value._data.dtype, value.element_type)
         )
+
+    # A container below a recursive type, met again
+    if nodes_visited is not None and typ["type"] in ("Ref", "Array", "Set", "Dict") and _met(nodes_visited, value, typ):
+        return True
 
     # Handle EastRef type
     if typ["type"] == "Ref":
@@ -225,19 +255,17 @@ def is_value_of(
         payload = typ["value"]
         if payload.type == "wrapper":
             type_ctx[payload.value["id"]] = typ
+            if nodes_visited is None:
+                nodes_visited = {}
             return is_value_of(value, payload.value["inner"], type_ctx, nodes_visited)
 
         resolved_type = type_ctx.get(payload.value)
         if resolved_type is None:
             raise ValueError(f"is_value_of: unresolved Recursive ref({payload.value})")
 
-        # Check for value cycles to avoid infinite recursion
-        met = (id(value), payload.value)
-        if nodes_visited is None:
-            nodes_visited = {}
-        if met in nodes_visited:
-            return True  # Already validated this object at this type
-        nodes_visited[met] = value
+        # A node met again
+        if nodes_visited is not None and _met(nodes_visited, value, resolved_type):
+            return True
 
         return is_value_of(value, resolved_type, type_ctx, nodes_visited)
 

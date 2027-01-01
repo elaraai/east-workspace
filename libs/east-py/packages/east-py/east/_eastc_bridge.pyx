@@ -1122,10 +1122,10 @@ cdef class _Remembered:
     value go, and a sequence may make its items as they are read. What is made
     next, in the same place, would be taken for it.
 
-    One container met at two types is two values to East. ``other`` is what was
-    made of it at another type; east-c keeps each type once, so its address
-    tells it. Only a conversion's map and another of these hold one, so no
-    cycle goes through it and the collector need not follow it."""
+    One container met at two types is two values to East: ``other`` is what was
+    made of it at another type. Only a conversion's map and another of these
+    hold one, so no cycle goes through it and the collector need not follow
+    it."""
 
     cdef object container
     cdef _eastc.EastType* c_type
@@ -1238,11 +1238,12 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
         return result
 
     # For mutable types (Array, Set, Dict, Ref), check identity map: what was
-    # made of this container at this type
+    # made of this container at this type. A type has one address, but for the
+    # type of IR, which has another where it is read back from bytes
     if kind in (_eastc.EAST_TYPE_ARRAY, _eastc.EAST_TYPE_SET, _eastc.EAST_TYPE_DICT, _eastc.EAST_TYPE_REF):
         held = identity_map.get(id(val))
         while held is not None:
-            if held.c_type == c_type:
+            if held.c_type == c_type or _eastc.east_type_equal(held.c_type, c_type):
                 _eastc.east_value_retain(held.value)
                 return held.value
             held = held.other
