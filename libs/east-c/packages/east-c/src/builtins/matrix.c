@@ -110,7 +110,7 @@ static EastValue *matrix_get_impl(EastValue **args, size_t n)
     if (row < 0 || (size_t)row >= mat->data.matrix.rows || col < 0 ||
         (size_t)col >= mat->data.matrix.cols) {
         char msg[128];
-        snprintf(msg, sizeof(msg), "Matrix index (%lld, %lld) out of bounds (%zux%zu)",
+        snprintf(msg, sizeof(msg), "Matrix index (%lld, %lld) out of bounds (%zu\xC3\x97%zu)",
                  (long long)row, (long long)col, mat->data.matrix.rows, mat->data.matrix.cols);
         east_builtin_error(msg);
         return NULL;
@@ -128,7 +128,7 @@ static EastValue *matrix_set_impl(EastValue **args, size_t n)
     size_t cols = mat->data.matrix.cols;
     if (row < 0 || (size_t)row >= rows || col < 0 || (size_t)col >= cols) {
         char msg[128];
-        snprintf(msg, sizeof(msg), "Matrix index (%lld, %lld) out of bounds (%zux%zu)",
+        snprintf(msg, sizeof(msg), "Matrix index (%lld, %lld) out of bounds (%zu\xC3\x97%zu)",
                  (long long)row, (long long)col, rows, cols);
         east_builtin_error(msg);
         return NULL;

@@ -363,7 +363,7 @@ static EastValue *string_contains(EastValue **args, size_t n)
 }
 
 /* ------------------------------------------------------------------ */
-/*  Print / Parse / JSON / Error builtins                              */
+/*  Print / Parse / JSON builtins                                      */
 /* ------------------------------------------------------------------ */
 
 /* Print: value -> East text format string (type-parameterized). The text is
@@ -437,28 +437,6 @@ static EastValue *string_parse_json_impl(EastValue **args, size_t n)
         free(error_msg);
         return NULL;
     }
-    return result;
-}
-
-/* StringPrintError (message, stack) -> "Error: <message>". Not in TypeScript's
- * table, so no compile checks what it is handed: it checks its two arguments
- * itself. The message is taken at its length, a NUL in it and all, and a
- * text that cannot be had fails the builtin rather than reading as another. */
-static EastValue *string_print_error(EastValue **args, size_t n)
-{
-    if (!east_builtin_arg_count("StringPrintError", n, 2)) return NULL;
-    static const char prefix[] = "Error: ";
-    size_t prefix_len = sizeof prefix - 1;
-    size_t msg_len = args[0]->data.string.len;
-    size_t total;
-    if (!east_size_add(prefix_len, msg_len, &total)) {
-        east_builtin_error(INVALID_STRING_LENGTH);
-        return NULL;
-    }
-    EastValue *result = string_uninit(total);
-    if (!result) return NULL;
-    memcpy(result->data.string.data, prefix, prefix_len);
-    memcpy(result->data.string.data + prefix_len, args[0]->data.string.data, msg_len);
     return result;
 }
 
@@ -584,12 +562,6 @@ static BuiltinImpl string_parse_json_factory(EastType **tp, size_t ntp)
     s_parse_json_type = tp[0];
     return string_parse_json_impl;
 }
-static BuiltinImpl string_print_error_factory(EastType **tp, size_t ntp)
-{
-    (void)tp;
-    (void)ntp;
-    return string_print_error;
-}
 
 /* ------------------------------------------------------------------ */
 /*  Registration                                                       */
@@ -617,5 +589,4 @@ void east_register_string_builtins(BuiltinRegistry *reg)
     builtin_registry_register(reg, "Parse", parse_factory);
     builtin_registry_register(reg, "StringPrintJSON", string_print_json_factory);
     builtin_registry_register(reg, "StringParseJSON", string_parse_json_factory);
-    builtin_registry_register(reg, "StringPrintError", string_print_error_factory);
 }

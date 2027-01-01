@@ -332,6 +332,9 @@ export class FloatExpr extends Expr<FloatType> {
    *
    * @remarks Automatically converts integer operands to float before exponentiation.
    *
+   * `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+   * releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
+   *
    * @example
    * ```ts
    * const powFloats = East.function([FloatType, FloatType], FloatType, ($, x, y) => {
@@ -465,6 +468,10 @@ export class FloatExpr extends Expr<FloatType> {
    *
    * @returns A FloatExpr representing e raised to the power of x
    *
+   * @remarks
+   * `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+   * releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
+   *
    * @example
    * ```ts
    * const expFloat = East.function([FloatType], FloatType, ($, x) => {
@@ -495,6 +502,9 @@ export class FloatExpr extends Expr<FloatType> {
    *
    * @remarks Returns NaN for negative numbers, -Infinity for 0.
    *
+   * `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+   * releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
+   *
    * @example
    * ```ts
    * const logFloat = East.function([FloatType], FloatType, ($, x) => {
@@ -524,6 +534,10 @@ export class FloatExpr extends Expr<FloatType> {
    *
    * @returns A FloatExpr representing the sine of x (x in radians)
    *
+   * @remarks
+   * `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+   * releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
+   *
    * @example
    * ```ts
    * const sinFloat = East.function([FloatType], FloatType, ($, x) => {
@@ -552,6 +566,10 @@ export class FloatExpr extends Expr<FloatType> {
    *
    * @returns A FloatExpr representing the cosine of x (x in radians)
    *
+   * @remarks
+   * `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+   * releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
+   *
    * @example
    * ```ts
    * const cosFloat = East.function([FloatType], FloatType, ($, x) => {
@@ -579,6 +597,10 @@ export class FloatExpr extends Expr<FloatType> {
    * Computes the tangent of a floating-point number (tan(x)).
    *
    * @returns A FloatExpr representing the tangent of x (x in radians)
+   *
+   * @remarks
+   * `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+   * releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
    *
    * @example
    * ```ts

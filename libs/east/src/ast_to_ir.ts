@@ -171,6 +171,17 @@ function variableName(ctx: Ctx, scope: Scope, hint: string | undefined): string 
   return name;
 }
 
+/**
+ * The IR of what a function gives, its body's value or a `$.return`'s. One of
+ * a narrower type than the function's output is widened to it, since the
+ * analyzer holds the two to be equal; one of another type is left for the
+ * analyzer to refuse.
+ */
+function returned_to_ir(ast: AST, ctx: Ctx, loc_id: bigint): IR {
+  const value = ast_to_ir(ast, ctx);
+  return isSubtype(ast.type, ctx.output) ? coerce_to(value, ast.type, ctx.output, loc_id) : value;
+}
+
 export function ast_to_ir(ast: AST, ctx: Ctx = { local_ctx: new Map(), parent_ctx: new Map(), captures: new Set(), loop_ctx: new Map(), n_vars: 0, scope: { names: new Set(), parent: null }, n_loops: 0, inputs: [], output: NeverType, async: false }): IR {
   try {
     if (ast.ast_type === "Variable") {
@@ -355,7 +366,7 @@ export function ast_to_ir(ast: AST, ctx: Ctx = { local_ctx: new Map(), parent_ct
       const captures = new Set<VariableIR>();
       const ctx2: Ctx = { local_ctx, parent_ctx, captures, loop_ctx: new Map(), n_vars: ctx.n_vars, scope, n_loops: ctx.n_loops, inputs: (ast.type as FunctionType).inputs, output: (ast.type as FunctionType).output, async: false }
 
-      const body = ast_to_ir(ast.body, ctx2);
+      const body = returned_to_ir(ast.body, ctx2, ast.loc_id);
 
       ctx.n_vars = ctx2.n_vars;
       ctx.n_loops = ctx2.n_loops;
@@ -399,7 +410,7 @@ export function ast_to_ir(ast: AST, ctx: Ctx = { local_ctx: new Map(), parent_ct
       const captures = new Set<VariableIR>();
       const ctx2: Ctx = { local_ctx, parent_ctx, captures, loop_ctx: new Map(), n_vars: ctx.n_vars, scope, n_loops: ctx.n_loops, inputs: (ast.type as FunctionType).inputs, output: (ast.type as FunctionType).output, async: true }
 
-      const body = ast_to_ir(ast.body, ctx2);
+      const body = returned_to_ir(ast.body, ctx2, ast.loc_id);
 
       ctx.n_vars = ctx2.n_vars;
       ctx.n_loops = ctx2.n_loops;
@@ -998,7 +1009,7 @@ export function ast_to_ir(ast: AST, ctx: Ctx = { local_ctx: new Map(), parent_ct
       return variant("Return", {
         type: variant("Never", null),
         loc_id: ast.loc_id,
-        value: ast_to_ir(ast.value, ctx),
+        value: returned_to_ir(ast.value, ctx, ast.loc_id),
       });
     } else if (ast.ast_type === "NewVector") {
       const elementType = (ast.type as VectorType).element;

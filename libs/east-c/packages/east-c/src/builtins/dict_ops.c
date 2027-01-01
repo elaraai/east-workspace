@@ -360,7 +360,6 @@ static EastValue *dict_union_in_place_impl(EastValue **args, size_t n)
     EastValue *d = args[0];
     EastValue *other = args[1];
     EastValue *merge_fn = args[2];
-    /* As TypeScript's d2.forEach: neither dict is locked. */
     return east_dict_merge_into(d, other, merge_fn, NULL, call_fn) ? east_null() : NULL;
 }
 
@@ -373,7 +372,6 @@ static EastValue *dict_merge_all_impl(EastValue **args, size_t n)
     EastValue *other = args[1];
     EastValue *merge_fn = args[2];
     EastValue *default_fn = args[3];
-    /* As TypeScript's d2.forEach: neither dict is locked. */
     return east_dict_merge_into(d, other, merge_fn, default_fn, call_fn) ? east_null() : NULL;
 }
 
@@ -395,35 +393,33 @@ static EastValue *dict_get_keys_impl(EastValue **args, size_t n)
     EastValue *keys_set = args[1];
     EastValue *default_fn = args[2];
     EastValue *result = east_dict_new(d->data.dict.key_type, d->data.dict.val_type);
-    /* As TypeScript's `for (const k of keys)`: the set is not locked, so the
-     * default function may change it, and it is walked by position against
-     * its length as it stands, each step reading the element then at that
-     * position. The key is held across the call that may remove it. */
+    /* The walk is over the keys, which are held still. The dict is only read,
+     * as it stands at each step, so the default function may change it. */
+    keys_set->iter_lock++;
     for (size_t i = 0; i < east_set_len(keys_set); i++) {
         EastValue *k = east_set_at(keys_set, i);
         if (!k) {
             east_value_release(result);
             east_builtin_error("out of memory");
+            keys_set->iter_lock--;
             return NULL;
         }
         EastValue *found = NULL;
         if (east_dict_find(d, k, &found)) {
             east_dict_set(result, k, found);
         } else {
-            east_value_retain(k);
             EastValue *dargs[] = {k};
             EastValue *def = call_fn(default_fn, dargs, 1);
-            if (def) {
-                east_dict_set(result, k, def);
-                east_value_release(def);
-            }
-            east_value_release(k);
             if (!def) {
                 east_value_release(result);
+                keys_set->iter_lock--;
                 return NULL;
             }
+            east_dict_set(result, k, def);
+            east_value_release(def);
         }
     }
+    keys_set->iter_lock--;
     return result;
 }
 

@@ -215,6 +215,11 @@ class _FloatNamespace:
     def pow(base: float, exponent: float) -> float:
         """Raise ``base`` to ``exponent`` (east-c FloatPow).
 
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one.
+
         Args:
             base: The base value.
             exponent: The exponent value.
@@ -265,6 +270,11 @@ class _FloatNamespace:
     def exp(x: float) -> float:
         """Natural exponential, ``e ** x`` (east-c FloatExp).
 
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one.
+
         Args:
             x: The exponent.
 
@@ -276,6 +286,11 @@ class _FloatNamespace:
     @staticmethod
     def log(x: float) -> float:
         """Natural (base-``e``) logarithm of ``x`` (east-c FloatLog).
+
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one.
 
         Args:
             x: The Float whose logarithm is taken.
@@ -289,6 +304,11 @@ class _FloatNamespace:
     def sin(x: float) -> float:
         """Sine of ``x`` in radians (east-c FloatSin).
 
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one.
+
         Args:
             x: The angle in radians.
 
@@ -301,6 +321,11 @@ class _FloatNamespace:
     def cos(x: float) -> float:
         """Cosine of ``x`` in radians (east-c FloatCos).
 
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one.
+
         Args:
             x: The angle in radians.
 
@@ -312,6 +337,11 @@ class _FloatNamespace:
     @staticmethod
     def tan(x: float) -> float:
         """Tangent of ``x`` in radians (east-c FloatTan).
+
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one.
 
         Args:
             x: The angle in radians.

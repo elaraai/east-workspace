@@ -10,7 +10,7 @@ import type { BooleanExpr } from "./boolean.js";
 import { equal, notEqual } from "./block.js";
 import type { IntegerExpr } from "./integer.js";
 import { AstSymbol, Expr, FactorySymbol, TypeSymbol, type ToExpr } from "./expr.js";
-import type { SubtypeExprOrValue, ExprType, TypeOf } from "./types.js";
+import type { SubtypeExprOrValue, ExprType, SomeOf, TypeOf } from "./types.js";
 import type { NullExpr } from "./null.js";
 import type { BlockBuilder } from "./block.js";
 import type { SetExpr } from "./set.js";
@@ -1230,7 +1230,7 @@ export class DictExpr<K extends any, T extends any> extends Expr<DictType<K, T>>
    * ```
    */
   filterMap<T2>(fn: Expr<FunctionType<[T, IntegerType], OptionType<T2>>>): DictExpr<K, T2>;
-  filterMap<F extends (($: BlockBuilder<NeverType>, v: ExprType<T>, k: ExprType<K>) => any)>(fn: F): DictExpr<K, TypeOf<ReturnType<F>> extends VariantType<infer U> ? "some" extends keyof U ? U["some"] : NeverType : NeverType>;
+  filterMap<F extends (($: BlockBuilder<NeverType>, v: ExprType<T>, k: ExprType<K>) => any)>(fn: F): DictExpr<K, SomeOf<TypeOf<ReturnType<F>>>>;
   filterMap(fn: any): DictExpr<K, any> {
     let fnExpr: Expr<FunctionType>;
     if (typeof fn === "function") {
@@ -2254,7 +2254,7 @@ export class DictExpr<K extends any, T extends any> extends Expr<DictType<K, T>>
    * @see {@link filterMap} to collect all mapped values that return `some` (scans entire dictionary).
    */
   firstMap<T2>(fn: Expr<FunctionType<[T, K], VariantType<{ none: NullType, some: T2 }>>>): Expr<VariantType<{ none: NullType, some: T2 }>>;
-  firstMap<F extends (($: BlockBuilder<NeverType>, value: ExprType<T>, key: ExprType<K>) => any)>(fn: F): ExprType<TypeOf<ReturnType<F>>>;
+  firstMap<F extends (($: BlockBuilder<NeverType>, value: ExprType<T>, key: ExprType<K>) => any)>(fn: F): ExprType<OptionType<SomeOf<TypeOf<ReturnType<F>>>>>;
   firstMap(fn: any): Expr {
     const fnAst = valueOrExprToAstTyped(fn, FunctionType([this.value_type, this.key_type], undefined));
 
@@ -2270,7 +2270,7 @@ export class DictExpr<K extends any, T extends any> extends Expr<DictType<K, T>>
 
     return Expr.fromAst({
       ast_type: "Builtin",
-      type: returnType as EastType,
+      type: OptionType(someType as EastType),
       loc_id: get_location_id(),
       builtin: "DictFirstMap",
       type_parameters: [this.key_type as EastType, this.value_type as EastType, someType as EastType],

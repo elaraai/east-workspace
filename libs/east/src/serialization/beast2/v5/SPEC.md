@@ -306,6 +306,9 @@ Every mutable container position starts with a tag byte:
   reader decoding one self-contained segment with a fresh table resolves the
   same deltas a sequential reader resolves with a global table. A delta that
   reaches past the visible definitions is a hard error.
+- A REF names a container of **its own type**. One object a writer meets at
+  two types, such as one empty list in two fields, is defined at each; east-c
+  refuses a REF to a container of another type.
 - Content, by kind:
   - Array/Set/Dict: `repeat[ varint(n > 0) + n elements ] varint(0)` —
     **segment-terminated**, no totals. Dict elements are key/value pairs

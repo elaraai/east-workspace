@@ -318,6 +318,10 @@ def random_exponential(lambda_rate: float) -> float:
 def random_weibull(shape_k: float) -> float:
     """Sample a random float from a Weibull distribution with scale 1.
 
+    ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in the
+    last digits between runners, machines and releases, and so may Random's
+    log-normal, Weibull and Pareto draws. Don't make a key of one.
+
     Args:
         shape_k: ``Float`` (``float``) - shape parameter k; must be positive.
 
@@ -528,6 +532,10 @@ def random_poisson(lambda_rate: float) -> int:
 def random_pareto(alpha: float) -> float:
     """Sample a random float from a Pareto distribution with scale 1.
 
+    ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in the
+    last digits between runners, machines and releases, and so may Random's
+    log-normal, Weibull and Pareto draws. Don't make a key of one.
+
     Args:
         alpha: ``Float`` (``float``) - shape parameter alpha; must not be
             negative.
@@ -551,6 +559,10 @@ def random_pareto(alpha: float) -> float:
 )
 def random_log_normal(mu: float, sigma: float) -> float:
     """Sample a random float from a log-normal distribution.
+
+    ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in the
+    last digits between runners, machines and releases, and so may Random's
+    log-normal, Weibull and Pareto draws. Don't make a key of one.
 
     Args:
         mu: ``Float`` (``float``) - mean of the underlying normal distribution

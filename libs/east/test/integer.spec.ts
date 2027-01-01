@@ -67,6 +67,17 @@ await describe("Integer", (test) => {
         $(assert.equal(East.value(-9223372036854775808n).remainder(-1n), 0n));
     });
 
+    test("A power wraps, however large the exponent", $ => {
+        $(assert.equal(East.value(2n).pow(63n), -9223372036854775808n));
+        $(assert.equal(East.value(2n).pow(64n), 0n));
+        $(assert.equal(East.value(3n).pow(64n), 8733086111712066817n));
+        $(assert.equal(East.value(3n).pow(9223372036854775807n), -6148914691236517205n));
+        $(assert.equal(East.value(-1n).pow(9223372036854775807n), -1n));
+        $(assert.equal(East.value(10n).pow(9223372036854775807n), 0n));
+        $(assert.equal(East.value(0n).pow(0n), 1n));
+        $(assert.equal(East.value(3n).pow(-1n), 0n));
+    });
+
     assert.examples(test, {
         integerPrint: ex.integerPrint,
         integerPrintCommaSeperated: ex.integerPrintCommaSeperated,

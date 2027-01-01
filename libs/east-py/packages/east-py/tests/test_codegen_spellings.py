@@ -22,9 +22,7 @@ from tests.test_compliance_eager import FUNNEL_ONLY
 
 
 def test_raw_set_is_the_replays_funnel_set():
-    # MatrixMapElements is declared but called by no corpus program, so the
-    # replay never meets it — raw for the printer, absent from the funnel.
-    assert frozenset(FUNNEL_ONLY) | {"MatrixMapElements"} == RAW_ONLY
+    assert RAW_ONLY == FUNNEL_ONLY
 
 
 def test_every_declared_builtin_is_either_spelled_or_raw():

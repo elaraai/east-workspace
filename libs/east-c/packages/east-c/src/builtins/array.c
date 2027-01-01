@@ -640,9 +640,9 @@ static EastValue *array_sort_impl(EastValue **args, size_t n)
     size_t len = east_array_len(arr);
     if (len == 0) return east_array_new(arr->data.array.elem_type);
 
-    /* TypeScript sorts a copy and leaves the array unlocked, so what the
-     * key function does to the array cannot reach the result. The result is
-     * that copy, taken before any key is computed; nothing else holds it. */
+    /* TypeScript sorts a copy, so an element the key function replaces in the
+     * array cannot reach the result. The result is that copy, taken before
+     * any key is computed; nothing else holds it. */
     EastValue *result = east_array_new_with_capacity(arr->data.array.elem_type, len);
     EastValue **keys = east_alloc_array(len, sizeof(EastValue *));
     size_t *indices = east_alloc_array(len, sizeof(size_t));
@@ -659,11 +659,13 @@ static EastValue *array_sort_impl(EastValue **args, size_t n)
     }
     result->data.array.len = len;
 
+    array_lock(arr);
     for (size_t i = 0; i < len; i++) {
         indices[i] = i;
         EastValue *call_args[] = {items[i]};
         keys[i] = call_fn(key_fn, call_args, 1);
         if (!keys[i]) {
+            array_unlock(arr);
             for (size_t j = 0; j < i; j++)
                 east_value_release(keys[j]);
             east_free(keys);
@@ -672,6 +674,7 @@ static EastValue *array_sort_impl(EastValue **args, size_t n)
             return NULL;
         }
     }
+    array_unlock(arr);
 
     SortCtx ctx = {.keys = keys};
     g_sort_ctx = &ctx;
@@ -685,57 +688,6 @@ static EastValue *array_sort_impl(EastValue **args, size_t n)
         keys[i] = items[indices[i]];
     memcpy(items, keys, len * sizeof(EastValue *));
     east_free(keys);
-    east_free(indices);
-    return result;
-}
-
-/* ================================================================== */
-/* ArraySortDefault (arr) -> new array sorted by East's total order   */
-/* No key_fn — sorts elements directly via east_value_compare. Backs  */
-/* east-py's keyless .sort(); not part of the TS builtin set.         */
-/* ================================================================== */
-static _Thread_local EastValue *g_sort_default_arr = NULL;
-
-/* Stable, as ArraySort's order is: equal elements keep their positions. */
-static int sort_default_compare_global(const void *a, const void *b)
-{
-    size_t ia = *(const size_t *)a;
-    size_t ib = *(const size_t *)b;
-    int c = east_value_compare(east_array_get(g_sort_default_arr, ia),
-                               east_array_get(g_sort_default_arr, ib));
-    if (c != 0) return c;
-    return (ia > ib) - (ia < ib);
-}
-
-static EastValue *array_sort_default_impl(EastValue **args, size_t n)
-{
-    /* Not in TypeScript's table, so no compile checks what it is handed. */
-    if (!east_builtin_arg_count("ArraySortDefault", n, 1)) return NULL;
-    EastValue *arr = args[0];
-    size_t len = east_array_len(arr);
-
-    /* The result holds every element: its room and the permutation are had
-     * before anything is sorted, so no element can be lost on the way. */
-    EastValue *result = east_array_new_with_capacity(arr->data.array.elem_type, len);
-    size_t *indices = east_alloc_array(len, sizeof(size_t));
-    if (!result || !indices) {
-        east_value_release(result);
-        east_free(indices);
-        return out_of_memory();
-    }
-    for (size_t i = 0; i < len; i++)
-        indices[i] = i;
-
-    g_sort_default_arr = arr;
-    qsort(indices, len, sizeof(size_t), sort_default_compare_global);
-    g_sort_default_arr = NULL;
-
-    EastValue **items = result->data.array.items;
-    for (size_t i = 0; i < len; i++) {
-        items[i] = east_array_get(arr, indices[i]);
-        east_value_retain(items[i]);
-    }
-    result->data.array.len = len;
     east_free(indices);
     return result;
 }
@@ -965,20 +917,11 @@ static EastValue *array_get_keys_impl(EastValue **args, size_t n)
     size_t idx_len = east_array_len(indices);
     EastValue *result = east_array_new(arr->data.array.elem_type);
     if (!result) return out_of_memory();
-    /* As TypeScript's keys.map: neither array is locked, so the default
-     * function may change either, and each step reads both as they stand.
-     * An index the default function popped from `indices` is a hole in
-     * TypeScript's result, which an Array here cannot hold: refused. */
+    /* The walk is over `indices`. The array is only read, as it stands at each
+     * step, so the default function may change it. */
+    array_lock(indices);
     for (size_t i = 0; i < idx_len; i++) {
-        EastValue *key = east_array_get(indices, i);
-        if (!key) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "Array index %zu out of bounds", i);
-            east_builtin_error(msg);
-            east_value_release(result);
-            return NULL;
-        }
-        int64_t index = key->data.integer;
+        int64_t index = east_array_get(indices, i)->data.integer;
         if (index >= 0 && (size_t)index < east_array_len(arr)) {
             east_array_push(result, east_array_get(arr, (size_t)index));
         } else {
@@ -987,6 +930,7 @@ static EastValue *array_get_keys_impl(EastValue **args, size_t n)
             if (!def) {
                 east_value_release(call_args[0]);
                 east_value_release(result);
+                array_unlock(indices);
                 return NULL;
             }
             east_array_push(result, def);
@@ -994,6 +938,7 @@ static EastValue *array_get_keys_impl(EastValue **args, size_t n)
             east_value_release(call_args[0]);
         }
     }
+    array_unlock(indices);
     return result;
 }
 
@@ -1422,16 +1367,15 @@ static EastValue *array_flatten_to_array_impl(EastValue **args, size_t n)
     size_t len = east_array_len(arr);
     EastValue *result = east_array_new(&east_null_type);
     if (!result) return out_of_memory();
-    /* As TypeScript's flatMap, which leaves the array unlocked: the elements
-     * are read as they stand, those the callback removed are skipped, and
-     * those it added past the first length are not visited. */
-    for (size_t i = 0; i < len && i < east_array_len(arr); i++) {
+    array_lock(arr);
+    for (size_t i = 0; i < len; i++) {
         EastValue *idx = east_integer((int64_t)i);
         EastValue *call_args[] = {east_array_get(arr, i), idx};
         EastValue *mapped = call_fn(fn, call_args, 2);
         if (!mapped) {
             east_value_release(idx);
             east_value_release(result);
+            array_unlock(arr);
             return NULL;
         }
         /* mapped should be an array -- flatten it */
@@ -1440,6 +1384,7 @@ static EastValue *array_flatten_to_array_impl(EastValue **args, size_t n)
         east_value_release(mapped);
         east_value_release(idx);
     }
+    array_unlock(arr);
     return result;
 }
 
@@ -1868,12 +1813,6 @@ static BuiltinImpl array_sort_factory(EastType **tp, size_t ntp)
     (void)ntp;
     return array_sort_impl;
 }
-static BuiltinImpl array_sort_default_factory(EastType **tp, size_t ntp)
-{
-    (void)tp;
-    (void)ntp;
-    return array_sort_default_impl;
-}
 static BuiltinImpl array_reverse_factory(EastType **tp, size_t ntp)
 {
     (void)tp;
@@ -2080,7 +2019,6 @@ void east_register_array_builtins(BuiltinRegistry *reg)
     builtin_registry_register(reg, "ArraySortInPlace", array_sort_in_place_factory);
     builtin_registry_register(reg, "ArrayReverseInPlace", array_reverse_in_place_factory);
     builtin_registry_register(reg, "ArraySort", array_sort_factory);
-    builtin_registry_register(reg, "ArraySortDefault", array_sort_default_factory);
     builtin_registry_register(reg, "ArrayReverse", array_reverse_factory);
     builtin_registry_register(reg, "ArrayIsSorted", array_is_sorted_factory);
     builtin_registry_register(reg, "ArrayFindSortedFirst", array_find_sorted_first_factory);

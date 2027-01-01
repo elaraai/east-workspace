@@ -39,7 +39,6 @@ from east.query import (
 )
 from east.query.jq.narrow import narrow_rows
 from east.query.jq.spans import jq_children
-from east.runtime.compiler import compile_from_value
 from east.runtime.errors import EastError
 from east.serialization.beast2 import (
     decode_beast2_with_header_for,
@@ -48,7 +47,6 @@ from east.serialization.beast2 import (
 )
 from east.serialization.east_printer import print_for
 from east.types.construct import none, some, variant
-from east.types.type_of_type import IRType
 from east.types.types import (
     ArrayType,
     DateTimeType,
@@ -87,21 +85,13 @@ OUTPUT_CASES = [e for e in _CORPUS["cases"] if e["case"]["output"].type == "some
 ROOT_FIELDS = [f["name"] for f in FIXTURE_ROOT.value]
 
 
-def assert_value(t: EastType, actual: Any, expected: Any, message: str = "") -> None:
+def assert_value(t: EastType, actual: Any, expected: Any) -> None:
     """Asserts two East values of a type are equal, as East compares them."""
     show = print_for(t)
-    assert equal_for(t)(actual, expected), f"{message} {show(actual)} is not {show(expected)}"
+    assert equal_for(t)(actual, expected), f"{show(actual)} is not {show(expected)}"
 
 
 # ─── The corpus over the fixture (E1) ────────────────────────────────────
-
-#: The cases whose output east-c prints as other East text than TypeScript's
-#: printer, with the issue that makes the printers agree. Their values are
-#: the values TypeScript's translation gives. Each must still print
-#: differently, so the list shrinks when the printers agree.
-PRINTED_DIFFERENTLY = {
-    "identity-root": "#985: TypeScript prints a function value as its signature, east-c as λ",
-}
 
 
 def _run_on_values(entry: Any, result_type: EastType) -> Any:
@@ -121,12 +111,6 @@ def _run_in_a_body(entry: Any, result_type: EastType) -> Any:
     return East.compile(East.function([FIXTURE_ROOT], result_type, body))(FIXTURE)
 
 
-def _typescripts_value(entry: Any, checked: Any) -> Any:
-    """The case's value from TypeScript's translation, run on east-c."""
-    run = compile_from_value(decode_beast2_with_header_for(IRType)(bytes(entry["translated"].value)))
-    return run(*[FIXTURE if i.name is None else FIXTURE[i.name] for i in translate_jq(checked).inputs])
-
-
 @pytest.mark.parametrize("entry", OUTPUT_CASES, ids=[e["case"]["name"] for e in OUTPUT_CASES])
 def test_the_corpus_over_the_fixture(entry: Any) -> None:
     c = entry["case"]
@@ -138,21 +122,8 @@ def test_the_corpus_over_the_fixture(entry: Any) -> None:
         "East.jq on values": _run_on_values(entry, result_type),
         "East.jq in a body": _run_in_a_body(entry, result_type),
     }
-    expected = c["output"].value
-    divergence = PRINTED_DIFFERENTLY.get(c["name"])
-    if divergence is None:
-        for how, got in runs.items():
-            assert show(got) == expected, f"{c['name']} through {how}"
-        return
-    typescripts = _typescripts_value(entry, checked)
     for how, got in runs.items():
-        assert show(got) != expected, f"{c['name']} prints as TypeScript's now: drop it from PRINTED_DIFFERENTLY ({divergence})"
-        assert_value(result_type, got, typescripts, f"{c['name']} through {how}")
-
-
-def test_every_case_printed_differently_is_in_the_corpus() -> None:
-    names = {e["case"]["name"] for e in OUTPUT_CASES}
-    assert set(PRINTED_DIFFERENTLY) <= names
+        assert show(got) == c["output"].value, f"{c['name']} through {how}"
 
 
 # ─── The query editor's default query (E2) ───────────────────────────────

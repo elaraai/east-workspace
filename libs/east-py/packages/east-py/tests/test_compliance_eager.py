@@ -37,14 +37,30 @@ from tests.test_compliance import SUITE_SUBDIRECTORIES, TEST_IR_DIR, get_test_ir
 # is East.jq's: the surface spells a whole call of it as `East.jq(...)`, never
 # the builtin alone, so the replay runs the builtin as east-c implements it,
 # its query and translation evaluated as any builtin's arguments are.
-FUNNEL_ONLY = frozenset({"ArrayGetKeys", "DateTimeParseFormat", "DateTimePrintFormat", "Query"})
+# MatrixMapElements has no method on either surface.
+FUNNEL_ONLY = frozenset({"ArrayGetKeys", "DateTimeParseFormat", "DateTimePrintFormat", "MatrixMapElements", "Query"})
 
 # The eager surface holds a DateTime as python's datetime, whose years are 1 to
 # 9999: an instant outside them is refused with python's OverflowError, where
 # a compiled function computes with it.
 _PYTHON_YEARS = "python's datetime holds the years 1 to 9999"
 
+# An eager map_reduce over an empty Set or Dict raises a ValueError of its own
+# words, where a compiled one fails with East's.
+_EMPTY_WORDS = "an eager map_reduce of an empty Set or Dict has words of its own"
+_OVER_NO_ROWS = frozenset({"0 rows, one answer for all", "0 rows, an answer for each"})
+
+# An eager first_map takes a compiled callback that states an Option; the
+# callback of a TypeScript program may state only the `some` it gives.
+_STATES_AN_OPTION = "an eager first_map's compiled callback has to state an Option"
+
 KNOWN_DIFFS: dict[str, tuple[str, frozenset[str]]] = {
+    "Callbacks_and_what_they_give": (_STATES_AN_OPTION, frozenset({
+        "firstMap with a callback that gives only some finds none over no rows",
+        "firstMap with a callback that gives only some finds the first row's",
+    })),
+    "Callbacks_of_DictMapReduce": (_EMPTY_WORDS, _OVER_NO_ROWS),
+    "Callbacks_of_SetMapReduce": (_EMPTY_WORDS, _OVER_NO_ROWS),
     "DateTime": (_PYTHON_YEARS, frozenset({
         "a DateTime moves from one end of its range to the other, to the millisecond",
         "year 0 is a leap year, and the year before it is -1",

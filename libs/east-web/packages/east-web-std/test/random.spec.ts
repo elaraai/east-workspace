@@ -79,6 +79,7 @@ const CALLS: readonly Call[] = [
     { name: "random_pareto", args: [2.0], type: FloatType },
     { name: "random_log_normal", args: [0.0, 1.0], type: FloatType },
     { name: "random_log_normal", args: [1.0, 0.5], type: FloatType },
+    { name: "random_log_normal", args: [0.0, 50.1], type: FloatType },
     { name: "random_irwin_hall", args: [12n], type: FloatType },
     { name: "random_irwin_hall", args: [0n], type: FloatType },
     { name: "random_bates", args: [12n], type: FloatType },

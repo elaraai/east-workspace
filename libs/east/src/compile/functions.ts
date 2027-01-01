@@ -15,8 +15,8 @@ import type { PlatformFunction } from "../platform.js";
 import type { EastTypeValue } from "../type_of_type.js";
 
 /** An argument, or the function called, compiled: a signal it gives is thrown. */
-function argument(child: AnalyzedIR, ctx: Record<string, EastTypeValue>, platform: Record<string, (...args: any[]) => any>, asyncPlatformFns: Set<string>, platformDef: PlatformFunction[], compilingNodes: Set<IR>): (ctx: RuntimeContext) => any {
-  return asValue(child, compile_ir(child, ctx, platform, asyncPlatformFns, platformDef, false, compilingNodes));
+function argument(child: AnalyzedIR, ctx: Record<string, EastTypeValue>, asyncPlatformFns: Set<string>, platformDef: PlatformFunction[], compilingNodes: Set<IR>): (ctx: RuntimeContext) => any {
+  return asValue(child, compile_ir(child, ctx, asyncPlatformFns, platformDef, false, compilingNodes));
 }
 
 /**
@@ -28,7 +28,7 @@ function argument(child: AnalyzedIR, ctx: Record<string, EastTypeValue>, platfor
  * a platform function computes a value from its arguments, so a control
  * statement an argument leaves is thrown (`asValue`, `flow.ts`).
  */
-export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | CallIR | CallAsyncIR | BuiltinIR | PlatformIR>, ctx: Record<string, EastTypeValue>, platform: Record<string, (...args: any[]) => any>, asyncPlatformFns: Set<string>, platformDef: PlatformFunction[], compilingNodes: Set<IR>, source_map: SourceMap | null): (ctx: RuntimeContext) => any {
+export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | CallIR | CallAsyncIR | BuiltinIR | PlatformIR>, ctx: Record<string, EastTypeValue>, asyncPlatformFns: Set<string>, platformDef: PlatformFunction[], compilingNodes: Set<IR>, source_map: SourceMap | null): (ctx: RuntimeContext) => any {
   if (ir.type === "Function") {
     // Compile-time type context for body compilation
     const typeCtx: Record<string, EastTypeValue> = {};
@@ -39,7 +39,7 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
       typeCtx[parameter.value.name] = parameter.value.type;
     }
 
-    const compiled_body = asStatement(ir.value.body, compile_ir(ir.value.body, typeCtx, platform, asyncPlatformFns, platformDef, true, compilingNodes));
+    const compiled_body = asStatement(ir.value.body, compile_ir(ir.value.body, typeCtx, asyncPlatformFns, platformDef, true, compilingNodes));
     // A `return`'s signal the body gives is the function's value; undefined when the body can give none.
     const exit = functionExit(ir.value.body, ir.value.loc_id);
 
@@ -106,7 +106,7 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
       typeCtx[parameter.value.name] = parameter.value.type;
     }
 
-    const compiled_body = asStatement(ir.value.body, compile_ir(ir.value.body, typeCtx, platform, asyncPlatformFns, platformDef, true, compilingNodes));
+    const compiled_body = asStatement(ir.value.body, compile_ir(ir.value.body, typeCtx, asyncPlatformFns, platformDef, true, compilingNodes));
     // A `return`'s signal the body gives is the function's value; undefined when the body can give none.
     const exit = functionExit(ir.value.body, ir.value.loc_id);
     const body_awaits = ir.value.body.value.isAsync;
@@ -171,8 +171,8 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
       return fn;
     }
   } else if (ir.type === "Call") {
-    const compiled_f = argument(ir.value.function, ctx, platform, asyncPlatformFns, platformDef, compilingNodes);
-    const compiled_args = ir.value.arguments.map(a => argument(a, ctx, platform, asyncPlatformFns, platformDef, compilingNodes));
+    const compiled_f = argument(ir.value.function, ctx, asyncPlatformFns, platformDef, compilingNodes);
+    const compiled_args = ir.value.arguments.map(a => argument(a, ctx, asyncPlatformFns, platformDef, compilingNodes));
     const loc_id = ir.value.loc_id;
 
     // A call nested too deeply is an East error at the call; the function
@@ -200,8 +200,8 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
       }
     }
   } else if (ir.type === "CallAsync") {
-    const compiled_f = argument(ir.value.function, ctx, platform, asyncPlatformFns, platformDef, compilingNodes);
-    const compiled_args = ir.value.arguments.map(a => argument(a, ctx, platform, asyncPlatformFns, platformDef, compilingNodes));
+    const compiled_f = argument(ir.value.function, ctx, asyncPlatformFns, platformDef, compilingNodes);
+    const compiled_args = ir.value.arguments.map(a => argument(a, ctx, asyncPlatformFns, platformDef, compilingNodes));
     const loc_id = ir.value.loc_id;
 
     return async (ctx: RuntimeContext) => {
@@ -222,7 +222,7 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
         argsAsync = true;
       }
 
-      return argument(a, ctx, platform, asyncPlatformFns, platformDef, compilingNodes);
+      return argument(a, ctx, asyncPlatformFns, platformDef, compilingNodes);
     });
 
     const loc_id = ir.value.loc_id;
@@ -260,11 +260,12 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
         argsAsync = true;
       }
 
-      return argument(a, ctx, platform, asyncPlatformFns, platformDef, compilingNodes);
+      return argument(a, ctx, asyncPlatformFns, platformDef, compilingNodes);
     });
 
-    // Look up platform function definition to check if generic
-    const platformFn = platformDef.find(p => p.name === ir.value.name);
+    // Look up platform function definition to check if generic. Of two with one name the last stands, as on every
+    // runner: a compile refuses two, and a function that is read is compiled without that check.
+    const platformFn = platformDef.findLast(p => p.name === ir.value.name);
 
     const typeParams = ir.value.type_parameters ?? [];
 
@@ -282,8 +283,7 @@ export function compile_functions(ir: AnalyzedIR<FunctionIR | AsyncFunctionIR | 
         evaluator = platformFn.fn(...typeParams);
       }
     } else {
-      // Non-generic - use platform map for backwards compatibility
-      const platformEvaluator = platform[ir.value.name];
+      const platformEvaluator = platformFn?.fn;
       if (platformEvaluator === undefined) {
         // Missing platform function - create stub that throws at runtime
         const name = ir.value.name;

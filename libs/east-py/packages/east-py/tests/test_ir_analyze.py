@@ -233,7 +233,7 @@ def test_call_rules():
 
 def test_builtin_rules():
     raises(fn(IntegerType, ir_builtin(IntegerType, "NoSuchBuiltin", [], [])),
-           r"Unknown builtin function 'NoSuchBuiltin'")
+           r"This runner has no builtin 'NoSuchBuiltin': export the package again with the release that runs it")
     raises(fn(IntegerType, ir_builtin(IntegerType, "IntegerAdd", [], [value(IntegerType, 1)])),
            r"Builtin function 'IntegerAdd' expects 2 arguments, but got 1")
 

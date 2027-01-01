@@ -25,9 +25,11 @@ export { EAST_IR_SYMBOL, EAST_CAPTURES_SYMBOL, EAST_SOURCE_MAP_SYMBOL } from "..
 // =============================================================================
 
 /**
- * Context values are stored as variants to distinguish regular values from boxed mutable captures.
- * - variant("value", x): regular immutable or non-captured mutable variable
- * - variant("boxed", x): mutable captured variable (box enables shared mutation across closures)
+ * Context values are stored as variants to distinguish variables that keep their value from those that can change.
+ * - variant("value", x): a variable that keeps its value
+ * - variant("boxed", x): a variable that can change: every function that captures it holds this one box, and
+ *   sees each assignment. Whether its IR marks it as `captured` is not read: the builders do not agree on the
+ *   mark (#2177).
  */
 export type ContextValue<T = unknown> =
   | variant<"value", T>
@@ -36,11 +38,6 @@ export type ContextValue<T = unknown> =
 /** Runtime context mapping variable names to their wrapped values */
 export type RuntimeContext = Record<string, ContextValue>;
 
-/** Determines if a variable requires boxing (mutable + captured) */
-export function requiresBoxing(variable: { mutable: boolean; captured: boolean }): boolean {
-  return variable.mutable && variable.captured;
-}
-
 /** Get a context value, throwing InternalError if missing */
 export function getContextValue(ctx: RuntimeContext, name: string): ContextValue {
   const value = ctx[name];
@@ -48,6 +45,12 @@ export function getContextValue(ctx: RuntimeContext, name: string): ContextValue
     throw new InternalError(`Variable '${name}' not found in runtime context`);
   }
   return value;
+}
+
+/** Assigns a variable: every assignment of a program goes through here. It is changed in the box that holds it,
+ *  which each function that captured it reads too. */
+export function assignVariable(ctx: RuntimeContext, name: string, value: unknown): void {
+  getContextValue(ctx, name).value = value;
 }
 
 // =============================================================================
@@ -102,6 +105,20 @@ export function call_function(loc_id: bigint, source_map: SourceMap | null, comp
     return compiled_f(...args);
   } catch (e: unknown) {
     throw callDepthErrorAt(e, loc_id, source_map);
+  }
+}
+
+/** @internal Puts the entries of `from` into `into`, as a union and each `flattenToDict` do: where both have a key,
+ *  `onConflict` gives its value. It may not add to `from` or take from it while it is walked through. */
+export function mergeEntries(loc_id: bigint, source_map: SourceMap | null, into: Map<unknown, unknown>, from: ReadonlyMap<unknown, unknown>, onConflict: (existing: unknown, value: unknown, key: unknown) => unknown): void {
+  lockForIteration(from);
+  try {
+    for (const [key, value] of from) {
+      const existing = into.get(key);
+      into.set(key, existing === undefined ? value : call_function(loc_id, source_map, onConflict, existing, value, key));
+    }
+  } finally {
+    unlockForIteration(from);
   }
 }
 

@@ -15,7 +15,8 @@ import { isVariant } from "../containers/variant.js";
 /**
  * The canonical form of an IR value: loc_ids zeroed, variables and labels
  * renamed in the order they are bound and met, recursive type ids renumbered,
- * bigints as strings. Two IR values are the same program when their
+ * bigints as strings. A variable's `captured` is left out: no runner reads it,
+ * and builders mark it differently. Two IR values are the same program when their
  * canonical forms are {@link canonicalEqual}.
  *
  * @param node - an IR value (a node, or any value holding nodes)
@@ -52,7 +53,7 @@ export function canonicalIR(node: unknown): unknown {
     return variableNode(variable, name);
   };
   const variableNode = (v: any, name: string): unknown =>
-    ["Variable", { type: walk(v.value.type, "type"), name, mutable: v.value.mutable, captured: v.value.captured }];
+    ["Variable", { type: walk(v.value.type, "type"), name, mutable: v.value.mutable }];
   const lookup = (scopes: Scope[], name: string): string => {
     for (let i = scopes.length - 1; i >= 0; i--) {
       const hit = scopes[i]!.get(name);

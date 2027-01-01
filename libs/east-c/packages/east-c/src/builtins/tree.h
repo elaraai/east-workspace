@@ -68,11 +68,10 @@ typedef EastValue *(*EastBuiltinCallFn)(EastValue *fn, EastValue **args, size_t 
 /* Merges `from`'s entries into `into`, in `from`'s key order: a key `into`
  * holds is set to `merge_fn(existing, value, key)`; one it does not hold is
  * set to `value` — or, given `init_fn`, to `merge_fn(init_fn(key), value,
- * key)` — each function called through `call`. TypeScript walks `from` with
- * its iterator and locks neither dict, so a callback may change either:
- * `from` is walked by position against its length as it stands, each step
- * reading the entry then at that position, and the key and value are held
- * across the calls that may remove them. Anything but a Dict adds nothing.
+ * key)` — each function called through `call`. `from` is locked for the walk,
+ * as TypeScript locks it, so no call adds to it or takes from it. One may
+ * still replace an entry: each step reads the entry at its position, and its
+ * key and value are held across the calls. Anything but a Dict adds nothing.
  * False, with a builtin error posted, when a call fails or memory cannot be
  * had. */
 bool east_dict_merge_into(EastValue *into, EastValue *from, EastValue *merge_fn, EastValue *init_fn,

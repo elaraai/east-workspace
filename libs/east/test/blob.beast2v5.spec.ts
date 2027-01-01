@@ -26,10 +26,21 @@
 import {
   East,
   IntegerType, FloatType, StringType, BlobType, NullType,
-  ArrayType, SetType, DictType, StructType, OptionType,
-  some,
+  ArrayType, SetType, DictType, StructType, OptionType, RecursiveType,
+  encodeBeast2For, some,
 } from "../src/index.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
+
+const TwoTypes = StructType({ names: ArrayType(StringType), counts: ArrayType(IntegerType), others: ArrayType(StringType) });
+const empty: never[] = [];
+const TWO_TYPES_BLOB = encodeBeast2For(TwoTypes)({ names: empty, counts: empty, others: empty });
+
+const OfInteger = RecursiveType(self => StructType({ a: ArrayType(self), b: ArrayType(self), c: IntegerType }));
+const OfString = RecursiveType(self => StructType({ a: ArrayType(self), b: ArrayType(self), c: StringType }));
+const Inner = RecursiveType(self => StructType({ a: ArrayType(self), b: ArrayType(OfString), c: ArrayType(self) }));
+const Q = RecursiveType(self => StructType({ a: ArrayType(self), b: ArrayType(self), c: ArrayType(OfInteger) }));
+const P = RecursiveType(self => StructType({ a: ArrayType(self), b: ArrayType(Q), c: ArrayType(Inner) }));
+const Nested = StructType({ p: P, q: Q });
 
 await describe("Blob (Beast v5 decode)", (test) => {
   test("Beast v5 - array of strings", $ => {
@@ -173,5 +184,24 @@ await describe("Blob (Beast v5 decode)", (test) => {
       0x00, 0x09, 0x09, 0x00, 0x03, 0x01,
     ]), BlobType);
     $(assert.throws(blob.decodeBeast(ArrayType(StringType), 'v2')));
+  });
+
+  test("Beast v5 - one list at two types", $ => {
+    // One list object in fields of two types is written at each, and pointed
+    // back to only where the type is the same. TWO_TYPES_BLOB is what the
+    // TypeScript writer makes of it.
+    const decoded = $.let(East.value(TWO_TYPES_BLOB).decodeBeast(TwoTypes, 'v2'));
+    $(assert.equal(decoded, { names: [], counts: [], others: [] }));
+    $(decoded.names.pushLast("a"));
+    $(assert.equal(decoded, { names: ["a"], counts: [], others: ["a"] }));
+  });
+
+  test("Beast v5 - three recursive types inside each other", $ => {
+    // Each is told from the others by what its `c` holds alone.
+    const value = $.let(East.value({
+      p: { a: [], b: [{ a: [], b: [], c: [{ a: [], b: [], c: 7n }] }], c: [{ a: [], b: [{ a: [], b: [], c: "text" }], c: [] }] },
+      q: { a: [], b: [], c: [{ a: [], b: [], c: 7n }] },
+    }, Nested));
+    $(assert.equal(East.Blob.encodeBeast(value, 'v2').decodeBeast(Nested, 'v2'), value));
   });
 });

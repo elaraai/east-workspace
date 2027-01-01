@@ -128,23 +128,48 @@ class FloatExpression(Expression):
         return self._unary("FloatSqrt")
 
     def exp(self) -> FloatExpression:
-        """Traced FloatExp: e to the power of this value."""
+        """Traced FloatExp: e to the power of this value.
+
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one."""
         return self._unary("FloatExp")
 
     def log(self) -> FloatExpression:
-        """Traced FloatLog: the natural logarithm."""
+        """Traced FloatLog: the natural logarithm.
+
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one."""
         return self._unary("FloatLog")
 
     def sin(self) -> FloatExpression:
-        """Traced FloatSin (radians)."""
+        """Traced FloatSin (radians).
+
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one."""
         return self._unary("FloatSin")
 
     def cos(self) -> FloatExpression:
-        """Traced FloatCos (radians)."""
+        """Traced FloatCos (radians).
+
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one."""
         return self._unary("FloatCos")
 
     def tan(self) -> FloatExpression:
-        """Traced FloatTan (radians)."""
+        """Traced FloatTan (radians).
+
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one."""
         return self._unary("FloatTan")
 
     # ── Float → Integer rounding: the stdlib (#604, then TS parity) ─────
@@ -257,7 +282,12 @@ class FloatExpression(Expression):
         return self._named("FloatRemainder", y)
 
     def pow(self, y: Any) -> FloatExpression:
-        """Traced FloatPow (TS ``pow``; also ``**``)."""
+        """Traced FloatPow (TS ``pow``; also ``**``).
+
+        ``exp``, ``log``, ``pow``, ``sin``, ``cos`` and ``tan`` may differ in
+        the last digits between runners, machines and releases, and so may
+        Random's log-normal, Weibull and Pareto draws. Don't make a key of
+        one."""
         return self._named("FloatPow", y)
 
     # the TypeScript aliases

@@ -179,6 +179,8 @@ export const random_exponential = East.platform("random_exponential", [FloatType
  * - Shape < 1: decreasing failure rate
  * - Shape = 1: constant failure rate (exponential)
  * - Shape > 1: increasing failure rate
+ * - `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+ *   releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
  */
 export const random_weibull = East.platform("random_weibull", [FloatType], FloatType);
 
@@ -331,6 +333,8 @@ export const random_poisson = East.platform("random_poisson", [FloatType], Integ
  * - Mean = α/(α-1) for α > 1, infinite otherwise
  * - Heavier tail as α decreases
  * - Models "80/20 rule" and power law phenomena
+ * - `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+ *   releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
  */
 export const random_pareto = East.platform("random_pareto", [FloatType], FloatType);
 
@@ -361,6 +365,8 @@ export const random_pareto = East.platform("random_pareto", [FloatType], FloatTy
  * - If ln(X) ~ N(μ, σ²), then X ~ LogNormal(μ, σ)
  * - Median = exp(μ), Mean = exp(μ + σ²/2)
  * - Right-skewed distribution
+ * - `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+ *   releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
  */
 export const random_log_normal = East.platform("random_log_normal", [FloatType, FloatType], FloatType);
 
@@ -724,6 +730,9 @@ export const Random = {
      * Returns a random floating-point number drawn from a Weibull distribution
      * with shape parameter k. Commonly used for modeling failure rates and lifetime distributions.
      *
+     * `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+     * releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
+     *
      * @param shape - Shape parameter (k > 0). k=1 gives exponential, k>1 increases failure rate
      * @returns A random float from Weibull(k, 1)
      *
@@ -848,6 +857,9 @@ export const Random = {
      * with shape parameter α (alpha). Models phenomena following power laws,
      * like wealth distribution, city sizes, or word frequencies.
      *
+     * `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+     * releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
+     *
      * @param alpha - Shape parameter (α >= 0). Smaller α = heavier tail
      * @returns A random float from Pareto(α) (value >= 1.0)
      *
@@ -872,6 +884,9 @@ export const Random = {
      * Returns a random floating-point number from a log-normal distribution,
      * where ln(X) ~ N(μ, σ²). Commonly used for modeling multiplicative processes,
      * stock prices, or quantities that can't be negative.
+     *
+     * `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+     * releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
      *
      * @param mu - Mean of underlying normal distribution
      * @param sigma - Standard deviation of underlying normal (must be > 0)

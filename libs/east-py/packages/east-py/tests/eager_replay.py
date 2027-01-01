@@ -987,9 +987,6 @@ _ROWS: dict[str, Any] = {
     "ArraySlice": lambda ev, n, a: a[0].slice(a[1], a[2]),
     "ArrayReverse": lambda ev, n, a: a[0].reverse(),
     "ArrayCopy": lambda ev, n, a: a[0].copy(),
-    # the keyless east-c sort computes exactly what the identity-keyed
-    # TS `sort()` computes
-    "ArraySortDefault": lambda ev, n, a: a[0].sort(),
     "ArraySort": lambda ev, n, a: a[0].sort(_cb(ev, a[1])),
     "ArrayIsSorted": lambda ev, n, a: a[0].is_sorted(_cb(ev, a[1])),
     "ArrayToSet": lambda ev, n, a: a[0].to_set(_cb(ev, a[1])),

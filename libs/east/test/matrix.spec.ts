@@ -85,12 +85,12 @@ await describe("Matrix", (test) => {
 
     test("Matrix bounds checking", $ => {
         const m = $.let(East.Matrix.zeros(2n, 3n));
-        $(assert.throws(m.get(-1n, 0n), /Matrix index .* out of bounds/))
-        $(assert.throws(m.get(0n, -1n), /Matrix index .* out of bounds/))
-        $(assert.throws(m.get(2n, 0n), /Matrix index .* out of bounds/))
-        $(assert.throws(m.get(0n, 3n), /Matrix index .* out of bounds/))
-        $(assert.throws(m.set(-1n, 0n, 0.0), /Matrix index .* out of bounds/))
-        $(assert.throws(m.set(0n, 3n, 0.0), /Matrix index .* out of bounds/))
+        $(assert.throws(m.get(-1n, 0n), /^Matrix index \(-1, 0\) out of bounds \(2×3\)$/))
+        $(assert.throws(m.get(0n, -1n), /^Matrix index \(0, -1\) out of bounds \(2×3\)$/))
+        $(assert.throws(m.get(2n, 0n), /^Matrix index \(2, 0\) out of bounds \(2×3\)$/))
+        $(assert.throws(m.get(0n, 3n), /^Matrix index \(0, 3\) out of bounds \(2×3\)$/))
+        $(assert.throws(m.set(-1n, 0n, 0.0), /^Matrix index \(-1, 0\) out of bounds \(2×3\)$/))
+        $(assert.throws(m.set(0n, 3n, 0.0), /^Matrix index \(0, 3\) out of bounds \(2×3\)$/))
     });
 
     assert.examples(test, {

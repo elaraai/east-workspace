@@ -66,7 +66,6 @@ export const SPELLINGS: Record<string, Spelling> = {
   ArrayEncodeCsv: { template: "{0}.encodeCsv({C})", adapter: "csv" },
   ArrayFilter: { template: "{0}.filter({1})", callbacks: [1] },
   ArrayFilterMap: { template: "{0}.filterMap({1})", callbacks: [1] },
-  ArrayFindFirst: { template: "{0}.findFirst({1}, {2})", callbacks: [2] },
   ArrayFindSortedFirst: { template: "{0}.findSortedFirst({1}, {2})", callbacks: [2], inferred: [1] },
   ArrayFindSortedLast: { template: "{0}.findSortedLast({1}, {2})", callbacks: [2], inferred: [1] },
   ArrayFindSortedRange: { template: "{0}.findSortedRange({1}, {2})", callbacks: [2], inferred: [1] },
@@ -343,18 +342,17 @@ export const SPELLINGS: Record<string, Spelling> = {
 /**
  * Builtins with no TypeScript spelling — printed through `East.builtin(...)`.
  *
- * `ArrayGetKeys` carries a hand-built getter callback the surface derives
- * from the receiver; the formatted-datetime pair takes a pre-tokenized token
- * array the surface builds from a format STRING; `ArraySortDefault` is the
- * python-only keyless sort (TypeScript's `sort()` is `ArraySort` over the
- * identity); `MatrixMapElements` has no method on either surface; `Query`
- * carries a query beside its translation, and a call of it prints as the
- * `East.jq` that built it (#1041), so only the builtin standing elsewhere
- * prints raw.
+ * `ArrayFindFirst` is python's `find_first`, where TypeScript's `findFirst`
+ * builds an `ArrayFirstMap`; `ArrayGetKeys` carries a hand-built getter
+ * callback the surface derives from the receiver; the formatted-datetime pair
+ * takes a pre-tokenized token array the surface builds from a format STRING;
+ * `MatrixMapElements` has no method on either surface; `Query` carries a query
+ * beside its translation, and a call of it prints as the `East.jq` that built
+ * it (#1041), so only the builtin standing elsewhere prints raw.
  */
 export const RAW_ONLY: ReadonlySet<string> = new Set([
+  "ArrayFindFirst",
   "ArrayGetKeys",
-  "ArraySortDefault",
   "DateTimeParseFormat",
   "DateTimePrintFormat",
   "MatrixMapElements",

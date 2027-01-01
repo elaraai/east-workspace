@@ -225,8 +225,6 @@ typedef struct {
     int64_t n_vars, n_loops;
     char **names; /* every minted name, freed at the end */
     size_t n_names, cap_names;
-    char **captured; /* the set of captured new names */
-    size_t n_captured, cap_captured;
     int failed;
 } Norm;
 
@@ -286,17 +284,6 @@ static void fn_add_capture(Fn *fn, char *new_)
     fn->captures[fn->n_captures++] = new_;
 }
 
-static void norm_mark_captured(Norm *n, char *new_)
-{
-    for (size_t i = 0; i < n->n_captured; i++)
-        if (n->captured[i] == new_) return;
-    if (n->n_captured >= n->cap_captured) {
-        n->cap_captured = n->cap_captured ? n->cap_captured * 2 : 16;
-        n->captured = realloc(n->captured, n->cap_captured * sizeof(char *));
-    }
-    n->captured[n->n_captured++] = new_;
-}
-
 static Bind *fn_find_bind(Fn *fn, const char *old)
 {
     for (size_t i = fn->n_binds; i-- > 0;)
@@ -308,16 +295,13 @@ static Bind *fn_find_bind(Fn *fn, const char *old)
  * bookkeeping on every function between the reference and the binding
  * (TypeScript's captures propagate outward as each nested function
  * completes — the same membership, in the same first-use order). */
-static Bind *resolve_var(Norm *n, Fn *fn, const char *old)
+static Bind *resolve_var(Fn *fn, const char *old)
 {
     for (Fn *f = fn; f; f = f->parent) {
         Bind *b = fn_find_bind(f, old);
         if (b) {
-            if (f != fn) {
-                for (Fn *g = fn; g != f; g = g->parent)
-                    fn_add_capture(g, b->new_);
-                norm_mark_captured(n, b->new_);
-            }
+            for (Fn *g = fn; g != f; g = g->parent)
+                fn_add_capture(g, b->new_);
             return b;
         }
     }
@@ -348,7 +332,8 @@ static void fn_free(Fn *fn)
 static EastValue *norm_node(Norm *n, Fn *fn, EastValue *node);
 
 /* A Variable node rebuilt with `name` (a reference or a fresh binding),
- * loc_id 0, canonical type and captured=false (stamped later). */
+ * loc_id 0, canonical type and captured=false: no runner reads the mark, and
+ * builders set it differently. */
 static EastValue *variable_named(EastValue *var, const char *name)
 {
     EastValue *p = var->data.variant.value;
@@ -384,11 +369,11 @@ static EastValue *bind_variable(Norm *n, Fn *fn, EastValue *var)
     return decl;
 }
 
-static EastValue *reference_variable(Norm *n, Fn *fn, EastValue *var)
+static EastValue *reference_variable(Fn *fn, EastValue *var)
 {
     EastValue *p = var->data.variant.value;
     const char *old = fld(p, "name")->data.string.data;
-    Bind *b = resolve_var(n, fn, old);
+    Bind *b = resolve_var(fn, old);
     return variable_named(var, b ? b->new_ : old);
 }
 
@@ -562,7 +547,7 @@ static EastValue *norm_node(Norm *n, Fn *fn, EastValue *node)
     const char *kind = tag_of(node);
     EastValue *p = node->data.variant.value;
 
-    if (strcmp(kind, "Variable") == 0) return reference_variable(n, fn, node);
+    if (strcmp(kind, "Variable") == 0) return reference_variable(fn, node);
     if (strcmp(kind, "Function") == 0 || strcmp(kind, "AsyncFunction") == 0)
         return norm_function(n, fn, node);
 
@@ -576,7 +561,7 @@ static EastValue *norm_node(Norm *n, Fn *fn, EastValue *node)
         EastValue *decl = bind_variable(n, fn, fld(p, "variable"));
         out_set(&o, "variable", decl);
     } else if (strcmp(kind, "Assign") == 0) {
-        out_set(&o, "variable", reference_variable(n, fn, fld(p, "variable")));
+        out_set(&o, "variable", reference_variable(fn, fld(p, "variable")));
         out_set(&o, "value", norm_node(n, fn, fld(p, "value")));
     } else if (strcmp(kind, "Block") == 0) {
         size_t mark = fn->n_binds;
@@ -675,83 +660,19 @@ static EastValue *norm_node(Norm *n, Fn *fn, EastValue *node)
     return out_finish(&o, node);
 }
 
-/* ------------------------------------------------------------------ */
-/*  Pass 2: the captured flag                                          */
-/* ------------------------------------------------------------------ */
-
-static bool is_captured(Norm *n, const char *name)
-{
-    for (size_t i = 0; i < n->n_captured; i++)
-        if (strcmp(n->captured[i], name) == 0) return true;
-    return false;
-}
-
-static EastValue *stamp(Norm *n, EastValue *v)
-{
-    if (!v) return NULL;
-    if (v->kind == EAST_VAL_VARIANT) {
-        EastValue *p = v->data.variant.value;
-        if (p && p->kind == EAST_VAL_STRUCT && strcmp(tag_of(v), "Variable") == 0 &&
-            fld(p, "captured")) {
-            bool want = is_captured(n, fld(p, "name")->data.string.data);
-            size_t nf = p->data.struct_.num_fields;
-            EastValue **vals = malloc(nf * sizeof(EastValue *));
-            for (size_t i = 0; i < nf; i++) {
-                const char *f = east_struct_field_name(p, i);
-                vals[i] = strcmp(f, "captured") == 0 ? east_boolean(want)
-                                                     : retained(p->data.struct_.field_values[i]);
-            }
-            EastValue *s = rebuild_struct(p, vals);
-            free(vals);
-            return rebuild_variant(v, s);
-        }
-        /* type values (EastTypeType) have no Variable nodes below them:
-         * only descend into IR payloads — structs and arrays of nodes */
-        if (!p || (p->kind != EAST_VAL_STRUCT && p->kind != EAST_VAL_ARRAY)) return retained(v);
-        return rebuild_variant(v, stamp(n, p));
-    }
-    if (v->kind == EAST_VAL_STRUCT) {
-        size_t nf = v->data.struct_.num_fields;
-        EastValue **vals = malloc(nf * sizeof(EastValue *));
-        for (size_t i = 0; i < nf; i++) {
-            const char *f = east_struct_field_name(v, i);
-            EastValue *c = v->data.struct_.field_values[i];
-            if (strcmp(f, "type") == 0 || strcmp(f, "type_parameters") == 0)
-                vals[i] = retained(c);
-            else
-                vals[i] = stamp(n, c);
-        }
-        EastValue *s = rebuild_struct(v, vals);
-        free(vals);
-        return s;
-    }
-    if (v->kind == EAST_VAL_ARRAY) {
-        EastValue *out = east_array_new(v->data.array.elem_type);
-        for (size_t i = 0; i < v->data.array.len; i++) {
-            EastValue *c = stamp(n, v->data.array.items[i]);
-            east_array_push(out, c);
-            east_value_release(c);
-        }
-        return out;
-    }
-    return retained(v);
-}
-
 EastValue *east_ir_normalize(EastValue *ir)
 {
     if (!ir) return NULL;
     Norm n = {0};
     Fn root = {0};
-    EastValue *renamed = norm_node(&n, &root, ir);
+    EastValue *out = norm_node(&n, &root, ir);
     fn_free(&root);
-    EastValue *out = NULL;
-    if (!n.failed) out = stamp(&n, renamed);
-    east_value_release(renamed);
     for (size_t i = 0; i < n.n_names; i++)
         free(n.names[i]);
     free(n.names);
-    free(n.captured);
-    return out;
+    if (!n.failed) return out;
+    east_value_release(out);
+    return NULL;
 }
 
 /* ------------------------------------------------------------------ */

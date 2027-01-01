@@ -1378,11 +1378,8 @@ describe('Never type handling', () => {
 });
 
 describe('Function type handling', () => {
-  test('should print Function type summary', () => {
-    const funcType = FunctionType([], IntegerType);
-    const printer = printFor(funcType);
-    const result = printer((() => 42) as any);
-    assert.strictEqual(result, '() => .Integer');
+  test('prints a Function as λ', () => {
+    assert.strictEqual(printFor(FunctionType([], IntegerType))(() => 42n), 'λ');
   });
 
   test('should throw when creating parser for Function type', () => {
@@ -1390,11 +1387,8 @@ describe('Function type handling', () => {
     assert.throws(() => parseFor(funcType), /Cannot parse/);
   });
 
-  test('should print AsyncFunction type summary', () => {
-    const funcType = AsyncFunctionType([], IntegerType);
-    const printer = printFor(funcType);
-    const result = printer((async () => 42) as any);
-    assert.strictEqual(result, 'async () => .Integer');
+  test('prints an AsyncFunction as λ', () => {
+    assert.strictEqual(printFor(AsyncFunctionType([], IntegerType))(() => Promise.resolve(42n)), 'λ');
   });
 
   test('should throw when creating parser for Function type', () => {

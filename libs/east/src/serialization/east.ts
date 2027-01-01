@@ -401,12 +401,9 @@ export function printFor(
       }
     }
     return ret;
-  } else if (type.type === "Function") {
-    // This is just a convenience printer - functions cannot be serialized/deserialized
-    return (_: (x: any) => any, _ctx?: EastPrintValueContext) => `(${type.value.inputs.map((x: EastTypeValue) => printTypeValue(x)).join(", ")}) => ${printTypeValue(type.value.output)}`;
-  } else if (type.type === "AsyncFunction") {
-    // This is just a convenience printer - async functions cannot be serialized/deserialized
-    return (_: (x: any) => any, _ctx?: EastPrintValueContext) => `async (${type.value.inputs.map((x: EastTypeValue) => printTypeValue(x)).join(", ")}) => ${printTypeValue(type.value.output)}`;
+  } else if (type.type === "Function" || type.type === "AsyncFunction") {
+    // A function has no text that reads back: a λ, on every runtime
+    return () => "λ";
   } else if (type.type === "Vector") {
     const elementPrinter = printFor(type.value, typeCtx);
     const isBoolean = type.value.type === "Boolean";
@@ -448,8 +445,6 @@ export function printFor(
     throw new Error(`Unhandled type ${(type satisfies never as EastTypeValue).type}`);
   }
 }
-
-const printTypeValue = printFor(EastTypeValueType);
 
 /** Create a parser for a specific EastType.
  *

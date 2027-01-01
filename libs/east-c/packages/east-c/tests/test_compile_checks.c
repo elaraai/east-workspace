@@ -8,8 +8,8 @@
  *   1. a Builtin node with a number of arguments other than its builtin
  *      takes is a compile error in the TypeScript analyzer's words; the
  *      table it is checked against (generated from builtins.ts) is sorted,
- *      and names exactly the builtins east-c registers, but those east-c
- *      alone has;
+ *      and names exactly the builtins east-c registers. A builtin the registry
+ *      lacks is a compile error too, which no catch of the program answers;
  *   2. the same holds for a closure compiled on its first call, for a
  *      Builtin node and for a Platform node whose registration carries a
  *      signature — the call fails instead of a builtin or platform function
@@ -21,10 +21,7 @@
  *   5. a paged for-loop whose later segment does not decode fails and lets
  *      go of the frame its last element was bound in (the slab's live count);
  *   6. a builtin that answers no value and posts no reason fails the call,
- *      rather than reading as a Null it never made;
- *   7. the builtins east-c alone has, which the table cannot check, check the
- *      number of arguments they are handed themselves, in the analyzer's
- *      words; StringPrintError keeps a message past a NUL in it.
+ *      rather than reading as a Null it never made.
  *
  * Run under ASan/LSan (run_leak_check.sh's build-asan configuration).
  */
@@ -67,16 +64,25 @@ static int failures = 0;
 #define PLATFORM(name, args)                                                                       \
     "{\"type\":\"Platform\",\"value\":{\"type\":" INT ",\"loc_id\":\"0\",\"name\":\"" name         \
     "\",\"type_parameters\":[],\"arguments\":[" args "],\"async\":false,\"optional\":false}}"
+#define VAR(name, type)                                                                            \
+    "{\"type\":\"Variable\",\"value\":{\"type\":" type ",\"loc_id\":\"0\",\"name\":\"" name        \
+    "\",\"mutable\":false,\"captured\":false}}"
+/* try { body } catch (message, stack) { answer } */
+#define CATCH(body, answer)                                                                        \
+    "{\"type\":\"TryCatch\",\"value\":{\"type\":" INT ",\"loc_id\":\"0\",\"try_body\":" body       \
+    ",\"catch_body\":" answer                                                                      \
+    ",\"message\":" VAR("message", "{\"type\":\"String\",\"value\":null}") ",\"stack\":" VAR(      \
+        "stack", STACK) ",\"finally_body\":{\"type\":\"Value\",\"value\":{\"type\":" NULL_T        \
+                        ",\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}"
+#define STACK                                                                                      \
+    "{\"type\":\"Array\",\"value\":{\"type\":\"Struct\",\"value\":["                               \
+    "{\"name\":\"column\",\"type\":" INT "},"                                                      \
+    "{\"name\":\"filename\",\"type\":{\"type\":\"String\",\"value\":null}},"                       \
+    "{\"name\":\"line\",\"type\":" INT "}]}}"
 /* (x: Integer) -> Integer { body } */
 #define FN_X(body)                                                                                 \
     "{\"type\":\"Function\",\"value\":{\"type\":" FN_INT_INT ",\"loc_id\":\"0\",\"captures\":[],"  \
     "\"parameters\":[" VAR_X "],\"body\":" body "}}"
-
-/* The builtins east-c registers beyond builtins.ts: no TypeScript row, so no
- * entry in the generated table. ArraySortDefault is the keyless sort east-py
- * emits; StringPrintError no builder emits. */
-static const char *const EAST_C_ONLY[] = {"ArraySortDefault", "StringPrintError"};
-#define EAST_C_ONLY_COUNT (sizeof(EAST_C_ONLY) / sizeof(EAST_C_ONLY[0]))
 
 static IRNode *load(const char *json)
 {
@@ -108,13 +114,6 @@ static bool in_table(const EastBuiltinArity *table, size_t count, const char *na
     return false;
 }
 
-static bool east_c_only(const char *name)
-{
-    for (size_t i = 0; i < EAST_C_ONLY_COUNT; i++)
-        if (strcmp(EAST_C_ONLY[i], name) == 0) return true;
-    return false;
-}
-
 typedef struct {
     const EastBuiltinArity *table;
     size_t count;
@@ -124,7 +123,7 @@ static void registered_has_entry(const char *name, void *value, void *ctx)
 {
     (void)value;
     TableCtx *t = ctx;
-    CHECK(in_table(t->table, t->count, name) || east_c_only(name),
+    CHECK(in_table(t->table, t->count, name),
           "east-c registers builtin %s, which builtins.ts does not declare", name);
 }
 
@@ -141,10 +140,6 @@ static void test_builtin_arity(BuiltinRegistry *builtins)
               "builtins.ts declares %s, which east-c does not register", table[i].name);
     TableCtx ctx = {table, count};
     hashmap_iter(builtins->factories, registered_has_entry, &ctx);
-    for (size_t i = 0; i < EAST_C_ONLY_COUNT; i++)
-        CHECK(hashmap_has(builtins->factories, EAST_C_ONLY[i]) &&
-                  !in_table(table, count, EAST_C_ONLY[i]),
-              "%s is no longer an east-c-only builtin: update the list", EAST_C_ONLY[i]);
 
     char *err = compile_error(FN_X(BUILTIN("IntegerAdd", VAR_X)), NULL, builtins);
     CHECK(err && strcmp(err, "Builtin function 'IntegerAdd' expects 2 arguments, but got 1 at "
@@ -159,6 +154,31 @@ static void test_builtin_arity(BuiltinRegistry *builtins)
 
     err = compile_error(FN_X(BUILTIN("IntegerAdd", VAR_X "," LIT("1"))), NULL, builtins);
     CHECK(err == NULL, "IntegerAdd of two was refused: %s", err);
+    free(err);
+}
+
+#define GONE                                                                                       \
+    "This runner has no builtin 'IntegerGone': export the package again with the release that "    \
+    "runs it at an unknown location"
+
+/* A program that calls a builtin the registry lacks does not compile, though
+ * the call stands under a catch that would answer for it. */
+static void test_builtin_gone(BuiltinRegistry *builtins)
+{
+    char *err =
+        compile_error(FN_X(CATCH(BUILTIN("IntegerGone", VAR_X), LIT("-1"))), NULL, builtins);
+    CHECK(err && strcmp(err, GONE) == 0, "a builtin no registry holds, under a catch: %s",
+          err ? err : "compiled");
+    free(err);
+
+    /* The arguments of one are not read for it, nor their own errors told. */
+    err = compile_error(FN_X(BUILTIN("IntegerGone", BUILTIN("IntegerAdd", VAR_X))), NULL, builtins);
+    CHECK(err && strcmp(err, GONE) == 0, "a builtin no registry holds, of a wrong call: %s",
+          err ? err : "compiled");
+    free(err);
+
+    err = compile_error(FN_X(CATCH(BUILTIN("IntegerNegate", VAR_X), LIT("-1"))), NULL, builtins);
+    CHECK(err == NULL, "the same of a builtin it holds was refused: %s", err);
     free(err);
 }
 
@@ -204,6 +224,17 @@ static void test_decoded_closures(BuiltinRegistry *builtins)
                   strstr(r.error_message, "expects 2 arguments, but got 1"),
               "a decoded closure ran IntegerAdd of one argument (status %d, %s)", (int)r.status,
               r.error_message ? r.error_message : "");
+        if (r.status == EVAL_OK) east_value_release(r.value);
+        eval_result_free(&r);
+        east_compiled_fn_free(fn);
+    }
+
+    fn = decoded_closure(FN_X(CATCH(BUILTIN("IntegerGone", VAR_X), LIT("-1"))), NULL, builtins);
+    if (fn) {
+        EvalResult r = east_call(fn, &one, 1);
+        CHECK(r.status == EVAL_ERROR && r.error_message && strcmp(r.error_message, GONE) == 0,
+              "a decoded closure ran past a builtin no registry holds (status %d, %s)",
+              (int)r.status, r.error_message ? r.error_message : "");
         if (r.status == EVAL_OK) east_value_release(r.value);
         eval_result_free(&r);
         east_compiled_fn_free(fn);
@@ -437,57 +468,6 @@ static void test_silent_builtin(void)
     builtin_registry_free(own);
 }
 
-static void test_east_c_only_counts(BuiltinRegistry *builtins)
-{
-    /* A Builtin node of another count compiles (no table row), and the call
-     * fails rather than reading an argument it was never handed. */
-    char *err = run_error(FN_X(BUILTIN("ArraySortDefault", "")), builtins);
-    CHECK(err && strcmp(err,
-                        "Builtin function 'ArraySortDefault' expects 1 arguments, but got 0") == 0,
-          "ArraySortDefault of no argument: %s", err ? err : "answered a value");
-    free(err);
-    err = run_error(FN_X(BUILTIN("StringPrintError", "")), builtins);
-    CHECK(err && strcmp(err,
-                        "Builtin function 'StringPrintError' expects 2 arguments, but got 0") == 0,
-          "StringPrintError of no argument: %s", err ? err : "answered a value");
-    free(err);
-    err = run_error(FN_X(BUILTIN("StringPrintError", VAR_X)), builtins);
-    CHECK(err && strcmp(err,
-                        "Builtin function 'StringPrintError' expects 2 arguments, but got 1") == 0,
-          "StringPrintError of one argument: %s", err ? err : "answered a value");
-    free(err);
-
-    /* Handed what they take, they answer. */
-    BuiltinImpl sort_default = builtin_registry_get(builtins, "ArraySortDefault", NULL, 0);
-    EastValue *arr = east_array_new(&east_integer_type);
-    for (int64_t i = 0; i < 3; i++) {
-        EastValue *v = east_integer((int64_t[]){3, 1, 2}[i]);
-        east_array_push(arr, v);
-        east_value_release(v);
-    }
-    EastValue *sorted = sort_default ? sort_default(&arr, 1) : NULL;
-    CHECK(sorted && east_array_len(sorted) == 3 && east_array_get(sorted, 0)->data.integer == 1 &&
-              east_array_get(sorted, 1)->data.integer == 2 &&
-              east_array_get(sorted, 2)->data.integer == 3,
-          "ArraySortDefault [3, 1, 2] is not [1, 2, 3]");
-    CHECK(east_array_get(arr, 0)->data.integer == 3, "ArraySortDefault changed its argument");
-    if (sorted) east_value_release(sorted);
-    east_value_release(arr);
-
-    BuiltinImpl print_error = builtin_registry_get(builtins, "StringPrintError", NULL, 0);
-    EastValue *msg = east_string_len("a\0b", 3);
-    EastValue *stack = east_array_new(&east_null_type);
-    EastValue *pargs[] = {msg, stack};
-    EastValue *text = print_error ? print_error(pargs, 2) : NULL;
-    CHECK(text && text->data.string.len == 10 &&
-              memcmp(text->data.string.data, "Error: a\0b", 10) == 0,
-          "StringPrintError cut the message at its NUL (%zu bytes)",
-          text ? text->data.string.len : 0);
-    if (text) east_value_release(text);
-    east_value_release(msg);
-    east_value_release(stack);
-}
-
 int main(void)
 {
     east_type_of_type_init();
@@ -495,12 +475,12 @@ int main(void)
     east_register_all_builtins(builtins);
 
     test_builtin_arity(builtins);
+    test_builtin_gone(builtins);
     test_decoded_closures(builtins);
     test_refused_programs(builtins);
     test_variant_case(builtins);
     test_paged_loop_failed_segment();
     test_silent_builtin();
-    test_east_c_only_counts(builtins);
 
     builtin_registry_free(builtins);
     east_type_registry_clear();

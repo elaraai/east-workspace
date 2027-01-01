@@ -103,6 +103,8 @@ Task → What do you need?
     │   ├─ Integer → .add()/.plus(), .subtract()/.sub()/.minus(), .multiply()/.mul()/.times(), .divide()/.div(),
     │   │   .remainder()/.mod()/.rem()/.modulo(), .pow(), .abs(), .sign(), .negate(), .log(), .toFloat()
     │   ├─ Float → the Integer math, .sqrt(), .exp(), .log(), .sin(), .cos(), .tan(), .toInteger()
+    │   │   ❗ `exp`, `log`, `pow`, `sin`, `cos` and `tan` may differ in the last digits between runners, machines and
+    │   │   releases, and so may Random's log-normal, Weibull and Pareto draws. Don't make a key of one.
     │   ├─ String → .concat(), .repeat(), .substring(), .upperCase(), .lowerCase(), .trim(), .trimStart(), .trimEnd(),
     │   │   .replace(), .replaceAll(), .split(), .length(), .startsWith(), .endsWith(), .contains(), .indexOf(),
     │   │   .charAt(), .parse(), .parseJson(), .encodeUtf8(), .encodeUtf16()

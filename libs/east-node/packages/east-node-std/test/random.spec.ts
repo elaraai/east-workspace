@@ -294,20 +294,27 @@ describeEast("Random platform functions", (test) => {
         $(Assert.equal(xs, ref.normal7));
     });
 
-    test("a seeded stream of log-normals is the same on every runtime, to the host's exponential", $ => {
-        // exp(mu + sigma · normal) over the shared normal stream: the normal is the same bits
-        // everywhere (a runtime drawing its own, with the host's logarithm, would part from the
-        // others in a few draws per thousand); the exponential is the host's, which rounds a
-        // draw in ten the other way by one unit in the last place
-        $(Random.seed(11n));
-        const xs = $.let(East.value([], ArrayType(FloatType)));
-        $.for(East.Array.range(0n, 1000n), ($) => {
-            $(xs.pushLast(Random.logNormal(0.5, 0.25)));
+    // A large sigma, and no power of two, shows the order a runtime multiplies in: another
+    // order moves the exponent by a bit, and the draw by a hundred.
+    for (const { seed, mu, sigma, want: pinned } of [
+        { seed: 11n, mu: 0.5, sigma: 0.25, want: ref.logNormal11 },
+        { seed: 43n, mu: 0.0, sigma: 50.1, want: ref.logNormal43 },
+    ]) {
+        test(`a seeded stream of log-normals at a sigma of ${sigma} is the same on every runtime, to the host's exponential`, $ => {
+            // exp(mu + sigma · normal) over the shared normal stream: the normal is the same bits
+            // everywhere (a runtime drawing its own, with the host's logarithm, would part from the
+            // others in a few draws per thousand); the exponential is the host's, which rounds a
+            // draw in ten the other way by one unit in the last place
+            $(Random.seed(seed));
+            const xs = $.let(East.value([], ArrayType(FloatType)));
+            $.for(East.Array.range(0n, 1000n), ($) => {
+                $(xs.pushLast(Random.logNormal(mu, sigma)));
+            });
+            const want = $.let(East.Vector.fromArray(pinned));
+            const got = $.let(East.Vector.fromArray(xs));
+            $(Assert.lessEqual(got.map(($, x, i) => x.subtract(want.get(i)).abs().divide(want.get(i))).max(), 4.5e-16));
         });
-        const want = $.let(East.Vector.fromArray(ref.logNormal11));
-        const got = $.let(East.Vector.fromArray(xs));
-        $(Assert.lessEqual(got.map(($, x, i) => x.subtract(want.get(i)).abs().divide(want.get(i))).max(), 4.5e-16));
-    });
+    }
 
     test("a seeded stream of exponentials is the same on every runtime", $ => {
         $(Random.seed(13n));

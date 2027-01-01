@@ -142,3 +142,9 @@ export type TypeOf<T> =
   T extends Expr<StructType<infer Fields>> ? StructType<keyof Fields extends keyof T ? { [K in (string & keyof T)]: TypeOf<T[K]> } : { [K in keyof Fields]: K extends keyof T ? TypeOf<T[K]> : Fields[K] }> :
   T extends Expr<infer U> ? U :
   StructType<{ [K in (string & keyof T)]: TypeOf<T[K]> }>;
+
+/**
+ * The type an Option's `some` holds: `NeverType` for a variant without one, as
+ * a callback that gives only `none` returns.
+ */
+export type SomeOf<T> = [T] extends [VariantType<infer Cases>] ? "some" extends keyof Cases ? Cases["some"] : NeverType : NeverType;

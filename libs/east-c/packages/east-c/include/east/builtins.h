@@ -32,6 +32,8 @@ typedef struct {
 
 BuiltinRegistry *builtin_registry_new(void);
 void builtin_registry_register(BuiltinRegistry *reg, const char *name, BuiltinFactory factory);
+// Whether the registry holds a builtin of this name; false for a NULL registry.
+bool builtin_registry_has(BuiltinRegistry *reg, const char *name);
 BuiltinImpl builtin_registry_get(BuiltinRegistry *reg, const char *name, EastType **type_params,
                                  size_t num_tp);
 /* As builtin_registry_get, with `hash` = hashmap_hash(name) computed once by

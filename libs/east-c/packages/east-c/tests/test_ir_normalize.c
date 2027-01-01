@@ -5,11 +5,11 @@
  * form every builder's IR converges on. Pins:
  *
  *   1. a TypeScript-shaped program (names `_N` in the lowering's order,
- *      captures listed, captured flags stamped) normalizes to ITSELF once
- *      its loc_ids are zero — the traversal order is the lowering's;
- *   2. a python-shaped twin (its own `__kN`/`__nN` names, a nested function
- *      whose captures list is missing the variable it reads, `captured`
- *      unset, real loc_ids) normalizes to exactly the same value;
+ *      captures listed) normalizes to ITSELF once its loc_ids are zero and no
+ *      variable is marked `captured` — the traversal order is the lowering's;
+ *   2. a twin with its own `__kN`/`__nN` names, a nested function whose
+ *      captures list is missing the variable it reads, a variable marked
+ *      `captured` and real loc_ids normalizes to exactly the same value;
  *   3. recursive type ids are renumbered per type value, so two spellings
  *      of one recursive type agree;
  *   4. east_value_diff_path names the first difference by path, and NULL
@@ -39,8 +39,10 @@ static int failures = 0;
 #define INT "{\"type\":\"Integer\",\"value\":null}"
 #define FN_INT_INT "{\"type\":\"Function\",\"value\":{\"inputs\":[" INT "],\"output\":" INT "}}"
 
-/* Variable node: (name, loc, captured) */
-#define VAR(name, loc, cap)                                                                        \
+/* A Variable node, and one marked `captured`. */
+#define VAR(name, loc) VAR_AS(name, loc, "false")
+#define CAPTURED(name, loc) VAR_AS(name, loc, "true")
+#define VAR_AS(name, loc, cap)                                                                     \
     "{\"type\":\"Variable\",\"value\":{\"type\":" INT ",\"loc_id\":\"" loc "\",\"name\":\"" name   \
     "\",\"mutable\":false,\"captured\":" cap "}}"
 #define ADD(a, b)                                                                                  \
@@ -51,55 +53,51 @@ static int failures = 0;
 static const char *TS_SHAPE =
     "{\"type\":\"Function\",\"value\":{\"type\":" FN_INT_INT ",\"loc_id\":\"0\",\"captures\":[],"
     "\"parameters\":[" VAR(
-        "_0", "0",
-        "false") "],\"body\":{\"type\":\"Block\",\"value\":{"
-                 "\"type\":" INT ",\"loc_id\":\"0\",\"statements\":["
-                 "{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_"
-                 "id\":\"0\","
-                 "\"variable\":" VAR("_1", "0", "true") ",\"value\":" ADD(
-                     VAR("_0", "0", "false"),
-                     VAR("_0", "0",
-                         "false")) "}},"
-                                   "{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\","
-                                   "\"value\":null},\"loc_id\":\"0\","
-                                   "\"variable\":{\"type\":\"Variable\",\"value\":{"
-                                   "\"type\":" FN_INT_INT ",\"loc_id\":\"0\","
-                                   "\"name\":\"_3\",\"mutable\":false,\"captured\":false}},"
-                                   "\"value\":{\"type\":\"Function\",\"value\":{"
-                                   "\"type\":" FN_INT_INT ",\"loc_id\":\"0\","
-                                   "\"captures\":[" VAR("_1", "0", "true") "],\"parameters\":[" VAR(
-                                       "_2", "0",
-                                       "false") "],"
+        "_0", "0") "],\"body\":{\"type\":\"Block\",\"value\":{"
+                   "\"type\":" INT ",\"loc_id\":\"0\",\"statements\":["
+                   "{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_"
+                   "id\":\"0\","
+                   "\"variable\":" VAR("_1", "0") ",\"value\":" ADD(
+                       VAR("_0", "0"),
+                       VAR("_0", "0")) "}},"
+                                       "{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\","
+                                       "\"value\":null},\"loc_id\":\"0\","
+                                       "\"variable\":{\"type\":\"Variable\",\"value\":{"
+                                       "\"type\":" FN_INT_INT ",\"loc_id\":\"0\","
+                                       "\"name\":\"_3\",\"mutable\":false,\"captured\":false}},"
+                                       "\"value\":{\"type\":\"Function\",\"value\":{"
+                                       "\"type\":" FN_INT_INT ",\"loc_id\":\"0\","
+                                       "\"captures\":[" VAR("_1", "0") "],\"parameters\":[" VAR(
+                                           "_2",
+                                           "0") "],"
                                                 "\"body\":" ADD(
-                                                    VAR("_2", "0", "false"),
-                                                    VAR("_1", "0",
-                                                        "true")) "}}}},"
-                                                                 "{\"type\":\"Call\",\"value\":{"
-                                                                 "\"type\":" INT
-                                                                 ",\"loc_id\":\"0\","
-                                                                 "\"function\":{\"type\":"
-                                                                 "\"Variable\",\"value\":{"
-                                                                 "\"type\":" FN_INT_INT
-                                                                 ",\"loc_id\":\"0\","
-                                                                 "\"name\":\"_3\",\"mutable\":"
-                                                                 "false,\"captured\":false}},"
-                                                                 "\"arguments\":[" VAR(
-                                                                     "_0", "0", "false") "]}}]}}}}";
+                                                    VAR("_2", "0"),
+                                                    VAR("_1", "0")) "}}}},"
+                                                                    "{\"type\":\"Call\",\"value\":{"
+                                                                    "\"type\":" INT
+                                                                    ",\"loc_id\":\"0\","
+                                                                    "\"function\":{\"type\":"
+                                                                    "\"Variable\",\"value\":{"
+                                                                    "\"type\":" FN_INT_INT
+                                                                    ",\"loc_id\":\"0\","
+                                                                    "\"name\":\"_3\",\"mutable\":"
+                                                                    "false,\"captured\":false}},"
+                                                                    "\"arguments\":[" VAR(
+                                                                        "_0", "0") "]}}]}}}}";
 
-/* The same program as python builds it: its own names, loc_ids, no captures
- * listed on the nested function, no captured flags. */
+/* The same program as another builder makes it: its own names, loc_ids, no
+ * captures listed on the nested function, the variable it reads marked. */
 static const char *PY_SHAPE =
     "{\"type\":\"Function\",\"value\":{\"type\":" FN_INT_INT ",\"loc_id\":\"7\",\"captures\":[],"
     "\"parameters\":[" VAR(
-        "__k0", "7",
-        "false") "],\"body\":{\"type\":\"Block\",\"value\":{"
-                 "\"type\":" INT ",\"loc_id\":\"3\",\"statements\":["
-                 "{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_"
-                 "id\":\"4\","
-                 "\"variable\":" VAR("__n5", "4", "false") ",\"value\":" ADD(
-                     VAR("__k0", "9", "false"),
-                     VAR("__k0", "9",
-                         "false")) "}},"
+        "__k0",
+        "7") "],\"body\":{\"type\":\"Block\",\"value\":{"
+             "\"type\":" INT ",\"loc_id\":\"3\",\"statements\":["
+             "{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_"
+             "id\":\"4\","
+             "\"variable\":" CAPTURED("__n5", "4") ",\"value\":" ADD(
+                 VAR("__k0", "9"),
+                 VAR("__k0", "9")) "}},"
                                    "{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\","
                                    "\"value\":null},\"loc_id\":\"5\","
                                    "\"variable\":{\"type\":\"Variable\",\"value\":{"
@@ -108,12 +106,11 @@ static const char *PY_SHAPE =
                                    "\"value\":{\"type\":\"Function\",\"value\":{"
                                    "\"type\":" FN_INT_INT ",\"loc_id\":\"6\","
                                    "\"captures\":[],\"parameters\":[" VAR(
-                                       "__n7", "6",
-                                       "false") "],"
-                                                "\"body\":" ADD(
-                                                    VAR("__n7", "8", "false"),
-                                                    VAR("__n5", "8",
-                                                        "false")) "}}}},"
+                                       "__n7",
+                                       "6") "],"
+                                            "\"body\":" ADD(
+                                                VAR("__n7", "8"),
+                                                VAR("__n5", "8")) "}}}},"
                                                                   "{\"type\":\"Call\",\"value\":{"
                                                                   "\"type\":" INT
                                                                   ",\"loc_id\":\"2\","
@@ -124,8 +121,7 @@ static const char *PY_SHAPE =
                                                                   "\"name\":\"__n9\",\"mutable\":"
                                                                   "false,\"captured\":false}},"
                                                                   "\"arguments\":[" VAR(
-                                                                      "__k0", "2",
-                                                                      "false") "]}}]}}}}";
+                                                                      "__k0", "2") "]}}]}}}}";
 
 #define REC(id)                                                                                    \
     "{\"type\":\"Recursive\",\"value\":{\"type\":\"wrapper\",\"value\":{\"id\":\"" id              \

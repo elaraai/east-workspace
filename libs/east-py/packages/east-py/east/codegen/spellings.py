@@ -102,9 +102,6 @@ _HAND: dict[str, Spelling] = {
     "ArraySlice": _s("{0}.slice({1}, {2})"),
     "ArrayReverse": _s("{0}.reverse()"),
     "ArrayCopy": _s("{0}.copy()"),
-    # ArraySortDefault is the python-only keyless sort the deprecated
-    # `.sorted()` still emits (TS `sort()` is ArraySort over the identity).
-    "ArraySortDefault": _s("{0}.sorted()"),
     "ArraySort": _s("{0}.sort({1})", {1: CB}),
     "ArrayIsSorted": _s("{0}.is_sorted({1})", {1: CB}),
     "ArrayToSet": _s("{0}.to_set({1})", {1: CB}),
@@ -416,10 +413,10 @@ class _Table(dict):
 SPELLINGS: _Table = _Table(_HAND)
 
 #: Builtins with no python spelling — printed through ``East.builtin(...)``.
-#: The compliance replay's FUNNEL_ONLY set plus ``MatrixMapElements`` (which
-#: no corpus program calls, so the replay never meets it): the printer's
-#: tests pin that this set only ever shrinks.
+#: The compliance replay's FUNNEL_ONLY set: the printer's tests pin that this
+#: set only ever shrinks.
 RAW_ONLY: frozenset[str] = frozenset({
+    # MatrixMapElements has no method on either surface.
     "MatrixMapElements",
     # ArrayGetKeys carries a hand-built getter callback the surface derives
     # from the receiver; the formatted-datetime pair takes a pre-tokenized
