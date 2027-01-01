@@ -1248,11 +1248,17 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
     # For mutable types (Array, Set, Dict, Ref), check identity map: what was
     # made of this container at this type. So too for a Struct or a Variant of a
     # recursive type: one that names a child twice at every level has two to the
-    # power of its levels paths to the last. A type has one address, but for the
-    # type of IR, which has another where it is read back from bytes. So every
-    # address is asked first, and the types compared only where none is this one
-    if kind in (_eastc.EAST_TYPE_ARRAY, _eastc.EAST_TYPE_SET, _eastc.EAST_TYPE_DICT, _eastc.EAST_TYPE_REF) \
-            or (recursive and kind in (_eastc.EAST_TYPE_STRUCT, _eastc.EAST_TYPE_VARIANT)):
+    # power of its levels paths to the last. Of those only an EastStruct or an
+    # EastVariant, which python refuses to change: a sequence may give one plain
+    # dict for every row, filled again for each
+    cdef bint remembered = (
+        kind in (_eastc.EAST_TYPE_ARRAY, _eastc.EAST_TYPE_SET, _eastc.EAST_TYPE_DICT, _eastc.EAST_TYPE_REF)
+        or (recursive and (PyObject_TypeCheck(val, <PyTypeObject*>EastStruct)
+                           or PyObject_TypeCheck(val, <PyTypeObject*>EastVariant))))
+    # A type has one address, but for the type of IR, which has another where it
+    # is read back from bytes. So every address is asked first, and the types
+    # compared only where none is this one
+    if remembered:
         first = identity_map.get(id(val))
         held = first
         while held is not None and held.c_type != c_type:
@@ -1312,7 +1318,7 @@ cdef _eastc.EastValue* _py_value_to_c_impl(object val, _eastc.EastType *c_type, 
             result = _py_struct_to_c(val, c_type, identity_map)
         else:
             result = _py_variant_to_c(val, c_type, identity_map)
-        return _remember(val, c_type, result, identity_map) if recursive else result
+        return _remember(val, c_type, result, identity_map) if remembered else result
 
     elif kind == _eastc.EAST_TYPE_REF:
         return _remember(val, c_type, _py_ref_to_c(val, c_type, identity_map), identity_map)

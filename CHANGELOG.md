@@ -342,10 +342,15 @@ requests; this file is the record of behaviour. Changes land under
 - **A tree that names one child twice at each level crosses into python and back
   at once** (#2165), where each level more took twice as long: 0.9 s at 18. The
   child is one object in python too, where it was one for each way to it. A tree
-  of 65,535 nodes that names each once takes some 14 ms longer each way. Such a
-  tree still takes twice as long for each level in `equal_for`, `compare_for`,
-  `==`, `coerce_to` and `type_of`, and wherever it is printed or written, which
-  writes every way to a child. *Wire:* none.
+  of 65,535 nodes that names each once takes some 14 ms longer to east-c, and 25
+  to 33 back. A tree that names a child twice still takes twice as long for each
+  level in `variant()`, `struct()`, `equal_for`, `compare_for`, `==`, `coerce_to`
+  and `type_of`, and wherever it is printed or written, which writes every way to
+  a child. So does one whose structs are plain dicts on its way to east-c, since a
+  sequence may give one dict for every row, filled again for each. But where the
+  rows are of a recursive type, one `variant()` or `struct()` given for every row,
+  over a dict that is filled again, arrives as the first row each time: make it
+  anew for each row. *Wire:* none.
 
 ### east-py-std (breaking: text files keep their line endings)
 
