@@ -13,10 +13,11 @@
  *   time in minutes where 1.0.0 kept hours, at one type, so only the migrations
  *   the record has had say which its rows are in: a program of the one is
  *   refused over rows of the other.
- * - **Another sending of the same request** (#2086). While the record remembers
- *   its key, one that landed is answered with the commit it landed as, whatever
- *   became of the sending that is answered; one that did not is answered as it
- *   ended.
+ * - **Another sending of the same Save** (#2086). Where one sending of a page's
+ *   Save landed, its page is told that it is in, whatever became of another. It
+ *   is told that it is not in only once the record has that written down, so
+ *   that no sending of it lands later. A sending that was cut, or that threw,
+ *   says neither: the page asks the record.
  *
  * What a deploy keeps of the others' writes is its contract beside another
  * writer (`contract/deploy-beside-writers.ts`), which every backend runs.
@@ -38,9 +39,10 @@ import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import type { MutationResult, TaskRunner } from './execution/interfaces.js';
 import { packageImport } from './package-files.js';
 import { recordLoad } from './record-load.js';
+import type { Heard } from './record-pages.js';
 import {
-  appliedMigrations, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit, type MutationOutcome, type RecordMutateOptions,
-  type RecordRef,
+  appliedMigrations, recordAsked, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit, type MutationOutcome,
+  type RecordMutateOptions, type RecordRef,
 } from './records.js';
 import type { DatasetRefStore, StorageBackend } from './storage/interfaces.js';
 import { LocalStorage } from './storage/local/index.js';
@@ -239,6 +241,30 @@ describe('a write of a record beside others', () => {
   ): Promise<MutationOutcome> => recordMutate(backend, on, repo, ws, 'jobs', form,
     form === 'patch' ? [kind.adding(source, id, 8n * perHour(version))] : [encodeString(id), encodeInteger(8n)], { actor: 'test', ...options });
 
+  /** What a page hears of the jobs before it first sends a Save. */
+  const heard = async (ws: string): Promise<Heard> => (await recordAsked(storage, repo, ws, 'jobs', [], false)).heard;
+
+  /** A page's one Save of the jobs, by what the page had heard of them. */
+  type Save = Required<Pick<RecordMutateOptions, 'from'>>;
+  const saveOf = async (ws: string, page: string): Promise<Save> => ({ from: { page, first: 1n, last: 1n, since: await heard(ws), mayBeCut: false } });
+
+  /** What the record says of a Save as its page asks, which has no answer of
+   *  it: where it is not in, it never will be. */
+  const asked = async (ws: string, { from }: Save): Promise<MutationOutcome> => (await recordAsked(storage, repo, ws, 'jobs', [from], true)).said[0]![0]!;
+
+  /** A runner that `meanwhile` runs beside, and that stands still then until its
+   *  launch is out of time: {@link OUT_OF_TIME}, which is soon. */
+  const standsStill = (meanwhile: () => Promise<void>): TaskRunner => {
+    const executeMutation: TaskRunner['executeMutation'] = async (_storage, _spec, options): Promise<MutationResult> => {
+      await meanwhile();
+      const signal = options!.signal!;
+      if (!signal.aborted) await new Promise((resolve) => { signal.addEventListener('abort', resolve, { once: true }); });
+      return { execution: { state: 'error', cached: false, cancelled: true, executionId: uuidv7() }, apply: { kind: 'left', why: 'it was stopped' } };
+    };
+    return Object.create(runner, { executeMutation: { value: executeMutation } }) as TaskRunner;
+  };
+  const OUT_OF_TIME = { limits: { timeoutMs: 20, maxLogBytes: 1024 } };
+
   for (const kind of KINDS) {
     describe(`of a ${kind.name} record`, () => {
       it('is refused where a deploy migrated the record and stopped before it named its package, and made once the next deploy finishes', async () => {
@@ -322,45 +348,39 @@ describe('a write of a record beside others', () => {
         });
       }
 
-      /** How a second sending of a request under one key ends without landing
-       *  itself, where `land` lands the first while the second is at work. */
+      /** How a second sending of a page's Save ends without landing itself,
+       *  where `land` lands the first while the second is at work. */
       interface Ending {
         readonly name: string;
-        readonly send: (t: TestContext, ws: string, form: Form, id: string, land: () => Promise<void>) => Promise<MutationOutcome>;
-        /** What it is answered where the first never landed. */
-        readonly answered: (sending: Promise<MutationOutcome>) => Promise<void>;
+        readonly send: (t: TestContext, ws: string, form: Form, id: string, save: Save, land: () => Promise<void>) => Promise<MutationOutcome>;
+        /** What it is answered, where the first landed, or never did: `null`. */
+        readonly answered: (sending: Promise<MutationOutcome>, ws: string, first: Promise<MutationOutcome> | null) => Promise<void>;
         readonly forms?: readonly Form[];
       }
-      const isConflict: Ending['answered'] = async (sending) => assert.deepEqual(await sending, { kind: 'conflict', attempts: 1 });
+      const isCut: Ending['answered'] = async (sending) => assert.deepEqual(await sending, { kind: 'cut' });
       const endings: Ending[] = [
         {
           name: 'runs out of time in its program',
-          send: (_t, ws, form, id, land) => {
-            const executeMutation: TaskRunner['executeMutation'] = async (_storage, _spec, options): Promise<MutationResult> => {
-              await land();
-              const signal = options!.signal!;
-              if (!signal.aborted) await new Promise((resolve) => { signal.addEventListener('abort', resolve, { once: true }); });
-              return { execution: { state: 'error', cached: false, cancelled: true, executionId: uuidv7() }, apply: { kind: 'left', why: 'it was stopped' } };
-            };
-            return sends(kind, ws, form, id, { idempotencyKey: id, limits: { timeoutMs: 20, maxLogBytes: 1024 } },
-              { on: Object.create(runner, { executeMutation: { value: executeMutation } }) as TaskRunner });
+          send: (_t, ws, form, id, save, land) => sends(kind, ws, form, id, { ...save, ...OUT_OF_TIME }, { on: standsStill(land) }),
+          answered: async (sending, ws, first) => {
+            const answer = await sending;
+            assert.deepEqual(answer, await first ?? { kind: 'timed_out', ms: 20, stderr: '', heard: await heard(ws) });
           },
-          answered: async (sending) => assert.deepEqual(await sending, { kind: 'timed_out', ms: 20, stderr: '' }),
         },
         {
           name: 'runs out of time as its write is refused',
-          send: (_t, ws, form, id, land) => sends(kind, ws, form, id, { idempotencyKey: id, maxRetryMs: 0 }, {
+          send: (_t, ws, form, id, save, land) => sends(kind, ws, form, id, { ...save, maxRetryMs: 0 }, {
             backend: writingRefs(storage, async (_repo, workspaceName, path, _ref, expected) => {
               await land();
               throw new DatasetRefConflictError(workspaceName, path, expected, null);
             }),
           }),
-          answered: isConflict,
+          answered: isCut,
         },
         ...(kind.name === 'plain' ? [] : [{
           name: 'runs out of time as it lays its patch over another\'s write',
           forms: ['patch'],
-          send: async (t, ws, form, id, land) => {
+          send: async (t, ws, form, id, save, land) => {
             // The clock moves only as the case moves it: past the budget once
             // the second sending has read what it is to lay its patch over
             t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
@@ -386,21 +406,21 @@ describe('a write of a record beside others', () => {
             }) as DatasetRefStore;
             const backend = Object.create(storage, { datasets: { value: datasets } }) as StorageBackend;
             try {
-              return await sends(kind, ws, form, id, { idempotencyKey: id, budgetMs: 60_000, maxRetryMs: 120_000 }, { source: 'plan', backend });
+              return await sends(kind, ws, form, id, { ...save, budgetMs: 60_000, maxRetryMs: 120_000 }, { source: 'plan', backend });
             } finally {
               t.mock.timers.reset();
             }
           },
-          answered: isConflict,
+          answered: isCut,
         } satisfies Ending]),
         {
           name: 'is sent while a deploy holds the workspace',
-          send: async (_t, ws, form, id, land) => {
+          send: async (_t, ws, form, id, save, land) => {
             await land();
             const deploying = await storage.locks.acquire(repo, ws, variant('deployment', null));
             assert.ok(deploying !== null, 'the workspace is free to hold');
             try {
-              return await sends(kind, ws, form, id, { idempotencyKey: id });
+              return await sends(kind, ws, form, id, save);
             } finally {
               await deploying.release();
             }
@@ -410,13 +430,14 @@ describe('a write of a record beside others', () => {
       ];
 
       for (const { name, send, answered, forms = FORMS } of endings) {
-        it(`answers a request that ${name} with the commit an earlier sending of it landed as meanwhile, and as it ended where none did`, async (t) => {
+        it(`tells a page whose Save ${name} that it is in where an earlier sending of it landed meanwhile, and where none did that it is not, and never will be`, async (t) => {
           const ws = await workspace(kind);
           for (const form of forms) {
             const source: Source = forms === FORMS ? 'own' : 'plan';
             const id = `twice by ${form}`;
+            const save = await saveOf(ws, id);
             const [computed, released] = [gated<void>(), gated<void>()];
-            const first = sends(kind, ws, form, id, { idempotencyKey: id }, {
+            const first = sends(kind, ws, form, id, save, {
               source,
               backend: writingRefs(storage, async (...write) => {
                 computed.open();
@@ -426,25 +447,28 @@ describe('a write of a record beside others', () => {
             });
             await computed.opened;
             const before = await commitsOf(ws, form);
-            const second = await send(t, ws, form, id, async () => {
+            await answered(send(t, ws, form, id, save, async () => {
               released.open();
               await first;
-            });
+            }), ws, first);
             const landed = await first;
-            assert.ok(landed.kind === 'committed', JSON.stringify(landed));
-            assert.deepEqual(second, { kind: 'committed', commitHash: landed.commitHash, stateHash: (await refOf(ws, 'jobs')).hash }, form);
-            assert.equal(await commitsOf(ws, form), before + 1, `${form}: the request has one commit`);
+            assert.equal(landed.kind, 'committed');
+            assert.deepEqual(await asked(ws, save), landed, `${form}: asked, the record says that it is in`);
+            assert.equal(await commitsOf(ws, form), before + 1, `${form}: the Save has one commit`);
             assert.equal(await timeIn(kind, ws, id, source), 8n, `${form}: and is applied once`);
 
             const never = `never by ${form}`;
-            await answered(send(t, ws, form, never, async () => {}));
+            const unsaved = await saveOf(ws, never);
+            await answered(send(t, ws, form, never, unsaved, async () => {}), ws, null);
+            assert.equal((await asked(ws, unsaved)).kind, 'not_saved', form);
+            assert.equal((await sends(kind, ws, form, never, unsaved, { source })).kind, 'not_saved', `${form}: nor is it taken where it comes again`);
             assert.equal(await commitsOf(ws, form), before + 1);
             assert.equal(await timeIn(kind, ws, never, source), undefined, `${form}: nothing of it was written`);
           }
         });
       }
 
-      it('answers a request whose own write landed and then failed with its commit, and one whose write failed with the error it failed with', async () => {
+      it('throws the error that a Save\'s write failed with, and tells its page, which asks, whether the write had landed', async () => {
         const ws = await workspace(kind);
         const reset = new Error('the connection was reset');
         for (const form of FORMS) {
@@ -452,45 +476,56 @@ describe('a write of a record beside others', () => {
             await storage.datasets.writeIf(...write);
             throw reset;
           });
-          const outcome = await sends(kind, ws, form, form, { idempotencyKey: form }, { backend: lost });
+          const save = await saveOf(ws, form);
+          await assert.rejects(sends(kind, ws, form, form, save, { backend: lost }), reset);
           const [head] = await recordHistory(storage, repo, ws, 'jobs', { limit: 1 });
           assert.equal(head!.commit.mutation, form);
-          assert.deepEqual(outcome, { kind: 'committed', commitHash: head!.hash, stateHash: (await refOf(ws, 'jobs')).hash }, form);
+          const isIn = { kind: 'committed', commitHash: head!.hash, stateHash: (await refOf(ws, 'jobs')).hash, heard: await heard(ws) };
+          assert.deepEqual(await asked(ws, save), isIn, form);
+          assert.deepEqual(await sends(kind, ws, form, form, save), isIn, `${form}: sent again, it is not applied again`);
           assert.equal(await timeIn(kind, ws, form), 8n);
 
-          // With no key there is nothing to look for it by
-          await assert.rejects(sends(kind, ws, form, `${form} with no key`, {}, { backend: lost }), reset);
+          // With no page there is nothing to ask about it by
+          await assert.rejects(sends(kind, ws, form, `${form} with no page`, {}, { backend: lost }), reset);
 
           const unwritten = writingRefs(storage, () => Promise.reject(reset));
+          const unsaved = await saveOf(ws, `${form} unwritten`);
           const held = await refOf(ws, 'jobs');
-          await assert.rejects(sends(kind, ws, form, `${form} unwritten`, { idempotencyKey: `${form} unwritten` }, { backend: unwritten }), reset);
+          await assert.rejects(sends(kind, ws, form, `${form} unwritten`, unsaved, { backend: unwritten }), reset);
           assert.deepEqual(await refOf(ws, 'jobs'), held);
+          assert.equal((await asked(ws, unsaved)).kind, 'not_saved', form);
         }
       });
 
-      it('answers a request sent again after a deploy dropped its mutation with the commit it landed as, and a new one that there is none', async () => {
+      it('answers a Save sent again after a deploy dropped its mutation as in, and a new one that there is none', async () => {
         const ws = await workspace(kind);
-        const landed = new Map<Form, MutationOutcome>();
-        for (const form of FORMS) landed.set(form, await sends(kind, ws, form, form, { idempotencyKey: form }));
+        const landed = new Map<Form, Save>();
+        for (const form of FORMS) {
+          const save = await saveOf(ws, form);
+          assert.equal((await sends(kind, ws, form, form, save)).kind, 'committed');
+          landed.set(form, save);
+        }
         await deploy(kind, ws, '1.1.0');
-        for (const [form, first] of landed) {
-          assert.ok(first.kind === 'committed', JSON.stringify(first));
-          assert.deepEqual(await sends(kind, ws, form, form, { idempotencyKey: form }),
-            { kind: 'committed', commitHash: first.commitHash, stateHash: (await refOf(ws, 'jobs')).hash }, form);
-          const fresh = await sends(kind, ws, form, `${form} anew`, { idempotencyKey: `${form} anew` });
-          assert.equal(fresh.kind, 'invalid', JSON.stringify(fresh));
+        const [deployed] = await recordHistory(storage, repo, ws, 'jobs', { limit: 1 });
+        for (const [form, save] of landed) {
+          assert.deepEqual(await sends(kind, ws, form, form, save),
+            { kind: 'committed', commitHash: deployed!.hash, stateHash: (await refOf(ws, 'jobs')).hash, heard: await heard(ws) }, form);
+          const fresh = await sends(kind, ws, form, `${form} anew`, await saveOf(ws, `${form} anew`));
+          assert.equal(fresh.kind, 'invalid');
           assert.equal(await timeIn(kind, ws, form), 8n);
         }
       });
 
-      it('answers a request as it ended where the record cannot be read to look for it', async () => {
+      it('does not say that a Save ended without landing where that cannot be written down, since a sending of it may land yet', async () => {
         const ws = await workspace(kind);
-        const datasets = Object.create(storage.datasets, {
-          read: { value: () => Promise.reject(new Error('the ref store is throttling')) },
-          writeIf: { value: (_repo: string, name: string, path: string) => Promise.reject(new DatasetRefConflictError(name, path, null, null)) },
-        }) as DatasetRefStore;
-        const backend = Object.create(storage, { datasets: { value: datasets } }) as StorageBackend;
-        for (const form of FORMS) await isConflict(sends(kind, ws, form, form, { idempotencyKey: form, maxRetryMs: 0 }, { backend }));
+        const throttled = new Error('the ref store is throttling');
+        const backend = writingRefs(storage, () => Promise.reject(throttled));
+        for (const form of FORMS) {
+          const save = await saveOf(ws, form);
+          await assert.rejects(sends(kind, ws, form, form, { ...save, ...OUT_OF_TIME }, { backend, on: standsStill(async () => {}) }), throttled);
+          assert.equal((await sends(kind, ws, form, form, save)).kind, 'committed', form);
+          assert.equal(await timeIn(kind, ws, form), 8n);
+        }
       });
     });
   }

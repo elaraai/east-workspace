@@ -13,17 +13,18 @@
  *   — and the whole is applied by East's patch apply: every row's change, or
  *   none. A part a change began from that the record no longer holds refuses
  *   the batch, as a conflict.
- * - A request id is answered again while the record remembers it, as e3
- *   answers one (`e3-core`'s records: a record's ref names its last keyed
- *   requests, `RECORD_KEYS_REMEMBERED` of them): sent again then, whatever
- *   was written since, nothing is applied twice and it is answered `applied`
- *   at the revision the record is at now — the one to read it at. A request
- *   the record has forgotten, never took or refused is checked afresh when
- *   sent again — and one that had landed is refused, since the rows no longer
- *   hold what its changes began from. A record made to remember none
- *   (`remembers` 0) is one that has forgotten every request: what a record
- *   is to a request sixteen others have followed.
- * - Another session's write is a commit of its own, at a revision of its own.
+ * - A Save has its page's name and a number, as e3's have
+ *   ({@link ModelPage}), and the record remembers of each page its last
+ *   number and which are not in (`e3-core`'s `record-pages.ts`). Sent again,
+ *   whatever was written since, nothing is applied twice: it is answered
+ *   `applied` at the revision the record is at now — the one to read it at —
+ *   or, where the record settled it without taking it, `not_saved`. A record
+ *   remembers so many other pages beside (`remembers`). One that has
+ *   forgotten a page, and was written since that page last heard of it,
+ *   answers `unknown`: it can't tell whether the Save is in, and never takes
+ *   it.
+ * - Another session's write is a commit of its own, at a revision of its own,
+ *   and another page's.
  * - Every commit says who made it and each field it changed, from what to
  *   what: what the harness's checks read (`world.test-utils.ts`).
  *
@@ -103,8 +104,23 @@ export interface ModelChange {
     readonly after: Value;
 }
 
-/** How many of the requests it took a record remembers, where its maker says nothing: e3's `RECORD_KEYS_REMEMBERED`. */
-export const REMEMBERS = 16;
+/** How many pages a record remembers, where its maker says nothing: as many as e3 does. */
+export const REMEMBERS = 64;
+
+/** A Save's place: the page that made it, its number there, and how much the record had settled as that page last heard, when it was sent first. */
+export interface Place {
+    readonly page: string;
+    readonly n: number;
+    readonly since: number;
+}
+
+/** What a record remembers of a page: from which of its Saves on it can tell, the last it settled, when that was, and those of them that are not in. */
+interface PageHeld {
+    readonly first: number;
+    readonly last: number;
+    readonly count: number;
+    readonly missing: readonly number[];
+}
 
 /**
  * The record of the proof harness — see the module docs.
@@ -113,8 +129,11 @@ export class ModelRecord {
     private rows: RowsValue;
     private serial = 1;
     private readonly held = new Map<string, RowsValue>();
-    /** The requests it remembers, newest first: each batch it took, by its request id. */
-    private remembered: string[] = [];
+    private readonly pages = new Map<string, PageHeld>();
+    /** How much it has settled: a Save it took, or did not take, and another session's write. */
+    count = 0;
+    /** When the newest of the pages that it has forgotten last had one settled. */
+    private dropped = 0;
     /** Every commit, oldest first. */
     readonly commits: ModelCommit[] = [];
     /** How many batches it applied: one a request id, however often the request was sent. */
@@ -122,12 +141,37 @@ export class ModelRecord {
 
     /**
      * @param rows - The rows it begins with, at revision `r1`
-     * @param remembers - How many of the requests it took it remembers, the newest of them: as many as e3 does by
-     *   default ({@link REMEMBERS}); 0 for a record that has forgotten every one
+     * @param remembers - How many pages it remembers, those that wrote last: as many as e3 does by default
+     *   ({@link REMEMBERS}); 1 for one that forgets a page as soon as another writes
      */
     constructor(rows: Iterable<readonly [string, RowValue]>, private readonly remembers = REMEMBERS) {
         this.rows = rowsOf(rows);
         this.held.set(this.revision, this.rows);
+    }
+
+    /**
+     * What it can tell of a Save.
+     *
+     * @param place - The Save's
+     * @returns Whether it is in, was settled without being taken (`missing`), was never settled (`new`), or can't be told
+     */
+    judge(place: Place): "in" | "missing" | "unknown" | "new" {
+        const page = this.pages.get(place.page);
+        if (page !== undefined && place.n <= page.last) return place.n < page.first ? "unknown" : page.missing.includes(place.n) ? "missing" : "in";
+        return page === undefined && place.since < this.dropped ? "unknown" : "new";
+    }
+
+    /** A page's next Save settled: in, or never to be. */
+    private settle(place: Place, isIn: boolean): void {
+        const page = this.pages.get(place.page);
+        if (page !== undefined && place.n !== page.last + 1) throw new Error(`Save ${place.n} of ${place.page} settled after ${page.last}`);
+        this.pages.set(place.page, {
+            first: page?.first ?? place.n, last: place.n, count: ++this.count, missing: [...(page?.missing ?? []), ...(isIn ? [] : [place.n])],
+        });
+        if (this.pages.size <= this.remembers) return;
+        const [name, oldest] = [...this.pages].reduce((a, b) => (b[1].count < a[1].count ? b : a));
+        this.pages.delete(name);
+        this.dropped = oldest.count;
     }
 
     /** The revision it is at. */
@@ -164,11 +208,13 @@ export class ModelRecord {
      *
      * @param batch - The batch
      * @param by - Who sends it
-     * @returns The record's answer: the revision the batch made, or its conflict — or, for a request it took before and
-     *   remembers, the revision it is at now, nothing applied
+     * @param place - Its page's name and number
+     * @returns The record's answer: the revision the batch made, or its conflict — or, for one it settled before or can't
+     *   tell of, that ({@link ModelRecord.settledBefore}), nothing applied
      */
-    commit(batch: BatchValue, by: Writer): Answer {
-        if (this.remembered.some((requestId) => textEqual(requestId, batch.requestId))) return variant("applied", { revision: some(this.revision) });
+    commit(batch: BatchValue, by: Writer, place: Place): Answer {
+        const before = this.settledBefore(place);
+        if (before !== undefined) return before;
         // Each change, restated by key: the batch's own values and entry patches, carrying what each row was as its edit began.
         const ops = new SortedMap<string, unknown>([], compareKeys);
         for (const change of batch.changes) {
@@ -185,10 +231,11 @@ export class ModelRecord {
         try {
             this.move(rowsOf(applyRows(this.rows, variant("patch", ops))), by, batch.requestId);
             this.applied++;
+            this.settle(place, true);
             answer = variant("applied", { revision: some(this.revision) });
-            this.remembered = [batch.requestId, ...this.remembered].slice(0, this.remembers);
         } catch (error) {
             if (!(error instanceof ConflictError)) throw error;
+            this.settle(place, false);
             // As a record read a window at a time answers: its own issue, and each row the batch changed.
             answer = variant("conflict", [
                 { entry: "", row: none, field: none, message: "The record changed since this edit began" },
@@ -196,6 +243,42 @@ export class ModelRecord {
             ]);
         }
         return answer;
+    }
+
+    /** What it answers of a Save that it settled before, or can't tell of; `undefined` for a new one. */
+    private settledBefore(place: Place): Answer | undefined {
+        switch (this.judge(place)) {
+            case "in": return variant("applied", { revision: some(this.revision) });
+            case "missing": return variant("not_saved", variant("no_connection", null));
+            case "unknown": return variant("unknown", null);
+            case "new": return undefined;
+        }
+    }
+
+    /**
+     * A rule of the record refuses a Save's batch, in its own words.
+     *
+     * @param batch - The batch
+     * @param place - Its page's name and number
+     * @returns The record's answer: its refusal, naming each row — or what became of the Save, where it was settled before
+     */
+    refuse(batch: BatchValue, place: Place): Answer {
+        const before = this.settledBefore(place);
+        if (before !== undefined) return before;
+        this.settle(place, false);
+        return variant("rejected", batch.changes.map((change) => ({ entry: change.id, row: none, field: none, message: "Not that value" })));
+    }
+
+    /**
+     * A page asks what became of a Save, and will not send it again: one that the record never heard of is not in, and
+     * never will be.
+     *
+     * @param place - The Save's
+     * @returns The record's answer
+     */
+    close(place: Place): Answer {
+        if (this.judge(place) === "new") this.settle(place, false);
+        return this.settledBefore(place)!;
     }
 
     /**
@@ -209,6 +292,7 @@ export class ModelRecord {
         write(next);
         if (rowsEqual(next, this.rows)) return false;
         this.move(next, "remote");
+        this.settle({ page: `remote ${this.count}`, n: 1, since: this.count }, true);
         return true;
     }
 
@@ -370,13 +454,102 @@ export class ModelRecord {
         this.commits.push({ revision: this.revision, by, requestId, changed });
     }
 
+}
+
+/** A page's name, drawn at random: 32 hex digits. */
+const drawn = (): string => crypto.randomUUID().replaceAll("-", "");
+
+/**
+ * A session's page, as e3's client keeps one (`record-line.ts`): its name, the number of each Save it has sent, and how
+ * much the record had settled as the page last heard. What it sends again goes under the number it has. Loaded again it
+ * is another page, which asks what became of what the page before it sent, and sends none of it again.
+ */
+export class ModelPage {
+    /** Its name: drawn anew each time it is loaded, as a page draws its own, so a walk's print tells pages by the order it meets them in. */
+    private name = drawn();
+    private next = 1;
+    private heard: number;
+    private readonly places = new Map<string, Place>();
+    /** The requests that a page before this one was handed. */
+    private readonly before = new Set<string>();
+
     /**
-     * Whether the record took a request and remembers it: sent again, it is answered, never checked afresh.
+     * @param session - Who is at it: the record's commits say so
+     * @param record - The record
+     */
+    constructor(private readonly session: Writer, private readonly record: ModelRecord) { this.heard = record.count; }
+
+    /** It has heard where the record is: of a poll, or an answer. */
+    hears(): void { this.heard = this.record.count; }
+
+    /**
+     * It is loaded again.
+     *
+     * @param kept - The request that its session kept, by its id: whether the page before sent it or not, it is no new one
+     */
+    loaded(kept: string | undefined): void {
+        this.name = drawn(); this.next = 1; this.hears();
+        if (kept !== undefined) this.before.add(kept);
+    }
+
+    /**
+     * Its session hands it a request: a new Save has the page's next number from here on.
      *
      * @param requestId - The request's id
-     * @returns Whether it does
      */
-    remembersRequest(requestId: string): boolean {
-        return this.remembered.some((held) => textEqual(held, requestId));
+    takes(requestId: string): void {
+        if (this.before.has(requestId) || this.places.has(requestId)) return;
+        this.places.set(requestId, { page: this.name, n: this.next++, since: this.heard });
+    }
+
+    /** A Save that was never sent, its number with it, is handed back. */
+    takesBack(requestId: string): void {
+        if (this.places.delete(requestId)) this.next--;
+    }
+
+    /**
+     * What the record can tell of a Save of the page's, or of the page's before it.
+     *
+     * @param requestId - Its request's id
+     * @returns {@link ModelRecord.judge}'s word; `undefined` for one that was never sent
+     */
+    judge(requestId: string): ReturnType<ModelRecord["judge"]> | undefined {
+        const place = this.places.get(requestId);
+        return place === undefined ? undefined : this.record.judge(place);
+    }
+
+    /**
+     * A Save reaches the record.
+     *
+     * @param batch - Its batch
+     * @param refuse - Whether a rule of the record refuses it
+     * @returns What the page's host tells the session: what the record answers — of one that the page before sent, what
+     *   became of it; and of one that it was handed and never sent, that nobody can tell
+     */
+    sends(batch: BatchValue, refuse = false): Answer {
+        const place = this.places.get(batch.requestId);
+        if (place === undefined) return variant("unknown", null);
+        if (!textEqual(place.page, this.name)) return this.record.close(place);
+        return refuse ? this.record.refuse(batch, place) : this.record.commit(batch, this.session, place);
+    }
+
+    /**
+     * A Save's time is over, others having been first at every try: the page asks, which settles it.
+     *
+     * @param requestId - Its request's id
+     */
+    closes(requestId: string): void {
+        const place = this.places.get(requestId);
+        if (place !== undefined) this.record.close(place);
+    }
+
+    /**
+     * What the page before this one sent reaches the record only now.
+     *
+     * @param batch - Its batch
+     */
+    arrives(batch: BatchValue): void {
+        const place = this.places.get(batch.requestId);
+        if (place !== undefined) this.record.commit(batch, this.session, place);
     }
 }

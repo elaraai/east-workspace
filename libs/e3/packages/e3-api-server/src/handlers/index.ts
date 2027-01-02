@@ -121,7 +121,7 @@ export {
 
 export {
   describeRecord,
-  callMutationSync,
+  callMutationsSync,
   compactRecord,
   getRecordHistory,
   mutationResultOf,

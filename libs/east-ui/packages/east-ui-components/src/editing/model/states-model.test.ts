@@ -131,8 +131,14 @@ const LATE = /^(c\d\.(edit\(k1,a\)|save|land|deliver|deliverPast|see|read|redraw
 const BACK = /^(c\d\.(edit\(k1,[ab]\)|revert\(k1,[ab]\)|undo|redo|save|deliver|see|read|redraw|settle\((draft|source)\))|remote\.edit\(k1,a\))$/;
 /** The same of rows: a new row both sides added removed again, a removed row put back as it was, a changed row typed back. */
 const BACK_ROWS = /^(c\d\.(edit\(k1,a\)|revert\(k1,a\)|remove\(k1\)|restore\(k1\)|add\(k3\)|remove\(k3\)|undo|save|deliver|see|read|redraw|settle\((draft|source)\))|remote\.(edit\(k1,a\)|remove\(k1\)|add\(k3\)))$/;
-/** The page reloaded with its drafts kept, at every point of a Save. */
-const RELOADED = /^(c\d\.(edit\(k1,a\)|undo|save|deliver|deliverUnanswered|retry|reload|see|read|redraw|settle\(draft\))|remote\.edit\(k1,a\))$/;
+/** The page reloaded with its drafts kept, at every point of a Save: what the page before sent may reach the record only after. */
+const RELOADED = /^(c\d\.(edit\(k1,a\)|undo|save|deliver|deliverUnanswered|retry|reload|arrives|see|read|redraw|settle\(draft\))|remote\.edit\(k1,a\))$/;
+/** A Save that is not in: refused by a rule of the record, never sent, or behind others until its time was over — a person's, or an automatic one. */
+const NOT_IN = /^c\d\.(edit\(k1,[ab]\)|undo|redo|discard|save|autosave|deliver|refused|notSaved\((no_connection|others_first)\)|see|read|redraw)$/;
+/** The same, with another session's write to the same field, and the choice it asks. */
+const NOT_IN_BESIDE = /^(c\d\.(edit\(k1,a\)|undo|save|autosave|deliver|refused|notSaved\((no_connection|others_first)\)|see|read|redraw|settle\((draft|source)\))|remote\.edit\(k1,a\))$/;
+/** A Save that the record may have forgotten as it is asked about, the answer coming before the page has heard of the write that made it forget, or after. */
+const FORGOTTEN = /^(c\d\.(edit\(k1,a\)|undo|save|autosave|land|deliver|deliverUnanswered|retry|see|read|redraw|settle\((draft|source)\))|remote\.edit\(k[12],a\))$/;
 
 for (const shape of ["fields", "whole"] as const) {
     describe(`every state the editing core can reach, drafting ${shape === "fields" ? "a field at a time" : "a row whole"}`, () => {
@@ -178,14 +184,26 @@ for (const shape of ["fields", "whole"] as const) {
             await walked(`${shape} reloaded`, { acts: 2, sends: 1 }, { acts: 2, sends: 2 }, (budget) => states({ shape, remotes: 1, ...budget }, RELOADED));
         }, WITHIN);
 
-        it("a record that has forgotten a request sent again: another session's write to the same field, with every way a request can go", async () => {
-            // What a record is to a request sixteen others have followed: sent again it is checked afresh, and the
-            // session judges what it finds by evidence. Every other family's record remembers its requests, as e3 does.
-            await walked(`${shape} beside, forgotten`, { acts: 1, sends: 1 }, { acts: 2, sends: 2 }, (budget) => states({ shape, remotes: 1, remembers: 0, ...budget }, BESIDE));
+        it("a Save that is not in: refused by a rule of the record, never sent, or behind others until its time was over — nothing goes again by itself but where there was no connection", async () => {
+            await walked(`${shape} not in`, { acts: 2, sends: 2 }, { acts: 3, sends: 3 }, (budget) => states({ shape, remotes: 0, ...budget }, NOT_IN));
         }, WITHIN);
 
-        it("a record that has forgotten a request sent again: a page reloaded with its drafts kept, with another session's write", async () => {
-            await walked(`${shape} reloaded, forgotten`, { acts: 2, sends: 1 }, { acts: 2, sends: 2 }, (budget) => states({ shape, remotes: 1, remembers: 0, ...budget }, RELOADED));
+        it("a Save that is not in, with another session's write to the same field", async () => {
+            await walked(`${shape} not in, beside`, { acts: 1, sends: 2 }, { acts: 2, sends: 3 }, (budget) => states({ shape, remotes: 1, ...budget }, NOT_IN_BESIDE));
+        }, WITHIN);
+
+        it("a record that can't tell of a Save: its person's Retry looks first, and sends what is not in", async () => {
+            // A record that forgets a page as soon as another writes: what 64 other pages are to e3's. Every other
+            // family's record remembers its pages, as e3 does.
+            await walked(`${shape} forgotten`, { acts: 1, sends: 1, remotes: 2 }, { acts: 2, sends: 2, remotes: 2 }, (budget) => states({ shape, remembers: 1, ...budget }, FORGOTTEN));
+        }, WITHIN);
+
+        it("a record that can't tell of a Save: another session's write to the same field, with every way a request can go", async () => {
+            await walked(`${shape} beside, forgotten`, { acts: 1, sends: 1 }, { acts: 2, sends: 2 }, (budget) => states({ shape, remotes: 1, remembers: 1, ...budget }, BESIDE));
+        }, WITHIN);
+
+        it("a record that can't tell of a Save: a page reloaded with its drafts kept, with another session's write", async () => {
+            await walked(`${shape} reloaded, forgotten`, { acts: 2, sends: 1 }, { acts: 2, sends: 2 }, (budget) => states({ shape, remotes: 1, remembers: 1, ...budget }, RELOADED));
         }, WITHIN);
 
         it("one history over two records: gestures in each and across both, an optimiser's result and an automatic Save among them", async () => {

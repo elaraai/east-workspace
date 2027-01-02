@@ -10,11 +10,13 @@
  * Hybrid of the two existing patterns: the READ side (`read`/`status`) is
  * served from the shared dataset cache (a record IS a dataset at
  * `.records.<name>`, preloaded + polled by the manifest like any dataset), so
- * there is no parallel fetcher; the WRITE side (`mutate.<name>`) is a
- * Func-style launch/latest-wins channel. On a committed mutation the runtime
+ * there is no parallel fetcher; the WRITE side (`mutate.<name>`) goes through
+ * the page's line for the record (`record-lines.ts`), one Save after another
+ * in the order they were made, and the record's channel shows what the line
+ * says of them. On a committed mutation the runtime
  * fires one `cache.refresh(ws)` so the record's bytes are re-fetched and
  * `read()` re-renders, and drops the history cache so the next `history()`
- * refetches. `commit.<name>` is the same write awaited, on the same channel:
+ * refetches. `commit.<name>` is the same write awaited, in the same line:
  * it resolves to the server's outcome, and a conflict fetches the record and
  * its history again before it settles. `draft.<name>` is the write not made:
  * the call as a draft (`FuncDraftType`), its arguments the bytes a commit
@@ -108,10 +110,15 @@ import {
     type RecordOutcomeType,
 } from "@elaraai/e3-ui/internal";
 import {
+    notSent,
+    recordLine,
     workspaceGet,
     workspaceRecordDescribe,
-    workspaceRecordMutate,
     workspaceRecordHistory,
+    type LineWord,
+    type RecordLine,
+    type RecordSave,
+    type SaveEnd,
     type RecordSignature,
     type MutationResult,
     type RecordHistoryResult,
@@ -125,8 +132,11 @@ import {
     registerSettledSources,
     type SettledSource,
 } from "@elaraai/east-ui-components/platform";
+import { LATE_MS } from "@elaraai/east-ui-components/internal";
 import { TrackedChannelStore } from "./tracked-channel.js";
 import { trackDatasetPath } from "./bind-runtime.js";
+import { endBefore, hasLine, pageLine } from "./record-lines.js";
+import { recordMessages } from "./record-messages.js";
 import { type ReactiveDatasetCacheInterface } from "./dataset-store.js";
 import { runnerFailureOf } from "./runner-failure.js";
 import type { TreePath } from "@elaraai/e3-types";
@@ -138,27 +148,19 @@ import type { TreePath } from "@elaraai/e3-types";
 // in an in-memory implementation.
 // =============================================================================
 
-/** Request shape for {@link RecordApi.mutate} — beast2-encoded positional
- *  args (the extra reducer parameters, after the implicit state). */
-export interface RecordMutateArgs {
-    args: Uint8Array[];
-    /** The write's idempotency key: a retry with the same key after an
-     *  unanswered call resolves to the first call's commit instead of writing
-     *  twice, while the record remembers the key. */
-    idempotencyKey?: string;
-}
-
 /**
  * Adapter for the workspace record endpoints. The default wraps
  * `@elaraai/e3-api-client`'s `workspaceRecordDescribe` /
- * `workspaceRecordMutate` / `workspaceRecordHistory`. `read()` does NOT go
+ * `workspaceRecordLine` / `workspaceRecordHistory`. `read()` does NOT go
  * through here — it reads the record's dataset bytes from the shared cache.
  */
 export interface RecordApi {
     /** Describe a record's mutations (name + extra arg types), for validation. */
     describe(workspace: string, record: string): Promise<RecordSignature>;
-    /** Apply a mutation synchronously, returning its terminal MutationResult. */
-    mutate(workspace: string, record: string, mutation: string, req: RecordMutateArgs): Promise<MutationResult>;
+    /** The page's line for a record, which its Saves go through: the same one for every caller. `changed` is told its word. */
+    line(workspace: string, record: string, changed: (word: LineWord) => void): RecordLine;
+    /** Whether the page has a line for a record, or the page before it in this tab left Saves that have no outcome. */
+    hasLine?(workspace: string, record: string): boolean;
     /** Read a record's commit chain (newest first). */
     history(workspace: string, record: string, limit: number | undefined, from?: string): Promise<RecordHistoryResult>;
     /** Read the workspace's deployed package hash, to detect redeployments and refresh cached record signatures. */
@@ -184,13 +186,8 @@ export function createDefaultRecordApi(
         async describe(workspace, record) {
             return workspaceRecordDescribe(apiUrl, repo, workspace, record, getOptions());
         },
-        async mutate(workspace, record, mutation, req) {
-            return workspaceRecordMutate(apiUrl, repo, workspace, record, mutation, {
-                args: req.args,
-                actor: none,
-                limits: none,
-            }, getOptions(), req.idempotencyKey);
-        },
+        line: (workspace, record, changed) => pageLine(apiUrl, repo, workspace, record, getOptions, changed),
+        hasLine: (workspace, record) => hasLine(apiUrl, repo, workspace, record),
         async history(workspace, record, limit, from) {
             return workspaceRecordHistory(apiUrl, repo, workspace, record, limit, getOptions(), from);
         },
@@ -363,12 +360,15 @@ export function signatureOfRecordHandleType(handleType: EastTypeValue): RecordHa
     return { stateType, mutations };
 }
 
-/** Map a MutationResult's non-committed outcome onto a RecordError value. */
-function errorOfMutationResult(result: MutationResult): RecordError {
-    const outcome = result.outcome;
+/** Map what became of a Save that is not in, or not known to be, onto a RecordError value. */
+function errorOfEnd(outcome: Exclude<SaveEnd, { type: "committed" }>): RecordError {
     switch (outcome.type) {
         case "invalid":
             return { kind: variant("invalid", { message: outcome.value.message }), message: outcome.value.message, stderr: "" };
+        case "not_saved":
+            return { kind: outcome, message: recordMessages.notSaved({ why: outcome.value.type }), stderr: "" };
+        case "unknown":
+            return { kind: outcome, message: recordMessages.notKnown(), stderr: "" };
         case "failed":
             return {
                 kind: variant("failed", { exitCode: outcome.value.exitCode }),
@@ -392,13 +392,7 @@ function errorOfMutationResult(result: MutationResult): RecordError {
                     : `compare-and-swap conflicted after ${outcome.value.attempts} attempts; try again`,
                 stderr: "",
             };
-        default:
-            return transportError(`unexpected outcome "${(outcome as { type: string }).type}"`);
     }
-}
-
-function transportError(message: string): RecordError {
-    return { kind: variant("transport", { message }), message, stderr: "" };
 }
 
 /**
@@ -454,11 +448,12 @@ export function recordDriftChannelKey(workspace: string, name: string): string {
 
 /** One tracked mutation channel per `(workspace, record)`. */
 interface RecordEntry {
+    /** What the record's line says ({@link RecordRuntime.said}): running while a Save has no outcome. */
     status: RecordMutateTag;
     /** Monotonic; a settling mutation whose seq is no longer current is
      *  discarded (latest-wins, and `cancel` orphans by bumping it). */
     launchSeq: number;
-    /** Detail of the last `failed` mutation. */
+    /** What of the last Saves is not in, until the next one; or, while one runs, that it has no answer yet. */
     error?: RecordError;
     /** The settle promise of the in-flight mutation, if one is running. `start()`
      *  awaits it so a commit lands before the dataflow run reads the record. */
@@ -885,34 +880,27 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
     }
 
     /** Validate a mutation's declared arg types and composite sources against the deployed signature. */
-    private async validate(workspace: string, record: string, mutation: string, argTypes: EastTypeValue[]): Promise<RecordError | null> {
+    private async validate(workspace: string, record: string, mutation: string, argTypes: EastTypeValue[]): Promise<ReturnType<typeof notSent> | null> {
+        const invalid = (message: string): ReturnType<typeof notSent> => variant("invalid", { message });
         let sig: RecordSignature;
         try {
             sig = await this.signature(workspace, record);
         } catch (err) {
-            return transportError(`failed to describe record "${record}": ${err instanceof Error ? err.message : String(err)}`);
+            // Nothing was sent
+            return notSent(err instanceof Error ? err : new Error(String(err)));
         }
         // A write names no declaration, so with several standing it goes on where one is the deployed record's: an older
         // task's write to a source loads write now is the record's to refuse.
         const drifts = this.standing(record).map(({ sources }) => computeSourceDrift(record, sources, sig));
         const drift = drifts.every((each) => each !== null) ? drifts[0] ?? null : null;
-        if (drift !== null) {
-            return { kind: variant("invalid", { message: drift.message }), message: drift.message, stderr: "" };
-        }
+        if (drift !== null) return invalid(drift.message);
         const deployed = sig.mutations.find(m => m.name === mutation);
-        if (!deployed) {
-            const message = `no mutation "${mutation}" on record "${record}" in the deployed package`;
-            return { kind: variant("invalid", { message }), message, stderr: "" };
-        }
+        if (!deployed) return invalid(`no mutation "${mutation}" on record "${record}" in the deployed package`);
         // The deployed signature is another build's: a recursive type's wrappers are numbered by the process that
         // exported the package on one side and by this one on the other, naming one type — compared by its structure.
         const argsMatch = deployed.argTypes.length === argTypes.length
             && deployed.argTypes.every((t, i) => isTypeValueStructurallyEqual(t as EastTypeValue, argTypes[i]!));
-        if (!argsMatch) {
-            const message = `signature mismatch for mutation "${mutation}": bound (${argTypes.length} args) disagrees with the deployed package`;
-            return { kind: variant("invalid", { message }), message, stderr: "" };
-        }
-        return null;
+        return argsMatch ? null : invalid(`signature mismatch for mutation "${mutation}": bound (${argTypes.length} args) disagrees with the deployed package`);
     }
 
     /**
@@ -960,9 +948,10 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
      *
      * @param name - The record's name
      * @returns A tracked reader of the record's bytes — `undefined` from it
-     *   until the cache has read the record since; `undefined` for a record no
-     *   write from here has been answered for, or whose content the cache's
-     *   polls do not reconcile (one read a page at a time, or held offline)
+     *   until the cache has read the record since, and the host's no thrown
+     *   while that keeps it from it; `undefined` for a record no write from
+     *   here has been answered for, or whose content the cache's polls do not
+     *   reconcile (one read a page at a time, or held offline)
      */
     settledOf(name: string): SettledSource | undefined {
         const cache = this.cache;
@@ -997,8 +986,9 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
      *
      * @param name - The record's name
      * @returns A tracked reader: whether a poll started since the answer has
-     *   read the record's hash; `undefined` for a record no write from here
-     *   has been answered for, or whose hash no watch follows
+     *   read the record's hash, the host's no thrown while that keeps one from
+     *   it; `undefined` for a record no write from here has been answered for,
+     *   or whose hash no watch follows
      */
     followedOf(name: string): (() => boolean) | undefined {
         const cache = this.cache;
@@ -1009,6 +999,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         const path = recordPath(name);
         return () => {
             this.track(key);
+            trackDatasetPath(workspace, path);
             const answer = this.answered.get(key);
             return answer !== undefined && cache.hashReadSince(workspace, path, answer.mark);
         };
@@ -1052,53 +1043,66 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
 
     // ----- closure semantics -------------------------------------------------
 
+    /** A record's line, its word shown on the record's channel. The adapter is there wherever the workspace is. */
+    private line(workspace: string, record: string): RecordLine {
+        return this.api!.line(workspace, record, (word) => { this.said(workspace, record, word); });
+    }
+
+    /**
+     * What a record's line says now, on the record's channel: a Save without an outcome runs, and says so once it has had
+     * none for long; and with none left, the first that is not in stands there, with its own reason, until the next Save.
+     */
+    private said(workspace: string, record: string, word: LineWord): void {
+        const key = recordChannelKey(workspace, record), entry = this.entry(key);
+        // The viewer stopped waiting, or nothing ran since: what stands stands. But what the page before this one left
+        // unsent is said, though nothing ran in this one
+        const left = entry.status === "idle" && word.notIn !== null;
+        if (entry.status === "cancelled" || (!word.pending && entry.status !== "running" && !left)) return;
+        const was = entry.status, had = entry.error;
+        const error = word.pending ? (word.noAnswer ? had ?? { kind: variant("unknown", null), message: recordMessages.noAnswer(), stderr: "" } : undefined)
+            : word.notIn === null ? undefined : errorOfEnd(word.notIn.end);
+        entry.status = word.pending ? "running" : error === undefined ? "committed" : "failed";
+        if (error === undefined) delete entry.error; else entry.error = error;
+        if (entry.status !== was || !Object.is(error, had)) this.notify(key);
+    }
+
     /**
      * Run one mutation on the record's channel, and settle to the server's
      * outcome.
      *
      * @remarks
-     * The channel shows the write as it shows every launch, latest-wins; the
-     * outcome returned is the server's own, whatever became of the channel. A
+     * It goes through the record's line: after every Save that was made before
+     * it, and once. The channel shows what the line says of all of them
+     * ({@link RecordRuntime.said}); the outcome returned is this Save's own. A
      * commit refreshes the record's bytes and drops its history. A conflict
      * fetches both again before the outcome settles, so an awaiting caller
      * reads the state and the history its write lost to.
      *
-     * @param idempotencyKey - The write's request id, when it has one
+     * One of which the record has forgotten too much to say may be in: the
+     * workspace is polled again as after a commit, and who sent it reads from
+     * the record whether it is ({@link RecordRuntime.followedOf}).
+     *
+     * @param request - The write's request id, when it has one
      * @returns The outcome
      */
     private runMutation(
-        workspace: string, record: string, mutation: string, argTypes: EastTypeValue[], args: unknown[], idempotencyKey?: string,
+        workspace: string, record: string, mutation: string, argTypes: EastTypeValue[], args: unknown[], request?: string,
     ): Promise<RecordOutcome> {
         const key = recordChannelKey(workspace, record);
-        const { entry, settle } = this.beginLaunch(key, e => { delete e.error; });
+        const encoded = mutationArgsEncoder(argTypes)(args);
+        // While one runs nothing was said yet of those before: what of them is not in stands, also once this one lands
+        const told = this.entry(key).status !== "running";
+        const { entry } = this.beginLaunch(key, e => { delete e.error; });
+        const line = this.line(workspace, record);
+        if (told) line.told();
 
         const run = (async (): Promise<RecordOutcome> => {
-            const invalid = await this.validate(workspace, record, mutation, argTypes);
-            if (invalid) {
-                settle(e => { e.status = "failed"; e.error = invalid; });
-                return invalid.kind.type === "transport"
-                    ? variant("transport", { message: invalid.message })
-                    : variant("invalid", { message: invalid.message });
-            }
-            const api = this.api;
-            if (!api) {
-                const error = transportError("no RecordApi installed");
-                settle(e => { e.status = "failed"; e.error = error; });
-                return variant("transport", { message: error.message });
-            }
-            let result: MutationResult;
-            try {
-                const encoded = mutationArgsEncoder(argTypes)(args);
-                result = await api.mutate(workspace, record, mutation,
-                    idempotencyKey === undefined ? { args: encoded } : { args: encoded, idempotencyKey });
-            } catch (err) {
-                const error = transportError(err instanceof Error ? err.message : String(err));
-                settle(e => { e.status = "failed"; e.error = error; });
-                return variant("transport", { message: error.message });
-            }
-            const outcome = result.outcome;
-            if (outcome.type === "committed") {
-                settle(e => { e.status = "committed"; delete e.error; });
+            // It has its place in the line from here on, and goes once the deployed record is known to take it
+            const outcome = await line.save(
+                { mutation, args: encoded, check: this.validate(workspace, record, mutation, argTypes) },
+                request === undefined ? undefined : { id: request, before: endBefore(request) },
+            );
+            if (outcome.type === "committed" || outcome.type === "unknown") {
                 // What the cache holds of the record whole is the record's since
                 // this answer once a poll started from here on finds it so: the
                 // mark is taken before the refresh below starts one. A record
@@ -1126,15 +1130,12 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
                 this.histories.delete(key);
                 this.historyFailed.delete(key);
                 this.notify(key);
-            } else {
-                settle(e => { e.status = "failed"; e.error = errorOfMutationResult(result); });
-                if (outcome.type === "conflict") {
-                    // Another write moved the record: fetch it and its history
-                    // again before the outcome settles.
-                    this.histories.delete(key);
-                    this.historyFailed.delete(key);
-                    await Promise.all([this.cache?.refresh(workspace), this.fetchHistory(workspace, record, key, true)]);
-                }
+            } else if (outcome.type === "conflict") {
+                // Another write moved the record: fetch it and its history
+                // again before the outcome settles.
+                this.histories.delete(key);
+                this.historyFailed.delete(key);
+                await Promise.all([this.cache?.refresh(workspace), this.fetchHistory(workspace, record, key, true)]);
             }
             return outcome;
         })();
@@ -1227,7 +1228,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
                 const key = recordChannelKey(ws, nameArg as string);
                 runtime.track(key);
                 const entry = runtime.entry(key);
-                return entry.status === "failed" && entry.error !== undefined ? some(entry.error) : none;
+                return entry.error !== undefined ? some(entry.error) : none;
             }),
             RecordBindPrimitives.mutateCancel.implement((nameArg: unknown) => {
                 const ws = runtime.resolveWorkspace();
@@ -1321,6 +1322,11 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
             void this.signature(this.workspace, name).catch(() => undefined);
         }
         if (firstBind && this.workspace !== null && this.api !== null) {
+            // What the page before this one sent and has no outcome of is looked for at once, and shown as any Save is
+            if (this.api.hasLine?.(this.workspace, name) === true) {
+                const workspace = this.workspace, line = this.line(workspace, name);
+                queueMicrotask(() => { if (line.word.pending) this.said(workspace, name, line.word); });
+            }
             if (this.deploymentVersion === null) {
                 void this.checkDeploymentChange();
             }
@@ -1504,9 +1510,6 @@ export function createScopedRecordPlatform(records: readonly string[]): Platform
 // re-renders offline without a poller) and appends a synthetic commit.
 // =============================================================================
 
-/** How many keyed mutations an offline record remembers: as many as a deployed one (e3-core's `RECORD_KEYS_REMEMBERED`). */
-const KEYS_REMEMBERED = 16;
-
 /** One offline record implementation for {@link createInMemoryRecordApi}. */
 export interface InMemoryRecordDef {
     /** Record name (what `Record.bind` is bound to). */
@@ -1535,9 +1538,8 @@ export interface InMemoryRecordDef {
  * A reducer that throws a patch's `ConflictError` — `applyFor` over a patch
  * whose befores the state no longer holds — is the stale write the server
  * reports as a `conflict` naming the key; any other throw is a failed program.
- * A mutation carrying a key one of its last {@link KEYS_REMEMBERED} keyed
- * mutations carried runs nothing again: it answers with that mutation's commit
- * and the state it holds now, as the server answers a request it remembers.
+ * Its Saves go through a page's line, as a deployed record's do: an id handed
+ * in again is told what became of it, and runs nothing again.
  */
 export function createInMemoryRecordApi(
     cache: ReactiveDatasetCacheInterface,
@@ -1549,10 +1551,33 @@ export function createInMemoryRecordApi(
         mutations: Map<string, { argTypes: EastTypeValue[]; reduce: (state: unknown, ...args: unknown[]) => unknown }>;
         commits: CommitInfo[];
         seq: number;
-        /** The keyed mutations it remembers, newest first: each one's idempotency key, and the commit it made. */
-        keyed: { readonly key: string; readonly commitHash: string }[];
+        /** The record's line, and who hears its word. */
+        line?: RecordLine;
+        changed?: (word: LineWord) => void;
     }
     const compiled = new Map<string, Compiled>();
+    /** Applies one Save, as the server does. */
+    const apply = async (ws: string, record: string, c: Compiled, { mutation, args: sent }: RecordSave): Promise<MutationResult["outcome"]> => {
+        const m = c.mutations.get(mutation);
+        if (!m) return variant("invalid", { message: `no mutation "${mutation}"` });
+        const current = cache.read(ws, recordPath(record));
+        // A record that holds no state yet refuses the write, as the server does
+        if (current === undefined) return variant("invalid", { message: `record '${record}' has no state yet: it is unassigned until its first state is committed` });
+        const state = decodeBeast2For(c.stateType)(current);
+        const args = sent.map((bytes, i) => decodeBeast2For(m.argTypes[i]!)(bytes));
+        let next: unknown;
+        try {
+            next = m.reduce(state, ...args);
+        } catch (err) {
+            if (err instanceof ConflictError) return variant("conflict", { attempts: 1n, detail: some(`primary: ${err.message}`) });
+            return variant("failed", { exitCode: 1n, stderr: err instanceof Error ? err.message : String(err) });
+        }
+        await cache.write(ws, recordPath(record), encodeBeast2For(c.stateType)(next));
+        c.seq += 1;
+        const commitHash = `${record}-${c.seq}`.padEnd(64, "0"), stateHash = `${record}-state-${c.seq}`.padEnd(64, "0");
+        c.commits.unshift({ hash: commitHash, parent: some(c.commits[0]!.hash), state: stateHash, mutation, actor: "memory", at: new Date(0), delta: none });
+        return variant("committed", { commitHash, stateHash });
+    };
     for (const def of defs) {
         const stateType = toEastTypeValue(def.stateType as EastType);
         const mutations = new Map<string, { argTypes: EastTypeValue[]; reduce: (state: unknown, ...args: unknown[]) => unknown }>();
@@ -1568,7 +1593,7 @@ export function createInMemoryRecordApi(
             at: new Date(0),
             delta: none,
         };
-        compiled.set(def.name, { stateType, mutations, commits: [genesis], seq: 0, keyed: [] });
+        compiled.set(def.name, { stateType, mutations, commits: [genesis], seq: 0 });
         // Seed the record's current value into the dataset cache; a record
         // declared with no initial value holds none
         if (def.initial !== undefined) void cache.write(workspace, recordPath(def.name), encodeBeast2For(stateType)(def.initial));
@@ -1584,46 +1609,19 @@ export function createInMemoryRecordApi(
                 sources: [],
             } as unknown as RecordSignature;
         },
-        async mutate(ws, record, mutation, req) {
+        line(ws, record, changed) {
             const c = compiled.get(record);
             if (!c) throw new Error(`no in-memory record "${record}"`);
-            const m = c.mutations.get(mutation);
-            if (!m) return { outcome: variant("invalid", { message: `no mutation "${mutation}"` }) } as MutationResult;
-            const remembered = req.idempotencyKey === undefined ? undefined : c.keyed.find((held) => held.key === req.idempotencyKey);
-            if (remembered !== undefined) {
-                return { outcome: variant("committed", { commitHash: remembered.commitHash, stateHash: c.commits[0]!.state }) } as MutationResult;
-            }
-            const current = cache.read(ws, recordPath(record));
-            // A record that holds no state yet refuses the write, as the server does
-            if (current === undefined) {
-                return { outcome: variant("invalid", { message: `record '${record}' has no state yet: it is unassigned until its first state is committed` }) } as MutationResult;
-            }
-            const state = decodeBeast2For(c.stateType)(current);
-            const args = req.args.map((bytes, i) => decodeBeast2For(m.argTypes[i]!)(bytes));
-            let next: unknown;
-            try {
-                next = m.reduce(state, ...args);
-            } catch (err) {
-                if (err instanceof ConflictError) {
-                    return { outcome: variant("conflict", { attempts: 1n, detail: some(`primary: ${err.message}`) }) } as MutationResult;
-                }
-                return { outcome: variant("failed", { exitCode: 1n, stderr: err instanceof Error ? err.message : String(err) }) } as MutationResult;
-            }
-            await cache.write(ws, recordPath(record), encodeBeast2For(c.stateType)(next));
-            c.seq += 1;
-            const hash = `${record}-${c.seq}`.padEnd(64, "0");
-            c.commits.unshift({
-                hash,
-                parent: some(c.commits[0]!.hash),
-                state: `${record}-state-${c.seq}`.padEnd(64, "0"),
-                mutation,
-                actor: "memory",
-                at: new Date(0),
-                delta: none,
+            c.changed = changed;
+            // No answer of it is ever lost, so nothing is ever asked about
+            return c.line ??= recordLine({
+                send: async ({ saves }) => {
+                    const ends = [];
+                    for (const save of saves) ends.push(await apply(ws, record, c, save));
+                    return { heard: { begun: "memory", count: BigInt(c.seq) }, requestBytes: BigInt(Number.MAX_SAFE_INTEGER), asks: [], saves: ends, error: none };
+                },
+                changed: (word) => { c.changed?.(word); }, late: LATE_MS,
             });
-            // A keyed mutation joins those it remembers, the oldest of which it forgets.
-            if (req.idempotencyKey !== undefined) c.keyed = [{ key: req.idempotencyKey, commitHash: hash }, ...c.keyed].slice(0, KEYS_REMEMBERED);
-            return { outcome: variant("committed", { commitHash: hash, stateHash: `${record}-state-${c.seq}`.padEnd(64, "0") }) } as MutationResult;
         },
         async history(_ws, record, limit) {
             const c = compiled.get(record);

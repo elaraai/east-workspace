@@ -61,7 +61,7 @@ import {
     type SubtypeExprOrValue,
     type ValueTypeOf,
 } from '@elaraai/east';
-import { DatasetStatusType, MutationResultType, RecordCommitInfoType, differs, type TreePath } from '@elaraai/e3-types';
+import { DatasetStatusType, NotSavedType, RecordCommitInfoType, SaveEndType, differs, type TreePath } from '@elaraai/e3-types';
 import { Editing, IconType, type IconPayload } from '@elaraai/east-ui';
 import { EditingSaveTypeFor, EditingToDraftResultTypeFor, refuseNonSolid } from '@elaraai/east-ui/internal';
 import type { RecordDef, MutationDef } from '@elaraai/e3';
@@ -102,15 +102,15 @@ export const RecordMutateStatusType = VariantType({
 export type RecordMutateStatusType = typeof RecordMutateStatusType;
 
 /**
- * Failure detail for a bound mutation, mirroring the server's
- * `MutationResult` non-committed outcome arms plus client-side transport
- * errors — the record-side analogue of `FuncError`.
+ * What stands against a bound mutation — the cases of {@link RecordOutcomeType}
+ * that wrote nothing, or may have: the record-side analogue of `FuncError`.
  *
- * @property kind - Which way the mutation failed:
- *   `invalid` (lookup/arity/signature), `failed` (the mutation's program
- *   failed), `timed_out` (its deadline hit), `conflict` (the compare-and-swap
- *   lost the race, or the write no longer matched the record), `transport`
- *   (HTTP/decode failure — never reached the server).
+ * @property kind - `invalid` (lookup/arity/signature, or no right to it),
+ *   `failed` (the mutation's program failed), `timed_out` (its deadline hit),
+ *   `conflict` (the compare-and-swap lost the race, or the write no longer
+ *   matched the record), `not_saved` (not in, and nobody refused it: why),
+ *   `unknown` (whether it is in isn't known: for good where the status is
+ *   `failed`, and for now where it is `running`)
  * @property message - One-line human-readable summary, always present
  * @property stderr - Captured reducer stderr (empty unless the reducer ran)
  */
@@ -120,7 +120,8 @@ export const RecordErrorType = StructType({
         failed:    StructType({ exitCode: IntegerType }),
         timed_out: StructType({ ms: IntegerType }),
         conflict:  StructType({ attempts: IntegerType }),
-        transport: StructType({ message: StringType }),
+        not_saved: NotSavedType,
+        unknown:   NullType,
     }),
     message: StringType,
     stderr:  StringType,
@@ -191,16 +192,16 @@ export const RecordBindingType = StructType({
 export type RecordBindingType = typeof RecordBindingType;
 
 /**
- * The outcome of an awaited write (`commit.<name>`): the server's terminal
- * `MutationResult`, passed on as it came, and `transport` for a call that got
- * no answer.
+ * The outcome of an awaited write (`commit.<name>`): what became of it, as the
+ * record says it.
  *
  * @remarks
- * Only `committed` wrote anything. `transport` is the one outcome that leaves
- * it unknown whether the write committed — it may have reached the server
- * before its answer was lost — which is what the write's request id is for: a
- * retry with the same id resolves to that commit instead of writing twice,
- * while the record remembers the id: it remembers its last 16 requests with one.
+ * Only `committed` wrote anything. Where no answer comes the page asks the
+ * record by itself, so the promise settles late rather than in doubt.
+ * `unknown` is the one outcome that leaves it open whether the write is in:
+ * the record has forgotten too much to say. Look at the record before you
+ * write it again. A page's writes of one record are made in the order of the
+ * calls, and each once.
  *
  * @property committed - The new commit, and the record state it wrote
  * @property invalid - A lookup, arity or signature error; nothing ran
@@ -208,12 +209,10 @@ export type RecordBindingType = typeof RecordBindingType;
  * @property timed_out - The program ran out of time; nothing was written
  * @property conflict - The compare-and-swap lost the race `attempts` times, or
  *   the write no longer matched the record — then `detail` names the key
- * @property transport - The call got no answer, so whether it committed is unknown
+ * @property not_saved - It is not in, and never will be, and nobody refused it: why. It may be made again as it was
+ * @property unknown - Whether it is in can't be known any more
  */
-export const RecordOutcomeType = VariantType({
-    ...MutationResultType.fields.outcome.cases,
-    transport: StructType({ message: StringType }),
-});
+export const RecordOutcomeType = SaveEndType;
 
 /** Type representing the {@link RecordOutcomeType} structure. */
 export type RecordOutcomeType = typeof RecordOutcomeType;
@@ -253,9 +252,9 @@ export type RecordOutcomeType = typeof RecordOutcomeType;
  *   `error` / `cancel`.
  * @property commit - The writes awaited: one async closure per mutation,
  *   taking a request id before the mutation's own arguments and resolving to
- *   its {@link RecordOutcomeType}. The id makes a retry after an unanswered
- *   call resolve to the first call's commit rather than writing twice, while
- *   the record remembers the id: it remembers its last 16 requests with one.
+ *   its {@link RecordOutcomeType}. By the id a page that was loaded again asks
+ *   for what became of a write that the one before it made: a call with an id
+ *   that this tab has made before makes no second write.
  *   `""` is a write without one. It runs on `mutate`'s channel, so `pending` /
  *   `status` / `error` show it too, and a conflict reads the record and its
  *   history again before the outcome settles — `read` and `history` then show
@@ -1039,10 +1038,8 @@ type RecordSaveOf<H, B extends EastType> =
  * An awaited write's outcome as the editing session's answer. A commit is
  * applied at the record state it wrote, which a pinned source installs; a
  * conflict carries the issues naming what went stale; anything else refused
- * the write. A call that got no answer may have committed, so it throws: the
- * session keeps the request, and its retry sends the same request id, which
- * resolves to that commit rather than writing twice, while the record remembers
- * the id.
+ * the write. One that is not in though nobody refused it, and one of which the
+ * record can't tell, are handed on as they are.
  */
 const settleWrite = East.function(
     [RecordOutcomeType, ArrayType(Editing.Types.Issue)], Editing.Types.ApplyResult,
@@ -1059,9 +1056,8 @@ const settleWrite = East.function(
             timed_out: ($, refused) => {
                 $.assign(result, variant("rejected", [{ entry: "", row: none, field: none, message: East.str`The write ran out of time after ${refused.ms} ms and wrote nothing` }]));
             },
-            transport: ($, lost) => {
-                $.error(East.str`The write got no answer, so it may have committed — retry to find out: ${lost.message}`);
-            },
+            not_saved: ($, why) => { $.assign(result, variant("not_saved", why)); },
+            unknown: ($) => { $.assign(result, variant("unknown", null)); },
         });
         return result;
     },
@@ -1232,7 +1228,7 @@ function checkWrite(
                                     applied: ($a, next) => {
                                         const now = $a.const(rowsOf(current));
                                         // Moved since the edit began — unless to this very edit's
-                                        // rows, which a retry after an unanswered write finds.
+                                        // rows, which one pressed again after a "not known" finds.
                                         $a.if(differs(now, rows).and(() => differs(now, next)), ($m) => {
                                             $m.assign(planned, variant("conflict", [{ entry: "", row: none, field: none,
                                                 message: East.str`The entry changed since this edit began${changedBy()}` }]));
@@ -1564,10 +1560,10 @@ type RecordDoors = {
  * what the record said of the write, and each entry the batch changed in the
  * words a moved one takes; the editing session reads them at the record's new
  * revision and keeps those another write moved. A commit is `applied` at the
- * state it wrote; an invalid, failed or timed-out write is `rejected`. A write
- * that got no answer throws, and the session's retry resolves to its commit,
- * if it made one, through the batch's request id, while the record remembers
- * the id.
+ * state it wrote; an invalid, failed or timed-out write is `rejected`; one that
+ * is not in and that nobody refused is `not_saved`, with why; and where the
+ * record can't tell any more whether it is in, `unknown`: the session's Retry
+ * then compares each entry with the record, and writes what is not there.
  *
  * The record must declare the patch mutation and the handle be bound with it —
  * `Record.bind(record)` binds every mutation the record declares — and the

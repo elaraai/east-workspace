@@ -16,6 +16,7 @@
  * the execution cache.
  */
 
+import { begunHere, heardOf, judged, pagesOf, settled, withPages, type Asked, type Heard } from './record-pages.js';
 import {
   Beast2LimitError, variant, some, none, ArrayType, BlobType, DateTimeType, NullType, StringType, StructType, compareFor,
   decodeBeast2, encodeBeast2For, decodeBeast2For, fromEastTypeValue, isTypeValueStructurallyEqual, parseFor, printFor,
@@ -71,7 +72,7 @@ import { inputsHash } from './executions.js';
 import { workspaceGetPackage } from './workspaces.js';
 import { refPathToKeypath } from './dataset-refs.js';
 import type { DeployRefs } from './deploy-refs.js';
-import { DatasetRefConflictError, RecordHistoryDepthError, RecordSenderError, WorkspaceLockError, checkName, lockStateToHolderInfo } from './errors.js';
+import { DatasetNotFoundError, DatasetRefConflictError, RecordHistoryDepthError, RecordSenderError, WorkspaceLockError, checkName, lockStateToHolderInfo } from './errors.js';
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
@@ -191,128 +192,13 @@ const DEFAULT_LIMITS: RecordMutateLimits = {
  *  thundering herd would exhaust, dropping a write). */
 const DEFAULT_MAX_RETRY_MS = 30_000;
 
-/** Reserved version-vector slot holding the last committed idempotency key. The
- *  `$`-prefix keeps it out of the structural keypath space, so change detection
- *  (snapshotInputVersions) never reads it and dataflow staleness is unaffected. */
-const IDEM_SLOT = '$idem';
-
-/** Reserved slot beside {@link IDEM_SLOT} naming the commit its key answers,
- *  which stops being the head once a reindex commits; a retry returns it. */
-const IDEM_COMMIT_SLOT = '$idem.commit';
-
-/** Reserved slot naming the keyed requests the record remembers before the
- *  one {@link IDEM_SLOT} names: `head;key=commit,…`, newest first — the head
- *  commit the slot was written at, then each request's key, as its SHA-256,
- *  and the commit that answers it. See {@link rememberedRequests}. */
-const IDEM_LOG_SLOT = '$idem.log';
-
-/**
- * How many keyed requests a record remembers, its last among them.
- *
- * @remarks
- * A request repeated under one of their keys is answered with the commit that
- * answered it first, never applied again, whatever was written since — so a
- * client whose answer was lost may ask again after other writes have landed.
- * One the record has forgotten is a new request, unless it names its sender
- * ({@link RecordMutateOptions.sender}). The number bounds what a record's ref
- * carries: a digest and a commit for each request before the last.
- */
-export const RECORD_KEYS_REMEMBERED = 16;
-
-/** A keyed request a record remembers before its last. */
-interface RememberedRequest {
-  /** The request's idempotency key, as its SHA-256: a client's key may be of
-   *  any length, and a ref is read at every write. */
-  key: string;
-  /** The commit a repeat of the request is answered with. */
-  commit: string;
-}
-
-/** A request's key as {@link IDEM_LOG_SLOT} names it. */
-function keyDigest(key: string): string {
-  return computeHash(new TextEncoder().encode(key));
-}
-
-/**
- * The keyed requests a record remembers before its last, newest first.
- *
- * @remarks
- * The slot is trusted only under the head it was written at. Every commit of
- * this e3 writes it again under its own head; an e3 from before records kept
- * it carries it as it stands, as it carries any reserved slot it does not
- * know, past commits of its own that cut the remembered commits from the
- * chain or drop the writes they made. Carried so, it names another head, and
- * the record remembers none of it: a request it named is a new request, as it
- * was before records remembered more than their last.
- *
- * @param versions - The record ref's version vector, when it has one
- * @param selfKeypath - The record's own keypath, which names its head
- * @returns The requests; none when the ref names none, or names them under
- *   another head. An entry this cannot read is left out
- */
-function rememberedRequests(versions: ReadonlyMap<string, string> | undefined, selfKeypath: string): RememberedRequest[] {
-  const slot = versions?.get(IDEM_LOG_SLOT);
-  if (slot === undefined) return [];
-  const head = slot.indexOf(';');
-  if (head < 0 || slot.slice(0, head) !== versions!.get(selfKeypath)) return [];
-  const requests: RememberedRequest[] = [];
-  for (const entry of slot.slice(head + 1).split(',')) {
-    const commit = entry.indexOf('=');
-    if (commit <= 0 || commit === entry.length - 1) continue;
-    requests.push({ key: entry.slice(0, commit), commit: entry.slice(commit + 1) });
-  }
-  return requests;
-}
-
-/**
- * The {@link IDEM_LOG_SLOT} naming these requests under a head.
- *
- * @param head - The commit the slot is written at
- * @param requests - The requests, newest first
- * @returns The slot, or `undefined` for none, which drops it
- */
-function rememberedSlot(head: string, requests: readonly RememberedRequest[]): string | undefined {
-  return requests.length === 0 ? undefined : `${head};${requests.map(({ key, commit }) => `${key}=${commit}`).join(',')}`;
-}
-
-/**
- * The requests a record remembers before its last once a mutation commits:
- * the one its ref named last, then those it remembered before that, as many
- * as leave the record {@link RECORD_KEYS_REMEMBERED} in all.
- *
- * @param versions - The vector on the ref being replaced
- * @param selfKeypath - The record's own keypath
- * @param keyed - Whether the mutation carries a key, which the ref then names
- *   as its last
- * @returns The requests, newest first
- */
-function rememberedAfter(versions: ReadonlyMap<string, string>, selfKeypath: string, keyed: boolean): RememberedRequest[] {
-  const before = rememberedRequests(versions, selfKeypath);
-  const last = versions.get(IDEM_SLOT);
-  const answered = versions.get(IDEM_COMMIT_SLOT);
-  if (last !== undefined && answered !== undefined) {
-    const key = keyDigest(last);
-    // The newest of a key stands: a release that keeps no memory may have
-    // applied again a request this one remembered
-    const older = before.filter((request) => request.key !== key);
-    before.length = 0;
-    before.push({ key, commit: answered }, ...older);
-  }
-  return before.slice(0, RECORD_KEYS_REMEMBERED - (keyed ? 1 : 0));
-}
-
-/**
- * The requests a record remembers, each answered by one commit: what a commit
- * that cuts the remembered commits from the chain, or whose state holds their
- * writes in another type, leaves of them.
- *
- * @param commit - The commit that answers them all from here on
- * @param requests - The requests, newest first
- * @returns The same requests, each naming `commit`
- */
-function answeredBy(commit: string, requests: readonly RememberedRequest[]): RememberedRequest[] {
-  return requests.map(({ key }) => ({ key, commit }));
-}
+/** What a host keeps back, in ms, of its own deadline where it gives a call its
+ *  `budgetMs`: a commit's last write, which nothing cuts short, and the answer
+ *  come after the budget, and so does writing down that a page's Save is not in.
+ *  Best-effort: a very large remote state write can still overrun, so the budget
+ *  is a strong-but-not-hard bound on a typed terminal. Must stay below the
+ *  smallest supported budget. */
+export const MUTATION_BUDGET_HEADROOM_MS = 2_000;
 
 /** What the reserved slots naming each sender's last request begin with: the
  *  sender's name follows, and the slot holds the commit the request landed as
@@ -451,16 +337,16 @@ export function recordLeafType(structure: Structure, refPath: string): EastTypeV
  *
  * @remarks
  * Any other outcome says that this sending applied nothing. Another sending of
- * the request, under the same key, may have: one under way still can land
- * afterwards, and one that landed is found only while the record remembers its
- * key ({@link RECORD_KEYS_REMEMBERED}). A call that throws says nothing of
- * whether the request landed. So a caller that has to know sends its request
- * with a key ({@link RecordMutateOptions.idempotencyKey}), and sends it again
- * with the same one. A program that may do so once the key is forgotten gives
- * its name too ({@link RecordMutateOptions.sender}), and {@link recordSenders}
- * names the last request that the record took from it.
+ * the request may have, and one under way still can land afterwards. A call
+ * that throws says nothing of whether the request landed. So a program that has
+ * to know gives its name and the request's key
+ * ({@link RecordMutateOptions.sender}), sends it again with the same ones, and
+ * reads from {@link recordSenders} which of its requests the record took last.
  */
-export type MutationOutcome =
+export type MutationOutcome = {
+  /** Where the record was as it answered a page's Save. */
+  heard?: Heard;
+} & (
   /** New state + commit written, record ref swung to the new commit. */
   | { kind: 'committed'; commitHash: string; stateHash: string }
   /** Lookup/arity error — nothing ran. */
@@ -472,7 +358,15 @@ export type MutationOutcome =
   | { kind: 'timed_out'; ms: number; stderr: string }
   /** The compare-and-swap lost the race `attempts` times, or a delta op
    *  disagreed with the state it landed on — `detail` names the key. */
-  | { kind: 'conflict'; attempts: number; detail?: string };
+  | { kind: 'conflict'; attempts: number; detail?: string }
+  /** The record has forgotten some of what it took since the request was made: this sending applied nothing, and whether
+   *  another did it can not know. */
+  | { kind: 'unknown' }
+  /** It is not in, and never will be: it was refused, or the page gave it up, before this sending came. */
+  | { kind: 'not_saved' }
+  /** Others wrote first at every try, or the request's time ended before this Save's: nothing is written down of it, and
+   *  its page sends it again. */
+  | { kind: 'cut' });
 
 export interface RecordMutateOptions {
   /** Caller identity recorded on the commit (auth principal / `cli:<user>`). */
@@ -489,27 +383,24 @@ export interface RecordMutateOptions {
    *  deadline and each reducer run's `timeoutMs` is clamped to the time
    *  remaining. Omit for the unbounded local behaviour. */
   budgetMs?: number;
-  /** Optional client idempotency key. When a mutation the record remembers
-   *  carried this same key — its last keyed one, or one of the
-   *  {@link RECORD_KEYS_REMEMBERED} − 1 before it — the reducer is NOT re-run:
-   *  that mutation's commit is returned, with the state the record holds as
-   *  the retry is answered, whatever has been committed since. So a client
-   *  retrying after a gateway timeout cannot double-apply, though other
-   *  writes landed meanwhile, and reads the record at the state it is given.
-   *  A compaction or a migration committed since answers in the mutation's
-   *  place, with its own commit, whose state holds the write. A key the record
-   *  has forgotten is a new request's, and is applied, unless the request names
-   *  its {@link RecordMutateOptions.sender}. */
-  idempotencyKey?: string;
+  /** Which of a page's Saves the request is, by its page's number. */
+  from?: Asked & {
+    /** Whether it is left out, in place of refused, also where the request's time ends before its own. */
+    readonly mayBeCut: boolean;
+  };
   /** Says that the request is the next of a program that sends one after
-   *  another, beside its key. It is taken only where it follows the last one
-   *  the record took from that program, whatever others wrote since. */
+   *  another, so that it can send it again. It is taken only where it follows
+   *  the last one the record took from that program, whatever others wrote
+   *  since. Where it is that last one, by its key, the reducer is not run
+   *  again: its commit is returned, with the state the record holds now. */
   sender?: {
     /** The program's own name: the same each time it runs, and no other's. */
     name: string;
     /** The commit its last request landed as ({@link recordSenders}), or
      *  `null` where the record has taken none. */
     after: string | null;
+    /** The request's own name, such as the hash of the file it sends. */
+    key: string;
   };
   /** Optional hard cap on CAS attempts (mainly for tests forcing a conflict). */
   maxAttempts?: number;
@@ -653,57 +544,114 @@ export interface ResolvedRecord {
   sources: Map<string, RecordSourceObject>;
 }
 
-/**
- * The commit a keyed retry is answered with (OPS-3): the one a mutation
- * committed under the same idempotency key, while the record remembers it —
- * its last keyed mutation, or one of the {@link RECORD_KEYS_REMEMBERED} − 1
- * before it — or the commit that has answered for it since.
- *
- * @param versions - The record ref's version vector
- * @param selfKeypath - The record's own keypath
- * @param key - The mutation's idempotency key, when it has one
- * @returns The commit, or `undefined` when the ref answers no such key
- */
-function keyedCommit(versions: ReadonlyMap<string, string>, selfKeypath: string, key: string | undefined): string | undefined {
-  if (key === undefined) return undefined;
-  if (versions.get(IDEM_SLOT) === key) return versions.get(IDEM_COMMIT_SLOT);
-  const digest = keyDigest(key);
-  return rememberedRequests(versions, selfKeypath).find((request) => request.key === digest)?.commit;
+/** What the record says of a Save before it runs: how it is answered, or `undefined` where it is taken. */
+function landedAs(
+  ref: RecordRef,
+  recordName: string,
+  selfKeypath: string,
+  { sender, from }: RecordMutateOptions,
+): MutationOutcome | undefined {
+  if (sender !== undefined) {
+    const last = lastOfSender(ref.versions, sender.name);
+    if (last !== null && last.key === sender.key) {
+      return { kind: 'committed', commitHash: last.commit, stateHash: ref.hash };
+    }
+    if ((last?.commit ?? null) !== sender.after) {
+      throw new RecordSenderError(recordName, sender.name, sender.after, last);
+    }
+  }
+  if (from === undefined) return undefined;
+  return saidOf(ref, selfKeypath, from, from.last);
+}
+
+/** What the record says of a page's Save that it will not apply, as it stands: one that is in, by the record's own head. */
+function saidOf(ref: RecordRef, selfKeypath: string, asked: Asked, number: bigint): MutationOutcome | undefined {
+  const pages = pagesOf(ref.versions);
+  const heard = heardOf(pages);
+  switch (judged(pages, asked, number)) {
+    case 'new': return undefined;
+    case 'in': return { kind: 'committed', commitHash: ref.versions.get(selfKeypath)!, stateHash: ref.hash, heard };
+    case 'missing': return { kind: 'not_saved', heard };
+    case 'unknown': return { kind: 'unknown', heard };
+  }
+}
+
+/** What the record says of each Save asked about, up to the first that it has not seen. Without a ref it knows of none. */
+function saidOfEach(ref: RecordRef | null, selfKeypath: string, asked: Asked): MutationOutcome[] {
+  const each: MutationOutcome[] = [];
+  for (let number = asked.first; number <= asked.last; number++) {
+    const said = ref === null ? { kind: 'unknown' as const } : saidOf(ref, selfKeypath, asked, number);
+    if (said === undefined) break;
+    each.push(said);
+  }
+  return each;
 }
 
 /**
- * The commit a request is answered with, or `undefined` where it is to be
- * applied. The requests the record remembers answer first
- * ({@link keyedCommit}). One that is not among them is applied, and where it
- * names its sender only as the one that follows the last the record took from
- * it.
- *
- * @remarks
- * It is asked of the ref the request's write is then made over, and of no
- * other, so of two requests that follow the same one only one lands. A commit
- * is never made twice, so none that a request names from before the record was
- * begun anew is its sender's last again.
- *
- * @param versions - The record ref's version vector
- * @param selfKeypath - The record's own keypath
- * @param recordName - The record's name, as a refusal names it
- * @param request - The request's key, and its sender
- * @returns The commit, or `undefined`
- * @throws {RecordSenderError} When the request does not follow the last one
- *   the record took from its sender
- * @throws {Error} When the sender's slot does not read
+ * A record's ref once nothing of a page's Saves up to `asked.last` is taken any more: written, unless the record knew of
+ * that one. `null` where it holds nothing.
  */
-function landedAs(
-  versions: ReadonlyMap<string, string>,
-  selfKeypath: string,
+async function closedRef(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
+  refPath: string,
+  asked: Asked,
+  until: number,
+): Promise<RecordRef | null> {
+  for (let attempt = 1; ; attempt++) {
+    const existing = await storage.datasets.readVersioned(repo, ws, refPath);
+    if (existing === null || existing.ref.type !== 'value') return null;
+    const { hash, versions } = existing.ref.value;
+    const pages = pagesOf(versions);
+    if (judged(pages, asked, asked.last) !== 'new') return existing.ref.value;
+
+    const closed = { hash, versions: withPages(versions, settled(pages, asked, false)) };
+    try {
+      await storage.datasets.writeIf(repo, ws, refPath, variant('value', closed), existing.revision);
+      return closed;
+    } catch (err) {
+      if (!(err instanceof DatasetRefConflictError) || Date.now() >= until) throw err;
+      await new Promise((resolve) => setTimeout(resolve, casBackoffMs(attempt)));
+    }
+  }
+}
+
+/**
+ * Where a record is, and what became of Saves that pages have no answer of: of each question, each Save as the record has
+ * it, the first that it has not seen and those after it left out. With `close` there are none of those: what is not in never
+ * will be.
+ *
+ * @throws {DatasetNotFoundError} When the workspace has no such record
+ */
+export async function recordAsked(
+  storage: StorageBackend,
+  repo: string,
+  ws: string,
   recordName: string,
-  { idempotencyKey, sender }: Pick<RecordMutateOptions, 'idempotencyKey' | 'sender'>,
-): string | undefined {
-  const landed = keyedCommit(versions, selfKeypath, idempotencyKey);
-  if (landed !== undefined || sender === undefined) return landed;
-  const last = lastOfSender(versions, sender.name);
-  if ((last?.commit ?? null) !== sender.after) throw new RecordSenderError(recordName, sender.name, sender.after, last);
-  return undefined;
+  asks: readonly Asked[],
+  close: boolean,
+  until = Date.now() + DEFAULT_MAX_RETRY_MS,
+  lock?: LockHandle,
+  tasksLock?: LockHandle,
+): Promise<{ readonly heard: Heard; readonly said: MutationOutcome[][] }> {
+  return withSharedWorkspaceLock(storage, repo, ws, lock, async () => {
+    const resolved = await resolveRecord(storage, repo, ws, recordName);
+    if (resolved === null) throw new DatasetNotFoundError(ws, recordName);
+
+    let current: RecordRef | null = null;
+    // A question that closes reads the ref itself
+    if (!close || asks.length === 0) {
+      const ref = await storage.datasets.read(repo, ws, resolved.refPath);
+      if (ref !== null && ref.type === 'value') current = ref.value;
+    }
+    const said: MutationOutcome[][] = [];
+    for (const asked of asks) {
+      if (close) current = await closedRef(storage, repo, ws, resolved.refPath, asked, until);
+      said.push(saidOfEach(current, resolved.selfKeypath, asked));
+    }
+    return { heard: heardOf(pagesOf(current?.versions)), said };
+  }, tasksLock);
 }
 
 /** An object's bytes, and the hash its content gives it before it is
@@ -1107,17 +1055,10 @@ async function unitAnswer(
  * it left there. Only a delta its launch left is read from the store, by the
  * launch that then applies it. No row of a write is read by this process.
  *
- * A request with a key may have been sent before, and that sending may land
- * while this one is at work, or have landed with its answer lost. So one that
- * is about to be answered anything but `committed`, or to throw, looks for its
- * key on the record's ref first, and is answered with the commit that holds it
- * if there is one ({@link landedCommit}).
- *
- * The record remembers its last {@link RECORD_KEYS_REMEMBERED} requests with a
- * key. A program that sends one request after another, and may send its last
- * again later than that, names itself ({@link RecordMutateOptions.sender}): its
- * request is taken only where it follows the last the record took from it, so
- * it is applied once however late it is sent again.
+ * A request may be sent again where its answer was lost. A page numbers its
+ * Saves ({@link RecordMutateOptions.from}), and a program that sends one request
+ * after another names itself ({@link RecordMutateOptions.sender}): each is
+ * applied once however late it is sent again.
  *
  * @throws {InvalidNameError} When `ws` is no workspace's name, before a lock
  *   is taken
@@ -1139,54 +1080,28 @@ export async function recordMutate(
   args: Uint8Array[],
   opts: RecordMutateOptions,
 ): Promise<MutationOutcome> {
-  const key = opts.idempotencyKey;
-  const landed = async (): Promise<MutationOutcome | null> => (key === undefined ? null : landedCommit(storage, repo, ws, recordName, key));
-  let outcome: MutationOutcome;
-  try {
-    outcome = await mutateRecord(storage, runner, repo, ws, recordName, mutationName, args, opts);
-  } catch (err) {
-    const committed = await landed();
-    if (committed === null) throw err;
-    return committed;
-  }
-  return outcome.kind === 'committed' ? outcome : await landed() ?? outcome;
-}
+  const { from } = opts;
+  const until = opts.budgetMs === undefined ? Infinity : Date.now() + opts.budgetMs;
+  const outcome = await mutateRecord(storage, runner, repo, ws, recordName, mutationName, args, opts);
+  if (from === undefined) return outcome;
+  if (outcome.kind === 'committed' || outcome.kind === 'not_saved' || outcome.kind === 'unknown') return outcome;
 
-/**
- * The commit a request landed as, found by its key on the record's ref, for a
- * request about to be answered as a failure.
- *
- * @remarks
- * It takes no lock: a request refused because a deploy holds the workspace may
- * have landed before the deploy began. Where the ref does not read, or the
- * workspace cannot be woken for the commit, nothing is found, and what the
- * request was about to be answered stands. So it does where the record has
- * forgotten the key: a request that landed before sixteen others with a key may
- * be answered an outcome other than `committed`, whether it names its sender or
- * not.
- *
- * @param storage - Storage backend
- * @param repo - Repository identifier
- * @param ws - Workspace name
- * @param recordName - The record's name
- * @param key - The request's idempotency key
- * @returns The outcome, or null when the ref answers no such key
- */
-async function landedCommit(
-  storage: StorageBackend, repo: string, ws: string, recordName: string, key: string,
-): Promise<MutationOutcome | null> {
-  try {
+  // One that lost every race to others was refused by nobody
+  if (outcome.kind === 'conflict' && outcome.detail === undefined) return { kind: 'cut' };
+  if (from.mayBeCut && Date.now() >= until) return { kind: 'cut' };
+
+  // Written down before its page is told, whatever it was refused for: a copy of it may still come
+  return withSharedWorkspaceLock(storage, repo, ws, opts.lock, async () => {
     const resolved = await resolveRecord(storage, repo, ws, recordName);
-    if (resolved === null) return null;
-    const ref = await storage.datasets.read(repo, ws, resolved.refPath);
-    if (ref?.type !== 'value') return null;
-    const commitHash = keyedCommit(ref.value.versions, resolved.selfKeypath, key);
-    if (commitHash === undefined) return null;
-    await wakeWorkspace(storage, repo, ws);
-    return { kind: 'committed', commitHash, stateHash: ref.value.hash };
-  } catch {
-    return null;
-  }
+    if (resolved === null) return outcome;
+    const closeUntil = Date.now() + MUTATION_BUDGET_HEADROOM_MS;
+    const closed = await closedRef(storage, repo, ws, resolved.refPath, from, closeUntil);
+    if (closed === null) return outcome;
+    // What another sending of it came to first stands
+    const said = saidOf(closed, resolved.selfKeypath, from, from.last);
+    if (said !== undefined && said.kind !== 'not_saved') return said;
+    return { ...outcome, heard: heardOf(pagesOf(closed.versions)) };
+  }, opts.tasksLock);
 }
 
 /** One sending of a request: what {@link recordMutate} runs, and answers unless
@@ -1205,7 +1120,6 @@ async function mutateRecord(
   if (badActor !== null) return { kind: 'invalid', message: badActor };
   if (opts.sender !== undefined) {
     const { name } = opts.sender;
-    if (opts.idempotencyKey === undefined) return { kind: 'invalid', message: `a request that names its sender goes with an idempotency key, and this one of '${name}' has none` };
     const problem = nameProblem('sender', name);
     if (problem !== null) return { kind: 'invalid', message: `the sender name ${JSON.stringify(name)} ${problem}` };
   }
@@ -1252,17 +1166,16 @@ async function mutateRecord(
         const existing = attempt === 1 && firstRef !== undefined ? await firstRef : await storage.datasets.readVersioned(repo, ws, resolved.refPath);
         if (!existing || existing.ref.type !== 'value') return noStateYet(recordName);
 
-        // Idempotent retry (OPS-3): if a mutation the record remembers already
-        // committed under this key, return that commit, and the state the
-        // record holds now, without re-running the reducer — or reading the
-        // state it would run over. The state is the one to read the record at:
-        // the commit's own is one the record has left once anything was
+        // Sent again (OPS-3): a request that the record knows is answered
+        // without re-running the reducer, or reading the state it would run
+        // over. One that is in is answered with the state the record holds
+        // now: its commit's own is one the record has left once anything was
         // written since, which a read pinned to it is refused.
-        const keyed = landedAs(existing.ref.value.versions, resolved.selfKeypath, recordName, opts);
+        const keyed = landedAs(existing.ref.value, recordName, resolved.selfKeypath, opts);
         if (keyed !== undefined) {
           // Ensure a retry after a prior post-commit wake failure delivers wake.
-          await wakeWorkspace(storage, repo, ws);
-          return { kind: 'committed', commitHash: keyed, stateHash: existing.ref.value.hash };
+          if (keyed.kind === 'committed') await wakeWorkspace(storage, repo, ws);
+          return keyed;
         }
         // The call runs: its program is stored beside the state's read
         if (program === undefined) {
@@ -1287,7 +1200,12 @@ async function mutateRecord(
         const write = mutObj.programIr === ''
           ? await writeWholeState(storage, runner, repo, mutObj, state, args, run, program)
           : await writeDelta(storage, runner, repo, mutObj, state, args, run, program, writable, resolved.type);
-        if ('failure' in write) return write.failure;
+        if ('failure' in write) {
+          // A run that had less than its own time, since the tries before it lost their races, ended for those
+          const hadLess = attempt > 1 && runLimits.timeoutMs < limits.timeoutMs;
+          if (write.failure.kind === 'timed_out' && hadLess) return { kind: 'conflict', attempts: attempt - 1 };
+          return write.failure;
+        }
         if ('conflictDetail' in write) return { kind: 'conflict', attempts: attempt, detail: write.conflictDetail };
 
         let commitRefValue = existing.ref.value;
@@ -1311,18 +1229,9 @@ async function mutateRecord(
             },
             argsTuple, commitUnstored);
 
-          // Self-vector carries the head commit; the idempotency slots (when keyed)
-          // let the next retry short-circuit. Every mutation rewrites them — one
-          // with no key drops them — and the request they named joins those the
-          // record remembers before its last, the oldest of which it forgets, so
-          // what is remembered of keys stays bounded. A request that names its
-          // sender becomes that sender's last. Any other reserved slot rides
-          // along untouched.
           const versions = nextVersions(commitRefValue.versions, resolved.selfKeypath, commitHash, {
-            [IDEM_SLOT]: opts.idempotencyKey,
-            [IDEM_COMMIT_SLOT]: opts.idempotencyKey !== undefined ? commitHash : undefined,
-            ...(opts.sender !== undefined && { [SENDER_SLOT + opts.sender.name]: printSenderLast({ commit: commitHash, key: opts.idempotencyKey! }) }),
-          }, rememberedAfter(commitRefValue.versions, resolved.selfKeypath, opts.idempotencyKey !== undefined));
+            ...(opts.sender !== undefined && { [SENDER_SLOT + opts.sender.name]: printSenderLast({ commit: commitHash, key: opts.sender.key }) }),
+          }, opts.from);
 
           try {
             await storage.datasets.writeIf(
@@ -1331,7 +1240,12 @@ async function mutateRecord(
               commitRevision,
             );
             await wakeWorkspace(storage, repo, ws);
-            return { kind: 'committed', commitHash, stateHash: newStateHash };
+            return {
+              kind: 'committed',
+              commitHash,
+              stateHash: newStateHash,
+              ...(opts.from !== undefined && { heard: heardOf(pagesOf(versions)) }),
+            };
           } catch (err) {
             if (!(err instanceof DatasetRefConflictError)) throw err;
             if (opts.signal?.aborted) return { kind: 'failed', exitCode: -1, stderr: 'aborted' };
@@ -1346,10 +1260,10 @@ async function mutateRecord(
               if (sparsePatchChecked) {
                 const latest = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
                 if (latest && latest.ref.type === 'value') {
-                  const latestKeyed = landedAs(latest.ref.value.versions, resolved.selfKeypath, recordName, opts);
+                  const latestKeyed = landedAs(latest.ref.value, recordName, resolved.selfKeypath, opts);
                   if (latestKeyed !== undefined) {
-                    await wakeWorkspace(storage, repo, ws);
-                    return { kind: 'committed', commitHash: latestKeyed, stateHash: latest.ref.value.hash };
+                    if (latestKeyed.kind === 'committed') await wakeWorkspace(storage, repo, ws);
+                    return latestKeyed;
                   }
                   // The patch was made for the package the record was resolved
                   // in: a deploy may have landed since
@@ -1397,33 +1311,25 @@ async function mutateRecord(
  *
  * @remarks
  * A `$`-prefixed slot is reserved bookkeeping whose owner is whichever writer
- * set it — the last idempotency key and the commit it answers, the last request
- * of each sender, and the applied-schema frontier deploy keeps, with when each
- * step was applied — so a commit that does not own one **carries it forward
- * verbatim**.
+ * set it — the last request of each sender, the pages that saved, and the
+ * applied-schema frontier deploy keeps, with when each step was applied — so a
+ * commit that does not own one **carries it forward verbatim**.
  * That is not automatic and it fails silently when it is missed: every commit
  * path builds its vector fresh, so a path that forgets erases the slot, and
  * the writer that set it reads the record afterwards as one that never had it.
+ * The `$idem` slots alone are dropped: an earlier release kept the keys of
+ * requests in them.
  *
  * The self-entry is always rewritten to the new commit, which is what makes
  * change detection commit-granular rather than state-granular.
  *
- * The requests the record remembers before its last are every commit's to
- * say, since their slot is written under the head it stands at
- * ({@link rememberedRequests}): a commit that changes no row a retry could
- * apply twice carries them, which is the default; one that commits a mutation
- * gives them with the request the ref named last among them; one that cuts
- * their commits from the chain, or holds their writes in another type, gives
- * them answered by itself; and one that drops their writes gives none.
- *
- * @param previous - the vector on the ref being replaced
+ * @param previous - the vector on the ref being replaced; none begins the
+ *   record anew, and no Save made for it before is taken
  * @param selfKeypath - the record's own keypath
  * @param commitHash - the commit this write appends
  * @param owned - reserved slots this writer owns: a value writes it, `undefined`
  *   drops it
- * @param remembered - the keyed requests the record remembers before its last
- *   once this commit is its head, newest first: those the ref being replaced
- *   remembers, unless given
+ * @param from - the page's Save that this commit lands, when it lands one
  * @returns the vector to write
  */
 /** @internal */
@@ -1432,19 +1338,19 @@ export function nextVersions(
   selfKeypath: string,
   commitHash: string,
   owned: Record<string, string | undefined> = {},
-  remembered: readonly RememberedRequest[] = rememberedRequests(previous, selfKeypath),
+  from?: Asked,
 ): Map<string, string> {
   const versions = new Map<string, string>();
   for (const [slot, value] of previous ?? []) {
-    if (slot.startsWith('$') && slot !== IDEM_LOG_SLOT && !(slot in owned)) versions.set(slot, value);
+    if (slot.startsWith('$') && !slot.startsWith('$idem') && !(slot in owned)) versions.set(slot, value);
   }
   versions.set(selfKeypath, commitHash);
   for (const [slot, value] of Object.entries(owned)) {
     if (value !== undefined) versions.set(slot, value);
   }
-  const log = rememberedSlot(commitHash, remembered);
-  if (log !== undefined) versions.set(IDEM_LOG_SLOT, log);
-  return versions;
+  if (previous === undefined) return begunHere(versions);
+  if (from === undefined) return versions;
+  return withPages(versions, settled(pagesOf(previous), from, true));
 }
 
 /** A program's run that did not succeed: the mutation's outcome, and whether
@@ -1968,9 +1874,8 @@ export async function recordLayDraft(
  * @remarks
  * Of a mutation's options, a reindex takes the ones it honours. It runs no
  * mutation program, so it takes no `limits` and no `budgetMs`: its builds run
- * until they finish or `signal` stops them. It writes no keyed commit, so it
- * takes no `idempotencyKey`, and carries the keys the record remembers
- * forward.
+ * until they finish or `signal` stops them. It lands no request, so it takes no
+ * `sender`, and carries what the record remembers of them forward.
  */
 export interface RecordReindexOptions {
   /** Caller identity recorded on the `$reindex` commit. */
@@ -2075,8 +1980,7 @@ export async function recordReindex(
 
       try {
         // A reindex changes no row a retry could apply twice, so it carries
-        // the last idempotency key and the commit that key answers, and the
-        // requests remembered before it.
+        // what the record remembers of senders and pages.
         await storage.datasets.writeIf(
           repo, ws, resolved.refPath,
           variant('value', {
@@ -2217,8 +2121,6 @@ export async function commitDeployIndexes(
       at,
       delta: none,
     });
-    // A reindex, like the one recordReindex commits: the idempotency slots
-    // ride along.
     await held.write(path, variant('value', {
       hash: stateHash,
       versions: nextVersions(existing.value.versions, selfKeypath, commitHash),
@@ -2270,21 +2172,19 @@ export type DeployRecordCommit =
  *
  * @remarks
  * What each commit does to the reserved slots is the commit protocol's, and it
- * decides whether a keyed retry is answered or applied again:
+ * decides whether a request sent again is answered or applied again:
  * - `$init` writes `$schema`, and `$migrations` naming itself as the commit
- *   that applied every step, and there is no key to answer;
+ *   that applied every step, and no request came before it;
  * - `$deploy` carries every slot, since it changes no row, and marks a changed
  *   `source.loadDiff` to be given its last delivery again (`DeployedLoads`),
  *   as `$migrate` does;
- * - `$migrate` points `$idem.commit` at itself, and every request the record
- *   remembers before its last, since its state holds the keyed writes in the
- *   type the record now has, and the last one writes `$schema`, and
- *   `$migrations` naming each step's own commit beside the steps applied
- *   before;
- * - `$reset` drops the idempotency slots, the requests remembered before them
- *   and each sender's last, since the keyed writes went with the state, and
- *   writes `$schema`, and `$migrations` naming itself as the commit that
- *   applied every step;
+ * - `$migrate` carries each sender's last and the pages, since its state holds
+ *   their writes in the type the record now has, and the last one writes
+ *   `$schema`, and `$migrations` naming each step's own commit beside the steps
+ *   applied before;
+ * - `$reset` drops each sender's last and the pages, since their writes went
+ *   with the state, and writes `$schema`, and `$migrations` naming itself as
+ *   the commit that applied every step;
  * - an `unassign` writes no commit: the ref goes back to unassigned, and the
  *   chain and every slot go with it, as a `$reset` drops them, for the
  *   record's first state to be committed again.
@@ -2362,8 +2262,7 @@ export async function commitDeployRecords(
             const known = applied.get(name);
             return known === undefined ? [] : [[name, known] as const];
           })),
-          ...(commit.prior.versions.has(IDEM_SLOT) && { [IDEM_COMMIT_SLOT]: head }),
-        }, answeredBy(head!, rememberedRequests(commit.prior.versions, selfKeypath)));
+        });
         if (commit.loads !== undefined) applyDeployedLoads(versions, commit.loads);
         await held.write(commit.path, variant('value', {
           hash: commit.steps[commit.steps.length - 1]!.state,
@@ -2379,7 +2278,7 @@ export async function commitDeployRecords(
             ...commit.imported,
             [SCHEMA_SLOT]: schema,
             [MIGRATIONS_SLOT]: migrationsSlot(commit.applied.map((name) => [name, { at, commit: head }] as const)),
-          }, []),
+          }),
         }));
         break;
       }
@@ -2675,7 +2574,7 @@ export async function recordDescribe(
  * ```ts
  * const last = (await recordSenders(storage, repo, 'production', 'stock')).get('stock-feed');
  * await recordMutate(storage, runner, repo, 'production', 'stock', 'receive', args,
- *   { actor: 'feed', idempotencyKey: file.hash, sender: { name: 'stock-feed', after: last?.commit ?? null } });
+ *   { actor: 'feed', sender: { name: 'stock-feed', after: last?.commit ?? null, key: file.hash } });
  * ```
  */
 export async function recordSenders(
@@ -2765,15 +2664,10 @@ export async function recordCompact(
       };
       const commitHash = await storage.objects.write(repo, encodeCommit(commit));
       try {
-        // A compaction cuts the keyed commit out of the chain, and its state
-        // holds the keyed write, so it answers the key: a retry arriving after
-        // it is answered, not applied again. So with every keyed commit the
-        // record remembers before its last.
-        const owned: Record<string, string | undefined> = existing.ref.value.versions.has(IDEM_SLOT)
-          ? { [IDEM_COMMIT_SLOT]: commitHash }
-          : {};
-        // It cuts the commits that applied the migrations out of it too, so
-        // the slot naming them keeps when each step was applied, and no commit
+        const owned: Record<string, string | undefined> = {};
+        // A compaction cuts the commits that applied the migrations out of the
+        // chain, so the slot naming them keeps when each step was applied, and
+        // no commit
         if (existing.ref.value.versions.has(MIGRATIONS_SLOT)) {
           owned[MIGRATIONS_SLOT] = migrationsSlot(
             [...migrationsApplied(existing.ref.value.versions)].map(([name, { at }]) => [name, { at }] as const));
@@ -2787,8 +2681,7 @@ export async function recordCompact(
           repo, ws, resolved.refPath,
           variant('value', {
             hash: stateHash,
-            versions: nextVersions(existing.ref.value.versions, resolved.selfKeypath, commitHash, owned,
-              answeredBy(commitHash, rememberedRequests(existing.ref.value.versions, resolved.selfKeypath))),
+            versions: nextVersions(existing.ref.value.versions, resolved.selfKeypath, commitHash, owned),
           }),
           existing.revision,
         );
@@ -2868,14 +2761,13 @@ export interface RecordSystemCommitOptions {
  * `$rollback` and `$restore`, so that what the commit does to the reserved
  * slots is the commit protocol's, as every other commit's is. It carries every
  * one: `$schema`, since the state it commits is at the migrations the record
- * has applied, and the idempotency key and the requests remembered before it,
- * whose commits stay in the chain under this one, so a keyed retry after a
- * rollback is answered by the write the operator rolled back rather than
- * applied again. So with what each load source of a composite record was last
- * given (`record-load-slots.ts`): the whole record goes back, a delivery it
- * was given since with it, and no run gives it that delivery again. It stays
- * back until its feed gives another, and rolling the rollback back brings it
- * back.
+ * has applied, and each sender's last and the pages, whose commits stay in the
+ * chain under this one, so a request sent again after a rollback is answered as
+ * one that was taken, and not applied again. So with what each load source of a
+ * composite record was last given (`record-load-slots.ts`): the whole record
+ * goes back, a delivery it was given since with it, and no run gives it that
+ * delivery again. It stays back until its feed gives another, and rolling the
+ * rollback back brings it back.
  *
  * Migrations run forward only. A rollback past a `$migrate` or `$reset` commit
  * is refused: the state it would go back to is not at the migrations the
@@ -2901,7 +2793,7 @@ export interface RecordSystemCommitOptions {
  * deploy's mint is, with a `{ state, applied }` target whose `applied` is the
  * record's whole declared chain, since a first state is at the package's type.
  * It writes the ref as a mint writes it — `$schema` and `$migrations` naming
- * this commit as the one that applied every step, and no idempotency slot —
+ * this commit as the one that applied every step, and nothing of senders —
  * and is refused on a record that holds a state already, whose later states
  * are system commits of other names over its head. Every other name is
  * refused on a record that holds no state.
@@ -2999,7 +2891,7 @@ export async function recordSystemCommit(
         delta: none,
       }, argsTuple);
       // A first state writes the ref as a deploy's mint writes it: the chain
-      // applied by this commit, and no idempotency slot, since no write came
+      // applied by this commit, and nothing of senders, since no write came
       // before it. A later commit carries every slot forward, and the load
       // slots with them: a delivery rolled back stays back until its feed
       // gives another.

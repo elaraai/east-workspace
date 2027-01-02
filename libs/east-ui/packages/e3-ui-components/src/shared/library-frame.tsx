@@ -29,7 +29,8 @@
  *   what refused it said in it.
  * - **The notice** ({@link LibraryNoticeBand}): what was done, or what
  *   refused it, in a band under the library's toolbar, until it is closed,
- *   the next notice comes, or something is opened.
+ *   the next notice comes, or something is opened. One that comes while
+ *   something shows stands over that.
  *
  * It says no words of its own: each host passes its own, from its own
  * message table. Its looks are the `libraryFrame` recipe's, and the recipes
@@ -44,6 +45,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowLeft, faEye, faPen, type IconDefinition } from "@fortawesome/free-solid-svg-icons";
 import { BannerView, SliceEditPopover, type EditHistory, type SliceEditPopoverAnchor, type ToolbarItem } from "@elaraai/east-ui-components";
 import { FOCUSABLE, changeCount, useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { NoAnswerYet, useLeave } from "./no-answer.js";
 import { Seg } from "./schedule/segments.js";
 
 // ============================================================================
@@ -56,6 +58,8 @@ export interface LibraryStageProps {
     readonly shown: ReactNode | undefined;
     /** The key of the card that opened what shows — its `data-library-card` — which takes the focus as the library shows again. */
     readonly opened: string | undefined;
+    /** The library's notice, which stands over what shows too: a refusal may come once something was opened. */
+    readonly notice: ReactNode | undefined;
     /** The library: its own frame. */
     readonly children: ReactNode;
 }
@@ -69,7 +73,7 @@ export interface LibraryStageProps {
  * @param props - What shows, the card that opened it, and the library
  * @returns The frame
  */
-export function LibraryStage({ shown, opened, children }: LibraryStageProps) {
+export function LibraryStage({ shown, opened, notice, children }: LibraryStageProps) {
     const styles = useSlotStyles("libraryFrame");
     const library = useRef<HTMLDivElement | null>(null);
     const waiting = shown !== undefined;
@@ -100,7 +104,7 @@ export function LibraryStage({ shown, opened, children }: LibraryStageProps) {
             <Box ref={library} css={styles.library} data-library-stage="" {...(waiting ? { "data-waiting": "", "aria-hidden": true, inert: true } : {})}>
                 {children}
             </Box>
-            {waiting && <Box css={styles.shown} data-library-shown="">{shown}</Box>}
+            {waiting && <Box css={styles.shown} data-library-shown="">{notice}{shown}</Box>}
         </Box>
     );
 }
@@ -285,6 +289,8 @@ export type ConfirmPopoverProps = SliceEditPopoverAnchor & {
     readonly cancel: string;
     /** The named verb (`Delete page`). */
     readonly confirm: string;
+    /** What it says once its write has had no answer for long. */
+    readonly noAnswer: string;
     /** Does it — resolves to what refused it, or `undefined` once it is done. */
     readonly onConfirm: () => Promise<string | undefined>;
 };
@@ -294,7 +300,10 @@ export type ConfirmPopoverProps = SliceEditPopoverAnchor & {
  * in its head, what it asks and what goes with it in its body, and Cancel and
  * the named verb in its foot. The focus is on Cancel as it opens; Esc and a
  * press outside are Cancel. While the write runs the verb shows it and Cancel
- * is off; done, it closes; refused, it says why and stays.
+ * is off; done, it closes; refused, it says why and stays. After ten seconds
+ * without an answer it says so, and in a library Cancel becomes the way to
+ * leave, as Esc and a press outside do: it takes nothing back, and the
+ * library's notice says what refuses the write afterwards.
  *
  * It is the design system's edit popover (`SliceEditPopover`), never a
  * dialog: East has no modal (`libs/east-ui/CLAUDE.md` › No dialogs).
@@ -303,7 +312,7 @@ export type ConfirmPopoverProps = SliceEditPopoverAnchor & {
  * @returns The trigger or the anchor, and the popover while open
  */
 export function ConfirmPopover(props: ConfirmPopoverProps) {
-    const { open, onOpenChange, head, title, children, cancel, confirm, onConfirm } = props;
+    const { open, onOpenChange, head, title, children, cancel, confirm, noAnswer, onConfirm } = props;
     const hangs: SliceEditPopoverAnchor = props.trigger !== undefined ? { trigger: props.trigger } : { anchor: props.anchor };
     const styles = useSlotStyles("libraryFrame");
     const edit = useSlotStyles("sliceEdit");
@@ -311,6 +320,7 @@ export function ConfirmPopover(props: ConfirmPopoverProps) {
     const [refused, setRefused] = useState<string | undefined>(undefined);
     const busyRef = useRef(false);
     const genRef = useRef(0);
+    const { close, refusedLate } = useLeave(busy);
     // Each time it opens, it asks afresh.
     const [wasOpen, setWasOpen] = useState(open);
     if (open !== wasOpen) {
@@ -334,14 +344,14 @@ export function ConfirmPopover(props: ConfirmPopoverProps) {
         const gen = genRef.current;
         setBusy(true);
         setRefused(undefined);
+        // Said here; or, once it was left, where its host can.
+        const refuse = (why: string) => { if (genRef.current === gen) setRefused(why); else refusedLate?.(`${title} ${why}`); };
         try {
             const why = await onConfirm();
-            if (genRef.current !== gen) return;
-            if (why === undefined) onOpenChange(false);
-            else setRefused(why);
+            if (why !== undefined) refuse(why);
+            else if (genRef.current === gen) onOpenChange(false);
         } catch (err) {
-            if (genRef.current !== gen) return;
-            setRefused(err instanceof Error ? err.message : String(err));
+            refuse(err instanceof Error ? err.message : String(err));
         } finally {
             if (genRef.current === gen) {
                 busyRef.current = false;
@@ -353,13 +363,13 @@ export function ConfirmPopover(props: ConfirmPopoverProps) {
         <SliceEditPopover
             {...hangs}
             open={open}
-            // While the write runs it stays: nothing closes it under its own verb.
-            onOpenChange={(next) => { if (next || (!busy && !busyRef.current)) onOpenChange(next); }}
+            // While the write runs it stays: nothing closes it under its own verb, until it has waited long.
+            onOpenChange={(next) => { if (next || close !== undefined || (!busy && !busyRef.current)) onOpenChange(next); }}
             label={head}
             headClose={false}
             footActions={
                 <>
-                    <ChakraButton type="button" variant="outline" size="xs" disabled={busy} data-confirm-cancel="" onClick={() => onOpenChange(false)}>{cancel}</ChakraButton>
+                    <ChakraButton type="button" variant="outline" size="xs" disabled={busy && close === undefined} data-confirm-cancel="" onClick={() => onOpenChange(false)}>{close ?? cancel}</ChakraButton>
                     <ChakraButton type="button" variant="solid" size="xs" loading={busy} data-confirm-verb="" onClick={() => { void run(); }}>{confirm}</ChakraButton>
                 </>
             }
@@ -367,6 +377,7 @@ export function ConfirmPopover(props: ConfirmPopoverProps) {
             <Box css={styles.confirm} data-confirm="">
                 <Box css={styles.confirmTitle} data-confirm-title="">{title}</Box>
                 {children}
+                <NoAnswerYet waiting={busy} text={noAnswer} />
                 {refused !== undefined && <Box as="span" role="alert" css={edit.hintError} data-refused="">{refused}</Box>}
             </Box>
         </SliceEditPopover>

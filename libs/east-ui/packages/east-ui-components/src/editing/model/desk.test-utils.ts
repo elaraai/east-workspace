@@ -13,7 +13,8 @@
  * or brought back to where it began — Undo, Redo, Discard — the history's,
  * or one record's banner's — Save, an automatic Save, one asked for when the
  * history says it has nothing to send, each record's request delivered,
- * delivered with its answer lost, or lost, a write with no answer asked again
+ * delivered with its answer lost, lost, refused by a rule of its record, or
+ * never sent since there was no connection, a write with no answer asked again
  * — by Save, by its record's banner or by the automatic Save — and each
  * record's reads landing late.
  *
@@ -55,7 +56,7 @@ import { liftDraft, normalizeDraft } from "../draft.js";
 import { EditHistory } from "../history.js";
 import { readBeforeSave } from "../landed.js";
 import { EditSession, type EntryVersion } from "../session.js";
-import { Batch, FIELDS, ModelRecord, Row, sameValue, textEqual, type Answer, type BatchValue, type Field, type RowValue, type RowsValue } from "./record.test-utils.js";
+import { Batch, FIELDS, ModelPage, ModelRecord, Row, sameValue, textEqual, type Answer, type BatchValue, type Field, type RowValue, type RowsValue } from "./record.test-utils.js";
 import { fingerprint, type PrintRules } from "./explore.test-utils.js";
 import { ModelFault, type DraftShape, type ModelOp } from "./world.test-utils.js";
 
@@ -82,12 +83,15 @@ function say(value: bigint | undefined): string {
 /** One record's side of the desk: its session, what its source reports, its screen and its request. */
 interface Side {
     readonly record: ModelRecord;
+    readonly page: ModelPage;
     readonly session: EditSession<undefined>;
     known: { revision: string; readonly asked: Set<string>; readonly landed: Set<string> };
     screen: { revision: string; rows: RowsValue };
     out: { readonly batch: BatchValue; readonly resolve: (answer: Answer) => void; readonly reject: (error: Error) => void } | undefined;
     /** What its person's screen showed of the record as each request was first sent — or, for an automatic one, as an automatic Save may send it. */
     readonly sent: Map<string, RowValue>;
+    /** The requests that the record has heard, or that were lost on their way: sent again, none is refused or called never sent. */
+    readonly asked: Set<string>;
     /** The row as the person's steps leave it. */
     row: RowValue;
 }
@@ -148,8 +152,8 @@ export class ModelDesk {
         const side = (name: RecordName): Side => {
             const record = new ModelRecord([[KEY, { a: 1n, b: 2n }]]);
             const made: Side = {
-                record, known: { revision: record.revision, asked: new Set(), landed: new Set() }, screen: { revision: record.revision, rows: record.now },
-                out: undefined, sent: new Map(), row: { a: 1n, b: 2n },
+                record, page: new ModelPage("desk", record), known: { revision: record.revision, asked: new Set(), landed: new Set() }, screen: { revision: record.revision, rows: record.now },
+                out: undefined, sent: new Map(), asked: new Set(), row: { a: 1n, b: 2n },
                 session: new EditSession<undefined>({
                     sourceId: `rows-${name}`, entryType: Row, draftType: DRAFT_TYPES[shape], keyType: StringType, patch: undefined, drawsLanded: true,
                     refresh: (revision) => { if (revision.type === "some" && !textEqual(revision.value, made.known.revision)) made.known = { revision: revision.value, asked: new Set(), landed: new Set() }; },
@@ -161,6 +165,7 @@ export class ModelDesk {
                             if (this.sending === "automatic" && this.left !== this.cursor) this.misfire = `An automatic Save sent record ${name} from where Undo or Redo left the steps`;
                             made.sent.set(batch.requestId, this.sending === "automatic" ? this.rowForAutomatic(name) : made.row);
                         }
+                        made.page.takes(batch.requestId);
                         made.out = { batch, resolve, reject };
                     }),
                 }),
@@ -274,6 +279,7 @@ export class ModelDesk {
             // Its banner's Retry: a write left with no answer, sent again for this record alone.
             if (side.session.status === "unknown" && side.out === undefined) ops.push(`retry(${name})`);
             if (side.out !== undefined) ops.push(`deliver(${name})`, `deliverUnanswered(${name})`, `lose(${name})`);
+            if (side.out !== undefined && !side.asked.has(side.out.batch.requestId)) ops.push(`refused(${name})`, `notSaved(${name})`);
             if ([...side.known.asked].some((id) => !side.known.landed.has(id))) ops.push(`read(${name})`);
             if (!textEqual(side.screen.revision, side.known.revision)) ops.push(`redraw(${name})`);
         }
@@ -421,17 +427,27 @@ export class ModelDesk {
             // A write left with no answer, asked again: the same request, whoever asks.
             case "askAgain": this.history.retry(); await settled(); break;
             case "retry": this.history.actOn(at!, "apply"); await settled(); break;
+            // Refused by a rule of the record; or never sent, since there was no connection.
+            case "refused": case "notSaved": {
+                const out = side!.out!;
+                side!.out = undefined;
+                if (name === "refused") out.resolve(side!.page.sends(out.batch, true));
+                else { side!.page.takesBack(out.batch.requestId); out.resolve(variant("not_saved", variant("no_connection", null))); }
+                await settled();
+                break;
+            }
             case "deliver": case "deliverUnanswered": case "lose": {
                 const out = side!.out!;
                 side!.out = undefined;
                 if (name !== "lose") {
                     const before = side!.record.commits.length;
-                    const answer = side!.record.commit(out.batch, "desk");
+                    const answer = side!.page.sends(out.batch);
                     if (side!.record.commits.length > before) this.committed(at!, out.batch);
                     else if (answer.type !== "applied") throw new ModelFault(`Record ${at!} refused a Save, with no one else writing`);
                     if (name === "deliver") out.resolve(answer);
                     else out.reject(new Error("No answer"));
                 } else out.reject(new Error("No answer"));
+                side!.asked.add(out.batch.requestId);
                 await settled();
                 break;
             }
@@ -524,7 +540,9 @@ export class ModelDesk {
         try {
             for (let round = 0; ; round++) {
                 if (round === 60) throw new ModelFault("The desk never comes to rest");
-                const todo = this.open(false).find((op) => /^(deliver\(|read|redraw|save)/.test(op));
+                // One that a rule of the record refused is saved once its person has changed something.
+                const refused = RECORDS.find((name) => this.sides[name].session.status === "rejected");
+                const todo = this.open(false).find((op) => /^(deliver\(|read|redraw|save)/.test(op) || (refused !== undefined && op === `edit(${refused})`));
                 if (todo === undefined) break;
                 this.ran.push(todo);
                 await this.act(todo);

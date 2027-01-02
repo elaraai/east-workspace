@@ -38,6 +38,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { Box, Button as ChakraButton, chakra, useRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { SliceEditPopover, composingKey, type SliceEditPopoverAnchor } from "@elaraai/east-ui-components";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { NoAnswerYet, useLeave } from "./no-answer.js";
 
 /** Props of {@link NamePopover}: the button it hangs from (`trigger`) or its `anchor`, and the rest. */
 export type NamePopoverProps = SliceEditPopoverAnchor & {
@@ -67,6 +68,8 @@ export type NamePopoverProps = SliceEditPopoverAnchor & {
     nameLabel?: string | undefined;
     /** The name field's help under it, while no hint shows. */
     nameHelp?: string | undefined;
+    /** What it says once its write has had no answer for long. */
+    noAnswer: string;
     /** The commit as the Primary: a phone's view. */
     primary?: boolean | undefined;
     /** Makes the thing under the name — resolves to what refused it, or `undefined` once it is made. */
@@ -80,7 +83,7 @@ export type NamePopoverProps = SliceEditPopoverAnchor & {
  * @returns The trigger or the anchor, and the popover while open
  */
 export function NamePopover(props: NamePopoverProps) {
-    const { open, onOpenChange, label, placeholder, initial, taken, missing, nameTaken, confirm, cancel, children, onConfirm, nameLabel, nameHelp, primary = false } = props;
+    const { open, onOpenChange, label, placeholder, initial, taken, missing, nameTaken, confirm, cancel, children, onConfirm, noAnswer, nameLabel, nameHelp, primary = false } = props;
     const hangs: SliceEditPopoverAnchor = props.trigger !== undefined ? { trigger: props.trigger } : { anchor: props.anchor };
     const edit = useSlotStyles("sliceEdit");
     const input = useRecipe({ key: "input" })({}) as SystemStyleObject;
@@ -91,6 +94,7 @@ export function NamePopover(props: NamePopoverProps) {
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
     const genRef = useRef(0);
+    const { close, refusedLate } = useLeave(busy);
     // Each time it opens, it starts from the name it offers.
     const [wasOpen, setWasOpen] = useState(open);
     if (open !== wasOpen) {
@@ -127,14 +131,14 @@ export function NamePopover(props: NamePopoverProps) {
         const gen = genRef.current;
         setBusy(true);
         setRefused(undefined);
+        // Said here; or, once it was left, where its host can.
+        const refuse = (why: string) => { if (genRef.current === gen) setRefused(why); else refusedLate?.(`${trimmed}: ${why}`); };
         try {
             const why = await onConfirm(trimmed);
-            if (genRef.current !== gen) return;
-            if (why === undefined) onOpenChange(false);
-            else setRefused(why);
+            if (why !== undefined) refuse(why);
+            else if (genRef.current === gen) onOpenChange(false);
         } catch (err) {
-            if (genRef.current !== gen) return;
-            setRefused(err instanceof Error ? err.message : String(err));
+            refuse(err instanceof Error ? err.message : String(err));
         } finally {
             if (genRef.current === gen) {
                 busyRef.current = false;
@@ -147,13 +151,13 @@ export function NamePopover(props: NamePopoverProps) {
         <SliceEditPopover
             {...hangs}
             open={open}
-            // While the write runs it stays: nothing closes it under its own commit.
-            onOpenChange={(next) => { if (next || (!busy && !busyRef.current)) onOpenChange(next); }}
+            // While the write runs it stays: nothing closes it under its own commit, until it has waited long.
+            onOpenChange={(next) => { if (next || close !== undefined || (!busy && !busyRef.current)) onOpenChange(next); }}
             label={label}
             footActions={
                 <>
-                    <ChakraButton type="button" variant="outline" size="xs" disabled={busy} onClick={() => onOpenChange(false)}>
-                        {cancel}
+                    <ChakraButton type="button" variant="outline" size="xs" disabled={busy && close === undefined} onClick={() => onOpenChange(false)}>
+                        {close ?? cancel}
                     </ChakraButton>
                     {/* Use type="button" rather than type="submit" so pressing Enter inside multi-input children such as TagsInput
                         never triggers browser implicit form submission; Name/Description Enter still submits via form.requestSubmit() (#1963). */}
@@ -191,6 +195,7 @@ export function NamePopover(props: NamePopoverProps) {
                     {nameHelp !== undefined && !(touched && trimmed === "") && !isTaken && <Box as="span" css={edit.hint}>{nameHelp}</Box>}
                 </Box>
                 {children}
+                <NoAnswerYet waiting={busy} text={noAnswer} />
                 {refused !== undefined && <Box as="span" role="alert" css={edit.hintError} data-refused="">{refused}</Box>}
             </chakra.form>
         </SliceEditPopover>

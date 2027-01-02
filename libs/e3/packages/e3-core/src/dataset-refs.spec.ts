@@ -189,7 +189,7 @@ describe('version vector $ vs . namespace separation & atomic snapshot', () => {
       // Record input (has self-keypath commit entry): vvHash === commit hash, contentHash === ref.hash
       await storage.datasets.write(repoPath, ws, 'records/orders', variant('value', {
         hash: contentHash,
-        versions: new Map([['.records.orders', 'c'.repeat(64)], ['$idem', 'req-1']]),
+        versions: new Map([['.records.orders', 'c'.repeat(64)], ['$pages', 'pages']]),
       }) as DatasetRef);
       const rec = await readInputRefSnapshot(storage, repoPath, ws, '.records.orders');
       assert.deepEqual(rec, { vvHash: 'c'.repeat(64), contentHash });

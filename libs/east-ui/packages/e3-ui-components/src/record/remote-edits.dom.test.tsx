@@ -39,10 +39,10 @@
  *   with the row as e3 holds it, never left saving.
  * - A Save that landed with no answer, whose row another session then put
  *   back exactly as it was — the level typed back, the removed member added
- *   again — and Retry: e3 answers the request it remembers with the state it
- *   holds now, where the row reads as it did before the Save. The Save is
- *   acknowledged with the row as e3 holds it, never waited on for a read that
- *   would show it: none ever would.
+ *   again: the page asks e3 by itself what became of it, and the answer is of
+ *   the state e3 holds now, where the row reads as it did before the Save. The
+ *   Save is acknowledged with the row as e3 holds it, never waited on for a
+ *   read that would show it: none ever would.
  */
 
 import { expect, test } from "vitest";
@@ -56,6 +56,7 @@ import type { E3Request } from "../e3-web.test-utils.js";
 import { conflictCards } from "../e3-web-mount.test-utils.js";
 import { heardBeforeAnswer, putBackAfterSave, removedHere, removedHereAtSave, removedOnBothSides, removedThere, removedThereAtSave } from "../shared/remote-rows.test-utils.js";
 import { act, settle, sheetHarness, slot } from "../sheet/frame/harness.test-utils.js";
+import { lostFromTheSave, pageNetwork, type PageNetwork } from "./page-network.test-utils.js";
 // The Record is an extension: its renderer registers as it loads.
 import "./index.js";
 
@@ -356,21 +357,25 @@ test("a member another session removes while another is edited here leaves the g
     expect([crew.get(2n)!.forklift, crew.has(9n)]).toEqual(["5", false]);
 });
 
+/** How many commits e3 holds of the crew. */
+const commits = async () => (await h.history(fx.numberedCrew)).commits.length;
+
 /**
- * Save, with e3's every answer to it lost on its way back: the write commits, the client asks again under the same id
- * until it gives up, and the session is left with a write of unknown outcome — Save turned into Retry.
+ * Save, with e3's answer to it lost on its way back, and everything that the page then asks of it: the write commits, and
+ * the session goes on saving, with no Retry to press.
  */
-async function saveWithNoAnswer(c: HTMLElement): Promise<void> {
-    const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === fx.numberedCrew.name, "lost");
+async function saveWithNoAnswer(c: HTMLElement, net: PageNetwork): Promise<void> {
+    const before = await commits();
+    net.fate = lostFromTheSave("saves");
     await act(async () => { fireEvent.click(saveButton(c)); });
-    await waitFor(() => expect(toolbar(c).queryByRole("button", { name: editingMessages.retryRequest() })).not.toBeNull(), { timeout: 15_000 });
-    losing();
+    await waitFor(async () => expect(await commits()).toBe(before + 1), { timeout: 15_000 });
     await settle();
+    expect([toolbar(c).queryByRole("button", { name: editingMessages.retryRequest() }), saveButton(c).getAttribute("aria-busy")]).toEqual([null, "true"]);
 }
 
-/** Retry pressed, and the Record at rest: nothing left to save, no Save out and none still read back, nothing to ask again or to choose. */
-async function retriedToRest(c: HTMLElement): Promise<void> {
-    await press(toolbar(c).getByRole("button", { name: editingMessages.retryRequest() }));
+/** Nothing is lost any more, and nobody presses anything: the page finds out by itself, and the Record is at rest: nothing left to save, no Save out and none still read back, nothing to ask again or to choose. */
+async function toRestByItself(c: HTMLElement, net: PageNetwork): Promise<void> {
+    net.fate = (_going, go) => go();
     await waitFor(() => expect([discardButton(c).disabled, saveButton(c).getAttribute("aria-busy")], "nothing is left to save, and no Save is out").toEqual([true, null]), { timeout: 10_000 });
     await settle();
     expect([
@@ -378,34 +383,35 @@ async function retriedToRest(c: HTMLElement): Promise<void> {
         toolbar(c).queryByRole("button", { name: editingMessages.retryRefresh() }),
         saveButton(c).getAttribute("aria-busy"),
         c.querySelector("[data-conflicts]"),
-    ]).toEqual([null, null, null, null]);
+        net.sent.filter((going) => going.saves > 0).length,
+    ]).toEqual([null, null, null, null, 1]);
 }
 
-test("a level typed here is saved and no answer comes; another session types it back as it was; Retry — the Save is acknowledged at the state e3 answers with, where the level reads as it did before the Save: never waited on, nothing asked, nothing left to save", async () => {
-    const c = await mounted("record-remote-unanswered-put-back");
+test("a level typed here is saved and no answer comes; another session types it back as it was — the page finds out by itself: the Save is acknowledged at the state e3 answers with, where the level reads as it did before the Save: never waited on, nothing asked, nothing left to save", async () => {
+    const net = pageNetwork(h), c = await mounted("record-remote-unanswered-put-back");
     await type(c, "2", "5");
-    await saveWithNoAnswer(c);
+    await saveWithNoAnswer(c, net);
     // It landed: e3 holds the level, and the Record does not know.
     expect((await h.read(fx.numberedCrew)).get(2n)!.forklift).toBe("5");
     await theirs((crew) => { crew.set(2n, { ...crew.get(2n)!, forklift: "2" }); });
-    const commits = (await h.history(fx.numberedCrew)).commits.length;
-    await retriedToRest(c);
+    const before = await commits();
+    await toRestByItself(c, net);
     expect([look(c)[0], (await h.read(fx.numberedCrew)).get(2n)!.forklift]).toEqual([["2", "yes", "2"], "2"]);
-    // Answered, never applied again: the Retry committed nothing.
-    expect((await h.history(fx.numberedCrew)).commits.length).toBe(commits);
+    // Asked about, never applied again: the question committed nothing.
+    expect(await commits()).toBe(before);
 });
 
-test("a member removed here is saved and no answer comes; another session adds them back as they were; Retry — the Save is acknowledged with the member there, as e3 holds the crew: never waited on, and never removed again", async () => {
-    const c = await mounted("record-remote-unanswered-added-back");
+test("a member removed here is saved and no answer comes; another session adds them back as they were — the page finds out by itself: the Save is acknowledged with the member there, as e3 holds the crew: never waited on, and never removed again", async () => {
+    const net = pageNetwork(h), c = await mounted("record-remote-unanswered-added-back");
     const member = (await h.read(fx.numberedCrew)).get(9n)!;
     await remove(c, "9");
-    await saveWithNoAnswer(c);
+    await saveWithNoAnswer(c, net);
     expect((await h.read(fx.numberedCrew)).has(9n)).toBe(false);
     await theirs((crew) => { crew.set(9n, member); });
-    const commits = (await h.history(fx.numberedCrew)).commits.length;
-    await retriedToRest(c);
+    const before = await commits();
+    await toRestByItself(c, net);
     expect([drawn(c), (await h.read(fx.numberedCrew)).get(9n)]).toEqual([["2", "9", "10"], member]);
-    expect((await h.history(fx.numberedCrew)).commits.length).toBe(commits);
+    expect(await commits()).toBe(before);
 });
 
 /** What the shared check takes of the crew read a window at a time: what the grid draws, what e3 holds, and a Save followed by a write that puts the crew back. */

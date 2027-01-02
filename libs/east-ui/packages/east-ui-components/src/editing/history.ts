@@ -51,7 +51,7 @@ import { StringType, equalFor, variant } from "@elaraai/east";
 import type { AutosaveState } from "./autosave.js";
 import type { BatchReadiness } from "./draft.js";
 import type { HistoryAction } from "./HistoryBar.js";
-import type { ConflictChoice, EditIssue, EditSession, EntryConflicts, EntryUpdate, Origin, SettledConflict } from "./session.js";
+import type { ConflictChoice, EditIssue, EditSession, EntryConflicts, EntryUpdate, NotSavedWhy, Origin, SettledConflict } from "./session.js";
 
 /** A session's state, as the history reads it. */
 type Status = EditSession<unknown>["status"];
@@ -70,7 +70,7 @@ export interface EditHistoryPart<W> {
 }
 
 /** The states the history reads as, in order: the first one a session is in is the history's. */
-const STATUS_ORDER: readonly Exclude<Status, "idle">[] = ["unknown", "applying", "reconciling", "conflict", "rejected"];
+const STATUS_ORDER: readonly Exclude<Status, "idle">[] = ["unknown", "applying", "reconciling", "conflict", "rejected", "notSaved"];
 /** Where its requests stand as an automatic Save reads them, in order: the first one a session is in is the history's. */
 const SAVING_ORDER: readonly Exclude<AutosaveState, "idle">[] = ["unanswered", "readBackFailed", "sending", "readingBack"];
 
@@ -174,6 +174,8 @@ export class EditHistory<W> {
         const all = this.all;
         return STATUS_ORDER.find((status) => all.some((session) => session.status === status)) ?? "idle";
     }
+    /** Why the first session that is `"notSaved"` is. */
+    get why(): NotSavedWhy { return this.all.find((session) => session.status === "notSaved")?.why ?? "no_connection"; }
     /** A source moved under a session's pending drafts. */
     get stale(): boolean { return this.all.some((session) => session.stale); }
     /** A session's drafts are being carried over to the base its source moved to. */

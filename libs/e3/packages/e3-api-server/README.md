@@ -372,11 +372,16 @@ route uses, so no host keeps a copy of it that falls behind as it grows:
 A host's own routes over records answer as the record and dataset routes do:
 
 - `mutationResultOf` gives the outcome of a record operation as the
-  `MutationResultType` value the mutation and compact routes answer with,
-  such as a rollback's through e3-core's `recordSystemCommit`;
+  `MutationResultType` value the compact route answers with, such as a
+  rollback's through e3-core's `recordSystemCommit`;
 - `getValuePage` answers a window of a collection the host names by hash,
   such as a record's state at a past commit, with the body, the `X-*` headers
   and the refusals of a dataset's page (`getDatasetPage`).
+
+A host that puts a repository back from a backup passes each ref it writes
+through e3-core's `refBegunHere`, which begins a record anew and leaves every
+other ref as it is. So no Save that is still on its way from before is taken.
+A record's own restore or rollback, through `recordSystemCommit`, needs nothing.
 
 Each is exported from the root and the portable entries, and each handler from
 `./handlers` too. e3-api-client reads what they answer: `parsePage` a page,
@@ -387,7 +392,10 @@ A host whose requests have a time limit gives it to the routes that run a
 program for a request, so that each answers its typed outcome before the host
 cuts it off: the function and one-shot routes take `syncDeadlineMs`, and so do
 the record routes, whose mutation and compaction answer `timed_out` or
-`conflict` 2 s under it. A call through a workspace outlives any request, so
+`conflict` 2 s under it. Where a host cuts a request off and its record routes
+were given no deadline, good Saves are lost: the page asks the record as soon
+as its request is cut, which ends whatever of it isn't in yet, and the person
+reads "Not saved". A call through a workspace outlives any request, so
 its start and its poll are held only while the host allows: the workspace
 function routes and the one-shot routes take `windowMs`, the longest a start
 waits (20 s), and the call routes `pollWaitMs`, the longest a poll is held
@@ -435,11 +443,18 @@ app.route('/api/repos/:repo/workspaces/:ws/calls', createWorkspaceCallRoutes(sto
 The record routes' `historyLimit` caps how many commits a history request may
 return (and acts as the default when a request names no `limit`); the client
 pages on from the last one's parent. Unset, as on this server, neither is
-bounded. A limit no request could meet is refused when the routes are mounted.
+bounded. Their `maxRequestBytes` is the largest request body the host takes,
+which a page's requests of several Saves stay under; unset, it is this server's
+own, 64 MiB. A limit no request could meet is refused when the routes are
+mounted. One request may hold several mutations, each named in its body
+(`MutationsRequestType`'s `saves`) and not in its address. So a host that
+admits a caller to some mutations alone reads the names there, and refuses the
+request where the caller may not make one of them.
 
 ```typescript
 app.route('/api/repos/:repo/workspaces/:ws/records', createWorkspaceRecordRoutes(storage, getRepoPath, getRunner, {
   syncDeadlineMs: 29_000,  // under a 30 s gateway
+  maxRequestBytes: 10 * 1024 ** 2,  // a gateway that takes 10 MiB
   historyLimit: 1_000,
 }));
 ```
@@ -874,7 +889,8 @@ running, and those that finished stay cached, so a relaunch is served them.
 |--------|----------|-------------|
 | GET | `/api/repos/:repo/workspaces/:ws/records/:rec` | The record's mutations, indexes and migrations, with their types: whether each index is a summary and whether it is built for the head's state, and when each migration was applied and by which commit, read from the record's ref and state, never its history |
 | GET | `/api/repos/:repo/workspaces/:ws/records/:rec/history` | Its commits, newest first: `?limit=` of them (capped at the host's `historyLimit` when set) from `?from=` (verified reachable from the record's head), the head when absent; with no limit, the whole chain, or the host's page (`historyLimit`). Each previews its arguments: the arguments' object, and each argument's type, size and East text, cut at 256 characters, the text of one over 64 KiB left out, and no argument of an object over 1 MiB, which the objects route serves whole |
-| POST | `/api/repos/:repo/workspaces/:ws/records/:rec/mutations/:mut` | Apply a mutation: `committed`, `invalid`, `failed`, `timed_out` or `conflict`; with an `Idempotency-Key`, a retry answers the first call's commit and the state the record holds now, whatever was written since, while the record remembers the request: its last 16 keyed ones |
+| POST | `/api/repos/:repo/workspaces/:ws/records/:rec/mutations` | Apply several mutations, one after another: of each `committed`, `invalid`, `failed`, `timed_out` or `conflict`, the first that were begun within the sync deadline, and the error that ended the rest. A page names itself and numbers its Saves (`from`), so one sent again is never applied twice: it is answered as it ended, `not_saved` where it isn't in, or `unknown` where the record no longer remembers the page. It asks what became of earlier ones (`asks`), and with `close` those not in never will be. An empty request answers where the record is (`heard`) and the largest request the server takes (`requestBytes`) |
+| POST | `/api/repos/:repo/workspaces/:ws/records/:rec/mutations/:mut` | The address of earlier releases: `invalid`, saying to load the page again |
 | POST | `/api/repos/:repo/workspaces/:ws/records/:rec/compact` | Collapse the history to a `$compact` root, the state kept (an elevated role when auth is on) |
 
 ### Execution

@@ -22,13 +22,14 @@
 import { Hono } from 'hono';
 import { variant } from '@elaraai/east';
 import type { StorageBackend } from '@elaraai/e3-core/portable';
-import { decodeBody, sendError } from '../beast2.js';
+import { DEFAULT_BODY_MAX_BYTES, decodeBody, sendError, sendSuccess } from '../beast2.js';
 import { errorToVariant, sendRouteError } from '../errors.js';
 import type { Identity } from '../identity.js';
-import { MutationCallRequestType, MutationResultType, RecordSignatureType } from '../types.js';
-import { callMutationSync, getRecordHistory, describeRecord, compactRecord } from '../handlers/records.js';
+import { DATASET_BATCH_MAX } from '@elaraai/e3-types';
+import { type MutationsRequest, MutationsRequestType, MutationsResultType, MutationResultType, RecordSignatureType } from '../types.js';
+import { callMutationsSync, getRecordHistory, describeRecord, compactRecord } from '../handlers/records.js';
 import type { GetRunner } from './functions.js';
-import { wholeQuery } from './query.js';
+import { badQuery, wholeQuery } from './query.js';
 
 /** Roles allowed to compact a record's history (drops the prior chain). */
 const COMPACT_ROLES = ['admin', 'owner'];
@@ -40,6 +41,24 @@ function resolveActor(identity: Identity | undefined): { actor: string; authorit
   return { actor: 'api', authoritative: false };
 }
 
+/** A page's name: eight random bytes, in hex. */
+const PAGE = /^[0-9a-f]{16}$/;
+
+/** What is wrong with how a request names pages and numbers, or null. */
+function malformedPages({ asks, from }: MutationsRequest): string | null {
+  const pages = from.type === 'some' ? [...asks, from.value] : asks;
+  for (const { page, first } of pages) {
+    if (!PAGE.test(page) || first < 1n) return 'a page is named by 16 hex digits, and numbers its Saves from 1';
+  }
+  let asked = 0n;
+  for (const { first, last } of asks) {
+    if (last < first) return 'a question names its first number, and its last';
+    asked += last - first + 1n;
+  }
+  if (asked > BigInt(DATASET_BATCH_MAX)) return `a request asks about at most ${DATASET_BATCH_MAX} Saves`;
+  return null;
+}
+
 /** Options for {@link createWorkspaceRecordRoutes}: the limits a host's
  *  requests have, which the local server, with none, leaves unset. */
 export interface RecordRoutesOptions {
@@ -48,6 +67,8 @@ export interface RecordRoutesOptions {
    *  under it rather than outlasting it. Unset, neither has one but its own
    *  limits. */
   syncDeadlineMs?: number;
+  /** The largest request body the host takes, in bytes, which a page's requests stay under. Unset, this server's own. */
+  maxRequestBytes?: number;
   /** How many commits a history request may return at most (and the default
    *  when a request names no `limit`), the newest first; the client pages on
    *  from the last one's parent. Unset, no cap (the whole chain when omitted). */
@@ -61,10 +82,12 @@ export interface RecordRoutesOptions {
  * @param getRepoPath - A repository's identifier from its name
  * @param getRunner - Each repository's task runner, which a mutation's
  *   program runs on
- * @param options - The host's sync deadline, and its history page
+ * @param options - The host's sync deadline, the largest request it takes, and
+ *   its history page
  * @returns The routes
  * @throws {RangeError} When `syncDeadlineMs` is not a positive number of
- *   milliseconds, or `historyLimit` not a positive whole number of commits.
+ *   milliseconds, `maxRequestBytes` not a positive whole number of bytes, or
+ *   `historyLimit` not a positive whole number of commits.
  */
 export function createWorkspaceRecordRoutes(
   storage: StorageBackend,
@@ -76,6 +99,9 @@ export function createWorkspaceRecordRoutes(
   // each with nothing, so a host is told when it mounts the routes.
   if (options.syncDeadlineMs !== undefined && !(options.syncDeadlineMs > 0)) {
     throw new RangeError(`syncDeadlineMs must be a positive number of milliseconds, got ${options.syncDeadlineMs}`);
+  }
+  if (options.maxRequestBytes !== undefined && !(Number.isSafeInteger(options.maxRequestBytes) && options.maxRequestBytes >= 1)) {
+    throw new RangeError(`maxRequestBytes must be a positive whole number of bytes, got ${options.maxRequestBytes}`);
   }
   if (options.historyLimit !== undefined && !(Number.isSafeInteger(options.historyLimit) && options.historyLimit >= 1)) {
     throw new RangeError(`historyLimit must be a positive whole number of commits, got ${options.historyLimit}`);
@@ -106,23 +132,30 @@ export function createWorkspaceRecordRoutes(
     return getRecordHistory(storage, repoPath, c.req.param('ws')!, c.req.param('rec')!, limit, from);
   });
 
-  // POST /:rec/mutations/:mut — apply a mutation synchronously (200 MutationResult)
-  app.post('/:rec/mutations/:mut', async (c) => {
+  // POST /:rec/mutations — apply several, one after another
+  app.post('/:rec/mutations', async (c) => {
     const repoPath = getRepoPath(c.req.param('repo')!);
     try {
-      const req = await decodeBody(c, MutationCallRequestType);
+      const req = await decodeBody(c, MutationsRequestType);
+      const malformed = malformedPages(req);
+      if (malformed !== null) return badQuery(malformed);
       const { actor, authoritative } = resolveActor(c.get('identity'));
-      // Idempotency key travels out-of-band as a header (not the Beast2 body), so
-      // adding it changes no wire type; the request signal aborts on disconnect.
-      const idempotencyKey = c.req.header('Idempotency-Key') || undefined;
-      return await callMutationSync(
+      return await callMutationsSync(
         storage, repoPath, getRunner(repoPath),
-        c.req.param('ws')!, c.req.param('rec')!, c.req.param('mut')!, req, actor, authoritative,
-        { signal: c.req.raw.signal, idempotencyKey, verbose: c.req.query('verbose') === '1', budgetMs: options.syncDeadlineMs },
+        c.req.param('ws')!, c.req.param('rec')!, req, actor, authoritative,
+        options.maxRequestBytes ?? DEFAULT_BODY_MAX_BYTES,
+        { verbose: c.req.query('verbose') === '1', budgetMs: options.syncDeadlineMs },
       );
     } catch (err) {
-      return sendRouteError(MutationResultType, err);
+      return sendRouteError(MutationsResultType, err);
     }
+  });
+
+  // POST /:rec/mutations/:mut — where a page of an earlier release sends a Save. What it sent before may be in, so
+  // nothing is said of that
+  app.post('/:rec/mutations/:mut', () => {
+    const message = 'This page is out of date. Load it again, then save.';
+    return sendSuccess(MutationResultType, { outcome: variant('invalid', { message }) });
   });
 
   // POST /:rec/compact — drop the prior commit chain (elevated role when auth is on)

@@ -138,12 +138,16 @@ export class ApiError extends Error {
    *   reader of it names one ({@link parseErrorBody}'s `status`): what tells a
    *   gateway's `504`, whose body names no code, from another refusal;
    *   `undefined` when it names none
+   * @param named - Whether the answer's body named the code, as e3's and its
+   *   host's do, rather than its status: what tells their `403` from a
+   *   gateway's
    */
   constructor(
     public readonly code: string,
     public readonly details?: unknown,
     public readonly retryAfterMs?: number,
     public readonly status?: number,
+    public readonly named = false,
   ) {
     super(`API error: ${code}`);
     this.name = 'ApiError';
@@ -223,7 +227,7 @@ export class AuthError extends Error {
  * succeeds. `500` is deliberately excluded — it can mask a real regression, so
  * it is surfaced immediately rather than retried.
  */
-const TRANSIENT_STATUS: readonly number[] = [429, 502, 503, 504];
+export const TRANSIENT_STATUS: readonly number[] = [429, 502, 503, 504];
 
 /**
  * `errno` codes for pre-connect failures where the request could not have
@@ -306,24 +310,6 @@ async function answerCode(response: globalThis.Response): Promise<string | undef
   } catch {
     return undefined;
   }
-}
-
-/** Whether the given headers carry an `Idempotency-Key` (case-insensitive). */
-function hasIdempotencyKey(headers?: RequestInit['headers']): boolean {
-  if (!headers) return false;
-  return new Headers(headers).has('Idempotency-Key');
-}
-
-/**
- * Whether a request may be safely retried on a transient *status*: an idempotent
- * method, or a `POST`/`PATCH` carrying an `Idempotency-Key` (which lets the
- * server dedupe a re-applied call, while the record it is sent to remembers the
- * key).
- */
-function isIdempotentRequest(init: RequestInit): boolean {
-  const method = (init.method ?? 'GET').toUpperCase();
-  if (IDEMPOTENT_METHODS.has(method)) return true;
-  return hasIdempotencyKey(init.headers);
 }
 
 /** Extract a Node `errno` code from a thrown error or its `.cause`, if any. */
@@ -541,7 +527,7 @@ export async function fetchWithRetry(
  * (e.g. upload/download to presigned URLs, polling endpoints). Transient
  * failures are retried per {@link fetchWithRetry}: pre-connect network errors
  * for any method, and transient statuses or post-send network errors for
- * idempotent methods or requests carrying an `Idempotency-Key`.
+ * idempotent methods.
  */
 export async function fetchWithAuth(
   input: string,
@@ -554,7 +540,7 @@ export async function fetchWithAuth(
   }
   const withHeaders: RequestInit = { ...init, headers };
   const response = await fetchWithRetry(input, withHeaders, {
-    idempotent: isIdempotentRequest(withHeaders),
+    idempotent: IDEMPOTENT_METHODS.has((init.method ?? 'GET').toUpperCase()),
     retry: options.retry,
     fetch: options.fetch,
     signal: options.signal,
@@ -597,7 +583,7 @@ export function parseErrorBody(text: string, fallbackCode: string, status?: numb
   try {
     const json = JSON.parse(text) as ServerErrorResponse;
     if (json.error?.type) {
-      return new ApiError(json.error.type, json.error.message, undefined, status);
+      return new ApiError(json.error.type, json.error.message, undefined, status, true);
     }
     if (json.message) {
       return new ApiError(fallbackCode, json.message, undefined, status);
@@ -717,7 +703,6 @@ export async function getConditional<T extends EastType>(
 
 /**
  * Make a POST request with BEAST2 body and decode BEAST2 response.
- * @param extraHeaders - Optional additional request headers (e.g. `Idempotency-Key`), merged after the defaults.
  * @param request - `keepalive` sends a request that outlives the page sending
  *   it, as `fetch`'s `keepalive` does: one a page sends as it closes still
  *   reaches the server. Its body must be small, as a browser bounds those
@@ -732,7 +717,6 @@ export async function post<Req extends EastType, Res extends EastType>(
   requestType: Req,
   successType: Res,
   options: RequestOptions,
-  extraHeaders?: Record<string, string>,
   request: { readonly keepalive?: boolean } = {},
 ): Promise<ValueTypeOf<Res>> {
   const encode = encodeBeast2For(requestType);
@@ -742,11 +726,10 @@ export async function post<Req extends EastType, Res extends EastType>(
       'Content-Type': BEAST2_CONTENT_TYPE,
       'Accept': BEAST2_CONTENT_TYPE,
       ...(options.token ? { 'Authorization': `Bearer ${options.token}` } : {}),
-      ...extraHeaders,
     },
     body: encode(body),
     ...(request.keepalive === true && { keepalive: true }),
-  }, { idempotent: hasIdempotencyKey(extraHeaders), retry: options.retry, fetch: options.fetch, signal: options.signal });
+  }, { idempotent: false, retry: options.retry, fetch: options.fetch, signal: options.signal });
 
   return decodeResponse(response, successType);
 }

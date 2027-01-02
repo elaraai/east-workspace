@@ -71,6 +71,7 @@ import type { EditIssue, EditSession } from "./session.js";
 import { autosaveChoiceOf, type AutosaveKept } from "./autosave-choice.js";
 import { changeCount } from "./change-count.js";
 import { ConflictsControl, type ConflictPlaceOf, type ConflictsSquare } from "./conflicts.js";
+import { useLate } from "./late.js";
 import type { EditingWords } from "./messages.js";
 import { useAutosave, type AutosaveChoice } from "./use-autosave.js";
 import { SliceEditPopover } from "../slice/edit/index.js";
@@ -79,32 +80,6 @@ import { layerOpen } from "../layout/builder-frame/view-escape.js";
 
 /** A history bar action. */
 export type HistoryAction = "undo" | "redo" | "discard" | "apply" | "refresh";
-
-/**
- * How long a read back may not move — nothing read back, and no error — before
- * Retry refresh takes the busy Save's place, to ask again (#1573): a source can
- * go on answering the revision before the Save.
- */
-const READ_BACK_STALLED_MS = 10_000;
-
-/**
- * Whether a read back has not moved for {@link READ_BACK_STALLED_MS}: its
- * session's change counter has stood since the read back began waiting, or
- * last moved.
- *
- * @param waiting - Whether a read back waits
- * @param moved - The session's change counter
- * @returns Whether it has stalled
- */
-function useStalled(waiting: boolean, moved: number): boolean {
-    const [stalledAt, setStalledAt] = useState<number | undefined>(undefined);
-    useEffect(() => {
-        if (!waiting) return;
-        const timer = setTimeout(() => setStalledAt(moved), READ_BACK_STALLED_MS);
-        return () => clearTimeout(timer);
-    }, [waiting, moved]);
-    return waiting && stalledAt === moved;
-}
 
 type Styles = Record<string, Record<string, unknown>>;
 
@@ -476,7 +451,8 @@ function Bar<W>({
     // place. A read back that failed, or has not moved for a while, is Retry refresh's to ask again — read from the
     // sessions that read back, not from another's error.
     const readBack = session.readBack;
-    const stalled = useStalled(readBack === "waiting", session.getSnapshot());
+    // Nothing read back, and no error, for ten seconds (#1573): a source can go on answering the revision before the Save.
+    const stalled = useLate(readBack === "waiting", session.getSnapshot());
     const saving = status === "applying" || (status === "reconciling" && readBack === "waiting" && !stalled);
     // An automatic Save is shown on Save alone, as any Save is: its words in the row would come and go every few seconds.
     const statusLine = autosave?.on === true && saving ? undefined : message;

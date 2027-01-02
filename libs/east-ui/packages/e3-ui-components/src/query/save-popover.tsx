@@ -205,6 +205,7 @@ export const QuerySavePopover = memo(function QuerySavePopover(props: QuerySaveP
             nameTaken={(held) => m.queryNameHeld({ name: held })}
             confirm={confirm ?? m.saveConfirm()}
             cancel={m.cancel()}
+            noAnswer={m.writeNoAnswer()}
             onConfirm={save}
         >
             <Box css={edit.field} data-query-description="">

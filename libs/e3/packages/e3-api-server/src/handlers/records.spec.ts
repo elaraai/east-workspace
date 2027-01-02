@@ -37,8 +37,12 @@ import {
   ResponseType,
   MutationResultType,
   MutationCallRequestType,
+  MutationsRequestType,
+  MutationsResultType,
   RecordHistoryResultType,
   type MutationResult,
+  type MutationsRequest,
+  type MutationsResult,
   type RecordHistoryResult,
 } from '../types.js';
 
@@ -63,6 +67,9 @@ const REPO = 'test-repo';
 const WS = 'main';
 const encodeInt = encodeBeast2For(IntegerType);
 const encodeMutationCall = encodeBeast2For(MutationCallRequestType);
+const encodeSaves = encodeBeast2For(MutationsRequestType);
+const decodeSavesAnswer = decodeBeast2For(ResponseType(MutationsResultType));
+const printSavesAnswer = printFor(ResponseType(MutationsResultType));
 
 /** Seed an InMemoryStorage with a deployed `counter` record + `increment` mutation. */
 async function seedDeployedRecord(storage: InMemoryStorage): Promise<void> {
@@ -170,12 +177,26 @@ class StalledRunner extends MockTaskRunner {
   }
 }
 
-function postMutate(app: Hono<IdentityEnv>, actor: ActorOption, extraHeaders?: Record<string, string>): Promise<Response> {
-  return Promise.resolve(app.request(`/api/repos/r/workspaces/${WS}/records/counter/mutations/increment`, {
+/** A Save, its arguments its own. */
+const increment = () => ({ mutation: 'increment', args: [encodeInt(5n)] });
+
+/** Sends a request of Saves: unless it says more, of a caller that numbers none. */
+async function postSaves(app: Hono<IdentityEnv>, request: Partial<MutationsRequest>): Promise<MutationsResult> {
+  const response = await app.request(`/api/repos/r/workspaces/${WS}/records/counter/mutations`, {
     method: 'POST',
-    headers: { 'Content-Type': BEAST2_CONTENT_TYPE, ...extraHeaders },
-    body: encodeMutationCall({ args: [encodeInt(5n)], actor, limits: none }),
-  }));
+    headers: { 'Content-Type': BEAST2_CONTENT_TYPE },
+    body: encodeSaves({ asks: [], close: false, from: none, saves: [], actor: none, limits: none, ...request }),
+  });
+  const answer = decodeSavesAnswer(new Uint8Array(await response.arrayBuffer()));
+  if (answer.type !== 'success') assert.fail(`the route answered ${printSavesAnswer(answer)}`);
+  return answer.value;
+}
+
+/** Sends one Save, and gives what it came to. */
+async function postMutate(app: Hono<IdentityEnv>, actor: ActorOption): Promise<MutationResult> {
+  const outcome = (await postSaves(app, { saves: [increment()], actor })).saves[0]!;
+  if (outcome.type === 'not_saved' || outcome.type === 'unknown') assert.fail(`a Save of no page is ${outcome.type}`);
+  return { outcome };
 }
 
 function postCompact(app: Hono<IdentityEnv>): Promise<Response> {
@@ -201,25 +222,94 @@ describe('record routes', () => {
     await seedDeployedRecord(storage);
   });
 
-  it('threads the Idempotency-Key header through the route so a retry dedups (no double-apply)', async () => {
-    const app = buildApp(storage, runner); // no auth
-    const first = await mutationResult(await postMutate(app, none, { 'Idempotency-Key': 'k1' }));
-    const second = await mutationResult(await postMutate(app, none, { 'Idempotency-Key': 'k1' }));
-    assert.equal(first.outcome.type, 'committed');
-    assert.ok(mutationResultEqual(second, first), `the retry returns the original commit, not ${printMutationResult(second)}`);
-    // genesis + exactly one commit: the keyed retry did not append a duplicate.
-    assert.equal((await recordHistory(storage, REPO, WS, 'counter')).length, 2);
+  describe('a page\'s Saves (#2176)', () => {
+    /** The page, which had heard nothing of the record before it sent its first. */
+    const from = { page: '0123456789abcdef', since: { begun: '', count: 0n }, first: 1n };
+    const types = ({ saves }: MutationsResult) => saves.map(({ type }) => type);
+    const commits = async () => (await recordHistory(storage, REPO, WS, 'counter')).length - 1;
+
+    beforeEach(async () => {
+      // Each run's output is a stored state, which the next mutation reads.
+      runner.setDefaultResult({ state: 'success', cached: false, outputHash: await storage.objects.write(REPO, encodeInt(5n)) });
+    });
+
+    it('applies each once, one after another: sent again, each is answered as it ended, and nothing is run', async () => {
+      const app = buildApp(storage, runner), request = { from: some(from), saves: [increment(), increment()] };
+      assert.deepEqual(types(await postSaves(app, request)), ['committed', 'committed']);
+      const runs = runner.getCalls().length;
+      assert.deepEqual(types(await postSaves(app, request)), ['committed', 'committed']);
+      assert.deepEqual([await commits(), runner.getCalls().length], [2, runs]);
+    });
+
+    it('says of those that a request\'s time ends before what the record has: one that a copy of the request took is in, and only what the record has not taken is left out', async (t) => {
+      const app = buildApp(storage, runner, undefined, { syncDeadlineMs: 2_050 }), two = [increment(), increment()];
+      await postSaves(buildApp(storage, runner), { from: some(from), saves: two });
+      // The copy's time, 50 ms, is over once it has found the first in.
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+      const readVersioned = storage.datasets.readVersioned.bind(storage.datasets);
+      storage.datasets.readVersioned = async (...args) => {
+        const read = await readVersioned(...args);
+        t.mock.timers.tick(100);
+        return read;
+      };
+      assert.deepEqual(types(await postSaves(app, { from: some(from), saves: two })), ['committed', 'committed']);
+      const more = await postSaves(app, { from: some(from), saves: [...two, increment()] });
+      assert.deepEqual([types(more), more.error.type], [['committed', 'committed'], 'none'], 'the third was not taken');
+      assert.deepEqual([more.heard.count, await commits()], [2n, 2]);
+    });
+
+    it('leaves out one to whom others were first at every try, and writes nothing of it: sent again it is taken', async (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+      const { datasets } = storage, readVersioned = datasets.readVersioned.bind(datasets);
+      let others = 0;
+      datasets.readVersioned = async (repo: string, ws: string, path: string) => {
+        const read = await readVersioned(repo, ws, path);
+        t.mock.timers.tick(100);
+        if (read?.ref.type === 'value') {
+          const { hash, versions } = read.ref.value;
+          const moved = new Map([...versions, ['other', `${++others}`]]);
+          await datasets.write(repo, ws, path, variant('value', { hash, versions: moved }));
+        }
+        return read;
+      };
+      const app = buildApp(storage, runner, undefined, { syncDeadlineMs: 2_200 });
+      const request = { from: some(from), saves: [increment(), increment()] };
+      const lost = await postSaves(app, request);
+      datasets.readVersioned = readVersioned;
+      assert.deepEqual([types(lost), lost.error.type, lost.heard.count, await commits()], [[], 'none', 0n, 0]);
+      assert.deepEqual(types(await postSaves(app, request)), ['committed', 'committed']);
+    });
+
+    it('writes down one that is refused: a copy of it that comes later is not taken', async () => {
+      const app = buildApp(storage, runner), request = { from: some(from), saves: [increment()] };
+      const taken = { state: 'success' as const, cached: false, outputHash: await storage.objects.write(REPO, encodeInt(5n)) };
+      runner.setDefaultResult({ state: 'failed', cached: false, exitCode: 1 });
+      assert.deepEqual(types(await postSaves(app, request)), ['failed']);
+      runner.setDefaultResult(taken);
+      assert.deepEqual(types(await postSaves(app, request)), ['not_saved']);
+      assert.equal(await commits(), 0);
+    });
+
+    it('tells a page of a release before this one to load again, and takes nothing of it', async () => {
+      const response = await buildApp(storage, runner).request(`/api/repos/r/workspaces/${WS}/records/counter/mutations/increment`, {
+        method: 'POST', headers: { 'Content-Type': BEAST2_CONTENT_TYPE }, body: encodeMutationCall({ args: [encodeInt(5n)], actor: none, limits: none }),
+      });
+      const said: MutationResult = { outcome: variant('invalid', { message: 'This page is out of date. Load it again, then save.' }) };
+      const result = await mutationResult(response);
+      assert.ok(mutationResultEqual(result, said), printMutationResult(result));
+      assert.equal(await commits(), 0);
+    });
   });
 
-  it('without the header a normal mutation still commits', async () => {
+  it('applies a Save of a caller that numbers none each time it is sent', async () => {
     const app = buildApp(storage, runner);
-    assert.equal((await mutationResult(await postMutate(app, none))).outcome.type, 'committed');
+    assert.equal((await postMutate(app, none)).outcome.type, 'committed');
     assert.equal((await recordHistory(storage, REPO, WS, 'counter')).length, 2);
   });
 
   it('records the authenticated identity as the actor, ignoring a forged request actor', async () => {
     const app = buildApp(storage, runner, { sub: 'u1', email: 'alice@x.io', roles: [] });
-    assert.equal((await mutationResult(await postMutate(app, some('cli:attacker')))).outcome.type, 'committed');
+    assert.equal((await postMutate(app, some('cli:attacker'))).outcome.type, 'committed');
 
     const history = await recordHistory(storage, REPO, WS, 'counter');
     assert.equal(history[0]!.commit.actor, 'auth:alice@x.io'); // forged 'cli:attacker' ignored
@@ -227,7 +317,7 @@ describe('record routes', () => {
 
   it('honours the client-supplied actor when no auth is configured', async () => {
     const app = buildApp(storage, runner); // no identity
-    assert.equal((await mutationResult(await postMutate(app, some('cli:bob')))).outcome.type, 'committed');
+    assert.equal((await postMutate(app, some('cli:bob'))).outcome.type, 'committed');
     assert.equal((await recordHistory(storage, REPO, WS, 'counter'))[0]!.commit.actor, 'cli:bob');
   });
 
@@ -250,7 +340,7 @@ describe('record routes', () => {
     // route keeps 2 s for the commit and the answer, so the run's limit is
     // what remains of the other 100 ms, not the request's 60 s default.
     const app = buildApp(storage, new StalledRunner(), undefined, { syncDeadlineMs: 2_100 });
-    const { outcome } = await mutationResult(await postMutate(app, none));
+    const { outcome } = await postMutate(app, none);
     if (outcome.type !== 'timed_out') assert.fail(`the mutation answered ${printMutationResult({ outcome })}`);
     assert.ok(compareInt(outcome.value.ms, 1n) >= 0 && compareInt(outcome.value.ms, 100n) <= 0,
       `the run's limit was the deadline's rest, ${printInt(outcome.value.ms)} ms`);
@@ -296,7 +386,7 @@ describe('record routes', () => {
     // Each run's output is a stored state, which the next mutation reads.
     runner.setDefaultResult({ state: 'success', cached: false, outputHash: await storage.objects.write(REPO, encodeInt(5n)) });
     for (let i = 0; i < 3; i++) {
-      assert.equal((await mutationResult(await postMutate(app, none))).outcome.type, 'committed');
+      assert.equal((await postMutate(app, none)).outcome.type, 'committed');
     }
     const all = (await recordHistory(storage, REPO, WS, 'counter')).map((entry) => entry.hash);
     assert.equal(all.length, 4, '$init and three commits');
@@ -315,10 +405,14 @@ describe('record routes', () => {
     assert.deepEqual(next.commits.map((commit) => commit.hash), all.slice(2), 'the rest of the chain');
   });
 
-  it('refuses a deadline or a history page no request could meet when the routes are mounted', () => {
+  it('refuses a deadline, a request\'s size or a history page no request could meet when the routes are mounted', () => {
     for (const syncDeadlineMs of [0, -1, NaN]) {
       assert.throws(() => createWorkspaceRecordRoutes(storage, () => REPO, () => runner, { syncDeadlineMs }),
         { name: 'RangeError', message: `syncDeadlineMs must be a positive number of milliseconds, got ${syncDeadlineMs}` });
+    }
+    for (const maxRequestBytes of [0, 1.5, NaN]) {
+      assert.throws(() => createWorkspaceRecordRoutes(storage, () => REPO, () => runner, { maxRequestBytes }),
+        { name: 'RangeError', message: `maxRequestBytes must be a positive whole number of bytes, got ${maxRequestBytes}` });
     }
     for (const historyLimit of [0, 1.5, NaN]) {
       assert.throws(() => createWorkspaceRecordRoutes(storage, () => REPO, () => runner, { historyLimit }),

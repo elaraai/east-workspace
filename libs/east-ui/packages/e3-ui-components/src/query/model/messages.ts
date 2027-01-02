@@ -23,6 +23,7 @@
  */
 
 import type { JqTotal, JqWholeReason } from "@elaraai/east";
+import type { WriteWords } from "../../shared/write-words.js";
 import type { ComparisonKind, StepKind } from "../steps/values.js";
 import type { InputKind } from "./refs.js";
 
@@ -64,8 +65,8 @@ export type PlanTotalRule = JqTotal["rule"];
  */
 export type PlanCombineKind = "concat" | "totals" | "group" | "groupTotals" | "groupRows" | "distinct" | "distinctBy" | "reduceAdd" | "reduceReplace";
 
-/** The query builder's message table. */
-export interface QueryMessages {
+/** The query builder's message table, with what its popovers say of their own writes ({@link WriteWords}). */
+export interface QueryMessages extends WriteWords {
     // ── Steps ────────────────────────────────────────────────────────────
     /** A step card's title — `Open each order's list` names the rows. */
     stepTitle: (p: { kind: StepKind; noun: string }) => string;

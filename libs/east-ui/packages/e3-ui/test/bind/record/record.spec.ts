@@ -15,7 +15,7 @@ import { Editing, Reactive, Stat, Button, UIComponentType } from "@elaraai/east-
 import {
     FuncDraftType, Record, RecordOutcomeType, RecordSaveTypeFor, RecordSourceTagsType, RecordToDraftResultType, Data, deriveManifest, deriveUiAccess, ui, type RecordSourceTags,
 } from "@elaraai/e3-ui";
-import { RecordCommitInfoType } from "@elaraai/e3-types";
+import { NotSavedType, RecordCommitInfoType } from "@elaraai/e3-types";
 import e3 from "@elaraai/e3";
 import { refusingPlatform } from "../../refusing-platform.js";
 import * as ex from "./record.examples.js";
@@ -506,6 +506,17 @@ describe("Record.onApply over one entry read by key", () => {
         const refused = await saveAt(lost, () => some(HOME), WIDER);
         if (refused.type !== "conflict") assert.fail(`expected a conflict, got ${refused.type}`);
         assert.deepEqual(refused.value.map((issue) => issue.message), ["The entry changed since this edit began"]);
+    });
+
+    hostTest("a write that nobody refused is handed on as it ended: not in, for each reason there is, and not known", async () => {
+        // East UI says for itself why a source did not take a Save: the reasons are e3's, each one
+        assert.ok(isTypeEqual(Editing.Types.ApplyResult.cases.not_saved, NotSavedType));
+        type Outcome = ValueTypeOf<typeof RecordOutcomeType>;
+        const ends: Outcome[] = [...Object.keys(NotSavedType.cases).map((why) => variant("not_saved", variant(why as "others_first", null))), variant("unknown", null)];
+        for (const end of ends) {
+            const handle = { ...recordOf().handle, commit: { patch: async (): Promise<Outcome> => end } };
+            assert.ok(equalFor(Editing.Types.ApplyResult)(await saveAt(handle, () => some(HOME), WIDER), end as ValueTypeOf<typeof Editing.Types.ApplyResult>));
+        }
     });
 
     hostTest("a row's function is checked as its other fields are (#2165): another is a change, one another write changed is a conflict, and one the entry holds already is no change", () => {

@@ -36,6 +36,7 @@ import { withRunningWork } from './running-work.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import { taskObjectRead } from './tasks.js';
 import { readStateOrThrow, writeNewWorkspace } from './workspaces.js';
+import { refBegunHere } from './record-pages.js';
 
 /**
  * The most bytes of an object one entry of a bundle carries: a larger object
@@ -436,7 +437,7 @@ export async function writeMadeWorkspace(
   // The refs, once those an import or a copy cut short left under the name
   // are gone
   await storage.datasets.removeAll(repo, ws);
-  await eachAtMost([...head.datasets], OBJECT_CONCURRENCY, ([path, ref]) => storage.datasets.write(repo, ws, path, ref));
+  await eachAtMost([...head.datasets], OBJECT_CONCURRENCY, ([path, ref]) => storage.datasets.write(repo, ws, path, refBegunHere(path, ref)));
   // The record last, as a deploy writes it: a make cut short leaves no
   // workspace that reads as whole
   await writeNewWorkspace(storage, repo, ws, some({

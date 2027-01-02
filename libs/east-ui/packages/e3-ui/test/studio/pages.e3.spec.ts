@@ -332,6 +332,8 @@ describe("the pages record in e3 (#992)", () => {
             case "invalid": return variant("invalid", { message: outcome.message });
             case "failed": return variant("failed", { exitCode: BigInt(outcome.exitCode), stderr: outcome.stderr });
             case "timed_out": return variant("timed_out", { ms: BigInt(outcome.ms), stderr: outcome.stderr });
+            // Only a page's numbered Save is answered any other way, and this door numbers none.
+            default: return assert.fail(outcome.kind);
         }
     };
 

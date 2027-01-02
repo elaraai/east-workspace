@@ -49,6 +49,7 @@ import type { PrintSource, PrintState, VisualAsk } from "../query/visual/print.j
 import type { StepQuery } from "../query/steps/values.js";
 import { useQueryWords } from "../query/words.js";
 import { messageOf } from "../shared/message.js";
+import { NoAnswerYet } from "../shared/no-answer.js";
 import { useSaveAlerts, type StudioAlerts } from "./alert-context.js";
 import { AlertRow } from "./alert-row.js";
 import { alertRowsTable } from "./alert-rows.js";
@@ -213,6 +214,8 @@ export function AlertEditor({ visual, name, read, placement, studio, alerts, hel
     const writeOf = useCallback(async (writes: readonly AlertWrite[], label: string) => {
         const result = await save(alertChanges(writes, label, requestId()));
         if (result.type === "applied") return undefined;
+        if (result.type === "not_saved") return m.writeNotSaved({ why: result.value.type });
+        if (result.type === "unknown") return m.alertUnknown();
         return result.value.map((issue) => m.alertConflict({ name: issue.entry === "" ? trimmed : issue.entry, why: issue.message })).join(" ");
     }, [save, m, trimmed]);
     const onSave = useCallback(async () => {
@@ -317,6 +320,7 @@ export function AlertEditor({ visual, name, read, placement, studio, alerts, hel
                     <EastChakraCheckbox value={pausedBox} />
                     <AlertNow asked={asked} waiting={now === undefined} words={words} visual={visual} source={source}
                         fields={printedNow?.kind === "ask" ? printedNow.fields : NO_FIELDS} onRun={condition === undefined ? undefined : () => setNow(condition)} />
+                    <NoAnswerYet waiting={busy} text={m.writeNoAnswer()} />
                     {refused !== undefined && <Box as="span" role="alert" css={edit.hintError} data-studio-alert-refused="">{refused}</Box>}
                 </chakra.form>
             )}

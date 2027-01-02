@@ -96,6 +96,12 @@ export type {
   FunctionCallAnswer,
   FunctionCallPage,
   SplitCallReport,
+  MutationsRequest,
+  MutationsResult,
+  RecordHeard,
+  SaveOutcome,
+  NotSaved,
+  SaveEnd,
   MutationCallRequest,
   MutationResult,
   RecordMigrationApplied,
@@ -257,6 +263,7 @@ export { functionDraftEnded, functionDraftsOutlasted, type FunctionDraftEnd, typ
 // Records (describe + mutations + history + compaction + manual composite loads)
 export {
   workspaceRecordDescribe,
+  workspaceRecordMutations,
   workspaceRecordMutate,
   workspaceRecordCompact,
   workspaceRecordHistory,
@@ -327,3 +334,8 @@ export {
   platform_function_call,
   platform_one_shot_execute,
 } from './platform.js';
+
+// A page's Saves of one record: its line, which makes each once and in the order they were made
+export {
+  notSent, recordLine, workspaceRecordLine, type LineWord, type NotInEnd, type RecordLine, type RecordLineHost, type RecordSave,
+} from './record-saves.js';

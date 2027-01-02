@@ -27,6 +27,8 @@ import {
 } from '@elaraai/e3-types';
 import type { DatasetTransferSource } from './datasets.js';
 import type {
+  MutationsRequest,
+  MutationsResult,
   MutationCallRequest,
   MutationResult,
   ObjectUploadDoneResponse,
@@ -39,6 +41,8 @@ import type {
   RecordSignature,
 } from './types.js';
 import {
+  MutationsRequestType,
+  MutationsResultType,
   MutationCallRequestType,
   MutationResultType,
   ObjectUploadDoneResponseType,
@@ -94,8 +98,7 @@ export async function workspaceRecordDescribe(
 
 /**
  * Apply a mutation to a record synchronously, returning its terminal result.
- * @param idempotencyKey - Sent as the `Idempotency-Key` header so a retry after a gateway timeout cannot double-apply,
- *   while the record remembers the key: it remembers its last 16 keyed requests.
+ * It is sent once: what may be sent again goes by a page's line (`recordLine`).
  */
 export async function workspaceRecordMutate(
   url: string,
@@ -105,11 +108,18 @@ export async function workspaceRecordMutate(
   mutation: string,
   req: MutationCallRequest,
   options: RequestOptions,
-  idempotencyKey?: string,
 ): Promise<MutationResult> {
-  const extraHeaders = idempotencyKey !== undefined ? { 'Idempotency-Key': idempotencyKey } : undefined;
-  return post(url, verboseQuery(`${recordBase(repo, ws, record)}/mutations/${enc(mutation)}`, options), req,
-    MutationCallRequestType, MutationResultType, options, extraHeaders);
+  const { saves: [outcome] } = await post(url, verboseQuery(`${recordBase(repo, ws, record)}/mutations`, options),
+    { asks: [], close: false, from: none, saves: [{ mutation, args: req.args }], actor: req.actor, limits: req.limits }, MutationsRequestType, MutationsResultType, options);
+  if (outcome === undefined || outcome.type === 'unknown' || outcome.type === 'not_saved') throw new Error('the server answered no outcome');
+  return { outcome };
+}
+
+/** Apply several mutations of one record, one after another. It is sent once: who asks again is the caller. */
+export async function workspaceRecordMutations(
+  url: string, repo: string, ws: string, record: string, req: MutationsRequest, options: RequestOptions, request: { readonly keepalive?: boolean } = {},
+): Promise<MutationsResult> {
+  return post(url, verboseQuery(`${recordBase(repo, ws, record)}/mutations`, options), req, MutationsRequestType, MutationsResultType, options, request);
 }
 
 /** Compact a record's history (drops the prior chain), returning the result of

@@ -56,7 +56,8 @@
  * - **A page reloaded while a Save's outcome is not known** — sent, or its
  *   answer lost. The key that request held is kept as the session's own no
  *   more, since the record may hold the row as the request left it, and
- *   nothing tells that from another write's.
+ *   nothing tells that from another write's. So is one of a Save that the
+ *   record can't tell of.
  * - **A row saved, removed, and put back by Undo under its key**, which
  *   another session's new row took once the removal was saved: the key was
  *   the row's own in the record, never one made for a row still to save.
@@ -76,7 +77,7 @@ import { madeFromKeys, nextIntegerKeys, pastKeys, randomKeys, type EntryKeys } f
 import { readBeforeSave } from "../landed.js";
 import { EditSession, type ConflictChoice, type EntryVersion } from "../session.js";
 import { fingerprint, type PrintRules } from "./explore.test-utils.js";
-import { Batch, ModelRecord, Row, numberEqual, rowsEqual, textEqual, type Answer, type BatchValue, type RowValue, type RowsValue } from "./record.test-utils.js";
+import { Batch, ModelPage, ModelRecord, Row, numberEqual, rowsEqual, textEqual, type Answer, type BatchValue, type RowValue, type RowsValue } from "./record.test-utils.js";
 import { ModelFault, type DraftShape } from "./world.test-utils.js";
 
 const DRAFT_TYPES: Readonly<Record<DraftShape, EastType>> = { fields: Editing.Types.Draft(Row), whole: Editing.Types.DraftField(Row) };
@@ -132,6 +133,8 @@ export class KeysClient {
     screen: { revision: string; rows: RowsValue };
     /** Its request on its way: the batch, and what answers it. */
     out: { readonly batch: BatchValue; readonly resolve: (answer: Answer) => void; readonly reject: (error: Error) => void } | undefined;
+    /** What its page tells the record of the Saves it sends, and what it can be told of them again. */
+    private readonly page: ModelPage;
     /** Each row its person made, by its tag, in the order they made them: the value they last put it at — `undefined` while they removed it, or took its making back. */
     readonly made = new Map<string, bigint | undefined>();
     /** The page was reloaded while a Save's outcome was not known, or its person was asked to choose: a choice may let a row go. */
@@ -171,6 +174,7 @@ export class KeysClient {
     constructor(readonly name: string, index: number, private readonly record: ModelRecord, private readonly shape: DraftShape,
         private readonly rule: KeyRule, private readonly inline: boolean, private readonly unseen: ReadonlySet<string>) {
         this.next = BigInt(100 * (index + 1));
+        this.page = new ModelPage(name, record);
         this.known = { revision: record.revision, asked: new Set(), landed: new Set() };
         this.screen = { revision: record.revision, rows: record.now };
         this.session = this.open();
@@ -206,6 +210,7 @@ export class KeysClient {
                 const batch = decodeBatch(bytes);
                 // A request sent again is the same request: what its person kept is what they kept as it first went.
                 if (!this.sent.has(batch.requestId)) { this.sent.set(batch.requestId, new Map(this.made)); this.requests++; }
+                this.page.takes(batch.requestId);
                 this.out = { batch, resolve, reject };
             }),
         });
@@ -467,9 +472,7 @@ export class KeysClient {
         const request = this.session.keptRequest;
         const version = <T extends { readonly draft: unknown }>(held: T): T => (held.draft === undefined ? held : { ...held, draft: decode(encode(held.draft)) });
         if (request !== undefined) this.unanswered.add(decodeBatch(request.payload).requestId);
-        // Read whole, the request is not sent again: the page judges each of its rows by the collection it has read
-        // afresh, and where that holds another row under a key the request added, its person is asked to choose.
-        if (request !== undefined && this.inline) this.unsure = true;
+        this.page.loaded(request === undefined ? undefined : decodeBatch(request.payload).requestId);
         this.out = undefined;
         this.session = this.open();
         this.session.restore(entries, false, false);
@@ -496,9 +499,9 @@ export class KeysClient {
         await settled();
     }
 
-    /** A write left with no answer, asked again. */
+    /** Retry, as its person presses it: a write left with no answer is asked again; one that the record could not tell of is looked for, and what is not in is saved. */
     async retry(): Promise<void> {
-        this.session.retry();
+        void this.session.apply();
         await settled();
     }
 
@@ -513,10 +516,13 @@ export class KeysClient {
         if (out === undefined) return undefined;
         this.out = undefined;
         const before = this.record.commits.length;
-        const answer = this.record.commit(out.batch, this.name);
-        // Sent again after no answer, and refused: the session cannot tell whether its first sending landed, and its
-        // person may be asked to choose over a row of it — a key the session made among them.
-        if (answer.type !== "applied" && this.unanswered.has(out.batch.requestId)) this.unsure = true;
+        const answer = this.page.sends(out.batch);
+        // Sent again after no answer, and refused, or one that the record can't tell of: the session cannot tell whether
+        // it landed, and its person may be asked to choose over a row of it — a key the session made among them.
+        if (answer.type === "unknown" || (answer.type !== "applied" && this.unanswered.has(out.batch.requestId))) this.unsure = true;
+        // The record may hold the rows of one it can't tell of, under the keys the session made for them.
+        if (answered && answer.type === "unknown") for (const change of out.batch.changes) this.mine.delete(change.id);
+        if (answered) this.page.hears();
         if (answered) out.resolve(answer);
         else { this.unanswered.add(out.batch.requestId); out.reject(new Error("No answer")); }
         await settled();
@@ -538,6 +544,7 @@ export class KeysClient {
     /** Its source hears of the record's revision now — and, read whole, its screen draws the collection it then holds. */
     see(): void {
         this.readAt(this.record.revision);
+        this.page.hears();
         if (this.inline) this.redraw();
     }
 
@@ -634,7 +641,7 @@ export interface KeysOptions {
     readonly acts?: number | undefined;
     /** The most requests each session's person starts: unbounded by default. */
     readonly sends?: number | undefined;
-    /** How many of the requests it took the record remembers: as many as e3 does, by default; 0 for a record that has forgotten every one. */
+    /** How many pages the record remembers, those that wrote last: as many as e3 does, by default; 1 for one that forgets a page as soon as another writes. */
     readonly remembers?: number | undefined;
 }
 
@@ -658,7 +665,7 @@ function partsOf(op: KeysOp): { readonly who: string; readonly name: string; rea
 }
 
 /** The operations that read or write the record itself: what one actor's must be ordered against another's. */
-const TOUCHES_RECORD: ReadonlySet<string> = new Set(["deliver", "deliverUnanswered", "see", "reload"]);
+const TOUCHES_RECORD: ReadonlySet<string> = new Set(["save", "retry", "deliver", "deliverUnanswered", "see", "reload"]);
 
 /**
  * Whether two operations may run in either order to the same end: those of different actors, unless each reads or
@@ -868,7 +875,9 @@ export class KeysWorld {
             if (session.pending !== client.drafted()) {
                 throw new ModelFault(`${client.name} says ${session.pending} pending, and holds ${client.drafted()} rows drafted away from what they began as`);
             }
-            if ((client.out !== undefined) !== (session.status === "applying")) {
+            // A Save that the record can't tell of is looked for with no request: the record is read, which is on its way.
+            const looks = session.status === "applying" && session.locked === false && (!textEqual(client.known.revision, this.record.revision) || client.reading);
+            if ((client.out !== undefined || looks) !== (session.status === "applying")) {
                 throw new ModelFault(`${client.name} ${client.out === undefined ? "has no request" : "has a request"} on its way, and says it is ${session.status}`);
             }
         }

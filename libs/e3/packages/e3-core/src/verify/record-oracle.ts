@@ -66,7 +66,6 @@ import { computeHash } from '../objects.js';
 import { mergeSummaryManifests, splicePrimaryManifest } from '../record-composite.js';
 import { PLAIN_SOURCE, readRecordState } from '../record-state.js';
 import {
-  RECORD_KEYS_REMEMBERED,
   recordCompact,
   recordHistory,
   recordMutate,
@@ -1074,7 +1073,7 @@ export interface RecordOracleFuzzConfig<K, V> {
   readonly rollbackProb?: number;
   /** Probability of running `repoGc({ minAge: 0 })` after a step (default `0.02`). */
   readonly gcProb?: number;
-  /** Probability of testing idempotency-key replay after a patch commit (default `0.08`). */
+  /** Probability that a patch is the program's, and sent again at once (default `0.08`). */
   readonly idempotentRetryProb?: number;
   /** Probability of injecting a stale-patch conflict and verifying zero state change (default `0.05`). */
   readonly staleConflictProb?: number;
@@ -1088,11 +1087,11 @@ export interface RecordOracleFuzzReport {
   readonly committedMutations: number;
   /** Count of stale-patch conflicts verified (with ref invariance asserted). */
   readonly conflictsVerified: number;
-  /** Count of immediate and delayed (`$idem.log`) idempotency replays verified. */
+  /** Count of requests sent again at once, and answered with their commits. */
   readonly idempotentHitsVerified: number;
-  /** Count of the program's late requests answered with their commits, the record remembering their keys. */
+  /** Count of the times that the program's last request was sent again later, and answered with its commit. */
   readonly lateRequestsAnswered: number;
-  /** Count of the program's late requests refused, the record having forgotten their keys. */
+  /** Count of the program's requests before its last that were sent again, and refused. */
   readonly lateRequestsRefused: number;
   /** Count of `$compact` operations executed (with history truncation & pre-compact rollback refusal asserted). */
   readonly compactions: number;
@@ -1115,16 +1114,16 @@ export interface RecordOracleFuzzReport {
 /**
  * Runs a deterministic randomized sequence of O(delta) multi-row patches
  * (including targeted segment-fence deletes on segments `0..N-1`), single-row
- * edits, stale conflicts (with ref-invariance verification), immediate &
- * delayed (`$idem.log`) idempotent retries, compactions (verifying history
+ * edits, stale conflicts (with ref-invariance verification), requests sent
+ * again at once and later, compactions (verifying history
  * truncation & pre-compact rollback refusal), reindexes (verifying
  * byte-identical index manifest invariance), rollbacks (always verified first),
  * and GC sweeps against a real deployed e3 record.
  *
  * Half of the patches are those of one program that names itself, each
  * following its last. After any operation it may send one of its requests
- * again as it was, however old: the record answers it with its commit while it
- * remembers its key, refuses it after, and changes nothing.
+ * again as it was, however old: the record answers the last with its commit,
+ * refuses any before it, and changes nothing.
  *
  * @param config - Fuzz workload configuration
  * @returns Aggregated verification report
@@ -1149,19 +1148,12 @@ export async function runRecordOracleFuzz<K, V>(
   let rollbackChain: Array<{ commitHash: string; snapshot: SortedMap<K, V> }> = [
     { commitHash: history0[0]!.hash, snapshot: new SortedMap<K, V>([...oracle], keyCmp) },
   ];
-  // Recent keyed mutations remembered for delayed (`$idem.log`) and post-compact replay verification
-  type SentPatch = { idempotencyKey: string; options: RecordMutateOptions; patchBytes: Uint8Array; commitHash: string };
-  let recentKeyed: SentPatch[] = [];
-  // The keys that the record remembers, oldest first
-  let rememberedKeys: string[] = [];
-  const isRemembered = (sent: SentPatch): boolean => rememberedKeys.includes(sent.idempotencyKey);
-
   // The program that names itself: all that it sent, and the last that landed.
   // It draws from a stream of its own, so a seed's operations are what they
   // are without it
   const program = 'oracle-program';
   const programRand = randomStream(config.seed ^ 0x2143);
-  let programSent: SentPatch[] = [];
+  const programSent: { key: string; options: RecordMutateOptions; patchBytes: Uint8Array }[] = [];
   let programLast: { commit: string; key: string } | null = null;
 
   const verifyEvery = config.verifyEvery ?? 50;
@@ -1229,18 +1221,6 @@ export async function runRecordOracleFuzz<K, V>(
         }
       }
       rollbackChain = [{ commitHash: res.commitHash, snapshot: new SortedMap<K, V>([...oracle], keyCmp) }];
-      // Compaction cuts pre-compact commits out of the chain, so every remembered
-      // idempotency key now answers with `$compact`'s commitHash (records.ts:2603-2621).
-      recentKeyed = recentKeyed.map((entry) => ({ ...entry, commitHash: res.commitHash }));
-      programSent = programSent.map((entry) => ({ ...entry, commitHash: res.commitHash }));
-      const saved = recentKeyed[recentKeyed.length - 1];
-      if (saved !== undefined && isRemembered(saved)) {
-        const replay = await mutate(config.patchMutation, [saved.patchBytes], saved.options);
-        if (replay.kind !== 'committed' || replay.commitHash !== res.commitHash) {
-          throw new Error(`op ${op}: post-$compact idempotency replay mismatch: expected=${res.commitHash}, got=${JSON.stringify(replay)}`);
-        }
-        idempotentHitsVerified++;
-      }
     } else if (roll < compactProb + reindexProb) {
       // Snapshot index manifests BEFORE reindex: a healthy record's reindex MUST be a byte-identical no-op!
       const preRef = await storage.datasets.read(repo, workspace, resolved.refPath);
@@ -1406,13 +1386,12 @@ export async function runRecordOracleFuzz<K, V>(
 
       const patch = patchOps.size === 0 ? variant('unchanged', null) : variant('patch', patchOps);
       const patchBytes = encodePatch(patch as never);
-      const useIdem = rand() < idemProb;
-      const byProgram = programRand() < 0.5;
-      const idempotencyKey = useIdem || byProgram ? `oracle-idem-${config.seed}-${op}` : undefined;
+      const again = rand() < idemProb;
+      const byProgram = programRand() < 0.5 || again;
+      const key = `oracle-${config.seed}-${op}`;
       const options: RecordMutateOptions = {
         actor: 'oracle:patch',
-        ...(idempotencyKey !== undefined && { idempotencyKey }),
-        ...(byProgram && { sender: { name: program, after: programLast?.commit ?? null } }),
+        ...(byProgram && { sender: { name: program, after: programLast?.commit ?? null, key } }),
       };
 
       const res = await mutate(config.patchMutation, [patchBytes], options);
@@ -1426,32 +1405,17 @@ export async function runRecordOracleFuzz<K, V>(
       committedMutations++;
       rollbackChain.push({ commitHash: res.commitHash, snapshot: new SortedMap<K, V>([...oracle], keyCmp) });
 
-      const sent = idempotencyKey === undefined ? null : { idempotencyKey, options, patchBytes, commitHash: res.commitHash };
-      if (sent !== null) rememberedKeys = [...rememberedKeys, sent.idempotencyKey].slice(-RECORD_KEYS_REMEMBERED);
-      if (sent !== null && byProgram) {
-        programSent.push(sent);
-        programLast = { commit: sent.commitHash, key: sent.idempotencyKey };
+      if (byProgram) {
+        programSent.push({ key, options, patchBytes });
+        programLast = { commit: res.commitHash, key };
       }
-
-      if (sent !== null && useIdem) {
-        // Immediate replay test (`$idem` slot)
+      if (again) {
+        // Sent again at once
         const replay = await mutate(config.patchMutation, [patchBytes], options);
         if (replay.kind !== 'committed' || replay.commitHash !== res.commitHash) {
-          throw new Error(`op ${op}: immediate idempotent replay mismatch: first=${res.commitHash}, replay=${JSON.stringify(replay)}`);
+          throw new Error(`op ${op}: a request sent again at once was not answered with its commit ${res.commitHash}: ${JSON.stringify(replay)}`);
         }
         idempotentHitsVerified++;
-        recentKeyed.push(sent);
-        if (recentKeyed.length > 6) recentKeyed = recentKeyed.slice(-6);
-      } else if (recentKeyed.length >= 2 && rand() < 0.06) {
-        // Delayed multi-commit replay test (`$idem.log` memory across intervening commits!)
-        const older = recentKeyed.find(isRemembered);
-        if (older !== undefined) {
-          const delayed = await mutate(config.patchMutation, [older.patchBytes], older.options);
-          if (delayed.kind !== 'committed' || delayed.commitHash !== older.commitHash) {
-            throw new Error(`op ${op}: delayed $idem.log replay mismatch: expected=${older.commitHash}, got=${JSON.stringify(delayed)}`);
-          }
-          idempotentHitsVerified++;
-        }
       }
     }
 
@@ -1461,15 +1425,15 @@ export async function runRecordOracleFuzz<K, V>(
       if (last?.commit !== programLast.commit || last.key !== programLast.key) {
         throw new Error(`op ${op}: the program's last request is ${programLast.key} as ${programLast.commit}, and the record names ${JSON.stringify(last)}`);
       }
-      const late = programSent[Math.floor(programRand() * programSent.length)]!;
+      const late = programRand() < 0.5 ? programSent[programSent.length - 1]! : programSent[Math.floor(programRand() * programSent.length)]!;
       const before = await storage.datasets.readVersioned(repo, workspace, resolved.refPath);
       const answer = await mutate(config.patchMutation, [late.patchBytes], late.options).catch((err: unknown) => {
         if (err instanceof RecordSenderError) return err;
         throw err;
       });
-      if (isRemembered(late)) {
-        if (answer instanceof RecordSenderError || answer.kind !== 'committed' || answer.commitHash !== late.commitHash) {
-          throw new Error(`op ${op}: a late request that the record remembers was not answered with its commit ${late.commitHash}: ${JSON.stringify(answer)}`);
+      if (late.key === programLast.key) {
+        if (answer instanceof RecordSenderError || answer.kind !== 'committed' || answer.commitHash !== programLast.commit) {
+          throw new Error(`op ${op}: the program's last request was not answered with its commit ${programLast.commit}: ${JSON.stringify(answer)}`);
         }
         lateRequestsAnswered++;
       } else {

@@ -22,6 +22,7 @@
  */
 
 import { compareFor, SortedMap, SortedSet, StringType } from '@elaraai/east';
+import { judged, pagesOf, settled, type Asked, type Pages } from '../record-pages.js';
 
 const compareStrings = compareFor(StringType);
 const UTF8_ENCODER = new TextEncoder();
@@ -1299,16 +1300,27 @@ export interface RecordCommitGcModelOptions {
    */
   readonly touchOnRestore?: boolean;
   /**
-   * When `false` (default), `$compact` carries forward `$idem` keys (matching
-   * production `records.ts`). When `true`, simulates dropping `$idem` during
-   * `$compact` so a concurrent duplicate-key client can double-apply `'K1'`.
+   * When `false` (default), `$compact` carries forward the ref's `$pages` slot
+   * (matching production `records.ts`). When `true`, simulates dropping the
+   * slot during `$compact`, so the record no longer knows a page's Save that it
+   * took: another sending of it can double-apply it
+   * ({@link RecordCommitGcModelOptions.begunBeforePages}), or its page is told
+   * that it is not known.
    */
-  readonly dropIdemOnCompact?: boolean;
+  readonly dropPagesOnCompact?: boolean;
+  /**
+   * When `false` (default), the record's beginning has a name. When `true`, the
+   * record was begun before its ref remembered pages, and its beginning has the
+   * empty name, which is how a ref without the slot is read too.
+   */
+  readonly begunBeforePages?: boolean;
   /** Maximum states allowed (default 100,000). */
   readonly maxStates?: number;
 }
 
 type WriterPhase = 'idle' | 'read' | 'wrote_obj' | 'done';
+/** What a page was told became of its Save: it is in, it never will be, or it is not known. Null until it is told. */
+type SaveTold = Exclude<ReturnType<typeof judged>, 'new'> | null;
 type RestorePhase = 'idle' | 'touched' | 'done';
 type CompactPhase = 'idle' | 'done';
 
@@ -1318,18 +1330,20 @@ interface RecordGcModelState extends SweptStoreState {
   readonly refObj: number;
   /** Monotonic ref revision counter for CAS. */
   readonly rev: number;
-  /** Committed idempotency keys remembered on the ref (`$idem`). */
-  readonly idemKeys: readonly string[];
-  /** Count of times key `'K1'` actually mutated the logical record value. */
-  readonly k1AppliedCount: number;
-  /** Writer 1 (keyed `'K1'` — may hit ambiguous timeout and retry). */
-  readonly w1Phase: WriterPhase;
+  /** What the ref remembers of pages (`$pages`). */
+  readonly pages: Pages;
+  /** Count of times the page's Save actually mutated the logical record value. */
+  readonly saveAppliedCount: number;
+  /** Writer 1 (Save 1 of a page — its answer may be lost, and its page then asks what became of it). */
+  readonly w1Phase: WriterPhase | 'asks';
   readonly w1BaseRev: number;
-  readonly w1RetriesLeft: number;
-  /** Concurrent duplicate-key client submitting the exact same key `'K1'`. */
+  readonly w1AnswersToLose: number;
+  readonly w1Told: SaveTold;
+  /** Concurrent second sending of the exact same Save. */
   readonly w1DupPhase: WriterPhase;
   readonly w1DupBaseRev: number;
-  /** Independent unkeyed writer 2. */
+  readonly w1DupTold: SaveTold;
+  /** Independent writer 2, which is no page. */
   readonly w2Phase: WriterPhase;
   readonly w2BaseRev: number;
   /** Compaction operation (`$compact`). */
@@ -1342,33 +1356,50 @@ interface RecordGcModelState extends SweptStoreState {
 }
 
 /**
- * Exhaustive formal model of record CAS mutation, concurrent duplicate-key
- * idempotency under ambiguous retries, `$compact`, `$restore` over 2-level
- * `(manifest -> segment)` graphs, and honest two-sweep retention-window GC
- * (`gc.ts:849-880`).
+ * Exhaustive formal model of record CAS mutation, a page's Save sent twice at
+ * once and asked about where its answer is lost, `$compact`, `$restore` over
+ * 2-level `(manifest -> segment)` graphs, and honest two-sweep retention-window
+ * GC (`gc.ts:849-880`).
  *
- * @param options - Configure `touchOnRestore` and `dropIdemOnCompact` negative controls
+ * What the ref remembers of pages, and what it says of a Save by that, is
+ * production's own rule (`record-pages.ts`). A page that asks has its Save
+ * written down as not in where the record has not seen it (`closedRef`), which
+ * lands only over the ref it read, as every write of it does.
+ *
+ * @param options - Configure `touchOnRestore` and `dropPagesOnCompact` negative controls
  * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
  */
 export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): ModelSpec<RecordGcModelState, string> {
   const touchOnRestore = options.touchOnRestore ?? true;
-  const dropIdemOnCompact = options.dropIdemOnCompact ?? false;
+  const dropPagesOnCompact = options.dropPagesOnCompact ?? false;
+  const begunBeforePages = options.begunBeforePages ?? false;
 
   const segOf = (manifestId: number): number => manifestId + 10;
+
+  const begun = begunBeforePages ? '' : 'begun';
+  /** The page's Save 1, as each sending of it names it, and the page's question. */
+  const save: Asked = { page: 'page', first: 1n, last: 1n, since: { begun, count: 0n } };
+  /** What the record says of the Save, and null where it has not seen it. */
+  const said = (s: RecordGcModelState): SaveTold => {
+    const now = judged(s.pages, save, save.last);
+    return now === 'new' ? null : now;
+  };
 
   const initial: RecordGcModelState = {
     refObj: 0,
     rev: 0,
-    idemKeys: [],
-    k1AppliedCount: 0,
+    pages: { ...pagesOf(undefined), begun },
+    saveAppliedCount: 0,
     objects: [0, 10],
     freshInRun: [],
     notes: {},
     w1Phase: 'idle',
     w1BaseRev: -1,
-    w1RetriesLeft: 1,
+    w1AnswersToLose: 1,
+    w1Told: null,
     w1DupPhase: 'idle',
     w1DupBaseRev: -1,
+    w1DupTold: null,
     w2Phase: 'idle',
     w2BaseRev: -1,
     compactPhase: 'idle',
@@ -1395,23 +1426,24 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
     || s.restorePhase === 'touched';
 
   return {
-    name: `record-commit-gc(touchOnRestore=${String(touchOnRestore)},dropIdemOnCompact=${String(dropIdemOnCompact)})`,
+    name: `record-commit-gc(touchOnRestore=${String(touchOnRestore)},dropPagesOnCompact=${String(dropPagesOnCompact)},begunBeforePages=${String(begunBeforePages)})`,
     initial: [initial],
     maxStates: options.maxStates ?? 100_000,
     stateKey: (s) => [
-      s.refObj, s.rev, s.idemKeys.join('.'), s.k1AppliedCount, sweptStoreKey(s),
-      s.w1Phase, s.w1BaseRev, s.w1RetriesLeft,
-      s.w1DupPhase, s.w1DupBaseRev,
+      s.refObj, s.rev, canonicalStateKey(s.pages), s.saveAppliedCount, sweptStoreKey(s),
+      s.w1Phase, s.w1BaseRev, s.w1AnswersToLose, s.w1Told,
+      s.w1DupPhase, s.w1DupBaseRev, s.w1DupTold,
       s.w2Phase, s.w2BaseRev,
       s.compactPhase, s.restorePhase, s.restoreBaseRev, s.postSweepsLeft,
     ].join('|'),
     actions: (s) => {
       const steps: ModelStep<RecordGcModelState, string>[] = [];
 
-      // Writer 1 (keyed 'K1' with ambiguous-write retry)
+      // Writer 1 (the page's Save, whose page asks where its answer is lost)
       if (s.w1Phase === 'idle') {
-        if (s.idemKeys.includes('K1')) {
-          steps.push({ action: 'w1:idem-hit', next: { ...s, w1Phase: 'done', w1BaseRev: -1, w1RetriesLeft: 0 }, fairness: ['w1'] });
+        const told = said(s);
+        if (told !== null) {
+          steps.push({ action: `w1:told(${told})`, next: { ...s, w1Phase: 'done', w1BaseRev: -1, w1AnswersToLose: 0, w1Told: told }, fairness: ['w1'] });
         } else {
           steps.push({ action: 'w1:read', next: { ...s, w1Phase: 'read', w1BaseRev: s.rev }, fairness: ['w1'] });
         }
@@ -1423,29 +1455,41 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
             ...s,
             refObj: 1,
             rev: s.rev + 1,
-            idemKeys: [...new Set([...s.idemKeys, 'K1'])].sort(compareStrings),
-            k1AppliedCount: s.k1AppliedCount + 1,
+            pages: settled(s.pages, save, true),
+            saveAppliedCount: s.saveAppliedCount + 1,
             w1Phase: 'done',
             w1BaseRev: -1,
-            w1RetriesLeft: 0,
+            w1AnswersToLose: 0,
+            w1Told: 'in',
           };
           steps.push({ action: 'w1:cas-commit', next: committed, fairness: ['w1'] });
-          if (s.w1RetriesLeft > 0) {
-            steps.push({
-              action: 'w1:ambiguous-timeout-retry',
-              next: { ...committed, w1Phase: 'idle', w1RetriesLeft: s.w1RetriesLeft - 1 },
-              fairness: ['w1'],
-            });
+          if (s.w1AnswersToLose > 0) {
+            steps.push({ action: 'w1:cas-commit-unanswered', next: { ...committed, w1Phase: 'asks', w1Told: null }, fairness: ['w1'] });
           }
         } else {
           steps.push({ action: 'w1:cas-conflict-retry', next: { ...s, w1Phase: 'idle', w1BaseRev: -1 }, fairness: ['w1'] });
         }
+        if (s.w1AnswersToLose > 0) {
+          steps.push({ action: 'w1:stopped-unanswered', next: { ...s, w1Phase: 'asks', w1BaseRev: -1, w1AnswersToLose: 0 }, fairness: ['w1'] });
+        }
+      } else if (s.w1Phase === 'asks') {
+        const told = said(s);
+        if (told !== null) {
+          steps.push({ action: `w1:asks-told(${told})`, next: { ...s, w1Phase: 'done', w1Told: told }, fairness: ['w1'] });
+        } else {
+          steps.push({
+            action: 'w1:asks-closes',
+            next: { ...s, rev: s.rev + 1, pages: settled(s.pages, save, false), w1Phase: 'done', w1Told: 'missing' },
+            fairness: ['w1'],
+          });
+        }
       }
 
-      // Concurrent duplicate-key client w1Dup submitting the exact same key 'K1'
+      // Concurrent second sending w1Dup of the exact same Save
       if (s.w1DupPhase === 'idle') {
-        if (s.idemKeys.includes('K1')) {
-          steps.push({ action: 'w1Dup:idem-hit', next: { ...s, w1DupPhase: 'done', w1DupBaseRev: -1 }, fairness: ['w1Dup'] });
+        const told = said(s);
+        if (told !== null) {
+          steps.push({ action: `w1Dup:told(${told})`, next: { ...s, w1DupPhase: 'done', w1DupBaseRev: -1, w1DupTold: told }, fairness: ['w1Dup'] });
         } else {
           steps.push({ action: 'w1Dup:read', next: { ...s, w1DupPhase: 'read', w1DupBaseRev: s.rev }, fairness: ['w1Dup'] });
         }
@@ -1459,10 +1503,11 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
               ...s,
               refObj: 1,
               rev: s.rev + 1,
-              idemKeys: [...new Set([...s.idemKeys, 'K1'])].sort(compareStrings),
-              k1AppliedCount: s.k1AppliedCount + 1,
+              pages: settled(s.pages, save, true),
+              saveAppliedCount: s.saveAppliedCount + 1,
               w1DupPhase: 'done',
               w1DupBaseRev: -1,
+              w1DupTold: 'in',
             },
             fairness: ['w1Dup'],
           });
@@ -1471,7 +1516,7 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
         }
       }
 
-      // Independent unkeyed writer 2 (carries forward $idem slots on ref)
+      // Independent writer 2, no page (carries forward the $pages slot on ref)
       if (s.w2Phase === 'idle') {
         steps.push({ action: 'w2:read', next: { ...s, w2Phase: 'read', w2BaseRev: s.rev }, fairness: ['w2'] });
       } else if (s.w2Phase === 'read') {
@@ -1491,11 +1536,11 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
       // $compact once at least one non-genesis write has landed
       if (s.compactPhase === 'idle' && s.rev > 0) {
         steps.push({
-          action: dropIdemOnCompact ? 'compact:drop-idem' : 'compact:commit',
+          action: dropPagesOnCompact ? 'compact:drop-pages' : 'compact:commit',
           next: {
             ...s,
             rev: s.rev + 1,
-            idemKeys: dropIdemOnCompact ? [] : s.idemKeys,
+            pages: dropPagesOnCompact ? pagesOf(undefined) : s.pages,
             compactPhase: 'done',
           },
           fairness: ['compact'],
@@ -1580,9 +1625,20 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
       },
       {
         name: 'idempotency-at-most-once',
-        check: (s) => s.k1AppliedCount <= 1
+        check: (s) => s.saveAppliedCount <= 1
           ? true
-          : `keyed mutation 'K1' applied ${s.k1AppliedCount} times across concurrent clients/retries`,
+          : `the page's Save applied ${s.saveAppliedCount} times across concurrent sendings`,
+      },
+      {
+        name: 'a-page-is-told-what-became-of-its-save',
+        check: (s) => {
+          for (const told of [s.w1Told, s.w1DupTold]) {
+            // No page has been dropped here, nor the record begun anew
+            if (told === 'unknown') return 'the page was told that its Save is not known, by a record that had no cause to forget it';
+            if (told !== null && (told === 'in') !== (s.saveAppliedCount > 0)) return `the page was told that its Save is ${told}, which was applied ${s.saveAppliedCount} times`;
+          }
+          return true;
+        },
       },
     ],
     liveness: [

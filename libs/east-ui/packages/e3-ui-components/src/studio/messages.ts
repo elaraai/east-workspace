@@ -22,16 +22,19 @@
  */
 
 import { createContext, createElement, useContext, useMemo, type ReactNode } from "react";
+import type { WriteWords } from "../shared/write-words.js";
 import { studioMessages } from "./messages-en.js";
 
 /**
- * The Studio's message table.
+ * The Studio's message table, with what its popovers say of their own writes ({@link WriteWords}).
  *
  * @remarks
  * Numbers — `span`, `px`, the counts, a version's number — arrive already
  * formatted for the locale; `np`, `nt` and `n` are the raw counts, for plurals.
  */
-export interface StudioMessages {
+export interface StudioMessages extends WriteWords {
+    /** The publish popover, where whether the page was published can't be known. */
+    publishUnknown: () => string;
     /** The builder toolbar's status: never published. */
     statusDraft: () => string;
     /** Published, its draft its live layout. */
@@ -888,6 +891,8 @@ export interface StudioMessages {
     alertTooMany: (p: { count: string; limit: string }) => string;
     /** A Save another write overtook — `Region over 100 changed since you opened it — last changed by ana`; `why` is the record's words. */
     alertConflict: (p: { name: string; why: string }) => string;
+    /** An alert's Save, or its Delete, of which it can't be known whether it is in. */
+    alertUnknown: () => string;
     /** A visual its alert cannot be set on: a well to fill, a field its source lacks. */
     alertCannot: () => string;
     /** Where an alert stands, as a list says it — `Firing since 14:00`, `Paused`, `Watching`, `Visual removed`. */

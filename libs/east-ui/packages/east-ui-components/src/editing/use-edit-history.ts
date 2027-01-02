@@ -30,7 +30,7 @@ import { bindingOf, gateOf, historyKeyOf, keptHistory, keptSession, sessionKeyOf
 import { keepDrafts, keptDraftsKey } from "./keep.js";
 import { useEditingScope } from "./scope.js";
 import { EditSession, keyReader, type ConflictRange, type ConflictTogether, type EditSessionBinding, type EntryVersion } from "./session.js";
-import { readsOf, settledCollection, settledRevision, type EditingValue } from "./use-edit-session.js";
+import { readsOf, reasonOf, settledCollection, settledRevision, type EditingValue, type SettledRead } from "./use-edit-session.js";
 
 /**
  * A keyed source read a window at a time, as a history's session reads it
@@ -180,7 +180,7 @@ type Base = Parameters<EditSession<unknown>["observeBase"]>[0];
 interface Observed {
     readonly bases: ReadonlyMap<string, Base>;
     readonly reads: ReadonlyMap<string, ReadonlyMap<string, option<unknown>>>;
-    readonly settled: ReadonlyMap<string, { readonly value: unknown }>;
+    readonly settled: ReadonlyMap<string, SettledRead>;
 }
 
 /** An entry the session holds no version of: absent, nowhere. */
@@ -321,7 +321,7 @@ export function useEditHistory<W>(
     const read = useCallback((): Observed => {
         const bases = new Map<string, Base>();
         const reads = new Map<string, Map<string, option<unknown>>>();
-        const settled = new Map<string, { readonly value: unknown }>();
+        const settled = new Map<string, SettledRead>();
         for (const part of parts) {
             part.session.recheck(part.binding.ready, part.binding.ready?.(part.session.entries));
             if (part.paged !== undefined) {
@@ -353,7 +353,7 @@ export function useEditHistory<W>(
                 bases.set(part.key, variant("revision", revision.value) as Base);
                 reads.set(part.key, got);
                 // Where its host says it has read the source's state since the Save being read back was answered.
-                const followed = settledRevision(part.paged.followed, session.status === "reconciling", revision.value);
+                const followed = settledRevision(part.paged.followed, session.awaitsRead, revision.value);
                 if (followed !== undefined) settled.set(part.key, followed);
                 continue;
             }
@@ -366,7 +366,7 @@ export function useEditHistory<W>(
             }
             bases.set(part.key, variant("snapshot", held) as Base);
             // What the source holds now, where its host says: what a Save of it is taken as read back at.
-            const now = settledCollection(part.editing.sourceId, part.session.status === "reconciling", part.decodeSnapshot);
+            const now = settledCollection(part.editing.sourceId, part.session.awaitsRead, part.decodeSnapshot);
             if (now !== undefined) settled.set(part.key, now);
         }
         return { bases, reads, settled };
@@ -376,10 +376,10 @@ export function useEditHistory<W>(
     const { result } = useTrackedEvaluation(read);
     const observed = result.ok ? result.value : undefined;
     useLayoutEffect(() => {
-        // A read that throws keeps each session confirming, saying why (#853).
-        const reason = result.ok ? undefined : result.error instanceof Error ? result.error.message : String(result.error);
+        // A read that throws keeps each session confirming, saying why (#853); a host's no to one source, that one's alone.
+        const reason = result.ok ? undefined : reasonOf(result.error);
         for (const part of parts) {
-            part.session.confirmFailed(reason);
+            part.session.confirmFailed(reason ?? observed?.settled.get(part.key)?.failed);
             const base = observed?.bases.get(part.key);
             if (base === undefined) continue;
             // A keyed snapshot confirms a commit by the commit's own entries (#1185); a

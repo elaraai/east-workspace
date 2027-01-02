@@ -25,8 +25,10 @@
 /**
  * A source's whole collection as its host holds it now, once the host has
  * read it since the source last answered a Save of this page's: its bytes, at
- * the type an editing session's snapshot of it has. `undefined` until then. A
- * tracked read: what reads it is run again as the answer changes.
+ * the type an editing session's snapshot of it has. `undefined` until then,
+ * and while the source's own no to the host stands, it throws that no, in the
+ * source's words. A tracked read: what reads it is run again as the answer
+ * changes.
  */
 export type SettledSource = () => Uint8Array | undefined;
 

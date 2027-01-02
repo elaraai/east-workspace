@@ -20,8 +20,9 @@
  * be restored, says so ({@link useDraftsKeeping}). The history is not kept:
  * it starts at the restored drafts, as after any carry-over. Whether an
  * optimiser's result among them waited for a person's Save is kept beside them,
- * and whether they stood where Undo or Redo had left them, so no automatic Save
- * sends restored drafts that waited for a person's (`autosave.ts`). So are the
+ * whether they stood where Undo or Redo had left them, and whether a Save of them
+ * was refused, so no automatic Save sends restored drafts that waited for a
+ * person's (`autosave.ts`). So are the
  * keys the session made for the new entries among them (`EditSession.ownKeys`,
  * keys.ts): a new entry whose key another write takes while the page is away
  * is given another, as it would have been before the reload. So are the moves
@@ -204,7 +205,7 @@ interface Beside {
 const besides = new WeakMap<object, Beside>();
 
 /** The names the drafts keep their own beside them under: a host's value takes none of them. */
-const DRAFTS_OWN = new Set(["held", "stepped", "made", "moved", "request"]);
+const DRAFTS_OWN = new Set(["held", "stepped", "refused", "made", "moved", "request"]);
 
 /**
  * A value a host keeps beside a session's drafts through a reload, under a name
@@ -295,6 +296,8 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
     const waiting = kept(`${key}:held`, keptFlag, { where: "tab" });
     // And whether they stood where Undo or Redo had left them, which no automatic Save sends either.
     const stepped = kept(`${key}:stepped`, keptFlag, { where: "tab" });
+    // Or whether a Save of them was refused, which none sends again by itself.
+    const refused = kept(`${key}:refused`, keptFlag, { where: "tab" });
     // And the keys the session made for the new entries among them: its own to make again where another write takes one.
     const made = kept(`${key}:made`, keptBytes, { where: "tab" });
     // And the moves they hold: an entry that stands under another id than its source holds it under is that entry still.
@@ -362,7 +365,7 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
         try {
             const value = decodeDrafts(stored);
             if (!sameType(value.entryType, types.entryType) || !sameType(value.draftType, types.draftType) || !sameType(value.wireType, types.wireType)) lost = "schema";
-            else if (session.restore(value.entries.map(entryOf), waiting.read() === true, stepped.read() === true)) {
+            else if (session.restore(value.entries.map(entryOf), waiting.read() === true, stepped.read() === true ? "stepped" : refused.read() === true && "refused")) {
                 beside.restored = true;
                 // The keys it made, where the tab kept any: bytes that do not read leave the drafts restored, their new
                 // entries under keys the session no longer knows as its own — a conflict to choose where one is taken.
@@ -388,6 +391,7 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
             handle.remove();
             waiting.remove();
             stepped.remove();
+            refused.remove();
             made.remove();
             moves.remove();
             asking.remove();
@@ -397,6 +401,7 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
     } else {
         waiting.remove();
         stepped.remove();
+        refused.remove();
         made.remove();
         moves.remove();
     }
@@ -450,9 +455,9 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
         // Kept with the drafts, and gone with them: a person's Save, or an Undo of the result, ends the wait with no draft moving.
         if (entries.length > 0 && session.autosaveHeld) waiting.write(true);
         else waiting.remove();
-        // A step back, too: a person's Save of it, a Redo back to where the last change left the steps, or the next change ends it.
-        if (entries.length > 0 && session.autosaveStepped) stepped.write(true);
-        else stepped.remove();
+        // A step back, too, and a Save that was refused: a person's Save, a Redo back to where the last change left the steps, or the next change ends it.
+        const wait = entries.length > 0 && session.autosaveWaits;
+        for (const [why, flag] of [["stepped", stepped], ["refused", refused]] as const) { if (wait === why) flag.write(true); else flag.remove(); }
         if (last !== undefined && sameEntries(last, entries)) {
             if (unasked !== undefined) setKeeping(session, { state: "unkept", reason: unasked });
             return;

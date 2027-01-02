@@ -674,19 +674,61 @@ requests; this file is the record of behaviour. Changes land under
   made one from the package's initial value: one the deployed package declares
   and the workspace has no ref for. `--schema=reset` makes it anew.
 - **A program that sends a record one request after another can have each
-  applied once, however late it is sent again** (#2143). A record remembers its
-  last sixteen requests with a key (`idempotencyKey`), so one sent again after
-  sixteen others was applied again. `recordMutate` (`@elaraai/e3-core`) takes
-  `sender: { name, after }`: who sends, and the commit of its own request that
-  this one follows, `null` for its first. A request that does not follow the
-  last one the record took from that name applies nothing and throws
+  applied once, however late it is sent again** (#2143). `recordMutate`
+  (`@elaraai/e3-core`) takes `sender: { name, after, key }`: who sends, the
+  commit of its own request that this one follows (`null` for its first), and
+  this request's own key. Sent again, its last request is answered with its
+  commit, whatever others wrote since. Any other that does not follow the last
+  one the record took from that name applies nothing and throws
   `RecordSenderError`. `recordSenders` gives the last request of each name, its
   commit and its key, which a program that was stopped asks before it goes on:
   the e3 skill's guide to driving e3 from code has the lines, and how a mutation
-  does the same by itself, over HTTP too. A request that gives no name is
-  answered as it was, and a Save reads and writes as often. *Wire:* none to
-  migrate; a record's ref gains one reserved slot for each name
+  does the same by itself, over HTTP too. A Save reads and writes as often.
+  *Wire:* none to migrate; a record's ref gains one reserved slot for each name
   (`$sender.<name>`), kept until the record is begun anew.
+- **A page's Saves of one record land once, in the order they were made**
+  (#2176, #2168). Two Saves could overtake each other and leave the older
+  value, and one sent again after sixteen others was applied twice. A page now
+  sends one request at a time, numbers its Saves, and asks the record what
+  became of one that got no answer.
+  - **Deploy again, and load open pages again.** Until then a Save from an open
+    page is refused: "This page is out of date. Load it again, then save."
+  - **A program that gave `idempotencyKey`** gives `sender: { name, after, key }`
+    instead (above). `idempotencyKey`, `RECORD_KEYS_REMEMBERED` and the
+    `Idempotency-Key` header are gone: a request that names no sender is sent
+    once, and is not protected where it is sent again.
+  - **A UI that matches on a mutation's outcome, or on its `error`,** meets two
+    more cases: `not_saved`, with why (`no_connection`, `no_reason`,
+    `others_first`, `page_left`, `server_failed`, `signed_out`), and `unknown`,
+    where nobody can tell whether the Save is in. The case `transport` is gone:
+    what it told of is one of these two now, or `invalid`, where the server
+    itself refused the Save. A page's Save that others beat at every try was a
+    `conflict` that named nothing, and is `not_saved` with `others_first`.
+  - **The browser's Back from another page loads this one again.** Its drafts are
+    kept, as after any reload; the steps of Undo are not.
+  - **A host that switches over `recordMutate`'s answer** meets three kinds
+    more in its type, `not_saved`, `unknown` and `cut`. Only a page's numbered
+    Save (`from`) is answered so.
+  - **A host that mounts the record routes** names the largest request body it
+    takes, `maxRequestBytes`, which a page's requests of several Saves stay
+    under. Unset, it is this server's own, 64 MiB. The handler
+    `callMutationSync` is now `callMutationsSync`, which takes several. **One
+    that lets a caller make only some mutations** reads their names from the
+    body (`saves`): the address names none any more.
+  - **A program that sends a mutation over HTTP by itself** posts it to
+    `…/records/:rec/mutations`, and names it in the body: `…/mutations/:mut`
+    takes none any more. `post` of `@elaraai/e3-api-client` has lost its
+    `extraHeaders`, so `request` comes right after `options`.
+
+  *Wire:* the outcome's type is package-borne, so packages are exported again.
+  A record's ref gains one reserved slot (`$pages`) and loses `$idem`,
+  `$idem.commit` and `$idem.log` at its next write: no upgrade step. Over HTTP,
+  `POST …/records/:rec/mutations` takes a page's Saves, and a workspace's status
+  gains `records`.
+- **An open "Delete …?" never becomes another page's or query's** (#2176).
+  Where somebody else deleted the one it was asked about, it moved to the card
+  that took its place, and a press deleted that page, a live one too. It closes
+  now, also where its card only moves.
 - `STOCK_PLATFORMS_BY_RUNNER.east_c` lists `east-c-datascience`, and rack
   routing sends a runner listing it to the new `c-datascience` tier.
 - The export's check of an imported function's platform calls knows which of

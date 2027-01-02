@@ -653,6 +653,57 @@ test("turned on over a session, changes are saved a pause after the last, one re
     autosave.dispose();
 });
 
+const TEN_MINUTES = 600_000;
+const notSaved = (why: "no_connection" | "no_reason" | "others_first" | "page_left" | "server_failed" | "signed_out"): Answer => variant("not_saved", variant(why, null));
+
+test.each(["no_connection", "no_reason", "signed_out"] as const)("an automatic Save that is not in for want of a way to send it, or of a reason (%s), is tried again by itself, until it is turned off", async (why) => {
+    const { session, sent, answer } = saving();
+    const { clock, advance } = testClock();
+    const autosave = createAutosave(session, clock);
+    autosave.enable(true);
+    setQty(session, "J1", cut, 5n);
+    advance(AUTOSAVE_PAUSE_MS);
+    await answer(notSaved(why));
+    expect([session.status, session.why, session.triesAgain, session.pending, sent.length]).toEqual(["notSaved", why, true, 1, 1]);
+    advance(60_000);
+    expect([batches(sent), sent[1]!.requestId === sent[0]!.requestId]).toEqual([[["J1"], ["J1"]], false]);
+    await answer(notSaved(why));
+    autosave.enable(false);
+    advance(TEN_MINUTES);
+    expect([session.status, sent.length]).toEqual(["notSaved", 2]);
+    autosave.dispose();
+});
+
+test.each([
+    ["the record refused it", variant("rejected", [{ entry: "J1", row: none, field: none, message: "At most 4" }])], ["others were first at every try", notSaved("others_first")],
+    ["the server failed", notSaved("server_failed")], ["the page was left before it was sent", notSaved("page_left")], ["it is not known", variant("unknown", null)],
+] as [string, Answer][])("an automatic Save that is not in otherwise is not sent again by itself, whatever others write meanwhile: %s; it goes with the next change, or with its person's Retry", async (_how, end) => {
+    const { session, sent, answer } = saving();
+    const { clock, advance } = testClock();
+    const autosave = createAutosave(session, clock);
+    autosave.enable(true);
+    setQty(session, "J1", cut, 5n);
+    advance(AUTOSAVE_PAUSE_MS);
+    await answer(end);
+    advance(TEN_MINUTES);
+    // Another's write of another entry, and then one of another part of this one
+    for (const [revision, now] of [["r2", cut], ["r3", { ...cut, task: "Panel cutting, red" }]] as const) {
+        const base = variant("revision", revision);
+        session.reconcile(base, () => some(now), { value: revision });
+        session.observeBase(base); session.merge(base, () => some(now));
+        advance(TEN_MINUTES);
+        expect([sent.length, session.pending, session.triesAgain, session.canAutosave], revision).toEqual([1, 1, false, false]);
+        // Nobody stepped back: Save's tooltip, which reads this, names no Undo.
+        expect([session.autosaveWaits, session.autosaveStepped], revision).toEqual(["refused", false]);
+    }
+    setQty(session, "J2", band, 8n);
+    advance(TEN_MINUTES);
+    // Not known, it is its person's to look for first: their Retry sends what is not in
+    if (end.type === "unknown") { expect(sent).toHaveLength(1); void session.apply(); }
+    expect(batches(sent)).toEqual([["J1"], ["J1", "J2"]]);
+    autosave.dispose();
+});
+
 test("turned on over a session, an optimiser's result is never sent by itself: what was changed before it goes, and after a person's Save the timer carries on", async () => {
     const { session, sent, answer } = saving();
     const { clock, advance } = testClock();

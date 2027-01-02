@@ -23,7 +23,7 @@ const given = (source: string, delivery = A): [string, string][] => [
   [loadSourceSlot(source), delivery], [loadCommitSlot(source), 'c'.repeat(64)], [loadFeedSlot(source), 'feed'],
   [loadAsOfSlot(source), '2026-01-01T00:00:00.000'], [loadExecutionSlot(source), 'execution'], [loadIdSlot(source), 'load'],
 ];
-const others: [string, string][] = [['.records.orders', B], ['$schema', 'one,two'], ['$idem', 'key']];
+const others: [string, string][] = [['.records.orders', B], ['$schema', 'one,two'], ['$pages', 'pages']];
 
 describe('loadSlotOf', () => {
   it('names the source and field of each slot, and no other slot\'s', () => {

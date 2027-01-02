@@ -14,16 +14,23 @@
  */
 
 import { none, some, variant } from '@elaraai/east';
-import { recordMutate, recordHistory, recordDescribe, recordCompact, DatasetNotFoundError } from '@elaraai/e3-core/portable';
+import {
+  withSharedWorkspaceLock, recordAsked, recordMutate, recordHistory, recordDescribe, recordCompact, DatasetNotFoundError, MUTATION_BUDGET_HEADROOM_MS,
+} from '@elaraai/e3-core/portable';
 import type { StorageBackend, TaskRunner, MutationOutcome } from '@elaraai/e3-core/portable';
+import { RECORD_PAGE_WAIT_MS } from '@elaraai/e3-types';
 import { sendSuccess, sendError } from '../beast2.js';
 import { errorToVariant, sendRouteError } from '../errors.js';
 import {
   MutationResultType,
+  MutationsResultType,
+  type MutationsRequest,
+  type MutationsResult,
+  type RecordHeard,
+  type SaveOutcome,
   RecordHistoryResultType,
   RecordSignatureType,
   type MutationResult,
-  type MutationCallRequest,
   type ExecuteLimits,
 } from '../types.js';
 
@@ -34,13 +41,6 @@ const DEFAULT_LIMITS = { timeoutMs: 60_000, maxLogBytes: 64 * 1024 };
 const MAX_TIMEOUT_MS = 10 * 60_000;
 const MAX_LOG_BYTES = 256 * 1024;
 
-/** Wall-clock reserved (ms) below a caller's budget for a mutation or a
- *  compaction, for the final, non-preemptible commit write + response encode.
- *  Best-effort: a very large remote state write can still overrun, so the
- *  budget is a strong-but-not-hard bound on a typed terminal. Must stay below
- *  the smallest supported budget. */
-const MUTATION_BUDGET_HEADROOM_MS = 2_000;
-
 /** Reduce a caller's wall-clock budget for a mutation or a compaction by the
  *  commit/encode headroom, flooring at 1ms. Returns undefined when no budget is
  *  supplied (the default local behaviour — no gateway, so no cap). Pure;
@@ -50,16 +50,11 @@ export function effectiveBudgetMs(budgetMs: number | undefined): number | undefi
   return Math.max(1, budgetMs - MUTATION_BUDGET_HEADROOM_MS);
 }
 
-/** Per-call mutation controls supplied by the server boundary (not the client
- *  body): a wall-clock budget, a request/deadline abort signal, and an
- *  idempotency key carried out-of-band (HTTP header). */
+/** Per-call mutation controls supplied by the server boundary, not the client
+ *  body. */
 export interface MutationCallControls {
   /** Wall-clock budget for the whole call (e.g. a cloud gateway timeout). */
   budgetMs?: number;
-  /** Request abort signal (e.g. client disconnect). */
-  signal?: AbortSignal;
-  /** Client idempotency key (the `Idempotency-Key` header). */
-  idempotencyKey?: string;
   /** Pass `-v` to the reducer's runner (known runtimes only) — timing/perf to
    *  stderr. Runtime-only; never affects hashing or caching. */
   verbose?: boolean;
@@ -101,7 +96,14 @@ export function mutationResultOf(outcome: MutationOutcome): MutationResult {
           detail: outcome.detail !== undefined ? some(outcome.detail) : none,
         }),
       };
+    default: throw new Error(`'${outcome.kind}' is an outcome of a page's Save alone`);
   }
+}
+
+/** What a Save came to, as the answer to a page's request says it. */
+function saveOutcomeOf(outcome: MutationOutcome): SaveOutcome {
+  if (outcome.kind === 'unknown' || outcome.kind === 'not_saved') return variant(outcome.kind, null);
+  return mutationResultOf(outcome).outcome;
 }
 
 /**
@@ -126,52 +128,88 @@ export async function describeRecord(
 }
 
 /**
- * Apply a mutation to a record synchronously, returning the terminal
- * MutationResult.
+ * Say what became of a page's earlier Saves, and apply several mutations of one record, one after another, each as its own
+ * commit with its own outcome.
  *
- * When `authoritative` is true (an authenticated request), the server-derived
- * `actor` is recorded and the client-supplied `req.actor` is ignored, so the
- * audit trail attributes the commit to the verified principal and cannot be
- * forged. Without auth (single-tenant local), `req.actor` is honoured.
+ * One that is refused applied nothing, and the next is run all the same, as if each had come alone. One to whom others were
+ * first at every try is left out with those after it: the record has not taken them, and the page sends them again. The
+ * request is answered within the time that its page waits: after the first, none is begun that could not have its whole
+ * time, and one that the request's time cuts is left out too. A request is carried out also where its connection is gone:
+ * its page may have been loaded again, or left. What fails ends it, and is said beside the outcomes before it.
  *
- * `controls` carries server-boundary concerns the client body does not: a
- * wall-clock `budgetMs` (so the CAS loop returns a typed terminal before a
- * gateway timeout), an abort `signal` (e.g. client disconnect), and an
- * `idempotencyKey` (the `Idempotency-Key` header) so a retried call after a
- * gateway timeout does not double-apply, while the record remembers the key: it
- * remembers its last 16 keyed requests.
+ * With auth (`authoritative`) a commit names the verified identity as its `actor`; without, the one the request gives.
  *
- * @param controls - Optional per-call budget / abort signal / idempotency key.
+ * @param requestBytes - The largest request this server takes, which a page's stay under
  */
-export async function callMutationSync(
+export async function callMutationsSync(
   storage: StorageBackend,
   repoPath: string,
   runner: TaskRunner,
   workspace: string,
   record: string,
-  mutation: string,
-  req: MutationCallRequest,
+  req: MutationsRequest,
   actor: string,
   authoritative: boolean,
+  requestBytes: number,
   controls: MutationCallControls = {},
 ): Promise<Response> {
+  const from = req.from.type === 'some' ? req.from.value : undefined;
+  const limits = resolveLimits(req.limits);
+
+  const began = Date.now();
+  const budgetMs = from === undefined ? controls.budgetMs : Math.min(controls.budgetMs ?? Infinity, RECORD_PAGE_WAIT_MS);
+  const until = began + (effectiveBudgetMs(budgetMs) ?? Infinity);
+  // From here on a mutation could not have its whole time
+  const noneBegins = Math.min(until, began + RECORD_PAGE_WAIT_MS - limits.timeoutMs);
+
+  let heard: RecordHeard | undefined;
+  let asks: SaveOutcome[][] = [];
+  const saves: SaveOutcome[] = [];
+  const answer = (error: MutationsResult['error']): Response => sendSuccess(MutationsResultType, {
+    heard: { begun: heard!.begun, count: heard!.count },
+    requestBytes: BigInt(requestBytes),
+    asks,
+    saves,
+    error,
+  });
+
   try {
-    const effectiveActor = !authoritative && req.actor.type === 'some' ? req.actor.value : actor;
-    const outcome = await recordMutate(
-      storage, runner, repoPath, workspace, record, mutation,
-      req.args,
-      {
-        actor: effectiveActor,
-        limits: resolveLimits(req.limits),
-        budgetMs: effectiveBudgetMs(controls.budgetMs),
-        signal: controls.signal,
-        idempotencyKey: controls.idempotencyKey,
-        verbose: controls.verbose,
-      },
-    );
-    return sendSuccess(MutationResultType, mutationResultOf(outcome));
+    await withSharedWorkspaceLock(storage, repoPath, workspace, undefined, async (lock, tasksLock) => {
+      if (req.asks.length > 0 || req.saves.length === 0) {
+        const now = await recordAsked(storage, repoPath, workspace, record, req.asks, req.close, until, lock, tasksLock);
+        heard = now.heard;
+        asks = now.said.map((outcomes) => outcomes.map(saveOutcomeOf));
+      }
+      for (const [i, { mutation, args }] of req.saves.entries()) {
+        const number = (from?.first ?? 0n) + BigInt(i);
+        const begins = i === 0 || Date.now() < noneBegins;
+        const outcome = !begins ? undefined : await recordMutate(storage, runner, repoPath, workspace, record, mutation, args, {
+          actor: !authoritative && req.actor.type === 'some' ? req.actor.value : actor,
+          limits,
+          lock,
+          tasksLock,
+          budgetMs: until === Infinity ? undefined : Math.max(1, until - Date.now()),
+          verbose: controls.verbose,
+          ...(from !== undefined && { from: { ...from, last: number, mayBeCut: i > 0 } }),
+        });
+        if (outcome === undefined || outcome.kind === 'cut') {
+          // Left out, with those after it: that the record has not taken them is looked at last, since a copy of the
+          // request may have been before it
+          if (from === undefined) return;
+          const left = { ...from, first: number, last: from.first + BigInt(req.saves.length - 1) };
+          const now = await recordAsked(storage, repoPath, workspace, record, [left], false, until, lock, tasksLock);
+          heard = now.heard;
+          saves.push(...now.said[0]!.map(saveOutcomeOf));
+          return;
+        }
+        heard = outcome.heard ?? heard ?? from?.since ?? { begun: '', count: 0n };
+        saves.push(saveOutcomeOf(outcome));
+      }
+    });
+    return answer(none);
   } catch (err) {
-    return sendError(MutationResultType, errorToVariant(err));
+    if (heard === undefined) return sendRouteError(MutationsResultType, err);
+    return answer(some(errorToVariant(err)));
   }
 }
 

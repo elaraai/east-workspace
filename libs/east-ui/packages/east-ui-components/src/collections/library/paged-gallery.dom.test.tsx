@@ -13,14 +13,17 @@
  * note, its facts and its foot, its press and its keys; and, with no row, its
  * host's words — a narrowing's with Clear filters. A card its host gives
  * buttons of its own (east-workspace#1891) is a group: its action a button,
- * its host's buttons after it, each its own target.
+ * its host's buttons after it, each its own target. What one of them opened
+ * never becomes another card's as the cards move (east-workspace#2176).
  */
+import { useState } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { none, some, variant, type option } from "@elaraai/east";
 import { initializeStore } from "../../platform/state-runtime.js";
 import { UIStore } from "../../platform/state-store.js";
+import { SliceEditPopover } from "../../slice/edit/index.js";
 import { system } from "../../theme/index.js";
 import type { LibraryItemValue } from "./index.js";
 import { PAGED_LIBRARY_PAGE, PagedGallery, type LibraryPageSource, type PagedLibraryGallery } from "./paged.js";
@@ -48,6 +51,8 @@ class ResizeObserverStub {
     }
 }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver = ResizeObserverStub;
+// What a popover's place follows its trigger by: jsdom has none.
+(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = class { observe(): void { /* noop */ } disconnect(): void { /* noop */ } };
 
 // jsdom lays nothing out: the gallery gets a viewport, as a frame's main gives it one — 480 tall, and as wide as the test says.
 let width = 1000;
@@ -323,5 +328,47 @@ describe("a gallery card with buttons of its own (east-workspace#1891)", () => {
         expect(buttons(felled)).toEqual(["Prune elm", "More for elm"]);
         fireEvent.click(felled);
         expect(opened).toEqual([]);
+    });
+});
+
+describe("what a card's own buttons opened, as the cards move (east-workspace#2176)", () => {
+    /** A card's question, as a host hangs one at its end: open or not, and what was typed in it, its own state. */
+    function Ask({ name }: { name: string }) {
+        const [open, setOpen] = useState(false);
+        return (
+            <SliceEditPopover open={open} onOpenChange={setOpen} label={`Fell ${name}?`} ariaLabel={`Fell ${name}?`} trigger={<button type="button">{`Fell ${name}…`}</button>}>
+                <input aria-label="Why" />
+            </SliceEditPopover>
+        );
+    }
+    const ASKING: PagedLibraryGallery<Tree> = { ...GALLERY, extras: (tree) => ({ actions: { name: `Climb ${tree.name}`, end: <Ask name={tree.name} /> } }) };
+    /** The same source at another revision, as another person's write leaves it: its rows read again. */
+    const at = (revision: string, rows: readonly Tree[]): LibraryPageSource<Tree> => ({ ...source(rows), id: "trees", revision: () => some(revision) });
+    const treesOf = (names: readonly number[]): Tree[] => names.map((n) => ({ name: `tree-${n}` }));
+    const question = () => document.querySelector<HTMLElement>('[role="dialog"]');
+
+    /** Asks of one tree, and types a reason. */
+    async function asked(name: string) {
+        fireEvent.click(within(drawn(name)).getByRole("button", { name: `Fell ${name}…` }));
+        await waitFor(() => expect(question()).not.toBeNull());
+        fireEvent.change(within(question()!).getByRole("textbox", { name: "Why" }), { target: { value: `why ${name}` } });
+    }
+    const says = () => (question() === null ? undefined : [question()!.getAttribute("aria-label"), within(question()!).getByRole<HTMLInputElement>("textbox", { name: "Why" }).value]);
+
+    test("a question is never another card's: a tree gone, or come, after its own leaves it as it was; before its own, it is its own still or closed; its own gone, it is closed", async () => {
+        const all = [0, 1, 2, 3, 4];
+        for (const of of all) for (const other of all) for (const comes of [false, true]) {
+            const left = all.filter((n) => n !== other);
+            const [before, after] = comes ? [left, all] : [all, left];
+            if (!before.includes(of)) continue;
+            const { rerender, unmount } = render(view(at("r1", treesOf(before)), { gallery: ASKING }));
+            await waitFor(() => expect(lines().flat()).toHaveLength(before.length));
+            await asked(`tree-${of}`);
+            rerender(view(at("r2", treesOf(after)), { gallery: ASKING }));
+            await waitFor(() => expect(lines().flat()).toEqual(after.map((n) => `tree-${n}`)));
+            const own = [`Fell tree-${of}?`, `why tree-${of}`];
+            expect(of < other ? [own] : of > other ? [own, undefined] : [undefined], `tree-${of} asked of, tree-${other} ${comes ? "come" : "gone"}`).toContainEqual(says());
+            unmount();
+        }
     });
 });

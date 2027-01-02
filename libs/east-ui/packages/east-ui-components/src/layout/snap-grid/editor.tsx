@@ -125,7 +125,7 @@ import type { HistoryAction, HistoryBarProps } from "../../editing/HistoryBar.js
 import type { EditHistory } from "../../editing/history.js";
 import { historyShortcut } from "../../editing/shortcuts.js";
 import type { EditIssue, EditSession } from "../../editing/session.js";
-import { sessionErrorText } from "../../editing/messages.js";
+import { sessionErrorText, unsavedText } from "../../editing/messages.js";
 import { useDragLayerOptional, useDragTarget, type DragEventValue, type DragMeta, type DragPayload, type DropVeto } from "../../dnd/drag-layer";
 import { useIRCanDrop, type CanDropFn } from "../../dnd/ir-can-drop";
 import { followPointer } from "../../pointer/follow-pointer.js";
@@ -167,6 +167,8 @@ function refusalOf<W>(session: EditSession<W> | EditHistory<W>, words: SnapGridW
     if (session.stale) return words.m.historyStatus({ status: "stale" });
     if (session.carrying) return words.m.historyStatus({ status: "carrying" });
     if (session.unsettled > 0) return words.m.applySettleFirst({ n: session.unsettled, count: words.number(session.unsettled) });
+    const unsaved = unsavedText(session, words);
+    if (unsaved !== undefined) return unsaved;
     return session.status === "idle" ? words.m.applyRefused() : words.m.historyStatus({ status: session.status });
 }
 

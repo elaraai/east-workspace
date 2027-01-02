@@ -170,6 +170,7 @@ function convertWorkspaceStatus(result: CoreWorkspaceStatusResult): WorkspaceSta
         })
       : none,
     datasets: result.datasets.map(convertDatasetStatus),
+    records: new Map(result.records),
     tasks: result.tasks.map(convertTaskStatus),
     summary: {
       datasets: {

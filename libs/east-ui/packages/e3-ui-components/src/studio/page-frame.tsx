@@ -52,6 +52,7 @@ import { useSlotStyles } from "@elaraai/east-ui-components/internal";
 
 import { startingOf, type PageFilter } from "../query/visual/filters.js";
 import { backToLibraryItems, useUnsavedChanges, viewEditItem, type LibraryNotice, type ViewOrEdit } from "../shared/library-frame.js";
+import { writeRefusal } from "../shared/write-words.js";
 import { useAlertsRead, type AlertsHandle } from "./alert-context.js";
 import { StudioBuilderView, builderHistoryKey, type StudioBuilderInPlace, type StudioBuilderParts, type StudioBuilderSource } from "./builder.js";
 import { useEntries, useProjectPages } from "./entries.js";
@@ -338,7 +339,7 @@ export function StudioEditFrame(props: StudioEditFrameProps) {
             onRecreate: async (draft) => {
                 const outcome = await author.pages.commit.patch("", east.newPage(page, page.page, some({ title: draft.title, cells: [...draft.cells], filters: [...draft.filters] }), deletedEntry.tags));
                 if (outcome.type === "conflict") return m.nameTaken({ name: page.page });
-                const refused = east.nameWriteRefusal(outcome, page.page);
+                const refused = writeRefusal(outcome, m, (of) => east.nameWriteRefusal(of, page.page));
                 return refused.type === "some" ? refused.value : undefined;
             },
             onDiscard: () => setDiscardedDeleted(true),
@@ -379,13 +380,13 @@ function EditFrameBuilder({ part, page, parts, alerts, author, onBack, onOpen, e
         saveCells: (batch) => east.saveAt(write, page, current, batch),
         saveFilters: (batch) => east.saveFiltersAt(write, page, current, batch),
         // The publish, from the entry as the builder holds it once an Apply just before it has landed.
-        publish: async (held) => east.publishRefusal(await write.commit.patch("", east.publishEntry(page, held))),
+        publish: async (held) => writeRefusal(await write.commit.patch("", east.publishEntry(page, held)), m, east.publishRefusal, m.publishUnknown()),
         template: {
             taken: NONE_TAKEN,
             // The page, as last saved, as a template under a name — one commit, which refuses a name the project holds.
             save: async (name) => {
                 const outcome = await write.commit.patch("", east.newTemplate({ project: page.project, page: name }, name, latest.current.draft));
-                return outcome.type === "conflict" ? some(m.nameTaken({ name })) : east.nameWriteRefusal(outcome, name);
+                return outcome.type === "conflict" ? some(m.nameTaken({ name })) : writeRefusal(outcome, m, (of) => east.nameWriteRefusal(of, name));
             },
         },
         error: undefined,

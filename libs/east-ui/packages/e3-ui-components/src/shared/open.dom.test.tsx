@@ -21,7 +21,7 @@ import { cleanup, renderHook } from "@testing-library/react";
 import { StringType, StructType, encodeBeast2For, none, some, type ValueTypeOf, type option } from "@elaraai/east";
 import { clearKept } from "@elaraai/east-ui-components";
 import { keptBytes, keptName, resetKept } from "@elaraai/east-ui-components/internal";
-import { openCodec, useOpen, type OpenCodec } from "./open.js";
+import { openCodec, useOpen, useStillShown, type OpenCodec } from "./open.js";
 
 const Key = StructType({ project: StringType, page: StringType });
 type KeyValue = ValueTypeOf<typeof Key>;
@@ -65,6 +65,18 @@ function mount(given: option<KeyValue>, options: { stands?: (kept: KeyValue) => 
 
 beforeEach(() => { window.localStorage.clear(); resetKept(); });
 afterEach(cleanup);
+
+describe("whether a library shows still what a write was made from (#2176)", () => {
+    test("is asked as the answer comes: no longer, once another was opened; again, once it is back; the same function throughout", () => {
+        const { result, rerender } = renderHook(({ shown }) => useStillShown(KEY, shown), { initialProps: { shown: WEEKLY } });
+        const still = result.current;
+        expect([still(WEEKLY), still({ ...WEEKLY }), still(DETAIL)]).toEqual([true, true, false]);
+        rerender({ shown: DETAIL });
+        expect([still(WEEKLY), still(DETAIL), result.current === still]).toEqual([false, true, true]);
+        rerender({ shown: { ...WEEKLY } });
+        expect(still(WEEKLY)).toBe(true);
+    });
+});
 
 describe("what a builder shows — its host's (#1668)", () => {
     test("given what it shows, it shows it until its host changes it: its own pane's ask tells the host, moves nothing, and keeps nothing", async () => {

@@ -36,8 +36,8 @@ import { Editing, Reactive, RecordSliceStateType, Slice, UIComponentType } from 
 import { getStore } from "@elaraai/east-ui-components/internal";
 import { Data, Plan, Record } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/fixtures/plan/plan-nested";
-import { MutationCallRequestType, type TreePath } from "@elaraai/e3-types";
-import { batchBodyOf, type E3Request } from "../../e3-web.test-utils.js";
+import type { TreePath } from "@elaraai/e3-types";
+import { batchBodyOf, savesOf, type E3Request } from "../../e3-web.test-utils.js";
 import { SCHEDULE_CELL_BLOCK } from "../../shared/schedule/cells.js";
 import { PLAN_GEOMETRY } from "../geometry.js";
 import { rowKeyOf } from "../model.js";
@@ -934,12 +934,11 @@ const editingPlan = { fn: East.function([], UIComponentType, (_$) => Reactive.Ro
 const readMachines = async () => (await h.read(ex.machines)) as ReadonlyMap<string, ValueTypeOf<typeof ex.Machine>>;
 
 type MachineValue = ValueTypeOf<typeof ex.Machine>;
-const decodeCall = decodeBeast2For(MutationCallRequestType);
 const decodeMachinesPatch = decodeBeast2For(PatchType(DictType(StringType, ex.Machine)));
 
 /** Each machine a commit's patch names, and what it does to the machine's jobs: each job's operation by its id, or how the jobs change whole. */
 function jobsOps(request: E3Request): Map<string, string> {
-    const patch = decodeMachinesPatch(decodeCall(request.body!).args[0]!);
+    const patch = decodeMachinesPatch(savesOf(request)[0]!.args[0]!);
     if (patch.type !== "patch") return new Map([["the machines", patch.type]]);
     const out = new Map<string, string>();
     for (const [machine, op] of patch.value) {

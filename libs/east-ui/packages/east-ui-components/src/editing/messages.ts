@@ -19,6 +19,7 @@
  */
 
 import type { Formatters } from "../format/index.js";
+import type { NotSavedWhy } from "./session.js";
 
 /** A name as a person reads it: `maxWeeklyHours` and `max_weekly_hours` read `Max weekly hours`. */
 export function sentenceOf(name: string): string {
@@ -27,7 +28,7 @@ export function sentenceOf(name: string): string {
 }
 
 /** The history bar's states that say something. */
-export type EditHistoryWord = "stale" | "carrying" | "applying" | "unknown" | "reconciling" | "rejected" | "conflict";
+export type EditHistoryWord = "stale" | "carrying" | "applying" | "unknown" | "reconciling" | "rejected" | "notSaved" | "conflict";
 
 /**
  * The editing session's message table — the history bar and the draft
@@ -161,7 +162,7 @@ export interface EditingMessages {
     /** The banner while conflicts wait — `2 of your changes conflict with newer changes`. */
     bannerConflicts: (p: { n: number; count: string }) => string;
     /** A session banner's word, before its message: what it is, in mono capitals. */
-    bannerWord: (p: { kind: "conflict" | "rejected" | "unconfirmed" | "stale" | "unkept" }) => string;
+    bannerWord: (p: { kind: "conflict" | "rejected" | "notSaved" | "unconfirmed" | "stale" | "unkept" }) => string;
     /** The banner's action: open the conflicts. */
     conflictsChoose: () => string;
     /** Why the choices are off while an optimiser run is out. */
@@ -216,8 +217,12 @@ export interface EditingMessages {
     bannerConflict: (p: { n: number; count: string }) => string;
     /** The banner over a Save the source refused. */
     bannerRejected: () => string;
-    /** The banner over a write with no answer. */
+    /** The banner over a Save that is not in, and that nobody refused: why. `press`: no automatic Save sends it again, so its person presses Save. */
+    bannerNotSaved: (p: { why: NotSavedWhy; press: boolean }) => string;
+    /** The banner over a Save of which it isn't known whether it is in. */
     bannerUnknown: () => string;
+    /** The banner over a Save that has had no answer for ten seconds, and is still asked about: no Retry, which the page does by itself. */
+    bannerNoAnswer: () => string;
     /** The banner over a Save whose result could not be read back. */
     bannerConfirmFailed: () => string;
     /** The banner over drafts the source moved under, where they are not carried over to it. */
@@ -232,6 +237,19 @@ export interface EditingMessages {
 
 const plural = (n: number, one: string, many: string): string => (n === 1 ? one : many);
 
+/** Why a Save is not in that nobody refused, in English: what a banner, and a button's own message, begin with. Nothing where that isn't known. */
+export const NOT_SAVED: { readonly [W in NotSavedWhy]: string } = {
+    no_connection: "No connection.",
+    no_reason: "",
+    others_first: "Others saved first at every try.",
+    page_left: "The page was left before this was sent.",
+    server_failed: "The server could not save this.",
+    signed_out: "You are signed out.",
+};
+
+/** A write that has had no answer for ten seconds, and is still asked about, in English: what every surface that waits for one says. */
+export const NO_ANSWER = "No answer yet. Keep this page open.";
+
 /** The English table — the default every collection's table spreads. */
 export const editingMessages: EditingMessages = {
     historyStatus: ({ status }) => {
@@ -239,9 +257,10 @@ export const editingMessages: EditingMessages = {
             case "stale": return "Changed elsewhere — discard your changes to go on";
             case "carrying": return "Checking your changes against the newest data";
             case "applying": return "Saving…";
-            case "unknown": return "No answer yet — retry to find out whether it saved";
+            case "unknown": return "Not known";
             case "reconciling": return "Saved — reading it back…";
             case "rejected": return "Not saved — change what's flagged, then save again";
+            case "notSaved": return "Not saved";
             case "conflict": return "Conflicts — choose which changes to keep";
         }
     },
@@ -306,7 +325,7 @@ export const editingMessages: EditingMessages = {
     bannerLost: ({ reason }) => (reason === "schema" ? "Changes from before the reload could not be restored: the data's shape has changed since."
         : "Changes from before the reload could not be restored."),
     bannerConflicts: ({ n, count }) => `${count} of your ${plural(n, "changes conflicts", "changes conflict")} with newer changes`,
-    bannerWord: ({ kind }) => ({ conflict: "Conflict", rejected: "Rejected", unconfirmed: "Unconfirmed", stale: "Out of date", unkept: "Not kept" })[kind],
+    bannerWord: ({ kind }) => ({ conflict: "Conflict", rejected: "Rejected", notSaved: "Not saved", unconfirmed: "Unconfirmed", stale: "Out of date", unkept: "Not kept" })[kind],
     conflictsChoose: () => "Choose",
     conflictsLocked: () => "Choices are off while the optimiser runs",
     conflictKept: ({ value }) => `kept yours: ${value}`,
@@ -332,7 +351,9 @@ export const editingMessages: EditingMessages = {
     issueSourceChanged: () => "Someone else changed this since you started editing",
     bannerConflict: ({ n, count }) => `Not saved — ${count} ${plural(n, "conflict", "conflicts")} with newer changes`,
     bannerRejected: () => "These changes weren't saved",
-    bannerUnknown: () => "No answer — your changes may have been saved",
+    bannerNotSaved: ({ why, press }) => `${NOT_SAVED[why]} Your changes are still here${press ? ": press Save" : ""}.`.trim(),
+    bannerUnknown: () => "Not known whether this was saved. Retry looks first.",
+    bannerNoAnswer: () => NO_ANSWER,
     bannerConfirmFailed: () => "Saved — the result could not be read back",
     bannerStale: () => "Someone else saved this while you were editing, and your changes can't be combined with theirs. Discard them to go on.",
     bannerIssue: ({ where, message }) => (where === "" ? message : `${where}: ${message}`),
@@ -380,4 +401,16 @@ export const SESSION_TEXT = {
  */
 export function sessionErrorText(error: string, w: EditingWords): string {
     return error === SESSION_TEXT.noRevision ? w.m.applyNoRevision() : error;
+}
+
+/**
+ * What a popover that asked a session, or the history over several, for a Save says where nobody refused it: that it is
+ * not in, and why, or that whether it is in isn't known. Its own button sends it again, so it names no other.
+ *
+ * @param of - Where the session, or the history, stands
+ * @param w - The words
+ * @returns The text to show; `undefined` in any other state
+ */
+export function unsavedText(of: { readonly status: EditHistoryWord | "idle"; readonly why: NotSavedWhy }, w: EditingWords): string | undefined {
+    return of.status === "notSaved" ? w.m.bannerNotSaved({ why: of.why, press: false }) : of.status === "unknown" ? w.m.bannerUnknown() : undefined;
 }

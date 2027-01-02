@@ -9,8 +9,10 @@
  * band form): every host that draws the bar draws these, under its toolbar,
  * and the bar repeats none of it. In the order a builder lists them: changes that conflict with newer
  * ones, whose Choose opens the history bar's conflicts; an Apply's conflicts, naming each
- * issue's place; an Apply the source refused, with its reasons; a write with
- * no answer, with Retry; an Apply whose result could not be read back, with
+ * issue's place; an Apply the source refused, with its reasons; one that is
+ * not in and that nobody refused, with why; one without an answer for ten
+ * seconds, which the page goes on asking about; one of which it isn't known
+ * whether it is in, with Retry; an Apply whose result could not be read back, with
  * Retry; drafts the source moved under, with Discard; and drafts a reload
  * would lose — the tab's storage refused them — or kept drafts a reload could
  * not restore (keep.ts). Each follows the session, and leaves when what it
@@ -30,6 +32,7 @@ import type { HistoryAction } from "./HistoryBar.js";
 import type { EditIssue, EditSession } from "./session.js";
 import { useConflictsOpener } from "./conflicts.js";
 import { useDraftsKeeping } from "./keep.js";
+import { useLate } from "./late.js";
 import { sessionErrorText, type EditingWords } from "./messages.js";
 
 type Styles = Record<string, Record<string, unknown>>;
@@ -112,6 +115,7 @@ export function SessionBanners<W>({ session, words, onAction, where, issueText, 
     // A banner's title, naming the source it reports on when the host names it.
     const titled = (title: string) => (name === undefined ? title : m.bannerSource({ source: name, title }));
     const { status, error, stale } = session;
+    const late = useLate(status === "applying");
     const issues = (list: readonly EditIssue[]) => {
         const shown = list.slice(0, SHOWN_ISSUES);
         const more = list.length - shown.length;
@@ -138,6 +142,10 @@ export function SessionBanners<W>({ session, words, onAction, where, issueText, 
     const word = (kind: Parameters<typeof m.bannerWord>[0]["kind"]) => m.bannerWord({ kind });
     const errorText = error === undefined ? undefined : sessionErrorText(error, words);
     const unsettled = session.unsettled;
+    // A Save that is not in, or not known, over which somebody has changed the row since: one change, and one banner. The
+    // conflict is chosen first, since neither Save nor Retry sends anything before that; a Save not known is said again
+    // after it. One still out keeps its Retry, which asks again.
+    const met = unsettled > 0 && !session.locked;
     return (
         <>
             {unsettled > 0 && (
@@ -166,7 +174,17 @@ export function SessionBanners<W>({ session, words, onAction, where, issueText, 
                     <BannerView status="error" form="band" word={word("rejected")} title={titled(m.bannerRejected())} description={issues(session.issues)} />
                 </Box>
             )}
-            {status === "unknown" && (
+            {status === "notSaved" && !met && (
+                <Box data-session-banner="notSaved">
+                    <BannerView status="error" form="band" word={word("notSaved")} title={titled(m.bannerNotSaved({ why: session.why, press: !session.triesAgain }))} />
+                </Box>
+            )}
+            {status === "applying" && late && (
+                <Box data-session-banner="noAnswer">
+                    <BannerView status="guard" form="band" word={word("unconfirmed")} title={titled(m.bannerNoAnswer())} />
+                </Box>
+            )}
+            {status === "unknown" && !met && (
                 <Box data-session-banner="unknown">
                     <BannerView status="guard" form="band" word={word("unconfirmed")} title={titled(m.bannerUnknown())} description={errorText} actions={action(m.retryRequest(), "apply")} />
                 </Box>

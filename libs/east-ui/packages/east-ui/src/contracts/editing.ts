@@ -121,6 +121,21 @@ export const EditingOriginType = VariantType({
 });
 
 /**
+ * Why a request is not in that nobody refused — the cases of an e3 record's
+ * `NotSavedType`, which a bound record's Save hands on.
+ *
+ * @property no_connection - The source was not reached, or did not answer
+ * @property no_reason - The page before this one sent it, and the source says only that it is not in
+ * @property others_first - Others wrote first at every try
+ * @property page_left - The page was left before it could be sent
+ * @property server_failed - An error stopped it
+ * @property signed_out - Nobody is signed in
+ */
+export const EditingNotSavedType = VariantType({
+    no_connection: NullType, no_reason: NullType, others_first: NullType, page_left: NullType, server_failed: NullType, signed_out: NullType,
+});
+
+/**
  * The source's authoritative answer to one idempotent request.
  *
  * @remarks
@@ -129,13 +144,19 @@ export const EditingOriginType = VariantType({
  * at as it answers. So the revision an `applied` names is the one to read the
  * source at, at or after the request's commit — never before it.
  *
+ * A source that throws has said nothing yet: the request is sent again as it
+ * was. One that answers `unknown` never will: what is in is read from the
+ * source.
+ *
  * @property applied - Applied; a mutable source names the revision to read it at: the one the request committed, or, answering a request it took before, the one it is at
- * @property rejected - Refused as asked — revise the drafts before applying again
  * @property conflict - The source moved on — review or discard the drafts
+ * @property not_saved - Not in, and never will be: nobody refused it, and the same drafts may be sent as a new request
+ * @property rejected - Refused as asked — revise the drafts before applying again
+ * @property unknown - Whether it is in can't be known any more
  */
 export const EditingApplyResultType = VariantType({
     applied: StructType({ revision: OptionType(StringType) }),
-    rejected: ArrayType(EditingIssueType), conflict: ArrayType(EditingIssueType),
+    conflict: ArrayType(EditingIssueType), not_saved: EditingNotSavedType, rejected: ArrayType(EditingIssueType), unknown: NullType,
 });
 
 /**

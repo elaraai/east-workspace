@@ -215,7 +215,8 @@ export const publishRefusal = East.function(
             invalid: ($2, refusal) => { $2.assign(refused, some(refusal.message)); },
             failed: ($2, refusal) => { $2.assign(refused, some(East.str`The write failed: ${refusal.stderr}`)); },
             timed_out: ($2) => { $2.assign(refused, some("The write ran out of time and wrote nothing")); },
-            transport: ($2, lost) => { $2.assign(refused, some(East.str`The write got no answer, so it may have been made — ${lost.message}`)); },
+            not_saved: ($2) => { $2.assign(refused, some("Not saved")); },
+            unknown: ($2) => { $2.assign(refused, some("Not known whether this was saved")); },
         });
         return refused;
     },

@@ -368,6 +368,7 @@ export const workspaceCommand = {
             isTaskOutput: d.isTaskOutput,
             producedBy: d.producedBy.type === 'some' ? d.producedBy.value : null,
           })),
+          records: remoteStatus.records,
           tasks: remoteStatus.tasks.map(t => ({
             name: t.name,
             hash: t.hash,

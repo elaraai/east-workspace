@@ -73,7 +73,7 @@ import {
     useTrackedEvaluation,
     type BuilderFrameDock, type EditIssue, type EditSession, type EditingWords, type HistoryAction, type ToolbarItem,
 } from "@elaraai/east-ui-components";
-import { LoadingLine, keptRead } from "@elaraai/east-ui-components/internal";
+import { LoadingLine, keptRead, unsavedText } from "@elaraai/east-ui-components/internal";
 import { useE3ConfigOptional } from "../platform/e3-config.js";
 import { SlotAutocomplete } from "./autocomplete.js";
 import { DatasetsTab, type SourceRole } from "./datasets-tab.js";
@@ -158,6 +158,8 @@ function refusalOf(session: EditSession<QueryEntry>, words: EditingWords): strin
     const readiness = session.readiness;
     const issues = readiness.type === "ready" ? session.issues : readiness.value;
     if (issues.length > 0) return issues[0]!.message;
+    const unsaved = unsavedText(session, words);
+    if (unsaved !== undefined) return unsaved;
     if (session.error !== undefined) return sessionErrorText(session.error, words);
     if (session.stale) return words.m.historyStatus({ status: "stale" });
     return words.m.historyStatus({ status: session.status === "idle" ? "applying" : session.status });
@@ -580,7 +582,7 @@ export function QueryBuilderView({ session: state, entries, record, inPlace, roo
         if (!session.canApply) return refusalOf(session, editingWords);
         await session.apply();
         switch (session.status) {
-            case "rejected": case "conflict": case "unknown": return refusalOf(session, editingWords);
+            case "rejected": case "conflict": case "notSaved": case "unknown": return refusalOf(session, editingWords);
             default: return undefined;
         }
     }, [leaveJq, current, gesture, session, base, commitNew, markSaved, editingWords, m]);

@@ -33,8 +33,7 @@ import {
 import { Editing } from "@elaraai/east-ui";
 import { Record, RecordBindHandleType, RecordToDraftResultType } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/bind/record/record";
-import { MutationCallRequestType } from "@elaraai/e3-types";
-import type { E3Record } from "../src/e3-web.test-utils.js";
+import { savesOf, type E3Record } from "../src/e3-web.test-utils.js";
 import type { RecordRuntime } from "../src/platform/record-runtime.js";
 import { e3Spec } from "./fixtures/e3.js";
 
@@ -102,12 +101,10 @@ const EDIT = {
     ],
 };
 
-/** The patches a record's mutation requests sent, decoded by the record's patch type. */
+/** The patches the Saves of a record sent, decoded by the record's patch type. */
 function sentPatches<T extends DictType>(record: E3Record<T>) {
     const decode = decodeBeast2For(PatchType(record.type));
-    return h.requests("mutate", record.name).map((request) => ({
-        request, patch: decode(decodeBeast2For(MutationCallRequestType)(request.body!).args[0]!),
-    }));
+    return h.requests("mutate", record.name).flatMap(savesOf).map((save) => ({ save, patch: decode(save.args[0]!) }));
 }
 
 /**
@@ -140,19 +137,20 @@ function assertSameRefusal(drafted: Drafted, saved: Result, kind: "rejected" | "
 describe("Record.onApply — over the record's own entries", () => {
     test("one Apply is one commit, each change its entry's insert, update or delete", async () => {
         const { runtime, handle } = await jobs(false);
-        const result = await sheetApply(runtime)(handle, EDIT);
+        const apply = sheetApply(runtime);
+        const result = await apply(handle, EDIT);
 
         assert.equal(result.type, "applied");
+        assert.ok(equalFor(Editing.Types.ApplyResult)(await apply(handle, EDIT), result), "made again under its request id, the batch is answered as it ended");
         const { commits } = await h.history(ex.jobs);
         // Applied at the state it wrote, which a pinned source installs.
         assert.deepEqual((result.value as { revision: unknown }).revision, some(commits[0]!.state));
         assert.deepEqual([...(await h.read(ex.jobs)).entries()], [["a", { task: "Cut", qty: 3n }], ["c", { task: "Spray", qty: 4n }]]);
         assert.deepEqual(commits.map(c => c.mutation), ["patch", "patch", "$init"], "one commit, after another session's");
 
-        const sent = h.requests("mutate", ex.jobs.name);
-        assert.equal(sent.length, 1);
-        assert.equal(sent[0]!.idempotencyKey, "apply-1", "the batch's request id keys the write");
-        const patch = decodeJobsPatch(decodeBeast2For(MutationCallRequestType)(sent[0]!.body!).args[0]!);
+        const sent = h.requests("mutate", ex.jobs.name).flatMap(savesOf);
+        assert.equal(sent.length, 1, "and not sent again");
+        const patch = decodeJobsPatch(sent[0]!.args[0]!);
         if (patch.type !== "patch") assert.fail(`expected a patch by key, got ${patch.type}`);
         assert.deepEqual([...patch.value].map(([id, op]) => [id, op.type]), [["a", "update"], ["b", "delete"], ["c", "insert"]]);
     });
@@ -247,20 +245,25 @@ describe("Record.onApply — over the record's own entries", () => {
         assert.deepEqual([...(await h.read(ex.checkedJobs)).entries()], [["a", CUT], ["b", GLUE]], "nothing was written");
     });
 
-    test("an unanswered write throws, and its retry resolves to the commit it made rather than writing twice", async () => {
+    test("an unanswered write doesn't throw: it waits while the page asks what became of it, and resolves to the commit it made, written once", async () => {
         const { runtime, handle } = await jobs(false);
-        // e3 answers every try of the write, and no answer arrives: the first commits, and each retry under its key
-        // finds that commit.
-        const answered = h.e3.fail((request) => request.kind === "mutate" && request.record === ex.jobs.name, "lost");
-        const apply = sheetApply(runtime);
-        await assert.rejects(apply(handle, EDIT), /no answer, so it may have committed/);
+        // e3 takes the write and answers it, and the answer does not arrive. What the page then asks is held on its way.
+        const sent = () => h.requests("mutate", ex.jobs.name);
+        h.e3.fail((request) => request.kind === "mutate" && request.record === ex.jobs.name, "lost");
+        const question = h.e3.hold((request) => request.kind === "asked" && sent().length > 0);
+        let ended = false;
+        const applying = sheetApply(runtime)(handle, EDIT).finally(() => { ended = true; });
+        await question.holding;
+        await h.settle();
+        assert.equal(ended, false, "it waits for what e3 says of it");
 
-        answered();
-        const retried = await apply(handle, EDIT);
-        assert.equal(retried.type, "applied");
+        question.release();
+        const result = await applying;
+        assert.equal(result.type, "applied");
         const { commits } = await h.history(ex.jobs);
+        assert.deepEqual((result.value as { revision: unknown }).revision, some(commits[0]!.state), "the commit it made");
         assert.deepEqual(commits.map(c => c.mutation), ["patch", "patch", "$init"], "written once, after another session's");
-        assert.ok(h.requests("mutate", ex.jobs.name).every((request) => request.idempotencyKey === "apply-1"), "every try under the batch's key");
+        assert.equal(sent().length, 1, "and sent once");
     });
 
     test("Record.toDraft answers the batch as a draft of the patch door, its patch the one Record.onApply then commits — un-keyed and keyed — and sends nothing: the record is never read, and stays as saved (#1620)", async () => {

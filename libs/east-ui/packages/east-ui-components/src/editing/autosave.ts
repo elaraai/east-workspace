@@ -23,11 +23,15 @@
  *   session has nothing an automatic Save may send; what was drafted meanwhile
  *   goes once it resolves, the pause counted from the person's last act.
  * - **What fails waits longer each time.** A Save that could not be sent, one
- *   the source refused, a write left with no answer and a read back that
- *   failed are tried again by themselves ({@link AutosaveTarget.retry}), each
- *   wait twice the last up to {@link AUTOSAVE_RETRY_MAX_MS}, until one goes
- *   through or the person changes something. A read back that has not moved
- *   for {@link AUTOSAVE_STALLED_MS} is asked for again the same way.
+ *   that is not in for want of a connection or of a person signed in, or for
+ *   no reason that its source gives, a write left with no answer and a read
+ *   back that failed are tried again by themselves
+ *   ({@link AutosaveTarget.retry}), each wait twice the last up to
+ *   {@link AUTOSAVE_RETRY_MAX_MS}, until one goes through or the person changes
+ *   something. One that the source refused waits for the person, and so does
+ *   one that it can't tell of (`EditSession.canAutosaveTo`). A read back that
+ *   has not moved for {@link AUTOSAVE_STALLED_MS} is asked for again the same
+ *   way.
  * - **Before the page goes.** A tab hidden, or a page left, sends at once
  *   what is due ({@link Autosave.flush}).
  *

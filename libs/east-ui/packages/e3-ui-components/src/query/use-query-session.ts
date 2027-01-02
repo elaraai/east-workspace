@@ -132,11 +132,16 @@ export function useQuerySession(options: QuerySessionOptions): QuerySessionState
         if (applyContext === undefined) return undefined;
         try {
             const result = await queryCommit(applyContext, entries, "");
-            return result.type === "applied" ? undefined : result.value[0]?.message;
+            switch (result.type) {
+                case "applied": return undefined;
+                case "not_saved": return m.writeNotSaved({ why: result.value.type });
+                case "unknown": return m.writeUnknown();
+                default: return result.value[0]?.message;
+            }
         } catch (err) {
             return err instanceof Error ? err.message : String(err);
         }
-    }, [applyContext]);
+    }, [applyContext, m]);
     const editing = useMemo((): EditingValue => ({
         sourceId,
         entryType: QUERY_ENTRY_TYPE,

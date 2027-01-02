@@ -70,7 +70,7 @@ export {
 
 export {
     EditingPositionType, EditingPlacementType, EditingFieldIssueType, EditingReadinessType,
-    EditingIssueType, EditingBatchReadinessType, EditingOriginType, EditingApplyResultType,
+    EditingIssueType, EditingBatchReadinessType, EditingOriginType, EditingNotSavedType, EditingApplyResultType,
     EditingDraftFieldType, type EditingDraftOf, EditingDraftTypeFor,
     type EditingChildrenField, type EditingChildOf, type EditingDraftGroupOf, EditingDraftGroupTypeFor,
     EditingEntryTypeFor, type EditingDraftEntryOf, EditingDraftEntryTypeFor,

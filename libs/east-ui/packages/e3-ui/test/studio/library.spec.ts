@@ -180,7 +180,7 @@ describeEast("<Studio.Library> — what it shows (#997)", (test) => {
         $(Assert.equal(layoutSummary(listed, cells), "KPI rail · KPI rail · Text ×2 · Text · List · List"));
     });
 
-    test("D5, D7: a write under a new name says what refused it — another write taking the name first, an invalid write, a failed or timed-out program, or no answer — and nothing once it committed", $ => {
+    test("D5, D7: a write under a new name says what refused it — another write taking the name first, an invalid write, a failed or timed-out program, one that is not in, or one that nobody can tell of — and nothing once it committed", $ => {
         $(Assert.equal(nameWriteRefusal(East.value(variant("committed", { commitHash: "c1", stateHash: "s1" }), RecordOutcomeType), "Q3 review"), none));
         $(Assert.equal(nameWriteRefusal(East.value(variant("conflict", { attempts: 1n, detail: none }), RecordOutcomeType), "Q3 review"),
             some("Another write took the name Q3 review first — choose another")));
@@ -190,8 +190,8 @@ describeEast("<Studio.Library> — what it shows (#997)", (test) => {
             some("The write failed: boom")));
         $(Assert.equal(nameWriteRefusal(East.value(variant("timed_out", { ms: 30000n, stderr: "" }), RecordOutcomeType), "Q3 review"),
             some("The write ran out of time and wrote nothing")));
-        $(Assert.equal(nameWriteRefusal(East.value(variant("transport", { message: "offline" }), RecordOutcomeType), "Q3 review"),
-            some("The write got no answer, so it may have been made — offline")));
+        $(Assert.equal(nameWriteRefusal(East.value(variant("not_saved", variant("no_connection", null)), RecordOutcomeType), "Q3 review"), some("Not saved")));
+        $(Assert.equal(nameWriteRefusal(East.value(variant("unknown", null), RecordOutcomeType), "Q3 review"), some("Not known whether this was saved")));
     });
 }, { platformFns: TestImpl });
 

@@ -972,7 +972,25 @@ Each wire changed under this rule, with the kind it is.
   it first, and the state the record holds as the repeat is answered, where
   it was that commit's own, which a record has left once anything is written
   since. A backend implements nothing for it, since a ref store keeps a ref's
-  version vector whole.
+  version vector whole. The next entry (#2176) ends it: no request has a key
+  any more, and the three entries go.
+- **A record's ref remembers pages, and no keyed requests (#2176, #2168)** —
+  stored state, and no type changes; and the type of a mutation's outcome as a
+  UI is told it, package-borne. The version vector's reserved `$idem`,
+  `$idem.commit` and `$idem.log` go, and `$pages` comes: East text of the last
+  64 pages that saved, each with the last number the record took from it, and
+  which of its numbers are not in (e3-core's `record-pages.ts`). The first
+  write under this release drops the old entries, so no repository upgrade step
+  ships. An earlier release carries `$pages` as it stands, and writes no number
+  into it. `RecordOutcomeType` and the `kind` of `RecordErrorType` (e3-ui) gain
+  `not_saved` and `unknown`, and so does `EditingApplyResultType` (east-ui),
+  what an editing session's Save answers, which travels in east-ui's `SnapGrid`
+  arm and in every e3-ui builder's payload: packages are re-exported. The first
+  two lose `transport`, so a UI that matched on it is written for `not_saved`
+  and `unknown` before it is exported again. Of the API's types, a
+  workspace's status gains `records`, where each record is that the request
+  names; the server and its pages are released together, and a page from before
+  the update is told to load again.
 - **e3-rack's replies lose e3's response type: rack protocol 3 and hub control
   protocol 3 (#1634)** — neither package-borne nor stored: what a rack's agent
   and its source exchange (`/api/rack/*`), and what a hub and the e3 processes
@@ -3058,7 +3076,8 @@ Each wire changed under this rule, with the kind it is.
   the entry names the sender's last before it. A sender's name is held to what
   every stored name is (e3-types' `names.ts`, the kind `sender`). The API's types
   do not change: no route takes a sender. A backend implements nothing for it,
-  since a ref store keeps a ref's version vector whole.
+  since a ref store keeps a ref's version vector whole. `$idem.log` goes with
+  #2176 (above), and these entries stay.
 - **A unit is written cut to what it holds, and a result is read in an earlier
   form (#2162)** — neither package-borne nor stored, and no type changes. A
   unit's file named every kind of work and output its e3 knew, so a runner that

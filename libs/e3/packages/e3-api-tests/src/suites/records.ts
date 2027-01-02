@@ -24,6 +24,7 @@ import {
   datasetGet,
   workspaceRecordDescribe,
   workspaceRecordMutate,
+  workspaceRecordMutations,
   workspaceRecordCompact,
   workspaceRecordHistory,
   ApiError,
@@ -188,47 +189,47 @@ export function recordTests(setup: TestSetup<TestContext>): void {
       assert.equal(await readCounter(ctx), 4n); // state unchanged
     });
 
-    // A request's key (`Idempotency-Key`) is how a client whose answer was lost
-    // asks again without writing twice. A record remembers its last keyed
-    // requests on its ref, in its version vector, so the contract is a
-    // backend's ref store's too: it must hand back the vector it was given,
-    // whole, at every read.
-    it('a keyed request repeated after other writes is answered with its own commit and the state the record holds, and applied once', async (t) => {
+    // A page numbers its Saves, and asks what became of one whose answer was
+    // lost. A record remembers on its ref, in its version vector, which of them
+    // it has settled, so the contract is a backend's ref store's too: it must
+    // hand back the vector it was given, whole, at every read.
+    it('a page\'s Saves are applied once, however often they are sent and whatever is written between: each is answered as it ended, and one that the page gave up is never taken', async (t) => {
       const ctx = await withRecords(t);
       const opts = await ctx.opts();
-      const increment = (by: bigint, key?: string) => workspaceRecordMutate(
-        ctx.config.baseUrl, ctx.repoName, WS, 'counter', 'increment',
-        { args: [encodeInt(by)], actor: none, limits: none }, opts, key,
+      const page = '0123456789abcdef';
+      const send = (request: Partial<Parameters<typeof workspaceRecordMutations>[4]>) => workspaceRecordMutations(
+        ctx.config.baseUrl, ctx.repoName, WS, 'counter', { asks: [], close: false, from: none, saves: [], actor: none, limits: none, ...request }, opts,
       );
-      /** A committed result's commit and state. */
-      const committed = (result: Awaited<ReturnType<typeof increment>>): { commitHash: string; stateHash: string } => {
-        assert.equal(result.outcome.type, 'committed', `expected committed, got ${result.outcome.type}`);
-        const { commitHash, stateHash } = (result.outcome as { value: { commitHash: string; stateHash: string } }).value;
-        return { commitHash, stateHash };
-      };
+      const by = (n: bigint) => ({ mutation: 'increment', args: [encodeInt(n)] });
       const history = async () => (await workspaceRecordHistory(ctx.config.baseUrl, ctx.repoName, WS, 'counter', undefined, opts)).commits;
 
-      const first = committed(await increment(5n, 'request-1'));
-      const second = committed(await increment(1n, 'request-2'));
-      const latest = committed(await increment(1n)); // a write with no key
-      assert.equal(await readCounter(ctx), 7n);
-      const commits = (await history()).length;
+      const { heard } = await send({});
+      const since = { begun: heard.begun, count: heard.count };
+      const two = () => send({ from: some({ page, since, first: 1n }), saves: [by(5n), by(1n)] });
+      assert.deepEqual((await two()).saves.map(({ type }) => type), ['committed', 'committed']);
+      const latest = await workspaceRecordMutate(ctx.config.baseUrl, ctx.repoName, WS, 'counter', 'increment', { args: [encodeInt(1n)], actor: none, limits: none }, opts);
+      if (latest.outcome.type !== 'committed') assert.fail(`expected committed, got ${latest.outcome.type}`);
 
-      // Each asked again under its key, after the writes that followed it:
-      // its own commit, and the state to read the record at, which is the
-      // one it holds now
-      assert.deepEqual(committed(await increment(5n, 'request-1')), { commitHash: first.commitHash, stateHash: latest.stateHash },
-        'the first request is answered with its own commit and the state the record holds');
-      assert.deepEqual(committed(await increment(1n, 'request-2')), { commitHash: second.commitHash, stateHash: latest.stateHash },
-        'and so is the second');
+      /** What each is answered: that it is in, and the state to read the record at, which is the one it holds now. */
+      const inAt = (outcomes: Awaited<ReturnType<typeof send>>['saves'], stateHash: string) => assert.deepEqual(
+        outcomes.map((outcome) => (outcome.type === 'committed' ? outcome.value.stateHash : outcome.type)), outcomes.map(() => stateHash));
+      const again = await two();
+      assert.equal(again.saves.length, 2);
+      inAt(again.saves, latest.outcome.value.stateHash);
       assert.equal(await readCounter(ctx), 7n, 'nothing was applied twice');
-      assert.equal((await history()).length, commits, 'and nothing was committed');
+      assert.equal((await history()).length, 4, 'and nothing was committed');
 
-      // A compaction cuts both commits from the chain. Its state holds their
-      // writes, so it answers both keys from here on.
-      const compacted = committed(await workspaceRecordCompact(ctx.config.baseUrl, ctx.repoName, WS, 'counter', opts));
-      assert.deepEqual(committed(await increment(5n, 'request-1')), compacted, 'the compaction answers the first request');
-      assert.deepEqual(committed(await increment(1n, 'request-2')), compacted, 'and the second');
+      // The page asks about both, and about a third that never came, which it gives up.
+      const ask = { page, since, first: 1n, last: 3n };
+      assert.deepEqual((await send({ asks: [ask] })).asks[0]!.map(({ type }) => type), ['committed', 'committed'], 'of the third nothing is said');
+      assert.deepEqual((await send({ asks: [ask], close: true })).asks[0]!.map(({ type }) => type), ['committed', 'committed', 'not_saved']);
+      assert.deepEqual((await send({ from: some({ page, since, first: 3n }), saves: [by(100n)] })).saves.map(({ type }) => type), ['not_saved'], 'it comes late');
+      assert.equal(await readCounter(ctx), 7n);
+
+      // A compaction cuts the commits from the chain. Its state holds their writes.
+      const compacted = await workspaceRecordCompact(ctx.config.baseUrl, ctx.repoName, WS, 'counter', opts);
+      if (compacted.outcome.type !== 'committed') assert.fail(`expected committed, got ${compacted.outcome.type}`);
+      inAt((await two()).saves, compacted.outcome.value.stateHash);
       assert.equal(await readCounter(ctx), 7n, 'nothing was applied twice');
       assert.deepEqual((await history()).map((commit) => commit.mutation), ['$compact']);
     });

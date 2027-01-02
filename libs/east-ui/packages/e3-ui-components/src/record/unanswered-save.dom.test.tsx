@@ -4,39 +4,36 @@
  *
  * @vitest-environment jsdom
  *
- * A Save whose answer never comes, on e3 itself (#1599). A record remembers
- * its last sixteen keyed requests: a Save that landed, its answer lost, is
- * answered when asked again — with its own commit and the state the record
- * holds now — whatever was written since, and never applied twice. So Retry
- * after another session's write is the record's own word that the Save landed:
+ * A Save whose answer never comes, on e3 itself (#1599, #2176). A page numbers
+ * its Saves of a record, and the record remembers the last number of each of
+ * the last sixty-four pages that saved. So the page asks it by itself what
+ * became of a Save that got no answer, until it hears: one that landed is
+ * saved, whatever was written since, and never applied twice. Nobody presses
+ * anything, and nothing is asked:
  *
- * - A member added here, saved, the answer lost; another session's write;
- *   Retry. They are in the crew once, and nothing is asked.
+ * - A member added here, saved, the answer lost; another page's write. They
+ *   are in the crew once.
  * - A level stepped here, saved, the answer lost, and stepped back by Undo;
- *   another session's write; Retry. The Undo is a change still to save, and
- *   the next Save puts the level back.
+ *   another page's write. The Undo is a change still to save, and the next
+ *   Save puts the level back.
  * - A level stepped here, saved, the answer lost; another session's write to
- *   the same level; Retry. Nothing is asked: the level is the other session's,
- *   the Save having landed first, and nothing is left to save. Before a record
- *   remembered more than its last request, the Retry was refused, and the
- *   person asked to choose over a change they no longer had.
+ *   the same level. The level is the other session's, the Save having landed
+ *   first, and nothing is left to save.
  *
  * - What the Save wrote put back exactly by another session — the level
- *   stepped back down, the new member removed again — reads, where the Retry
- *   is answered, as it did before the Save. The crew are read whole here: the
- *   Save is read back at what the page holds of them once it has read them
+ *   stepped back down, the new member removed again — reads, where the page
+ *   has its answer, as it did before the Save. The crew are read whole here:
+ *   the Save is read back at what the page holds of them once it has read them
  *   since that answer (`record-runtime.ts`' `settledOf`), the row as e3 holds
  *   it — never waited on for a read that would show the Save: none ever would.
  *   (Over the crew read a window at a time: `remote-edits.dom.test.tsx`. With
  *   the Save answered at once: `put-back.dom.test.tsx`.)
  *
- * A request sixteen others have followed is forgotten: asked again it is
- * checked afresh, and refused, since the rows no longer hold what its changes
- * began from. The editing session never takes that refusal at its word
- * (east-ui-components' `EditSession.unconfirmed`): each row is judged by what
- * e3 holds of it. Taken at its word, the refusal read a member e3 held as
- * another write's under the session's key — the member was given the next key
- * and saved twice — and read an Undo as no change at all.
+ * Sixteen other pages that save meanwhile change nothing of it: a record once
+ * remembered its last sixteen requests alone, and refused the one before them
+ * when it was sent again. Where the record really can't tell any more, more
+ * than sixty-four pages on, the Save is not known, and its person's Retry looks
+ * first: `page-line.dom.test.tsx`.
  */
 
 import { expect, test } from "vitest";
@@ -44,6 +41,7 @@ import { fireEvent, waitFor, within } from "@testing-library/react";
 import { editingMessages } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/record/record";
 import { settle, sheetHarness, slot } from "../sheet/frame/harness.test-utils.js";
+import { lostFromTheSave, otherPagesSave, pageNetwork, type PageNetwork } from "./page-network.test-utils.js";
 // The Record is an extension: its renderer registers as it loads.
 import "./index.js";
 
@@ -66,10 +64,16 @@ const toolbar = (c: HTMLElement) => slot(c, "toolbar")!;
 const history = (c: HTMLElement, name: string) => within(toolbar(c)).getByRole<HTMLButtonElement>("button", { name });
 /** The Record's own Add. */
 const add = (c: HTMLElement) => toolbar(c).querySelector<HTMLButtonElement>('[data-record-action="add"]')!;
-/** One of the example's buttons, each saving what it says of someone else. */
-const someoneElse = (c: HTMLElement, name: string) => within(c).getByRole("button", { name });
 /** The crew as e3 holds them now. */
 const crew = () => h.read(ex.recordConflictCrew);
+/** How many commits e3 holds of them. */
+const commits = async () => (await h.history(ex.recordConflictCrew)).commits.length;
+
+/** The Record, over a network that loses what the test says. */
+async function mountCrew(storageKey: string): Promise<{ readonly net: PageNetwork; readonly c: HTMLElement }> {
+    const net = pageNetwork(h);
+    return { net, c: (await h.mount(ex.recordConflicts, { storageKey })).container };
+}
 
 /**
  * A press on an element, the primary button, let go where it was pressed — on a cell's value where the cell holds one,
@@ -100,156 +104,121 @@ async function name(c: HTMLElement, id: string, text: string): Promise<void> {
 }
 
 /**
- * Save, with e3's every answer to it lost on its way back: the write commits, the client asks again under the same id
- * until it gives up, and the session is left with a write of unknown outcome — Save turned into Retry.
+ * Save, with e3's answer to it lost on its way back, and everything that the page then asks of it: the write commits, and
+ * the session goes on saving, with no Retry to press.
  */
-async function saveWithNoAnswer(c: HTMLElement): Promise<void> {
-    const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === ex.recordConflictCrew.name, "lost");
-    fireEvent.mouseDown(history(c, editingMessages.apply()), { button: 0 });
-    fireEvent.click(history(c, editingMessages.apply()));
-    await waitFor(() => expect(within(toolbar(c)).queryByRole("button", { name: editingMessages.retryRequest() })).not.toBeNull(), { timeout: 15_000 });
-    losing();
+async function saveWithNoAnswer(c: HTMLElement, net: PageNetwork): Promise<void> {
+    const before = await commits();
+    net.fate = lostFromTheSave("saves");
+    await press(history(c, editingMessages.apply()));
+    await waitFor(async () => expect(await commits()).toBe(before + 1), { timeout: 15_000 });
     await settle();
+    expect([within(toolbar(c)).queryByRole("button", { name: editingMessages.retryRequest() }), history(c, editingMessages.apply()).getAttribute("aria-busy")]).toEqual([null, "true"]);
 }
 
 /** Another session's write: the crew as it leaves them, from the crew as e3 holds them now. */
-async function theirs(change: (members: Awaited<ReturnType<typeof crew>>) => void, key?: string): Promise<void> {
+async function theirs(change: (members: Awaited<ReturnType<typeof crew>>) => void): Promise<void> {
     const members = await crew();
     change(members);
-    await h.patch(ex.recordConflictCrew, members, key);
+    await h.patch(ex.recordConflictCrew, members);
 }
 
-/**
- * Sixteen Saves of other sessions, each under a key of its own, each a change of C. Patel's induction — which they
- * leave as it was: as many keyed requests as a record remembers, so the one before them is forgotten.
- */
-async function sixteenOthersSave(): Promise<void> {
-    for (let i = 0; i < 16; i++) {
-        await theirs((members) => {
-            const patel = members.get("C-003")!;
-            members.set("C-003", { ...patel, inducted: !patel.inducted });
-        }, `another-session-${i}`);
-    }
-}
+/** Saves of other pages of this crew, each of a page of its own. */
+const othersSave = (mutation: "elsewhere" | "removes", n: number) => otherPagesSave(h, ex.recordConflictCrew.name, mutation, n);
 
-/** Retry pressed, and the Record at rest with nothing left to save: no request to ask again, no read back to ask again, nothing to choose. */
-async function retriedToRest(c: HTMLElement): Promise<void> {
-    await press(history(c, editingMessages.retryRequest()));
-    // Save at rest: off, with no Save out and none still read back — Discard is off through both, so it alone says nothing.
-    await waitFor(() => expect([history(c, editingMessages.discard()).disabled, history(c, editingMessages.apply()).getAttribute("aria-busy")], "nothing is left to save, and no Save is out").toEqual([true, null]), { timeout: 10_000 });
+/** Nothing is lost any more, and nobody presses anything: the page hears by itself that its Save is in, and has read it back. */
+async function heardByItself(c: HTMLElement, net: PageNetwork): Promise<void> {
+    net.fate = (_going, go) => go();
+    await waitFor(() => expect(history(c, editingMessages.apply()).getAttribute("aria-busy"), "no Save is out").toBe(null), { timeout: 10_000 });
     await settle();
     expect([
         within(toolbar(c)).queryByRole("button", { name: editingMessages.retryRequest() }),
         within(toolbar(c)).queryByRole("button", { name: editingMessages.retryRefresh() }),
-        history(c, editingMessages.apply()).getAttribute("aria-busy"),
+        c.querySelector("[data-session-banner]"),
         c.querySelector("[data-conflicts]"),
     ]).toEqual([null, null, null, null]);
+    expect(net.sent.filter((going) => going.saves > 0).length, "sent once").toBe(1);
 }
 
-test("recordConflicts: a member added here is saved and no answer comes; Someone else removes A. Morgan; Retry — e3 answers the request it remembers, and the member is in the crew once, under the key they were added under, with nothing asked and nothing left to save", async () => {
-    const { container: c } = await h.mount(ex.recordConflicts, { storageKey: "record-unanswered-added" });
+/** And the Record is at rest, with nothing left to save. */
+async function toRest(c: HTMLElement, net: PageNetwork): Promise<void> {
+    await heardByItself(c, net);
+    expect(history(c, editingMessages.discard()).disabled, "nothing is left to save").toBe(true);
+}
+
+/** Who saves while the Save has no answer: one other page, and as many as a record once remembered requests. */
+const others = [["another page removes A. Morgan", 1], ["sixteen other pages save, the first of them removing A. Morgan", 16]] as const;
+
+test.each(others)("recordConflicts: a member added here is saved and no answer comes; %s — the page finds out by itself, and the member is in the crew once, under the key they were added under, with nothing asked and nothing left to save", async (_who, n) => {
+    const { net, c } = await mountCrew("record-unanswered-added");
     await press(add(c));
     await name(c, "C-004", "E. Novak");
-    await saveWithNoAnswer(c);
+    await saveWithNoAnswer(c, net);
     // It landed: e3 holds the member, and the Record does not know.
     expect((await crew()).get("C-004")).toEqual({ name: "E. Novak", inducted: false, forklift: "0" });
-    await press(someoneElse(c, "Someone else removes A. Morgan"));
-    const commits = (await h.history(ex.recordConflictCrew)).commits.length;
-    await retriedToRest(c);
+    await othersSave("removes", n);
+    const before = await commits();
+    await toRest(c, net);
     expect(ids(c)).toEqual(["C-002", "C-003", "C-004"]);
     const held = await crew();
     expect([[...held.keys()], held.get("C-004")]).toEqual([["C-002", "C-003", "C-004"], { name: "E. Novak", inducted: false, forklift: "0" }]);
-    // Answered, never applied again: the Retry committed nothing.
-    expect((await h.history(ex.recordConflictCrew)).commits.length).toBe(commits);
-});
+    // Asked about, never applied again: the question committed nothing.
+    expect(await commits()).toBe(before);
+}, 60_000);
 
-test("recordConflicts: a level stepped here is saved and no answer comes, then stepped back by Undo; Someone else removes A. Morgan; Retry — the Undo is a change still to save, nothing is asked, and Save puts the level back", async () => {
-    const { container: c } = await h.mount(ex.recordConflicts, { storageKey: "record-unanswered-undone" });
+test.each(others)("recordConflicts: a level stepped here is saved and no answer comes, then stepped back by Undo; %s — the page finds out by itself: the Undo is a change still to save, nothing is asked, and Save puts the level back", async (_who, n) => {
+    const { net, c } = await mountCrew("record-unanswered-undone");
     const began = (await crew()).get("C-002")!.forklift;
     await press(cellOf(rowOf(c, "C-002"), "forklift"));
-    await saveWithNoAnswer(c);
+    await saveWithNoAnswer(c, net);
     const landed = (await crew()).get("C-002")!.forklift;
     expect(landed).not.toBe(began);
     await press(history(c, "Undo"));
-    await press(someoneElse(c, "Someone else removes A. Morgan"));
-    await press(history(c, editingMessages.retryRequest()));
-    // Answered: the level is there as the lost Save left it, so the Undo is a change from that.
-    await waitFor(() => expect(history(c, editingMessages.apply()).disabled, "the Undo is there to save").toBe(false), { timeout: 10_000 });
-    await settle();
-    expect([c.querySelector("[data-conflicts]"), (await crew()).get("C-002")!.forklift]).toEqual([null, landed]);
+    await othersSave("removes", n);
+    await heardByItself(c, net);
+    // The level is there as the Save left it, so the Undo is a change from that.
+    expect([history(c, editingMessages.apply()).disabled, (await crew()).get("C-002")!.forklift], "the Undo is there to save").toEqual([false, landed]);
     await press(history(c, editingMessages.apply()));
     await waitFor(() => expect(history(c, editingMessages.discard()).disabled, "nothing is left to save").toBe(true), { timeout: 10_000 });
     expect((await crew()).get("C-002")!.forklift).toBe(began);
-});
+}, 60_000);
 
-test("recordConflicts: a level stepped here is saved and no answer comes; another session sets the same level; Retry — nothing is asked, the level is the other session's, and nothing is left to save", async () => {
-    const { container: c } = await h.mount(ex.recordConflicts, { storageKey: "record-unanswered-overwritten" });
+test("recordConflicts: a level stepped here is saved and no answer comes; another session sets the same level — the page finds out by itself: nothing is asked, the level is the other session's, and nothing is left to save", async () => {
+    const { net, c } = await mountCrew("record-unanswered-overwritten");
     // What a Competent member's cell says: A. Morgan's.
     const competent = level(c, "C-001");
     await press(cellOf(rowOf(c, "C-002"), "forklift"));
-    await saveWithNoAnswer(c);
+    await saveWithNoAnswer(c, net);
     const landed = (await crew()).get("C-002")!.forklift;
     expect(landed).not.toBe("2");
-    // Another session, having read the level the lost Save left, sets it to Competent.
+    // Another session, having read the level the Save left, sets it to Competent.
     await theirs((members) => { members.set("C-002", { ...members.get("C-002")!, forklift: "2" }); });
-    await retriedToRest(c);
+    await toRest(c, net);
     expect([level(c, "C-002"), (await crew()).get("C-002")!.forklift]).toEqual([competent, "2"]);
-});
+}, 60_000);
 
-test("recordConflicts: a level stepped here is saved and no answer comes; Someone else saves, which steps it back down to where it began; Retry — the Save is read back once the page has read the crew since e3's answer, the level as it was before the Save: never left saving, nothing asked, nothing left to save", async () => {
-    const { container: c } = await h.mount(ex.recordConflicts, { storageKey: "record-unanswered-put-back" });
+test("recordConflicts: a level stepped here is saved and no answer comes; another page steps it back down to where it began — the Save is read back once the page has read the crew since e3's answer, the level as it was before the Save: never left saving, nothing asked, nothing left to save", async () => {
+    const { net, c } = await mountCrew("record-unanswered-put-back");
     const [began, said] = [(await crew()).get("C-002")!.forklift, level(c, "C-002")];
     await press(cellOf(rowOf(c, "C-002"), "forklift"));
-    await saveWithNoAnswer(c);
+    await saveWithNoAnswer(c, net);
     expect((await crew()).get("C-002")!.forklift).not.toBe(began);
     // Every level a step down: B. Ellis's is back where it began, exactly.
-    await press(someoneElse(c, "Someone else saves"));
+    await othersSave("elsewhere", 1);
     expect((await crew()).get("C-002")!.forklift).toBe(began);
-    await retriedToRest(c);
+    await toRest(c, net);
     expect([level(c, "C-002"), (await crew()).get("C-002")!.forklift]).toEqual([said, began]);
-});
+}, 60_000);
 
-test("recordConflicts: a member added here is saved and no answer comes; another session removes them again; Retry — the Save is read back with the member gone, as e3 holds the crew: never left saving, and never added again", async () => {
-    const { container: c } = await h.mount(ex.recordConflicts, { storageKey: "record-unanswered-removed-again" });
+test("recordConflicts: a member added here is saved and no answer comes; another session removes them again — the Save is read back with the member gone, as e3 holds the crew: never left saving, and never added again", async () => {
+    const { net, c } = await mountCrew("record-unanswered-removed-again");
     await press(add(c));
     await name(c, "C-004", "E. Novak");
-    await saveWithNoAnswer(c);
+    await saveWithNoAnswer(c, net);
     expect((await crew()).has("C-004")).toBe(true);
     await theirs((members) => { members.delete("C-004"); });
-    const commits = (await h.history(ex.recordConflictCrew)).commits.length;
-    await retriedToRest(c);
+    const before = await commits();
+    await toRest(c, net);
     expect([ids(c), [...(await crew()).keys()]]).toEqual([["C-001", "C-002", "C-003"], ["C-001", "C-002", "C-003"]]);
-    expect((await h.history(ex.recordConflictCrew)).commits.length).toBe(commits);
-});
-
-test("recordConflicts: a member added here is saved and no answer comes; sixteen other Saves follow, and e3 has forgotten the request; Retry — refused, and judged by what e3 holds: the member is in the crew once, under the key they were added under, with nothing asked and nothing left to save", async () => {
-    const { container: c } = await h.mount(ex.recordConflicts, { storageKey: "record-unanswered-forgotten-added" });
-    await press(add(c));
-    await name(c, "C-004", "E. Novak");
-    await saveWithNoAnswer(c);
-    expect((await crew()).get("C-004")).toEqual({ name: "E. Novak", inducted: false, forklift: "0" });
-    await sixteenOthersSave();
-    await retriedToRest(c);
-    expect(ids(c)).toEqual(["C-001", "C-002", "C-003", "C-004"]);
-    const held = await crew();
-    expect([[...held.keys()], held.get("C-004")]).toEqual([["C-001", "C-002", "C-003", "C-004"], { name: "E. Novak", inducted: false, forklift: "0" }]);
-}, 120_000);
-
-test("recordConflicts: a level stepped here is saved and no answer comes, then stepped back by Undo; sixteen other Saves follow, and e3 has forgotten the request; Retry — refused, and judged by what e3 holds: the Undo is a change still to save, nothing is asked, and Save puts the level back", async () => {
-    const { container: c } = await h.mount(ex.recordConflicts, { storageKey: "record-unanswered-forgotten-undone" });
-    const began = (await crew()).get("C-002")!.forklift;
-    await press(cellOf(rowOf(c, "C-002"), "forklift"));
-    await saveWithNoAnswer(c);
-    const landed = (await crew()).get("C-002")!.forklift;
-    expect(landed).not.toBe(began);
-    await press(history(c, "Undo"));
-    await sixteenOthersSave();
-    await press(history(c, editingMessages.retryRequest()));
-    // Refused, and judged by what e3 holds: the level is there as the lost Save left it, so the Undo is a change from that.
-    await waitFor(() => expect(history(c, editingMessages.apply()).disabled, "the Undo is there to save").toBe(false), { timeout: 10_000 });
-    await settle();
-    expect([c.querySelector("[data-conflicts]"), (await crew()).get("C-002")!.forklift]).toEqual([null, landed]);
-    await press(history(c, editingMessages.apply()));
-    await waitFor(() => expect(history(c, editingMessages.discard()).disabled, "nothing is left to save").toBe(true), { timeout: 10_000 });
-    expect((await crew()).get("C-002")!.forklift).toBe(began);
-}, 120_000);
+    expect(await commits()).toBe(before);
+}, 60_000);

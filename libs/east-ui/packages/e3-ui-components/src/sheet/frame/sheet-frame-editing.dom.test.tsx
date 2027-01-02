@@ -10,7 +10,7 @@
  * item and from the keys anywhere in the frame, never while typing in a field;
  * Save one commit through the record's patch door, the history item naming
  * each state on the way; a conflict and a refusal keeping the drafts; a write
- * with no answer retried under its own request id; the drafts retiring once
+ * with no answer asked about by the page itself; the drafts retiring once
  * the rows read back — whatever another write did beside them — and going out
  * of date when the record moves under them; and each week its own drafts.
  */
@@ -23,6 +23,7 @@ import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { Record, Sheet } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/sheet/sheet";
 import { patchRecord } from "../../e3-web.test-utils.js";
+import { lost, lostFromTheSave, pageNetwork } from "../../record/page-network.test-utils.js";
 import { offering } from "../../shared/schedule/keys.test-utils.js";
 import { act, sheetHarness, settle, slot } from "./harness.test-utils.js";
 import { conflictCards, reloadPage } from "../../e3-web-mount.test-utils.js";
@@ -332,25 +333,25 @@ test("a refusal keeps every draft, with its banner and the reason; a revised dra
     expect(drafted(container)).toBe(0);
 });
 
-test("a write with no answer leaves the session unknown: Save turns into Retry, which sends the same request — its id unchanged — and never writes twice (SB28)", async () => {
+test("a write with no answer is asked about by the page itself: after ten seconds the banner says to keep the page open, with no Retry, the editing goes on, and it never writes twice (SB28)", async () => {
+    const net = pageNetwork(h);
     const { container } = await h.mount(ex.sheetBasic);
     await typeInto(cells(container, "task")[2]!, "CNC routing, both faces");
     const deployed = await commits(JOBS);
-    // The write reaches e3, and every answer to it is lost on its way back: the client tries again under the same
-    // id until it gives up, which leaves the session unknown.
-    const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === JOBS.name, "lost");
+    // The write reaches e3, and its answer is lost on its way back with the connection.
+    net.fate = lostFromTheSave("all");
     await act(async () => { click(toolbar(container).getByRole("button", { name: "Save" })); });
-    await waitFor(() => expect(banners(container)).toEqual(["unknown"]), { timeout: 15_000 });
-    expect(statusLine(container)).toBe(editingMessages.historyStatus({ status: "unknown" }));
-    expect(toolbar(container).queryByRole("button", { name: "Save" })).toBeNull();
+    await waitFor(() => expect(banners(container)).toEqual(["noAnswer"]), { timeout: 20_000 });
+    expect(slot(container, "banners")!.textContent).toContain(editingMessages.bannerNoAnswer());
+    expect(statusLine(container)).toBe(editingMessages.historyStatus({ status: "applying" }));
+    expect(toolbar(container).queryByRole("button", { name: editingMessages.retryRequest() })).toBeNull();
     // The write stands unanswered, and the editing goes on: Undo is there for the change it sent.
     expect(disabled(toolbar(container).getByRole("button", { name: "Undo" }))).toBe(false);
-    losing();
-    await press(toolbar(container).getByRole("button", { name: "Retry request" }));
-    const keys = h.requests("mutate", JOBS.name).map((request) => request.idempotencyKey);
-    expect(keys.length).toBeGreaterThan(1);
-    expect(keys[0]).toBeDefined();
-    expect(new Set(keys).size).toBe(1);
+    net.fate = (_going, go) => go();
+    await waitFor(() => expect(banners(container)).toEqual([]), { timeout: 15_000 });
+    await settle();
+    // Sent once, and asked about after that.
+    expect(h.requests("mutate", JOBS.name)).toHaveLength(1);
     expect(await commits(JOBS)).toEqual(["patch", ...deployed]);
     expect(banners(container)).toEqual([]);
     expect(statusLine(container)).toBeUndefined();
@@ -466,26 +467,35 @@ test("a reload keeps the drafts in this tab: the task typed and the job added ar
     expect(drafted(container)).toBe(0);
 });
 
-test("a change saved after an earlier Save of it was refused stays saved: the page loaded again before the Save is read back shows it, with nothing left to save", async () => {
+test("a change saved after an earlier Save of it that is not known stays saved: the page loaded again before the Save is read back shows it, with nothing left to save", async () => {
     const booked = ex.sheetBookedJobs;
+    const net = pageNetwork(h);
     const first = await h.mount(bookedJobs);
-    // Two jobs changed in one Save. Its answer is lost; sent again, it is refused for the job that bands both edges.
+    // Two jobs changed in one Save, and both put back while it is on its way. It is lost there, and access to the record
+    // is taken away before the page can ask about it: it is not known, with nothing left to say it of.
     await typeInto(cells(first.container, "task")[2]!, "CNC routing, both faces");
-    await typeInto(cells(first.container, "task")[1]!, "Edge banding, both edges");
-    const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === booked.name, "lost");
-    await act(async () => { click(toolbar(first.container).getByRole("button", { name: "Save" })); });
-    await waitFor(() => expect(banners(first.container)).toEqual(["unknown"]), { timeout: 15_000 });
-    losing();
-    await press(toolbar(first.container).getByRole("button", { name: editingMessages.retryRequest() }));
-    expect(banners(first.container)).toEqual(["rejected"]);
-    // That job put back, the next Save is taken, and the page loaded again while the record's read back is on its way.
-    await typeInto(cells(first.container, "task")[1]!, "Edge banding");
+    await typeInto(cells(first.container, "task")[1]!, "Edge banding, one edge");
+    let lose = () => {}; const losing = new Promise<void>((ok) => { lose = ok; });
+    let gone = false;
+    net.fate = async (going, go) => {
+        if (going.saves > 0) { await losing; gone = true; return lost(); }
+        return gone ? Response.json({ error: { type: "forbidden", message: "You do not have access to this repository" } }, { status: 403 }) : go();
+    };
+    await press(toolbar(first.container).getByRole("button", { name: "Save" }));
+    for (let i = 0; i < 2; i++) await press(toolbar(first.container).getByRole("button", { name: "Undo" }));
+    expect(drafted(first.container)).toBe(0);
+    await act(async () => { lose(); });
+    await waitFor(() => expect([statusLine(first.container), net.sent.some((going) => going.asks > 0)]).toEqual([undefined, true]), { timeout: 15_000 });
+    net.fate = (_going, go) => go();
+    await h.poll();
+    // One of them changed again, the next Save is taken, and the page loaded again while the record's read back is on its way.
+    await typeInto(cells(first.container, "task")[2]!, "CNC routing, both faces");
     const readBack = h.e3.hold((request) => request.kind === "read" && request.dataset === `records.${booked.name}`);
     await act(async () => { click(toolbar(first.container).getByRole("button", { name: "Save" })); });
     await readBack.holding;
     await settle();
     expect(statusLine(first.container)).toBe("Saved — reading it back…");
-    reloadPage();
+    net.reload();
     readBack.release();
     const { container } = await h.mount(bookedJobs);
     await waitFor(() => expect(tasks(container).slice(1, 3)).toEqual(["Edge banding", "CNC routing, both faces"]));

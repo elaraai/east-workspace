@@ -40,6 +40,7 @@ import { useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { ConfirmPopover, ConfirmSentence, useUnsavedChanges, type LibraryNotice } from "../shared/library-frame.js";
 import { NamePopover } from "../shared/name-popover.js";
 import { TagsType, type Tags } from "../shared/tags-form.js";
+import { writeRefusal } from "../shared/write-words.js";
 import { useAlertsRead, type AlertsHandle } from "./alert-context.js";
 import type { StudioPageActions } from "./builder.js";
 import { useStudioMessages } from "./messages.js";
@@ -201,6 +202,7 @@ function CopyPopover({ row, open, onOpenChange, anchor, onCopy }: CopyPopoverPro
             nameTaken={(name) => m.nameTaken({ name })}
             confirm={m.duplicate()}
             cancel={m.cancel()}
+            noAnswer={m.writeNoAnswer()}
             onConfirm={copy}
         >
             <Box as="span" css={edit.hint} data-page-copy-hint="">{m.copyHint({ template })}</Box>
@@ -247,7 +249,7 @@ export function usePageActions({ row, pages, alerts, template, historyKey, onDup
         const patch = isTemplate ? east.newTemplate(to, to.page, entry.draft) : east.newPage(to, to.page, some(entry.draft), tags);
         const outcome = await pages.commit.patch("", patch);
         if (outcome.type === "conflict") return m.nameTaken({ name: to.page });
-        const refused = east.nameWriteRefusal(outcome, to.page);
+        const refused = writeRefusal(outcome, m, (of) => east.nameWriteRefusal(of, to.page));
         if (refused.type === "some") return refused.value;
         onDuplicated(to, isTemplate);
         return undefined;
@@ -260,7 +262,7 @@ export function usePageActions({ row, pages, alerts, template, historyKey, onDup
         taken: NONE_TAKEN,
         onSave: async (name: string) => {
             const outcome = await pages.commit.patch("", east.newTemplate({ project: key.project, page: name }, name, entry.draft));
-            return outcome.type === "conflict" ? some(m.nameTaken({ name })) : east.nameWriteRefusal(outcome, name);
+            return outcome.type === "conflict" ? some(m.nameTaken({ name })) : writeRefusal(outcome, m, (of) => east.nameWriteRefusal(of, name));
         },
     }), [title, isTemplate, pages, east, key, entry, m]);
 
@@ -272,7 +274,7 @@ export function usePageActions({ row, pages, alerts, template, historyKey, onDup
         const history = drafts.current;
         const outcome = await pages.commit.patch("", east.deleteEntry(key, entry));
         if (outcome.type === "conflict") return m.deleteConflict({ title });
-        const refused = east.nameWriteRefusal(outcome, title);
+        const refused = writeRefusal(outcome, m, (of) => east.nameWriteRefusal(of, title), m.deleteUnknown());
         if (refused.type === "some") return refused.value;
         history?.discard();
         let notice: LibraryNotice = { status: "success", text: m.deleted({ title }) };
@@ -281,7 +283,7 @@ export function usePageActions({ row, pages, alerts, template, historyKey, onDup
             if (patch.type === "patch" && patch.value.size > 0) {
                 try {
                     const left = await alerts.commit.patch("", patch);
-                    const why = east.nameWriteRefusal(left, title);
+                    const why = writeRefusal(left, m, (of) => east.nameWriteRefusal(of, title), m.deleteUnknown());
                     if (left.type === "conflict" || why.type === "some") {
                         notice = { status: "error", text: m.alertsKept({ title, why: why.type === "some" ? why.value : m.deleteConflict({ title }) }) };
                     }
@@ -298,7 +300,7 @@ export function usePageActions({ row, pages, alerts, template, historyKey, onDup
         <CopyPopover row={row} open={asking === "duplicate"} onOpenChange={(next) => setAsking(next ? "duplicate" : undefined)} onCopy={onCopy} anchor={
             <StudioSaveTemplate value={saveTemplate} open={asking === "template"} onOpenChange={(next) => setAsking(next ? "template" : undefined)} anchor={
                 <ConfirmPopover open={asking === "delete"} onOpenChange={(next) => setAsking(next ? "delete" : undefined)} anchor={chip}
-                    head={m.cannotUndo()} title={m.deleteAsk({ title })} cancel={m.cancel()} confirm={m.deleteVerb({ template: isTemplate })} onConfirm={onDelete}>
+                    head={m.cannotUndo()} title={m.deleteAsk({ title })} cancel={m.cancel()} confirm={m.deleteVerb({ template: isTemplate })} noAnswer={m.writeNoAnswer()} onConfirm={onDelete}>
                     <DeleteWords row={row} alerts={alerts} historyKey={historyKey} drafts={drafts} />
                 </ConfirmPopover>
             } />

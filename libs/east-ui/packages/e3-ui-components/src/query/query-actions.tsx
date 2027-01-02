@@ -31,6 +31,7 @@ import { Menu as ChakraMenu } from "@chakra-ui/react";
 import { SortedMap, StringType, compareFor, equalFor, none, variant, type option } from "@elaraai/east";
 import { changeCount } from "@elaraai/east-ui-components/internal";
 import { ConfirmPopover, ConfirmSentence, type LibraryActions, type LibraryNotice } from "../shared/library-frame.js";
+import { writeRefusal } from "../shared/write-words.js";
 import { queryAbout } from "./about.js";
 import { useRecentQueries } from "./hooks.js";
 import type { QueryWords } from "./model/words.js";
@@ -154,6 +155,13 @@ export function useQueryActions({ saved, queries, root, words, knownTags, drafts
     const m = words.messages;
     const east = queryEast();
     const [asking, setAsking] = useState<"duplicate" | "delete" | undefined>(undefined);
+    // What is asked is asked of this query: the builder that holds it may come to another, and the question closes.
+    const of = saved?.name ?? "";
+    const [askedOf, setAskedOf] = useState(of);
+    if (!textEqual(of, askedOf)) {
+        setAskedOf(of);
+        setAsking(undefined);
+    }
     const { forget } = useRecentQueries(recentKey);
 
     const items = useMemo(() => (
@@ -177,7 +185,7 @@ export function useQueryActions({ saved, queries, root, words, knownTags, drafts
         const copy: SavedQuery = { ...saved, name, description, tags: east.tags(tags), saved_at: new Date() };
         const outcome = await queries.commit.patch("", east.save(NO_QUERIES, none, copy));
         if (outcome.type === "conflict") return m.queryNameHeld({ name });
-        const refused = east.nameWriteRefusal(outcome, name);
+        const refused = writeRefusal(outcome, m, (of) => east.nameWriteRefusal(of, name));
         if (refused.type === "some") return refused.value;
         onDuplicated(name);
         return undefined;
@@ -189,11 +197,13 @@ export function useQueryActions({ saved, queries, root, words, knownTags, drafts
     const onDelete = useCallback(async (): Promise<string | undefined> => {
         if (saved === undefined) return undefined;
         const name = saved.name;
+        // Held before the delete commits: the question closes, and lets them go, as soon as its query is seen to be gone.
+        const drafted = found.current;
         const outcome = await queries.commit.patch("", east.delete(name, saved));
         if (outcome.type === "conflict") return m.deleteConflict({ name });
-        const refused = east.nameWriteRefusal(outcome, name);
+        const refused = writeRefusal(outcome, m, (of) => east.nameWriteRefusal(of, name), m.deleteUnknown());
         if (refused.type === "some") return refused.value;
-        found.current?.discard();
+        drafted?.discard();
         forget(name);
         onDeleted({ status: "success", text: m.deleted({ name }) });
         return undefined;
@@ -206,7 +216,7 @@ export function useQueryActions({ saved, queries, root, words, knownTags, drafts
                 head={m.duplicate()} confirm={m.duplicate()} of={saved.name} name={m.copyNameFor({ name: saved.name })} taken={NONE_TAKEN}
                 description={saved.description} generated={generated} tags={saved.tags} knownTags={knownTags} onSave={onCopy} anchor={
                     <ConfirmPopover open={asking === "delete"} onOpenChange={(next) => setAsking(next ? "delete" : undefined)} anchor={chip}
-                        head={m.cannotUndo()} title={m.deleteAsk({ name: saved.name })} cancel={m.cancel()} confirm={m.deleteVerb()} onConfirm={onDelete}>
+                        head={m.cannotUndo()} title={m.deleteAsk({ name: saved.name })} cancel={m.cancel()} confirm={m.deleteVerb()} noAnswer={m.writeNoAnswer()} onConfirm={onDelete}>
                         {drafts === undefined
                             ? <ReadDeleteWords saved={saved} queries={queries} root={root} editKey={editKey} found={found} words={words} />
                             : <DeleteWords drafts={drafts} found={found} words={words} />}

@@ -11,7 +11,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { IntegerType, SortedMap, StringType, StructType, compareFor, equalFor, none, some, variant, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, IntegerType, SortedMap, StringType, StructType, compareFor, equalFor, none, some, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
 import { Editing } from "@elaraai/east-ui/internal";
 import { clearKept, keptName, resetKept } from "../platform/kept.js";
 import { liftDraft } from "./draft.js";
@@ -38,7 +38,7 @@ const jobs = (j1: JobValue = cut, j2: JobValue = band) => variant("snapshot", ne
 const version = (id: string, job: JobValue): EntryVersion<WireValue> => ({ draft: liftDraft(JobDraft, job), wire: { id }, place: keyOrder });
 
 /** A session over the jobs, its drafts kept under the key: a new job's key made from the job it is copied from. */
-function session(entryType = Job, draftType = JobDraft, apply: NonNullable<EditSessionBinding<WireValue>["apply"]> = () => variant("applied", { revision: none })): EditSession<WireValue> {
+function session(entryType: EastType = Job, draftType: EastType = JobDraft, apply: NonNullable<EditSessionBinding<WireValue>["apply"]> = () => variant("applied", { revision: none })): EditSession<WireValue> {
     const binding: EditSessionBinding<WireValue> = {
         sourceId: "jobs", entryType, draftType, keyType: StringType, keys: madeFromKeys(randomKeys()),
         underKey: (id, version) => ({ ...version, wire: { id } }),
@@ -60,6 +60,8 @@ function drafted(): EditSession<WireValue> {
 const stored = () => window.sessionStorage.getItem(keptName(KEY, { where: "tab" }));
 /** A reload: what the page keeps forgotten, the tab's storage as it is. */
 const reload = () => resetKept();
+/** Lets a source's answer reach the session. */
+const answered = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
 beforeEach(() => {
     resetKept();
@@ -147,15 +149,19 @@ describe("drafts kept through a reload", () => {
         const kept = () => window.sessionStorage.getItem(keptName(`${KEY}:made`, { where: "tab" }));
         expect([[...before.ownKeys], kept() === null]).toEqual([[[copy, "J1"]], false]);
         void before.apply();
-        for (let i = 0; i < 12; i++) await Promise.resolve();
-        // Sent: the record may hold the copy as the request left it, which nothing tells from another write's. The draft
-        // is kept — its Save's outcome is not known — and its key as the session's own is not.
+        await answered();
+        // Sent, and not answered yet: the record may hold the copy as the request left it. The draft is kept, and its key
+        // goes with the request, no more as the session's own: the page that loads asks the record of the request. Only
+        // where it can't tell, or refuses it then, does nothing tell such a copy from another write's.
         expect([before.status, [...before.ownKeys], kept(), stored() === null]).toEqual(["applying", [], null, false]);
         reload();
         const after = session();
         // The record took the Save: it holds the copy as the request left it. Made another key, the copy would be saved twice.
-        after.observeBase(variant("snapshot", new SortedMap([["J1", cut], ["J1-2", { ...cut, qty: 9n }], ["J2", band]], compareFor(StringType))));
-        expect([[...after.entries.keys()], [...after.renumbered], after.unsettled, after.pending]).toEqual([[], [], 0, 0]);
+        const holds = variant("snapshot", new SortedMap([["J1", cut], ["J1-2", { ...cut, qty: 9n }], ["J2", band]], compareFor(StringType)));
+        after.observeBase(holds);
+        await answered();
+        after.reconcile(holds, () => undefined);
+        expect([[...after.drafts.entries.keys()], [...after.renumbered], after.unsettled, after.pending, after.status]).toEqual([[], [], 0, 0, "idle"]);
     });
 
     /** What the tab keeps of a request whose outcome is not known. */
@@ -166,7 +172,7 @@ describe("drafts kept through a reload", () => {
         s.observeBase(base);
         s.record([{ id: "J1", before: version("J1", cut), after: version("J1", { ...cut, qty: 5n }) }], "typed", "Set quantity");
         void s.apply();
-        for (let i = 0; i < 12; i++) await Promise.resolve();
+        await answered();
         s.undo();
         return s;
     }
@@ -179,26 +185,114 @@ describe("drafts kept through a reload", () => {
         const after = session();
         // The source took the Save: J1 is at 5 there. What its person put back is a change from that, the next Save's.
         after.observeBase(jobs({ ...cut, qty: 5n }));
+        await answered();
+        after.reconcile(jobs({ ...cut, qty: 5n }), () => undefined);
         expect([after.pending, after.unsettled, sameDraft(after.entries.get("J1")!.draft as JobDraftValue, draftOf(cut))]).toEqual([1, 0, true]);
         // Judged, the request is no longer kept; the draft it left is.
         expect([asked(), stored() === null]).toEqual([null, false]);
     });
 
-    test("reloaded with the source never having taken that Save, nothing is left to save, and nothing is asked", async () => {
+    test("reloaded with the source never having taken that Save, nothing is left to save, and nothing is asked of its person", async () => {
         await undoneAfterNoAnswer(jobs());
         reload();
-        const after = session();
+        const after = session(Job, JobDraft, () => variant("not_saved", variant("page_left", null)));
         after.observeBase(jobs());
+        await answered();
         expect([after.pending, after.unsettled, after.status, asked(), stored()]).toEqual([0, 0, "idle", null, null]);
     });
 
-    test("reloaded with another write over the same part, the Undo is asked of, never given up for the other write", async () => {
+    test.each(["the source took it", "the source can't tell"])("reloaded with another write over the same part, the Undo is asked of, never given up for the other write: %s", async (word) => {
         await undoneAfterNoAnswer(jobs());
         reload();
-        const after = session();
-        // Neither what the request sent nor what the edit began as: whether the Save landed first, nothing here says.
+        const after = session(Job, JobDraft, () => (word === "the source took it" ? variant("applied", { revision: none }) : variant("unknown", null)));
+        // Neither what the request sent nor what the edit began as.
         after.observeBase(jobs({ ...cut, qty: 8n }));
+        await answered();
+        after.reconcile(jobs({ ...cut, qty: 8n }), () => undefined);
         expect([after.pending, after.unsettled, sameDraft(after.entries.get("J1")!.draft as JobDraftValue, draftOf(cut))]).toEqual([1, 1, true]);
+    });
+
+    describe.each(["whole", "by pages"])("loaded again before its Save was answered, its source read %s", (way) => {
+        const Crew = StructType({ name: StringType, people: ArrayType(StringType) });
+        const CrewDraft = Editing.Types.Draft(Crew);
+        type CrewValue = ValueTypeOf<typeof Crew>;
+        const north: CrewValue = { name: "North", people: ["Ana", "Ben"] };
+        const south: CrewValue = { name: "South", people: ["Dee"] };
+        const crewVersion = (id: string, crew: CrewValue | undefined): EntryVersion<WireValue> => (crew === undefined ? { draft: undefined, wire: undefined, place: none }
+            : { draft: liftDraft(CrewDraft, crew), wire: { id }, place: keyOrder });
+        /** What the source holds, as a page reads it: whole, or at a revision, its entries by their keys. */
+        const reads = (held: readonly [string, CrewValue][], revision: string) => (way === "whole"
+            ? variant("snapshot", new SortedMap([...held], compareFor(StringType))) : variant("revision", revision));
+        /** A row added, or a person added to a row's list: the entry as it was, and as the page's Save leaves it. */
+        const added = {
+            "a new row": { id: "S", before: undefined, after: south },
+            "a new line of a row's list": { id: "N", before: north, after: { ...north, people: ["Ana", "Ben", "Cy"] } },
+        };
+        const cases = (["Save", "Autosave"] as const).flatMap((how) => (["a new row", "a new line of a row's list"] as const).map((what) => [how, what] as const));
+
+        /** The page that saved it and went before the answer came, then the page after it, its source answering as it does. */
+        async function again(how: "Save" | "Autosave", what: keyof typeof added, answer: ReturnType<NonNullable<EditSessionBinding<WireValue>["apply"]>>) {
+            const sent: Uint8Array[] = [];
+            const { id, before, after } = added[what];
+            const first = session(Crew, CrewDraft, (bytes) => { sent.push(bytes); return new Promise(() => undefined); });
+            first.observeBase(reads([["N", north]], "r1"));
+            first.record([{ id, before: crewVersion(id, before), after: crewVersion(id, after) }], "typed", "Add");
+            void (how === "Save" ? first.apply() : first.autosave());
+            await answered();
+            reload();
+            const next = session(Crew, CrewDraft, (bytes) => {
+                sent.push(bytes);
+                return sent.length === 2 ? answer : variant("applied", { revision: some("r4") });
+            });
+            // Another has taken out what was added, if it was in: the source reads as it did before the page's Save.
+            next.observeBase(reads([["N", north]], "r3"));
+            await answered();
+            const read = (key: string) => (key === "N" ? some(north) : none);
+            next.reconcile(reads([["N", north]], "r3"), read);
+            next.observeBase(reads([["N", north]], "r3"));
+            next.merge(reads([["N", north]], "r3"), read);
+            await answered();
+            return { next, sent };
+        }
+
+        test.each(cases)("%s of %s that was in, and that somebody has taken out since: the source is asked of it, and nothing puts it back", async (how, what) => {
+            const { next, sent } = await again(how, what, variant("applied", { revision: some("r3") }));
+            // The same bytes under the same request id: a question, and no Save of its own.
+            expect([sent.length, [...sent[1]!]]).toEqual([2, [...sent[0]!]]);
+            expect([next.status, next.pending, next.canApply, next.canAutosave, asked(), stored()]).toEqual(["idle", 0, false, false, null, null]);
+            expect([await next.autosave(), sent.length]).toEqual([false, 2]);
+        });
+
+        test.each(cases)("%s of %s that was not in: its person is told, no Autosave sends it, and their next Save does", async (how, what) => {
+            const { next, sent } = await again(how, what, variant("not_saved", variant("page_left", null)));
+            expect([next.status, next.pending, next.unsettled, next.canAutosave, await next.autosave(), sent.length]).toEqual(["notSaved", 1, 0, false, false, 2]);
+            void next.apply();
+            await answered();
+            expect(sent.length).toBe(3);
+        });
+
+        test.each(cases)("%s of %s that the source can't tell of: its person is told, and no Autosave sends it", async (how, what) => {
+            const { next, sent } = await again(how, what, variant("unknown", null));
+            expect([next.status, next.pending, next.unsettled, next.canAutosave, await next.autosave(), sent.length]).toEqual(["unknown", 1, 0, false, false, 2]);
+        });
+    });
+
+    test("discarded while the source can't tell of the page's Save: the rows are those that the source holds, and none from before the page was loaded again", async () => {
+        const before = session(Job, JobDraft, () => new Promise(() => undefined));
+        before.observeBase(jobs());
+        before.record([{ id: "J1", before: version("J1", cut), after: version("J1", { ...cut, qty: 5n }) }], "typed", "Set quantity");
+        void before.apply();
+        await answered();
+        reload();
+        const after = session(Job, JobDraft, () => variant("unknown", null));
+        // Another has taken J1 out meanwhile.
+        const left = variant("snapshot", new SortedMap([["J2", band]], compareFor(StringType)));
+        after.observeBase(left);
+        await answered();
+        expect([after.status, after.pending]).toEqual(["unknown", 1]);
+        after.discard();
+        // Held as it was before, J1 could be taken out a second time, and that Save would be a conflict that nobody can choose.
+        expect([after.status, after.pending, [...after.entries.keys()], [...after.originals.keys()], asked(), stored()]).toEqual(["idle", 0, [], [], null, null]);
     });
 
     test("over a source at a revision, the page that loads sends the same request again, and what was put back since is a change from what it left", async () => {
@@ -217,7 +311,6 @@ describe("drafts kept through a reload", () => {
     });
 
     test("what a later Save landed is kept as it left it, whatever an earlier one of the same entries was refused for: reloaded before it is read back, none of it is a draft again, and what was changed since is", async () => {
-        const answered = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
         for (const since of [false, true]) {
             resetKept();
             window.sessionStorage.clear();
@@ -374,6 +467,25 @@ describe("drafts kept through a reload", () => {
         const again = session();
         again.observeBase(jobs());
         expect([again.pending, again.autosaveStepped, again.canAutosave]).toEqual([2, false, true]);
+    });
+
+    test("a Save that was refused waits still after a reload, and a second one, as no step back of anyone's: no automatic Save sends it until its person presses Save, or makes the next change", async () => {
+        const s = session(Job, JobDraft, () => variant("rejected", [{ entry: "J1", row: none, field: none, message: "At most 4" }]));
+        s.observeBase(jobs());
+        s.record([{ id: "J1", before: version("J1", cut), after: version("J1", { ...cut, qty: 5n }) }], "typed", "Set quantity");
+        void s.autosave();
+        await answered();
+        for (let i = 0; i < 2; i++) {
+            reload();
+            const after = session();
+            after.observeBase(jobs());
+            expect([after.pending, after.autosaveWaits, after.autosaveStepped, after.canAutosave, after.canApply]).toEqual([1, "refused", false, false, true]);
+        }
+        reload();
+        const last = session();
+        last.observeBase(jobs());
+        last.record([{ id: "J2", before: version("J2", band), after: version("J2", { ...band, qty: 7n }) }], "typed", "Set quantity");
+        expect([last.autosaveWaits, last.canAutosave]).toEqual([false, true]);
     });
 
     test("a step back a person's Save took is no step to wait for after a reload", () => {

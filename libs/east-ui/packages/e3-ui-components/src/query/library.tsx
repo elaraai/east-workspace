@@ -72,7 +72,8 @@ import { useEquivalent } from "../shared/equivalent.js";
 import { CardIconButton, LibraryNoticeBand, LibraryStage, type LibraryNotice, type ViewOrEdit } from "../shared/library-frame.js";
 import { entryRow } from "../shared/records/entry-row.js";
 import { sourcePart } from "../shared/schedule/visibility.js";
-import { openCodec, tellHost, useOpen } from "../shared/open.js";
+import { LeaveContext, type Leave } from "../shared/no-answer.js";
+import { openCodec, tellHost, useOpen, useStillShown } from "../shared/open.js";
 import { LibraryNewButton, SliceGallery, libraryCard, libraryGallery, useLibraryRail, useRailValue } from "../shared/slice-gallery.js";
 import { shownViews } from "../shared/views.js";
 import { queryAbout, refusalGlyph, whenWords, type QueryAbout } from "./about.js";
@@ -422,10 +423,14 @@ function QueryLibraryView({ value, root, words, storageKey }: { value: QueryLibr
         show(next);
     }, [show]);
     const back = useCallback(() => go(LIBRARY), [go]);
-    const onDeleted = useCallback((said: LibraryNotice) => {
-        show(LIBRARY);
+    // A write's answer may take a while, and its popover be left meanwhile: who has opened something else since the press
+    // (`from`) stays there, and the notice says what became of it.
+    const still = useStillShown(SHOWS, shows);
+    const leave = useMemo((): Leave => ({ close: m.writeClose(), refusedLate: (text) => setNotice({ status: "error", text }) }), [m]);
+    const onDeleted = useCallback((from: Shows, said: LibraryNotice) => {
+        if (still(from)) show(LIBRARY);
         setNotice(said);
-    }, [show]);
+    }, [show, still]);
     // A query asked for in the builder: a copy once made, a card's Edit, and what the builder's own tabs open. The host is
     // told of it, as it is told of a card's press.
     const edits = edit !== undefined;
@@ -433,7 +438,10 @@ function QueryLibraryView({ value, root, words, storageKey }: { value: QueryLibr
         if (edits) go(variant("edit", next));
         tellHost(onOpen, next);
     }, [edits, go, onOpen]);
-    const onDuplicated = useCallback((name: string) => openInBuilder(variant("saved", name)), [openInBuilder]);
+    const onDuplicated = useCallback((from: Shows, name: string) => {
+        if (still(from)) openInBuilder(variant("saved", name));
+        else setNotice({ status: "success", text: m.writeMade({ name }) });
+    }, [openInBuilder, still, m]);
 
     // New query: in place, in the builder in the frame; else the host is told, which opens it in its builder.
     const onNew = useCallback((source: string) => {
@@ -462,11 +470,11 @@ function QueryLibraryView({ value, root, words, storageKey }: { value: QueryLibr
             openInBuilder(variant("saved", saved.name));
         },
         onDuplicated: (saved, name) => {
-            setOpened(saved.name);
-            onDuplicated(name);
+            if (still(LIBRARY)) setOpened(saved.name);
+            onDuplicated(LIBRARY, name);
         },
-        onDeleted,
-    }), [queries, edit, knownTags, editKey, recentKey, openInBuilder, onDuplicated, onDeleted]);
+        onDeleted: (said) => onDeleted(LIBRARY, said),
+    }), [queries, edit, knownTags, editKey, recentKey, openInBuilder, still, onDuplicated, onDeleted]);
     const cards = useMemo(() => (inPlace ? { author: cardAuthor } : undefined), [inPlace, cardAuthor]);
     const gallery = useQueryGallery({ root, words, open: value.query, place: cards, onPress });
 
@@ -491,7 +499,9 @@ function QueryLibraryView({ value, root, words, storageKey }: { value: QueryLibr
         // View · Edit switches a saved query between its result and the builder.
         const name = shows.type === "view" ? shows.value : shows.value.type === "saved" ? shows.value.value : undefined;
         return {
-            queries, onDuplicated, onDeleted,
+            queries,
+            onDuplicated: (copy) => onDuplicated(shows, copy),
+            onDeleted: (said) => onDeleted(shows, said),
             onSwitch: (next: ViewOrEdit) => { if (name !== undefined) go(next === "view" ? variant("view", name) : variant("edit", variant("saved", name))); },
         };
     }, [queries, edit, shows, onDuplicated, onDeleted, go]);
@@ -506,16 +516,18 @@ function QueryLibraryView({ value, root, words, storageKey }: { value: QueryLibr
             onBack={back} onOpen={openInBuilder} editKey={editKey} recentKey={recentKey} />;
     }, [place, rows, shows, root, words, frameAuthor, views, resultViews, back, openInBuilder, editKey, recentKey, storageKey, keys]);
 
+    const band = notice === undefined ? undefined : <LibraryNoticeBand notice={notice} onDismiss={() => setNotice(undefined)} />;
     const library = (
-        <BuilderFrame storageKey={`${storageKey}.${keys.library}.frame`} label={m.tab({ tab: "library" })} toolbar={toolbar}
-            banners={notice === undefined ? undefined : <LibraryNoticeBand notice={notice} onDismiss={() => setNotice(undefined)} />}>
+        <BuilderFrame storageKey={`${storageKey}.${keys.library}.frame`} label={m.tab({ tab: "library" })} toolbar={toolbar} banners={band}>
             {rows !== undefined && <SliceGallery part={rows} id={keys.library} gallery={gallery} decode={savedRow} empty={empty} narrowed={narrowed} />}
         </BuilderFrame>
     );
     return (
         <QueryLibraryContext.Provider value={facts}>
-            {/* Joined to a builder elsewhere, the library is its frame alone, as it was. */}
-            {place === undefined ? library : <LibraryStage shown={framed} opened={opened}>{library}</LibraryStage>}
+            <LeaveContext.Provider value={leave}>
+                {/* Joined to a builder elsewhere, the library is its frame alone, as it was. */}
+                {place === undefined ? library : <LibraryStage shown={framed} opened={opened} notice={band}>{library}</LibraryStage>}
+            </LeaveContext.Provider>
         </QueryLibraryContext.Provider>
     );
 }

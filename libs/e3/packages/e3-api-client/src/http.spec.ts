@@ -125,7 +125,7 @@ describe('fetchWithRetry: thrown network errors', () => {
     }
   });
 
-  it('retries ECONNRESET and other post-send network failures when idempotent is true (e.g. POST with Idempotency-Key)', async () => {
+  it('retries ECONNRESET and other post-send network failures when idempotent is true, of a POST too', async () => {
     const m = mockFetch([() => Promise.reject(networkErrorWithCause('ECONNRESET')), ok]);
     const res = await fetchWithRetry(URL, { method: 'POST' }, { idempotent: true, retry: NO_WAIT });
     assert.equal(res.status, 200);
@@ -188,7 +188,7 @@ describe('fetchWithRetry: transient statuses', () => {
     });
   }
 
-  it('does NOT retry a transient status for a non-idempotent request (keyless POST)', async () => {
+  it('does NOT retry a transient status for a non-idempotent request (a POST)', async () => {
     const m = mockFetch([() => Promise.resolve(status(503))]);
     const res = await fetchWithRetry(URL, { method: 'POST' }, { idempotent: false, retry: NO_WAIT });
     assert.equal(res.status, 503); // returned as-is for the caller to surface
@@ -440,22 +440,13 @@ describe('helper idempotency wiring', () => {
     assert.equal(m.calls, 3); // idempotent DELETE retried
   });
 
-  it('keyless POST does NOT retry a transient 503 — surfaces ApiError immediately', async () => {
+  it('post does NOT retry a transient 503 — surfaces ApiError immediately', async () => {
     const m = mockFetch([() => Promise.resolve(status(503))]);
     await assert.rejects(
       post(URL, '/x', 1n, IntegerType, IntegerType, { token: null, retry: { ...NO_WAIT, attempts: 3 } }),
       ApiError,
     );
-    assert.equal(m.calls, 1); // non-idempotent, no key → no retry
-  });
-
-  it('POST carrying an Idempotency-Key DOES retry a transient 503', async () => {
-    const m = mockFetch([() => Promise.resolve(status(503))]);
-    await assert.rejects(
-      post(URL, '/x', 1n, IntegerType, IntegerType, { token: null, retry: { ...NO_WAIT, attempts: 3 } }, { 'Idempotency-Key': 'k1' }),
-      ApiError,
-    );
-    assert.equal(m.calls, 3); // key makes the retry safe
+    assert.equal(m.calls, 1); // non-idempotent → no retry
   });
 });
 

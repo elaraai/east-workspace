@@ -28,7 +28,7 @@ import {
 import e3 from '@elaraai/e3';
 import { RecordSenderError } from './errors.js';
 import { packageImport } from './package-files.js';
-import { RECORD_KEYS_REMEMBERED, recordMutate, recordSenders, type MutationOutcome } from './records.js';
+import { recordMutate, recordSenders, type MutationOutcome } from './records.js';
 import { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
 import { createTempDir, gated, removeTempDir } from './test-helpers.js';
 import { workspaceGetDataset } from './trees.js';
@@ -110,10 +110,10 @@ describe('the guide to a program that sends a record one request after another',
     return Object.fromEntries([...files].filter(([name]) => name !== 'theirs'));
   }
 
-  /** Others write to the record, so it remembers no request before theirs. */
+  /** Others write to the record: as many as no list of its last requests would have outlasted. */
   async function others(ws: string): Promise<void> {
-    for (let i = 0; i < RECORD_KEYS_REMEMBERED; i++) {
-      const theirs = await recordMutate(storage, runner, REPO, ws, 'stock', 'receive', file('theirs').args, { actor: 'other', idempotencyKey: `theirs-${i}` });
+    for (let i = 0; i < 16; i++) {
+      const theirs = await recordMutate(storage, runner, REPO, ws, 'stock', 'receive', file('theirs').args, { actor: 'other' });
       assert.equal(theirs.kind, 'committed');
     }
   }
@@ -171,7 +171,7 @@ describe('the guide to a program that sends a record one request after another',
   const [first, second] = FILES as [GivenFile, GivenFile, GivenFile];
   for (const [quick, meanwhile, sent] of [
     ['gives the other file, and then the one the slow one is at, sixteen others writing between', [first, 'others', second], 'done'],
-    ['gives the other file, and then the one the slow one is at, sixteen others writing after it', [first, second, 'others'], 'refused'],
+    ['gives the other file, and then the one the slow one is at, sixteen others writing after it', [first, second, 'others'], 'done'],
     ['gives the one the slow one is at, and then the other file, sixteen others writing between', [second, 'others', first], 'refused'],
   ] as const) {
     it(`has each file taken once by two runs at once, the slow one standing still before each thing it calls while the quick one ${quick}`, async () => {
@@ -200,7 +200,7 @@ describe('the guide to a program that sends a record one request after another',
         await run(ws, list, FILES);
         assert.deepEqual(await taken(ws), once(FILES), `it stood before call ${stand}, and the next run goes on`);
       }
-      assert.equal(ends[2], sent, 'its third call sends the file: the record remembers still that it took it, or refuses it');
+      assert.equal(ends[2], sent, 'its third call sends the file: the last that the record took, it is answered with its commit, and else refused');
       assert.equal(ends.length, 10, 'nine calls of the slow run, and none');
     });
   }
@@ -215,7 +215,7 @@ describe('the guide to a program that sends a record one request after another',
 
     const send = async (program: string, after: string, key: string): Promise<MutationOutcome['kind']> => {
       const said = await recordMutate(storage, runner, REPO, ws, 'stock', 'receive',
-        [encodeString(program), encodeString(after), encodeString(key), encodeInteger(1n)], { actor: program, idempotencyKey: key });
+        [encodeString(program), encodeString(after), encodeString(key), encodeInteger(1n)], { actor: program });
       if (said.kind === 'failed') assert.match(said.stderr, new RegExp(`${key} does not follow the last request of ${program}`));
       return said.kind;
     };
@@ -228,10 +228,9 @@ describe('the guide to a program that sends a record one request after another',
     assert.equal(await send('feed', '', 'a'), 'committed');
     assert.deepEqual((await Promise.all([send('feed', 'a', 'b'), send('feed', 'a', 'c')])).sort(), ['committed', 'failed']);
     assert.equal(await total(), 2n);
-    assert.equal(await send('feed', '', 'a'), 'committed', 'sent again at once, it is answered with its commit');
-    assert.equal(await total(), 2n);
-    for (let i = 0; i < RECORD_KEYS_REMEMBERED; i++) assert.equal(await send('other', i === 0 ? '' : `other ${i - 1}`, `other ${i}`), 'committed');
     assert.equal(await send('feed', '', 'a'), 'failed');
-    assert.equal(await total(), 2n + BigInt(RECORD_KEYS_REMEMBERED));
+    assert.equal(await send('other', '', 'other 0'), 'committed');
+    assert.equal(await send('feed', '', 'a'), 'failed', 'whatever another program sent since');
+    assert.equal(await total(), 3n);
   });
 });

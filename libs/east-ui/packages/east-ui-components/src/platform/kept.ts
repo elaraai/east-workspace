@@ -130,6 +130,16 @@ const failureListeners = new Set<(failure: KeptFailure) => void>();
 /** Each failure reported, once a key, where and reason. */
 const reported = new Set<string>();
 const clearHooks = new Set<() => void>();
+let ended = false;
+
+/**
+ * The page was left, and is over: it writes nothing more, so that nothing of
+ * it lands over what the page loaded next keeps. Who ends a page loads it
+ * again where the browser shows it once more.
+ */
+export function endKept(): void {
+    ended = true;
+}
 
 /**
  * Who the kept state is for: the host's scope, as who is signed in — set
@@ -547,6 +557,7 @@ function readText(entry: Entry): string | undefined {
 
 /** Remove what storage holds under a key: text this version does not read. */
 function forget(entry: Entry): void {
+    if (ended) return;
     if (entry.where === "url") { rewriteAddress(entry, undefined); return; }
     try { storageOf(entry.where)?.removeItem(entry.name); } catch { /* nothing to remove it from */ }
 }
@@ -560,6 +571,7 @@ function schedule(entry: Entry): void {
 
 /** Write a key's text as the page holds it now — or remove it, for none. */
 function store(entry: Entry): void {
+    if (ended) return;
     const text = entry.text;
     if (entry.value !== undefined && text === undefined) return;
     if (entry.where === "url") { rewriteAddress(entry, text); return; }
@@ -676,6 +688,7 @@ export function resetKept(): void {
     entries.clear();
     reported.clear();
     failureListeners.clear();
+    ended = false;
     scope = "";
     scopeSerial++;
 }
