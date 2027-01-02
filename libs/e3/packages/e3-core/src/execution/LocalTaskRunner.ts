@@ -37,7 +37,7 @@ import { launchMutation, type MutationLaunch } from '../record-launch.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import { materializeEnvironment } from './environment.js';
 import { runDetached } from './runDetached.js';
-import { executionScratchDir } from './scratch.js';
+import { executionScratchDir, removeScratch } from './scratch.js';
 import { unitThreads, type Budget, type Grant, type GrantKind } from './budget.js';
 import { unitCap, unitCgroups } from './cgroups.js';
 import {
@@ -1184,7 +1184,7 @@ export async function taskExecuteBody(
       if (unit !== null) {
         await clearUnitOutput(unit);
       } else {
-        await fs.rm(outputPath, { recursive: true, force: true });
+        await removeScratch(outputPath);
       }
       reservation = ended.requeue;
       guessed = false;
@@ -1224,7 +1224,7 @@ export async function taskExecuteBody(
     await Promise.all([fetcher?.stop(), patching?.stop()]);
     // Cleanup scratch directory
     try {
-      await fs.rm(scratchDir, { recursive: true, force: true });
+      await removeScratch(scratchDir);
     } catch {
       // Ignore cleanup errors
     }

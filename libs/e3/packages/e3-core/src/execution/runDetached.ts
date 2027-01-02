@@ -31,7 +31,7 @@ import type { DetachedResult, DetachedRunOptions, DetachedSpec } from './interfa
 import { giveDirectory, spawnAndCapture, stageInput, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
 import { otherRelease, runnerProgram, startFailure, type RunnerSearch } from './runner-program.js';
 import { SegmentFetcher } from './segment-fetch.js';
-import { callScratchDir } from './scratch.js';
+import { callScratchDir, removeScratch } from './scratch.js';
 import { localRunnerOf, stageCallUnit, unitArgv } from './units.js';
 import { unitThreads, type Budget, type Grant } from './budget.js';
 import { unitCgroups } from './cgroups.js';
@@ -247,7 +247,7 @@ export async function runDetached(
     // Nothing more is asked for once the runner has exited.
     await fetcher?.stop();
     try {
-      await fs.rm(scratchDir, { recursive: true, force: true });
+      await removeScratch(scratchDir);
     } catch {
       // Ignore cleanup errors
     }

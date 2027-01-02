@@ -349,8 +349,8 @@ requests; this file is the record of behaviour. Changes land under
   a child. So does one whose structs are plain dicts on its way to east-c, since a
   sequence may give one dict for every row, filled again for each. But where the
   rows are of a recursive type, one `variant()` or `struct()` given for every row,
-  over a dict that is filled again, arrives as the first row each time: make it
-  anew for each row. *Wire:* none.
+  over a dict, a numpy buffer or an object that is filled again, arrives as the
+  first row each time: make it anew for each row. *Wire:* none.
 
 ### east-py-std (breaking: text files keep their line endings)
 
@@ -632,6 +632,11 @@ requests; this file is the record of behaviour. Changes land under
   other changes of this release, a Save of 10,000 rows spread over 10,000,000
   takes 295 s where it took 327, and e3's own process 297 s of processor time
   where it took 509, on a machine with four cores. *Wire:* none.
+- **Such a Save needs less memory of e3's own at its end** (#2045). It leaves
+  some 285,000 files in its scratch directory, and e3 began to remove all of them
+  at once. It removes 16 of a directory at a time now: 100,000 files take it 28
+  MiB, where they took 96. The same goes for the scratch directory of a call, of
+  an intake, and of a process that died. *Wire:* none.
 - **A deploy that stops part way no longer loses the workspace's records**
   (#1998). A deploy removed every dataset ref and then wrote them again, so
   one whose process was killed, whose host ran out of time, or whose store

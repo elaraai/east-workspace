@@ -45,6 +45,7 @@ import { STANDARD_PLATFORM_BY_RUNNER, readStored, withRunnerLifeline, type Progr
 import type { StorageBackend } from '../storage/interfaces.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import type { DefaultRunner } from './interfaces.js';
+import { removeScratch } from './scratch.js';
 import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
@@ -367,7 +368,7 @@ export async function readUnitResult(unit: StagedUnit): Promise<LeftResult> {
  */
 export async function clearUnitOutput(unit: TaskUnit): Promise<void> {
   for (const name of unitWritesOf(unit.unit)) {
-    await fs.rm(path.join(unit.dir, name), { recursive: true, force: true });
+    await removeScratch(path.join(unit.dir, name));
   }
 }
 
