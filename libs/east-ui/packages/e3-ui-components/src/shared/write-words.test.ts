@@ -8,6 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { equalFor, OptionType, StringType, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { NotSavedType } from "@elaraai/e3-types";
+import { NO_ANSWER, NOT_SAVED } from "@elaraai/east-ui-components/internal";
 import { RecordOutcomeType } from "@elaraai/e3-ui/internal";
 import { writeRefusal, writeWords as m } from "./write-words.js";
 
@@ -39,6 +40,11 @@ describe("what a popover says of its write", () => {
             "No connection. Nothing was changed.", "Nothing was changed.", "Others saved first at every try. Nothing was changed.", "The page was left before this was sent. Nothing was changed.",
             "The server could not save this. Nothing was changed.", "You are signed out. Nothing was changed.",
         ]);
+    });
+
+    it("is what a banner says of a Save, word for word: that there is no answer yet, and why it is not in", () => {
+        expect(m.writeNoAnswer()).toBe(NO_ANSWER);
+        for (const [why, said] of Object.entries(NOT_SAVED)) expect(m.writeNotSaved({ why: why as keyof typeof NOT_SAVED }), why).toBe(`${said} Nothing was changed.`.trim());
     });
 
     it("is to look first, where it can't be known: in the library, unless its host has words of its own", () => {

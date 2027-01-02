@@ -8,12 +8,26 @@
  * for an answer, it is not in, or whether it is in can't be known. The words stand in each host's message table. What a
  * write was refused for is its host's program's to say.
  *
+ * The query's table is read in Node too, by its calls (`query/calls.ts`), so nothing that renders is loaded here. What a
+ * banner says in the same words (east-ui-components' `NO_ANSWER` and `NOT_SAVED`) stands here again, and the test holds
+ * the two the same.
+ *
  * @packageDocumentation
  */
 
 import { some, type ValueTypeOf, type option } from "@elaraai/east";
-import { NO_ANSWER, NOT_SAVED, type NotSavedWhy } from "@elaraai/east-ui-components/internal";
+import type { NotSavedWhy } from "@elaraai/east-ui-components/internal";
 import type { RecordOutcomeType } from "@elaraai/e3-ui/internal";
+
+/** Why a write is not in that nobody refused, in English; nothing where that isn't known. */
+const WHY: { readonly [W in NotSavedWhy]: string } = {
+    no_connection: "No connection.",
+    no_reason: "",
+    others_first: "Others saved first at every try.",
+    page_left: "The page was left before this was sent.",
+    server_failed: "The server could not save this.",
+    signed_out: "You are signed out.",
+};
 
 /** A surface's words for a write of its own, as its message table holds them. */
 export interface WriteWords {
@@ -33,8 +47,8 @@ export interface WriteWords {
 
 /** The English: what each surface's table starts from. */
 export const writeWords: WriteWords = {
-    writeNoAnswer: () => NO_ANSWER,
-    writeNotSaved: ({ why }) => `${NOT_SAVED[why]} Nothing was changed.`.trim(),
+    writeNoAnswer: () => "No answer yet. Keep this page open.",
+    writeNotSaved: ({ why }) => `${WHY[why]} Nothing was changed.`.trim(),
     writeUnknown: () => "Not known whether this was saved. Look in the library, and press again only if it isn't there.",
     deleteUnknown: () => "Not known whether this was deleted. Look in the library, and press again only if it is still there.",
     writeClose: () => "Close",
