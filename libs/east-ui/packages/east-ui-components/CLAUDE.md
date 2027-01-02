@@ -1040,7 +1040,11 @@ component, nothing in east-ui.
   put back exactly is at the revision it was at before, so a source that answers with the very revision the Save was
   drafted at, or reads there once it has read at the one it answered with, holds that content again, and the Save is
   read there (`EditSession.putBack`) — waited on for the source to move, it stayed saving for good. A request the
-  source can't tell of is not sent again: Retry reads the source first, and sends only what isn't in. A source that
+  source can't tell of is not sent again: Retry reads the source first, and sends only what isn't in
+  (`EditSession.look`). So does any Save after it, a person's or an automatic one, also where every change of the
+  request was taken back and so nobody was told (2 Jan 2027). Sent beside it, the later one was the request that a
+  reload kept, or took its place as it was not known either: what the earlier one had written stood, and what its
+  person had put back was gone, with nothing asked. A source that
   takes a request it has forgotten checks it afresh, and refuses one that had landed over what its own first sending
   wrote. Neither is taken at its word. Taken so, a new row the first sending saved read as another write's under the session's key, was
   made another key and saved twice, and a row it removed, put back by Undo since, was gone. Each entry of such a
@@ -1059,8 +1063,8 @@ component, nothing in east-ui.
   source what became of the request, whichever way the source is read, so a
   reload while a Save has no answer loses nothing drafted since and asks of nothing the Save had saved. What was in
   counts as saved, also where another write has taken it out since (`keep.dom.test.ts`). A later Save
-  that lands says nothing of an earlier request still to be judged — a source checks a row's change against that row
-  alone — so the earlier one's rows stay as their person has them and are read once it has. Its tests: the harness's
+  that lands says nothing of an earlier request that its source refused only as it was sent again, and that is still
+  to be judged — a source checks a row's change against that row alone — so the earlier one's rows stay as their person has them and are read once it has. Its tests: the harness's
   named replays (`model/`), `session.test.ts`, `merge.test.ts`, `keep.dom.test.ts`, and on e3 itself, e3's answers
   lost at the harness's fetch, e3-ui-components' `record/unanswered-save.dom.test.tsx` — a Save e3 remembers,
   answered: saved once, an Undo since still to save, another session's change of the same part no conflict; and one
@@ -1194,7 +1198,7 @@ component, nothing in east-ui.
   is not in for want of a connection or of a person signed in, or for no reason its source gives, a write with no
   answer, and a read back that failed. The rest waits for its person (`EditSession.canAutosave`): a Save the source
   refused, or one that is not in for any other reason, for their next change or their Save, and one the source can't
-  tell of for their Retry. One timer a session or history, shared
+  tell of for their Retry, while something is left to save. One timer a session or history, shared
   by every form of the bar its toolbar draws, there while a bar shows it. It sends through the session itself, never the
   bar's `onAction`, so it commits no open editor. An optimiser's result is never sent by itself
   (`EditSession.heldFrom`): what was changed before it goes, and the result and every change made after it — in any

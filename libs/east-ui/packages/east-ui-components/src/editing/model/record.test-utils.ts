@@ -327,6 +327,18 @@ export class ModelRecord {
     }
 
     /**
+     * When a writer last changed a field of a row.
+     *
+     * @param key - The row's key
+     * @param field - The field
+     * @param by - The writer
+     * @returns How many commits the record had made by then, counting that one; 0 where the writer never changed it
+     */
+    lastWriteOf(key: string, field: Field, by: Writer): number {
+        return this.commits.findLastIndex((commit) => textEqual(commit.by, by) && commit.changed.some((change) => textEqual(change.key, key) && textEqual(change.field, field))) + 1;
+    }
+
+    /**
      * The revision that last changed a field of a row — or, given no field, any of its fields — at a revision or before
      * it: which write the value there is.
      *

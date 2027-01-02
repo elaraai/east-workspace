@@ -371,6 +371,52 @@ test("a look for a Save that the source can't tell of ends at its host's no, in 
     expect(idsOf(sent)).toEqual([["J1"], ["J1"]]);
 });
 
+test("a Save after one that the source can't tell of, every change of which was typed back by hand, looks for that one first, a person's as an automatic one: once the source is read, what it wrote is put back with the rest", async () => {
+    for (const automatic of [false, true]) {
+        const { session, sent, answer } = saving();
+        const save = (): Promise<boolean> => (automatic ? session.autosave() : session.apply());
+        setQty(session, "J1", cut, 5n);
+        void save();
+        setQty(session, "J1", { ...cut, qty: 5n }, 2n);
+        await answer(variant("unknown", null));
+        // Nothing is left to save, so nothing is said of it
+        expect([session.status, session.pending, session.awaitsRead]).toEqual(["idle", 0, true]);
+        setQty(session, "J2", band, 8n);
+        expect(await save()).toBe(false);
+        // And pressed again while it is looked for, it still is
+        if (!automatic) void save();
+        expect([session.status, session.locked, session.canApply, session.canAutosave, sent.length]).toEqual(["applying", false, false, false, 1]);
+        // A page that goes now keeps the first one, and the change that waits
+        expect([session.keptRequest?.asked, session.keptRequest?.targets.map(({ id }) => id), session.keptEntries.map(({ id }) => id)]).toEqual(["refused", ["J1"], ["J2"]]);
+        // It was in, and the source has been read since
+        const r2 = variant("revision", "r2"), held = (id: string) => some(id === "J1" ? { ...cut, qty: 5n } : band);
+        session.reconcile(r2, held, { value: "r2" });
+        session.observeBase(r2);
+        expect(session.merge(r2, held)).toBe("merged");
+        await settled();
+        expect([idsOf(sent), sent[1]!.base]).toEqual([[["J1"], ["J1", "J2"]], r2]);
+        await answer(saved("r3"));
+        expect(session.reconcile(variant("revision", "r3"), (id) => some(id === "J1" ? cut : { ...band, qty: 8n }))).toBe(true);
+        expect([session.status, session.pending]).toEqual(["idle", 0]);
+    }
+});
+
+test("where the source can't be read as a Save looks for the one before it, nothing is sent, its person is told that that one is not known, and why, and Retry looks again", async () => {
+    for (const automatic of [false, true]) {
+        const { session, sent, answer } = saving();
+        setQty(session, "J1", cut, 5n);
+        void session.apply();
+        session.undo();
+        await answer(variant("unknown", null));
+        setQty(session, "J2", band, 8n);
+        void (automatic ? session.autosave() : session.apply());
+        session.confirmFailed("No connection");
+        expect([session.status, session.error, session.canAutosave, sent.length]).toEqual(["unknown", "No connection", false, 1]);
+        void session.apply();
+        expect([session.status, sent.length]).toEqual(["applying", 1]);
+    }
+});
+
 test("a page's requests without an answer: each from the press on, while it is prepared too, until it is answered or can't be prepared; one that had none is one still", async () => {
     const before = requestsWithoutAnswer().length, open = () => requestsWithoutAnswer().length - before;
     let prepared: { ok: (confirmed: () => void) => void; fail: (error: Error) => void } | undefined;

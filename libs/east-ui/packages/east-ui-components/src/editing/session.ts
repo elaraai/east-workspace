@@ -845,8 +845,11 @@ export class EditSession<W> {
      * A request that may be in: its bytes, what it changes and what it leaves. Either its source can't tell of it any
      * more, or it was sent again after no answer, and refused. The refusal says nothing of its first sending: a source
      * answers a request again only while it remembers it, so one it has forgotten is checked afresh, and one that had
-     * landed is refused: its entries no longer hold what its changes began from. `read`: the source has read its state
-     * since it answered; until then nothing is judged by it ({@link EditSession.reconcile}). `carries`: the drafts are
+     * landed is refused: its entries no longer hold what its changes began from. `read`, of one that its source can't
+     * tell of: whether the source has read its state since it answered. Until then nothing is judged by it
+     * ({@link EditSession.reconcile}), and until it is judged nothing else is sent ({@link EditSession.look}): a request
+     * sent over it would be the one that a reload keeps, and what this one left would be forgotten, a change of it put
+     * back since gone with it. `carries`: the drafts are
      * to be carried over to where the session stands, also where the source has not moved ({@link Submission.carries}).
      * Taken at its word, the refusal would have the session carry its drafts over from what they began as: a new
      * entry the first sending saved would read as another write's under the session's key, be made another key and
@@ -859,7 +862,7 @@ export class EditSession<W> {
      * draft's difference a conflict to choose — never given up for the source's value with nothing asked. A new entry
      * of the request's is made no other key: the entry under its key may be the request's own.
      */
-    private unconfirmed: { readonly payload: Uint8Array; readonly after: ReadonlyMap<string, EntryVersion<W>>; readonly targets: ReadonlyMap<string, Target>; read: boolean; readonly carries?: boolean | undefined } | undefined;
+    private unconfirmed: { readonly payload: Uint8Array; readonly after: ReadonlyMap<string, EntryVersion<W>>; readonly targets: ReadonlyMap<string, Target>; read?: boolean | undefined; readonly carries?: boolean | undefined } | undefined;
     /** The kept request as last read, and what it was read from: the same object while neither moves (keep.ts writes on a change). */
     private keptRequestCache: { readonly of: object; readonly asked: "unanswered" | "refused"; readonly value: KeptRequest<W> } | undefined;
     private readonly merger: EntryMerger;
@@ -2709,16 +2712,18 @@ export class EditSession<W> {
 
     /**
      * Apply the batch, as the person's Save does. Retry of one with no answer keeps its immutable bytes and its captured
-     * callback; of one that the source can't tell of, it looks first ({@link EditSession.look}).
+     * callback; after one that the source can't tell of, it looks for that one first ({@link EditSession.look}), whether
+     * its person was told of it or had taken every change of it back.
      *
      * @returns Whether the source took it, as of an automatic Save ({@link EditSession.autosave}). Where the session
      *   stands afterwards doesn't say so: after a conflict it is idle again, its drafts carried over to the other write
      */
     async apply(): Promise<boolean> {
-        if (this.status === "unknown" && this.submission === undefined) {
-            if (this.unconfirmed !== undefined) { this.look(); return false; }
-            this.status = "idle"; // It was looked for as the source moved: what is left is not in
+        if (this.looksFirst && (this.status === "unknown" || this.status === "applying" || this.canApply)) {
+            this.automatic = false; this.take(); this.look();
+            return false;
         }
+        if (this.status === "unknown" && this.submission === undefined) this.status = "idle"; // It was looked for as the source moved: what is left is not in
         this.again = false; this.resent = 0;
         // A person's Save takes every step done so far, an optimiser's result among them. Their Retry of a write left with
         // no answer sends that request again as it was, and takes nothing more.
@@ -2732,15 +2737,20 @@ export class EditSession<W> {
         return sending;
     }
 
+    /** Whether a Save that the source can't tell of is still to be looked for: nothing else is sent before ({@link EditSession.look}). */
+    private get looksFirst(): boolean { return this.submission === undefined && this.unconfirmed?.read !== undefined; }
+
     /**
-     * Retry of a Save that the source can't tell of ({@link EditSession.unconfirmed}): what the source holds of it is read
-     * first, where it stands since its answer, and what is not in is then sent, as a Save of its own.
+     * Looks for a Save that the source can't tell of ({@link EditSession.unconfirmed}), as its person presses Retry, and
+     * before any Save after it, a person's or an automatic one: what the source holds of it is read first, where it
+     * stands since its answer, and what is not in is then sent with the rest, as a Save of its own.
      */
     private look(): void {
-        this.again = true; this.resent = 0; this.automatic = false; this.take();
+        this.again = true; this.resent = 0;
         this.status = "applying"; this.error = undefined;
-        if (this.unconfirmed!.read) this.carry(this.base!);
-        else { try { this.binding.refresh?.(none); } catch { /* the source is read all the same, as its host reads it */ } }
+        if (this.unconfirmed?.read !== true) { try { this.binding.refresh?.(none); } catch { /* the source is read all the same, as its host reads it */ } }
+        // (Being carried over already, where its source is now: that carry-over judges it.)
+        else if (this.moving === undefined) this.carry(this.base!);
         this.changed();
     }
 
@@ -2788,6 +2798,7 @@ export class EditSession<W> {
     async autosaveTo(stop: number | "all" | undefined): Promise<boolean> {
         if (stop === "all" || !this.canAutosaveTo(stop)) return false;
         this.again = false; this.resent = 0; this.automatic = true;
+        if (this.looksFirst) { this.look(); return false; }
         return this.send(stop);
     }
 
@@ -2877,7 +2888,7 @@ export class EditSession<W> {
             // its entries is judged by what the source holds of it, as the drafts are carried over. So is each of one that
             // the source can't tell of, once it has read its state since. One that is not in, whatever was sent of it, is a draft still.
             if (result.type === "unknown" || (request.unanswered === true && result.type !== "not_saved")) {
-                this.unconfirmed = { payload: request.payload, after: request.after, targets: request.targets, read: result.type !== "unknown", carries: request.carries };
+                this.unconfirmed = { payload: request.payload, after: request.after, targets: request.targets, read: result.type === "unknown" ? false : undefined, carries: request.carries };
             }
             // Kept by a reload, over a source read whole: the drafts have yet to be carried over to the collection that the
             // session stands at — of one that the source can't tell of, once it has been read since the answer.
@@ -3225,7 +3236,7 @@ export class EditSession<W> {
             this.moving = { base: this.cloneBase(base), read: new Map() };
             this.merge(base, (id) => this.inSnapshot(base.value, id));
         }
-        // An earlier request that may be in is still to be judged: this one's landing says nothing of it — a source
+        // An earlier request, refused as it was sent again, is still to be judged: this one's landing says nothing of it — a source
         // checks an entry's change against that entry alone, so a Save of other entries lands whether the earlier one
         // did or not. Its entries are read where the source is now, as for any carry-over.
         if (this.unconfirmed !== undefined && this.moving === undefined) {

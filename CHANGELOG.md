@@ -711,6 +711,11 @@ requests; this file is the record of behaviour. Changes land under
     own.
   - **The browser's Back from another page loads this one again.** Its drafts are
     kept, as after any reload; the steps of Undo are not.
+  - **What you undid stays undone.** Where nobody could tell whether a Save was
+    in, and you had undone it and saved something else, a page loaded again
+    before the answer came showed what the first Save wrote, or what somebody
+    else had written over it, and asked nothing. The page now finds out what is in
+    before it sends the next Save.
   - **With Autosave on, a change that the record refused** is sent again once it
     is changed or Save is pressed, and once by a page that is loaded again. Until
     then the page says why it isn't saved. It was sent again each time that

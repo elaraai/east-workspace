@@ -39,14 +39,19 @@ import { worldAfter, type WorldOptions } from "./world.test-utils.js";
 const LEVEL = Number(process.env["EDITING_MODEL_STATES"] ?? 0);
 /** Whether this is a proof run: each family past the unit suite's budgets. */
 const PROOF = LEVEL > 0;
-/** The most states a walk meets before it gives up saying it met them all. */
+/**
+ * The most states a walk meets before it gives up saying it met them all. The nearest to it, on 2 Jan 2027, was a Save
+ * that is not in, a row whole and 3 acts: 1,642,773 states. A field added to what a state's print holds can make more
+ * of every walk, and one that gives up here has then grown, and found no fault.
+ */
 const LIMIT = 2_000_000;
 /**
- * How long one exploration may take: a backstop against a walk that never ends, never a budget. An exploration is
- * bounded by what it walks — a depth, so many runs, a limit of states — and takes what that takes on the machine it
- * runs on: a proof run's take minutes each, and on a CI runner some times what they take on a desk.
+ * How long one walk may take: a backstop against one that never ends, never a budget. A walk is bounded by the states
+ * it meets, and takes what that takes on the machine it runs on: the longest of a proof run, one history over two
+ * records, took 107 minutes on one CI runner and 160 on another. So a proof run's is the whole time that CI gives the
+ * job it is in (`timeout-minutes` in `.github/workflows/proof-editing.yml`): one clock, and that one the job's.
  */
-const WITHIN = PROOF ? 10_800_000 : 600_000;
+const WITHIN = PROOF ? 18_000_000 : 600_000;
 
 /** A world's budgets: how many gestures and choices, requests, and writes of another session's it runs. */
 type Budget = Readonly<Record<string, number>>;

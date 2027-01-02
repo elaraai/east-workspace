@@ -385,21 +385,16 @@ describe("what the harness found, each replayed", () => {
         it(`why the last Save is not in is said on as the page is loaded again, also where an earlier one may be in, and is still to be looked for (${shape})`, async () => {
             // The page that loaded said "not known" of the last Save, which the record had settled: it was the earlier one
             // that may be in. So nothing tried the change again by itself, and its person was not told why it was not in.
-            // (Found by a random run at the proof depth, seed 7396, 2 Jan 2027.)
-            const ways: readonly (readonly [WorldOptions, readonly ModelOp[]])[] = [
-                // The earlier one lost, sent again, and refused over another session's write
-                [{ shape }, ["c0.edit(k1,b)", "c0.save", "c0.lose", "remote.edit(k1,b)", "c0.retry", "c0.edit(k1,b)", "c0.deliver", "c0.undo"]],
-                // The earlier one taken back while it was out, and the record can't tell of it
-                [{ shape, remembers: 1 }, ["c0.edit(k1,b)", "c0.save", "remote.edit(k2,a)", "remote.edit(k2,a)", "c0.undo", "c0.deliver", "c0.edit(k1,a)"]],
-            ];
-            for (const [options, earlier] of ways) {
-                const world = await worldAfter(options, [...earlier, "c0.save", "c0.notSaved(others_first)"]);
-                const client = world.clients[0]!, stands = () => [client.session.status, client.session.why.type, client.session.pending];
-                expect([stands(), client.session.keptRequest?.asked]).toEqual([["notSaved", "others_first", 1], "refused"]);
-                await world.run("c0.reload");
-                expect(stands(), "loaded again").toEqual(["notSaved", "others_first", 1]);
-                await world.rest();
-            }
+            // (Found by a random run at the proof depth, seed 7396, 2 Jan 2027.) The earlier one here was lost, sent again,
+            // and refused over another session's write: one that the record can't tell of is looked for before the next.
+            const world = await worldAfter({ shape }, [
+                "c0.edit(k1,b)", "c0.save", "c0.lose", "remote.edit(k1,b)", "c0.retry", "c0.edit(k1,b)", "c0.deliver", "c0.undo", "c0.save", "c0.notSaved(others_first)",
+            ]);
+            const client = world.clients[0]!, stands = () => [client.session.status, client.session.why.type, client.session.pending];
+            expect([stands(), client.session.keptRequest?.asked]).toEqual([["notSaved", "others_first", 1], "refused"]);
+            await world.run("c0.reload");
+            expect(stands(), "loaded again").toEqual(["notSaved", "others_first", 1]);
+            await world.rest();
         });
     }
 });
@@ -445,9 +440,11 @@ describe("what the harness found of a page reloaded", () => {
                 "c0.edit(k2,b)", "c0.retry", "c0.see", "c0.read", "c0.read",
             ]);
             const client = world.clients[0]!;
-            expect([client.session.pending, client.session.unsettled, client.shown("k1")?.a]).toEqual([1, 0, 1n]);
+            // Looked for, and then sent together: what Undo put back, and the other row's change
+            expect([client.session.pending, client.session.unsettled, client.shown("k1")?.a]).toEqual([2, 0, 1n]);
+            expect(client.out?.batch.changes.map(({ id }) => id).sort()).toEqual(["k1", "k2"]);
             await world.rest();
-            expect(world.record.now.get("k1")?.a).toBe(1n);
+            expect([world.record.now.get("k1")?.a, world.record.now.get("k2")]).toEqual([1n, { a: 900n, b: 101n }]);
         });
 
         it(`the page reloaded while a Save has no answer, the record having taken it: the request is sent again as the page loads, and a change put back by Undo since is still the next Save's (${shape})`, async () => {
@@ -573,6 +570,42 @@ describe("what the harness found of a page reloaded", () => {
             expect([client.session.pending, client.shown("k1")?.a]).toEqual([1, 1n]);
             await world.rest();
             expect(world.record.now.get("k1")?.a).toBe(1n);
+        });
+    }
+});
+
+describe("what the harness found of a Save made over one that the record can't tell of", () => {
+    // A Save lands with no answer, and its person takes back what it did. Another session writes, so the record has
+    // forgotten the page, and can't tell as it is asked again. Nothing is left to save, so nobody is told. The next Save
+    // went out all the same, and a page reloaded meanwhile kept that one alone: what the first had written was the
+    // record's, or what another session wrote over it, and what its person had put back was gone with nothing asked.
+    // (Found by the every-state walk of a page reloaded, at its proof budget, 2 Jan 2027.)
+    const untold = (theirs: ModelOp): readonly ModelOp[] => ["c0.deliverUnanswered", "c0.retry", theirs, "c0.deliver"];
+    const changed: readonly ModelOp[] = ["c0.edit(k1,a)", "c0.save", "c0.undo", ...untold("remote.edit(k1,a)")];
+    /** What was done until the next Save, what its person does then, and the rows that they left. */
+    const ways: readonly (readonly [string, readonly ModelOp[], readonly ModelOp[], Readonly<Record<string, { readonly a: bigint; readonly b: bigint } | undefined>>])[] = [
+        ["a change taken back, and the same field changed, saved and taken back again", [...changed, "c0.edit(k1,a)"], ["c0.undo", "c0.reload"], { k1: { a: 1n, b: 2n } }],
+        ["a change taken back, and another row's Save", [...changed, "c0.edit(k2,a)"], ["c0.reload"], { k1: { a: 1n, b: 2n }, k2: { a: 101n, b: 4n } }],
+        ["a change taken back, and Redo of it saved and taken back again", [...changed, "c0.redo"], ["c0.undo", "c0.reload"], { k1: { a: 1n, b: 2n } }],
+        ["a new row taken back, and another row's Save", ["c0.add(k3)", "c0.save", "c0.undo", ...untold("remote.edit(k3,a)"), "c0.edit(k2,a)"], ["c0.reload"], { k3: undefined, k2: { a: 102n, b: 4n } }],
+        ["a removed row put back, and another row's Save", ["c0.remove(k1)", "c0.save", "c0.undo", ...untold("remote.add(k1)"), "c0.edit(k2,a)"], ["c0.reload"], { k1: { a: 1n, b: 2n }, k2: { a: 100n, b: 4n } }],
+        // With no reload, one that the record could not tell of either took the first one's place
+        ["a change taken back, and another row's Save whose answer is lost too", [...changed, "c0.edit(k2,a)"], untold("remote.edit(k2,a)"), { k1: { a: 1n, b: 2n }, k2: { a: 101n, b: 4n } }],
+    ];
+    for (const shape of ["fields", "whole"] as const) for (const inline of [false, true]) for (const [name, before, then, left] of ways) {
+        it(`the first is looked for before anything else is sent, and what its person put back is saved: ${name} (${shape}${inline ? ", read whole" : ""})`, async () => {
+            for (const save of ["c0.save", "c0.autosave"]) {
+                const world = await worldAfter({ shape, inline, remembers: 1 }, before);
+                const client = world.clients[0]!;
+                // Redone, the steps stand where the last change left them: an automatic Save may send them too.
+                expect([client.session.status, client.session.canApply, client.session.canAutosave, client.requests], save).toEqual(["idle", true, true, 1]);
+                await world.run(save);
+                expect([client.session.status, client.requests, client.out], save).toEqual(["applying", 1, undefined]);
+                for (const op of then) await world.run(op);
+                await world.rest();
+                expect(Object.keys(left).map((key) => world.record.now.get(key)), save).toEqual(Object.values(left));
+                expect(world.unansweredAsked, save).toBe(0);
+            }
         });
     }
 });

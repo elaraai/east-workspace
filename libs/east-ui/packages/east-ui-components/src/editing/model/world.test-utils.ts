@@ -1402,10 +1402,15 @@ export class ModelClient {
                 // the session has still to read what the record holds of a Save that it can't tell of.
                 if (own !== undefined && sameValue(this.rowOfDraft(key, own.draft)?.[field], value)
                     && (this.session.locked || this.session.carrying || this.session.awaitsRead || was === undefined || !sameValue(this.rowOfDraft(key, was.draft)?.[field], value))) continue;
-                // Let go of: the record's, by another's write — theirs no more to save — or it is lost.
+                // Let go of: the record's, by another's write — theirs no more to save — or it is lost. Never by a
+                // revision from before their own Save last wrote there: put back since at what that one held, it is theirs.
+                // (Counted, where its host cannot say when it read: its session may have taken that revision's rows for ones
+                // read since its Save landed ({@link ModelClient.readEarly}).)
                 const held = this.record.at(base).get(key)?.[field];
-                if (!sameValue(held, value) && !(this.stood !== undefined && sameValue(this.record.at(this.stood).get(key)?.[field], value))) {
-                    throw new ModelFault(`${this.name}'s person put ${key}.${field} at ${say(value)}; its session holds ${own === undefined ? "no draft of the row" : say(this.rowOfDraft(key, own.draft)?.[field])}, and the record at ${base} holds ${say(held)}`);
+                const before = sameValue(held, value) && this.record.commitsAt(base) < this.record.lastWriteOf(key, field, this.name);
+                if (before && this.inline && !this.says) this.readEarly++;
+                else if ((before || !sameValue(held, value)) && !(this.stood !== undefined && sameValue(this.record.at(this.stood).get(key)?.[field], value))) {
+                    throw new ModelFault(`${this.name}'s person put ${key}.${field} at ${say(value)}; its session holds ${own === undefined ? "no draft of the row" : say(this.rowOfDraft(key, own.draft)?.[field])}, and the record at ${base}${before ? ", from before their own Save there," : ""} holds ${say(held)}`);
                 }
                 fields.delete(field);
                 // The record's value now, as their screen showed it: the write that put it there.
