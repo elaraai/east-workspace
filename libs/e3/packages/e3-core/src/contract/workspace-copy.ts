@@ -7,7 +7,9 @@
  * A workspace copy's contract, over any backend: the target becomes the source
  * as it is now — its package and every dataset ref, each record's head and
  * each task's output among them — and nothing in the source changes; a write
- * to either afterwards leaves the other as it was. A target that exists is
+ * to either afterwards leaves the other as it was. A record is begun anew in
+ * the target, so no Save that a page made for the source's is taken there
+ * (#2176). A target that exists is
  * replaced whole, and so are the refs a copy cut short left; a copy onto a
  * workspace a dataflow runs in is refused, and a source held shared is copied.
  * A copy holds both workspaces as a copy, and the repository's running work,
@@ -24,6 +26,7 @@ import e3 from '@elaraai/e3';
 import { WorkspaceRecordType, type TreePath } from '@elaraai/e3-types';
 import { InvalidNameError, WorkspaceConflictError, WorkspaceLockError, WorkspaceNotFoundError } from '../errors.js';
 import { packageImport } from '../package-files.js';
+import { pagesOf } from '../record-pages.js';
 import { workspaceGetDataset, workspaceSetDataset } from '../trees.js';
 import { workspaceCopy, workspaceCreate, workspaceGetPackage, workspaceGetState, workspaceList, workspaceRemove } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
@@ -100,13 +103,35 @@ export function workspaceCopyTests(setup: BackendSetup): void {
     const refs = ({ storage, repo }: Deployed, ws: string) => storage.datasets.readAll(repo, ws);
     const note = ({ storage, repo }: Deployed, ws: string): Promise<unknown> => workspaceGetDataset(storage, repo, ws, input('note'));
 
+    /** What a workspace's refs hold, and apart from that what its record
+     *  remembers of pages. */
+    const holds = async (at: Deployed, ws: string) => {
+      const held = new Map<string, unknown>();
+      let counts = pagesOf(undefined);
+      for (const [path, ref] of await refs(at, ws)) {
+        if (ref.type !== 'value') { held.set(path, ref.type); continue; }
+        const versions = new Map(ref.value.versions);
+        if (path === 'records/counts') counts = pagesOf(versions);
+        versions.delete('$pages');
+        held.set(path, { hash: ref.value.hash, versions });
+      }
+      return { held, counts };
+    };
+
+    /** The target holds what the source holds, and its record is begun there. */
+    const isCopied = async (at: Deployed, message?: string): Promise<void> => {
+      const [copy, source] = [await holds(at, STAGING), await holds(at, PROD)];
+      assert.deepEqual(copy.held, source.held, message);
+      assert.notEqual(copy.counts.begun, source.counts.begun, 'the record is begun anew, under a name of its own');
+      assert.equal(copy.counts.pages.size, 0, 'and has taken no page\'s Save');
+    };
+
     it('makes the target the source as it is now: its package and every dataset ref, each record\'s head and each task\'s output among them', async (t) => {
       const ws = await production(t);
       await workspaceCopy(ws.storage, ws.repo, PROD, STAGING);
 
-      const copied = await refs(ws, STAGING);
-      assert.deepEqual(copied, await refs(ws, PROD));
-      assert.deepEqual([...copied.keys()].sort(), ['inputs/note', 'records/counts', 'tasks/echo/output']);
+      await isCopied(ws);
+      assert.deepEqual([...(await refs(ws, STAGING)).keys()].sort(), ['inputs/note', 'records/counts', 'tasks/echo/output']);
       assert.deepEqual(await workspaceGetPackage(ws.storage, ws.repo, STAGING), await workspaceGetPackage(ws.storage, ws.repo, PROD));
       assert.equal(await note(ws, STAGING), 'mine');
       const state = await workspaceGetState(ws.storage, ws.repo, STAGING);
@@ -147,7 +172,7 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       });
 
       await workspaceCopy(ws.storage, ws.repo, PROD, STAGING);
-      assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD), 'no ref of the target\'s own is left: 2.0.0\'s extra goes');
+      await isCopied(ws, 'no ref of the target\'s own is left: 2.0.0\'s extra goes');
       assert.equal((await workspaceGetPackage(ws.storage, ws.repo, STAGING)).version, '1.0.0');
       assert.deepEqual(await ws.storage.refs.dataflowRunList(ws.repo, STAGING), [], 'the target\'s runs went with it');
     });
@@ -160,7 +185,7 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       await assert.rejects(workspaceRemove(ws.storage, ws.repo, STAGING), WorkspaceNotFoundError);
 
       await workspaceCopy(ws.storage, ws.repo, PROD, STAGING);
-      assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD), 'the stray ref went');
+      await isCopied(ws, 'the stray ref went');
     });
 
     it('holds both workspaces as a copy in strict L1 -> sorted L2 -> L3 order, so what either lock refuses, and what reads them, sees a copy', async (t) => {
@@ -211,7 +236,7 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       assert.ok(writing !== null);
       await workspaceCopy(ws.storage, ws.repo, PROD, STAGING);
       await writing.release();
-      assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD));
+      await isCopied(ws);
       assert.equal(await ws.storage.locks.getState(ws.repo, STAGING), null, 'the copy let the target go');
 
       // Active dataflow on the source (holding from#dataflow) is refused by default for snapshot consistency,
@@ -236,7 +261,7 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       assert.equal(await ws.storage.locks.getState(ws.repo, STAGING), null, 'the copy let the target go');
 
       await workspaceCopy(ws.storage, ws.repo, PROD, STAGING);
-      assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD));
+      await isCopied(ws);
     });
 
     it('stops where another writer has made a workspace of the target\'s name meanwhile, whose record stays as it was made, and copying again finishes', async (t) => {
@@ -257,7 +282,7 @@ export function workspaceCopyTests(setup: BackendSetup): void {
       assert.equal(await workspaceGetState(storage, repo, STAGING), null, 'the other\'s, which nothing is deployed to');
 
       await workspaceCopy(storage, repo, PROD, STAGING);
-      assert.deepEqual(await refs(ws, STAGING), await refs(ws, PROD));
+      await isCopied(ws);
       assert.equal((await workspaceGetPackage(storage, repo, STAGING)).version, '1.0.0');
     });
 
