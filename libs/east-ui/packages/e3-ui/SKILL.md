@@ -15,7 +15,8 @@ Everything comes from one import, `@elaraai/e3-ui`: the `ui()` task factory, the
 bindings (`Data`, `Record`, `Func`, `Decision`, `Slice.bindRecords`), the e3
 tags (`<Ontology>`, `<Plan>`, `<Sheet>`, `<Record>`, `<Calendar>`,
 `<Roster>`, `<Allocation>`, `<Flowchart>`, `<Schematic>`, `<DecisionQueue>`,
-`<DecisionJournal>`) and the `Studio` and `Query` components. Base tags
+`<DecisionJournal>`), the `Studio` and `Query` components, and the `Color`
+helpers. Base tags
 (`<VStack>`, `<Text>`, `<Stat>`, …) come from `@elaraai/east-ui`.
 
 ## Before writing code — search the example index
@@ -475,6 +476,23 @@ and saves nothing. A draft that no longer fits its record ends the call
   A page for one press scopes a source (`scope: { press: [press] }`): every read
   and Search Records keep to the press, the rail has no control for it, a new event
   takes it; it lists `index.on(["press"])`, per field offered `index.on(["press", "crew"])`, and read by area `index.area({ on: ["press"], … })`.
+- **Colour by**: `color={{ depot: Color.category(Tool, "depot"), hours:
+  Color.range(Tool, "hours"), due: Color.when(Tool, [{ label, color, if }]) }}`
+  lists by name what a person may colour the items by, one at a time, in the
+  toolbar. Each takes the row type, then a field or a function of the row
+  (`Color.when` its conditions, the first that holds). It goes where the rows
+  are named: the `<Sheet>` / `<Record>` tag, `Sheet.group`, `Schedule.events`,
+  `Allocation.requests`, `Schematic.items`, `Flowchart.states`; `initialColor`
+  and `colorReadOnly` go on the builder. A field's values, or its lowest and
+  highest, are the record's: read whole, from its rows; through the rail's
+  source, from the index that starts with the field (`index.on(["depot"])`,
+  listed in `indexes`). A variant's are its cases, a Boolean's yes and no. For
+  any other field with no such index, or a function giving text or a number,
+  give `values`, or `min` and `max`. `colors` gives a value a colour of its own;
+  the rest take six in turn, and any more are Others. What a person picks or
+  recolours is kept where the slice's `persist` keeps its filters, else until
+  the page reloads (`e3-ui:color.examples.tsx:colorCategory`, `colorRange`,
+  `colorWhen`, `colorReadOnly`, `e3-ui:record-color.examples.tsx:recordColorRecords`).
 - **Large records are read through their indexes** (declared in the record,
   the **e3** skill): an event kind through an interval index
   (`index.interval({ from: "start", to: "end" })`) with `range: "start"` and
