@@ -9,7 +9,7 @@ import { Configurator, Note, Reactive, SegmentGroup, Text, VStack } from "@elara
 
 export const noteNarrative = example({
     keywords: ["Note", "Root", "variant", "narrative"],
-    description: "Narrative prose block (dashed border accent + muted body)",
+    description: "Narrative prose block: muted words on no ground",
     fn: East.function([], UIComponentType, (_$) => {
         return <Note variant="narrative">A slow process rate combined with setpoint drift since 02:00 is delaying Stage 1 by ~6 hours.</Note>;
     }),
@@ -32,8 +32,8 @@ export const noteVariants = example({
             const onVariant = $.const(East.function([StringType], NullType, ($, next) => { $(variantBind.write(next)); }));
 
             // ONE note — the variant feeds as an expression over a shared
-            // rich body; the chrome (callout tint, quote rule, narrative
-            // face) is the whole demo.
+            // rich body; the chrome (a callout's box, a quote's well, a
+            // narrative's muted words) is the whole demo.
             const vSel = $.let(variants.filter((_$, v) => v.getTag().equal(vKey)).get(0n));
             const preview = $.const(
                 <Note variant={vSel}>

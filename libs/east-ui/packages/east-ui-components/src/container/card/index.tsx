@@ -4,6 +4,7 @@
  */
 
 import { memo, useMemo } from "react";
+import { accentOf } from "../../style/accent.js";
 import { parseCssSize } from "../../style/parse-size.js";
 import {
     Card as ChakraCard,
@@ -32,7 +33,7 @@ export type CardValue = ValueTypeOf<typeof Card.Types.Card>;
  *
  * @remarks
  * Layout / dimension fields pass through via Chakra's style-prop system. Colour
- * slots (`background`, `borderColor`) and the accent stripe are spread onto the
+ * slots (`background`, `borderColor`, `accentColor`) are spread onto the
  * root in the renderer body rather than here so they can coexist with
  * state-driven overrides (e.g. `disabled` opacity). The card has one shape —
  * no preset or shadow props.
@@ -155,7 +156,7 @@ export const EastChakraCard = memo(function EastChakraCard({ value, storageKey }
     const borderColor = style ? getSomeorUndefined(style.borderColor) : undefined;
     const headerBackground = style ? getSomeorUndefined(style.headerBackground) : undefined;
     const footerBackground = style ? getSomeorUndefined(style.footerBackground) : undefined;
-    const accentColor = style ? getSomeorUndefined(style.accentColor) : undefined;
+    const accent = accentOf(style ? getSomeorUndefined(style.accentColor) : undefined);
     // Body padding: `flush` ⇒ full-bleed (0) for Plan/Table/Chart/Map;
     // else explicit `bodyPadding`; else the default 18×20 (#132).
     const bodyPadding = style ? getSomeorUndefined(style.bodyPadding) : undefined;
@@ -172,14 +173,15 @@ export const EastChakraCard = memo(function EastChakraCard({ value, storageKey }
     const hasFallbackBody = stateTag === "loading" || stateTag === "empty"
         || stateTag === "error" || stateTag === "permission-denied";
 
-    // The one container shape: 1px subtle border, 10px radius, no shadow.
+    // The one container shape: 1px subtle border, 10px radius, no shadow. An accent is its whole edge and a 6% wash on
+    // its header, as a Banner says its tone: never a stripe down one side.
     const defaultBorderColor = borderColor ?? "border.subtle";
 
     const content = (
         <ChakraCard.Root
             {...props}
             borderRadius="10px"
-            borderColor={defaultBorderColor}
+            borderColor={borderColor ?? accent?.edge ?? defaultBorderColor}
             borderWidth="1px"
             // Author `overflow` wins over the default clip (it used to be
             // hard-overridden to `hidden` after the props spread).
@@ -188,7 +190,6 @@ export const EastChakraCard = memo(function EastChakraCard({ value, storageKey }
             // A Frame is `--paper` on the `--paper-2` page (app-layout ›
             // Frame); Chakra's card recipe paints `bg.panel`, the band paper.
             bg={background ?? "bg.surface"}
-            {...(accentColor !== undefined ? { borderLeftWidth: "3px", borderLeftColor: accentColor } : {})}
             aria-disabled={isDisabled || undefined}
             opacity={isDisabled ? 0.5 : undefined}
             position={isStale ? "relative" : undefined}
@@ -201,7 +202,7 @@ export const EastChakraCard = memo(function EastChakraCard({ value, storageKey }
                     paddingX="18px"
                     borderBottomWidth="1px"
                     borderBottomColor={defaultBorderColor}
-                    bg={headerBackground ?? "bg.canvas"}
+                    bg={headerBackground ?? accent?.wash ?? "bg.canvas"}
                     display="flex"
                     flexDirection="column"
                     gap="1"

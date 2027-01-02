@@ -109,6 +109,9 @@ contract every new component is drawn against.
       `--rule-strong` for frame edges, inputs and overlay edges. The focus
       ring (§4) is the one allowed shadow: frames, menus, popovers
       and the Commit bar are never shadowed.
+- [ ] No stripe down one side of a card, a row, a note or a notice. A tone is
+      said by a dot before the words, or by the Banner's box: a 1px edge all
+      round in the tone, over its 6% wash.
 - [ ] Component sits on `--paper`; header/footer bands use `--paper-2`;
       wells use `--paper-3`. Page background is `--paper-2`.
 - [ ] Radii: `--r-sm` 4px chips, counts, NEW, DeltaPill, kbd, bars ·

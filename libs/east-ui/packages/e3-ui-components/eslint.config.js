@@ -165,7 +165,7 @@ const REFUSED_MODULES = [...NO_MODAL_MODULES, ...ONLY_SOLID_ICONS];
 // element, and no `css` object written in place. A new file holds none.
 //
 // A file below was written before the recipes and holds some still: the task
-// and dataset previews, the Decide loop and the Ontology, 1,087 between them.
+// and dataset previews, the Decide loop and the Ontology, 1,082 between them.
 // Every builder holds none. A file's number is how many it holds, and it is
 // a ceiling: at it the file passes; one more fails; and one fewer fails too,
 // until the number here is lowered to match, so a ceiling only ever goes
@@ -180,8 +180,8 @@ const RECIPE_STYLE_CEILINGS = {
   'src/components/StatusDisplay.tsx': 51,
   'src/components/TaskPreview.tsx': 16,
   'src/components/UITaskPreview.tsx': 4,
-  'src/decision/facets.tsx': 201,
-  'src/decision/journal.tsx': 43,
+  'src/decision/facets.tsx': 200,
+  'src/decision/journal.tsx': 39,
   'src/decision/lever-editor.tsx': 15,
   'src/decision/queue.tsx': 69,
   'src/ontology/index.tsx': 106,

@@ -118,7 +118,7 @@ type BannerInput =
  * @property background - Background colour
  * @property borderColor - Border colour
  * @property iconColor - Colour of the leading paired icon
- * @property accentColor - Prominent left / top accent stripe
+ * @property accentColor - Not drawn: a Banner's `status` gives its edge and its wash
  */
 export interface BannerOptions extends BannerStyle {
     /** The banner status (info / warning / success / error / neutral / …) — required. */

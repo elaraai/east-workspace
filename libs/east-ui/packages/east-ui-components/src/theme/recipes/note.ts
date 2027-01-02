@@ -4,10 +4,17 @@
  */
 
 /**
- * Note recipe — left-bordered callout for italicised inline asides.
+ * Note recipe — a block of prose beside what it is about, by what it says:
  *
- * Spec sources: `.banner.solid`, `.ho-q`, `.je-rationale`. Default uses
- * brand-tinted accent; `warn` / `neg` variants for cautionary asides.
+ *   - `narrative` — prose that explains, in the muted ink on no ground;
+ *   - `callout` — a note not to miss, in the Banner's box: a 1px edge all
+ *     round, radius md, on the band paper;
+ *   - `quote` — someone's own words, in a well: a Markdown text's quotes too
+ *     (`typography/markdown/`).
+ *
+ * `strong` steps its words up: a callout's to semibold, the others' to ink. An
+ * author's accent is its whole edge and a 6% wash, as a Banner says its tone,
+ * never a stripe down one side.
  *
  * @packageDocumentation
  */
@@ -17,27 +24,28 @@ import { defineRecipe } from "@chakra-ui/react";
 export const noteRecipe = defineRecipe({
     className: "elara-note",
     base: {
-        borderLeftWidth: "3px",
-        borderLeftColor: "brand.solid",
-        background: "bg.canvas",
-        paddingX: "{spacing.4}",
-        paddingY: "{spacing.3}",
-        fontStyle: "italic",
-        color: "fg.muted",
+        borderRadius: "md",
+        paddingX: "{spacing.3}",
+        paddingY: "{spacing.2}",
         fontSize: "{fontSizes.body.lg}",
         lineHeight: "{lineHeights.normal}",
     },
     variants: {
-        accent: {
-            /* A rule is a mark: the valence base, never its text step. */
-            brand:   { borderLeftColor: "brand.solid" },
-            warning: { borderLeftColor: "status.warn" },
-            danger:  { borderLeftColor: "status.neg" },
-            success: { borderLeftColor: "status.pos" },
-            muted:   { borderLeftColor: "border.muted" },
+        kind: {
+            narrative: { color: "fg.muted" },
+            callout: { color: "fg", background: "bg.canvas", borderWidth: "1px", borderColor: "border.strong" },
+            quote: { color: "fg.muted", background: "bg.subtle" },
+        },
+        emphasis: {
+            subtle: {},
+            strong: { color: "fg" },
         },
     },
+    compoundVariants: [
+        { kind: "callout", emphasis: "strong", css: { fontWeight: "semibold" } },
+    ],
     defaultVariants: {
-        accent: "brand",
+        kind: "narrative",
+        emphasis: "subtle",
     },
 });

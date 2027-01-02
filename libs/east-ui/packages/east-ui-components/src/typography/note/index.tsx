@@ -7,6 +7,7 @@ import { memo, useMemo } from "react";
 import { Box, useRecipe } from "@chakra-ui/react";
 import { equivalentFor, type ValueTypeOf } from "@elaraai/east";
 import { Note } from "@elaraai/east-ui/internal";
+import { accentOf } from "../../style/accent.js";
 import { getSomeorUndefined } from "../../utils";
 import { EastChakraComponent } from "../../component";
 
@@ -20,78 +21,22 @@ export interface EastChakraNoteProps {
     storageKey?: string;
 }
 
-type NoteVariantTag = "narrative" | "callout" | "quote";
-
-interface VariantDefaults {
-    borderLeftStyle: "dashed" | "solid" | "none";
-    accentColor: string;
-    bodyColor?: string;
-    background?: string;
-    fontStyle?: "italic";
-    paddingStart: string;
-}
-
-/* Default accent ↦ `border.brand` per pattern_spec/spec.css `.banner.solid`
- * + `.ho-q` (3 px brand-d left rule). Narrative falls back to muted border. */
-const VARIANT_DEFAULTS: Record<NoteVariantTag, VariantDefaults> = {
-    narrative: {
-        borderLeftStyle: "dashed",
-        accentColor: "border.muted",
-        bodyColor: "fg.muted",
-        paddingStart: "3",
-    },
-    callout: {
-        borderLeftStyle: "solid",
-        accentColor: "border.brand",
-        bodyColor: "fg",
-        background: "bg.canvas",
-        paddingStart: "3",
-    },
-    quote: {
-        borderLeftStyle: "solid",
-        accentColor: "border.brand",
-        bodyColor: "fg.muted",
-        background: "bg.canvas",
-        fontStyle: "italic",
-        paddingStart: "4",
-    },
-};
-
 /**
- * Renders an East UI Note value as a styled prose block. The `body` is a
- * UIComponentType child and is dispatched through `EastChakraComponent`.
+ * Renders an East UI Note value as a block of prose: its variant's look, the
+ * `note` recipe's (`theme/recipes/note.ts`), under what its author gives. Its
+ * `body` is a UIComponentType child, dispatched through `EastChakraComponent`.
  *
- * Variants:
- *   - narrative → dashed left accent, muted body
- *   - callout → solid left accent in colorPalette, subtle background
- *   - quote → indented italic with subtle left accent
- *
- * Style overrides (color / background / borderColor / accentColor /
- * emphasis) win over the variant defaults.
+ * An `accentColor` is the whole edge and a 6% wash of it, as a Banner says its
+ * tone; a `borderColor` and a `background` given beside it win.
  */
-/* IR variant ↦ note-recipe accent. */
-const VARIANT_TO_ACCENT: Record<NoteVariantTag, "brand" | "warning" | "danger" | "success" | "muted"> = {
-    narrative: "muted",
-    callout:   "brand",
-    quote:     "brand",
-};
-
 export const EastChakraNote = memo(function EastChakraNote({ value, storageKey }: EastChakraNoteProps) {
-    /* Consume the single-part `note` recipe upstream — base padding +
-     * border-left + accent flow from `theme/recipes/note.ts`. */
     const recipe = useRecipe({ key: "note" });
-    const variantTag = value.variant.type as NoteVariantTag;
-    const accent = VARIANT_TO_ACCENT[variantTag];
-    const recipeStyles = recipe({ accent });
-
     const computed = useMemo(() => {
-        const variantTag = value.variant.type as NoteVariantTag;
-        const defaults = VARIANT_DEFAULTS[variantTag];
         const style = getSomeorUndefined(value.style);
 
         const color = style ? getSomeorUndefined(style.color) : undefined;
         const background = style ? getSomeorUndefined(style.background) : undefined;
-        const accentColor = style ? getSomeorUndefined(style.accentColor) : undefined;
+        const accent = accentOf(style ? getSomeorUndefined(style.accentColor) : undefined);
         const borderColor = style ? getSomeorUndefined(style.borderColor) : undefined;
         const emphasis = style ? getSomeorUndefined(style.emphasis)?.type : undefined;
         const width = style ? getSomeorUndefined(style.width) : undefined;
@@ -101,12 +46,9 @@ export const EastChakraNote = memo(function EastChakraNote({ value, storageKey }
         const margin = style ? getSomeorUndefined(style.margin) : undefined;
 
         return {
-            defaults,
-            variantTag,
             color,
-            background,
-            accentColor,
-            borderColor,
+            background: background ?? accent?.wash,
+            borderColor: borderColor ?? accent?.edge,
             emphasis,
             width,
             maxWidth,
@@ -116,27 +58,14 @@ export const EastChakraNote = memo(function EastChakraNote({ value, storageKey }
         };
     }, [value]);
 
-    const d = computed.defaults;
-    const borderWidth = computed.emphasis === "strong" ? "4px" : "2px";
-    const fontWeight = computed.emphasis === "strong" && computed.variantTag === "callout" ? "semibold" : undefined;
-
     return (
         <Box
             as="blockquote"
-            role={computed.variantTag === "callout" ? "note" : undefined}
-            css={recipeStyles}
-            borderLeftWidth={borderWidth}
-            borderLeftStyle={d.borderLeftStyle}
-            borderLeftColor={computed.accentColor ?? d.accentColor}
-            borderColor={computed.borderColor}
-            borderWidth={computed.borderColor ? "1px" : undefined}
-            {...(computed.background ?? d.background ? { bg: computed.background ?? d.background } : {})}
-            {...(computed.color ?? d.bodyColor ? { color: computed.color ?? d.bodyColor } : {})}
-            fontStyle={d.fontStyle}
-            fontWeight={fontWeight}
-            ps={d.paddingStart}
-            py="2"
-            pe="3"
+            role={value.variant.type === "callout" ? "note" : undefined}
+            css={recipe({ kind: value.variant.type, emphasis: computed.emphasis })}
+            {...(computed.borderColor !== undefined ? { borderColor: computed.borderColor, borderWidth: "1px" } : {})}
+            {...(computed.background !== undefined ? { bg: computed.background } : {})}
+            {...(computed.color !== undefined ? { color: computed.color } : {})}
             pt={computed.padding ? getSomeorUndefined(computed.padding.top) : undefined}
             pr={computed.padding ? getSomeorUndefined(computed.padding.right) : undefined}
             pb={computed.padding ? getSomeorUndefined(computed.padding.bottom) : undefined}

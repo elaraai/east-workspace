@@ -47,7 +47,7 @@
  */
 
 import type { ReactNode } from "react";
-import { Box, Code, Heading, Link, List, Text } from "@chakra-ui/react";
+import { Box, Code, Heading, Link, List, Text, useRecipe } from "@chakra-ui/react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -105,6 +105,11 @@ const inlineComponents: Components = {
 
 /* ─── Block element overrides — themed GFM ───────────────────────────── */
 
+/** A quoted block, in the look of a Note's quote (the `note` recipe), its words in the quote's ink; its blocks' own gaps are its padding, above the first and below the last. */
+function Quote({ children }: { children: ReactNode }) {
+    return <Box as="blockquote" css={[useRecipe({ key: "note" })({ kind: "quote" }), { "& p, & li": { color: "inherit" } }]} display="flow-root" py="0" my="4">{children}</Box>;
+}
+
 const blockComponents: Components = {
     /* Headings — the design system's title styles, one step below the
      * page's own: a document's `#` is the design system's `h2` (20), down
@@ -124,20 +129,8 @@ const blockComponents: Components = {
     ol: ({ children }) => <List.Root as="ol" pl="5" my="3" gap="1">{children as ReactNode}</List.Root>,
     li: ({ children }) => <List.Item textStyle="body.md" color="fg">{children as ReactNode}</List.Item>,
 
-    /* Blockquote — hairline brand left border. */
-    blockquote: ({ children }) => (
-        <Box
-            as="blockquote"
-            borderLeftWidth="3px"
-            borderLeftColor="brand.500"
-            pl="4"
-            my="4"
-            color="fg.muted"
-            fontStyle="italic"
-        >
-            {children as ReactNode}
-        </Box>
-    ),
+    /* Blockquote — a Note's quote. */
+    blockquote: ({ children }) => <Quote>{children as ReactNode}</Quote>,
 
     /* Horizontal rule — subtle border. */
     hr: () => <Box as="hr" my="4" borderTopWidth="1px" borderTopColor="border.subtle" borderTopStyle="solid" />,

@@ -298,10 +298,11 @@ export const editHistorySlotRecipe = defineSlotRecipe({
             minHeight: "32px",
             _coarse: { minHeight: "44px" },
         },
+        /* Why it waits: the words after the Elara dot, ringed so it reads in light as the footer's is, on their first line. */
         autosaveHeld: {
-            paddingInlineStart: "{spacing.2}",
-            borderInlineStartWidth: "2px",
-            borderInlineStartColor: "elara.edge",
+            display: "flex",
+            gap: "{spacing.2}",
+            _before: { content: '""', flex: "none", width: "6px", height: "6px", marginTop: "calc((1lh - 6px) / 2)", borderRadius: "full", background: "elara", boxShadow: "0 0 0 1px {colors.elara.ink}" },
             fontSize: "{fontSizes.body.sm}",
             lineHeight: "{lineHeights.normal}",
             color: "fg.strong",

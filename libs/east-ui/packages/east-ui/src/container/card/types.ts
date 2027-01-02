@@ -38,7 +38,7 @@ import type { OverflowLiteral } from "../../style.js";
  * @property borderColor - Border colour escape hatch
  * @property headerBackground - Background applied to the header strip
  * @property footerBackground - Background applied to the footer strip
- * @property accentColor - Left-edge accent stripe colour
+ * @property accentColor - Accent colour: the card's edge, and a faint wash of it on the header
  * @property bodyPadding - CSS padding shorthand for the body (default `"18px 20px"`)
  * @property flush - When `true`, removes body padding (full-bleed) — a convenience shortcut overriding `bodyPadding`
  */
@@ -84,7 +84,7 @@ export type CardStyleType = typeof CardStyleType;
  * @property borderColor - Border colour escape hatch
  * @property headerBackground - Background applied to the header strip
  * @property footerBackground - Background applied to the footer strip
- * @property accentColor - Left / top accent stripe colour
+ * @property accentColor - Accent colour: the card's edge, and a faint wash of it on the header
  * @property bodyPadding - CSS padding shorthand for the body (default `"18px 20px"`)
  * @property flush - When `true`, removes body padding so full-bleed content fills the card
  */
@@ -113,7 +113,7 @@ export interface CardStyle {
     headerBackground?: SubtypeExprOrValue<StringType>;
     /** Background applied to the footer strip */
     footerBackground?: SubtypeExprOrValue<StringType>;
-    /** Left / top accent stripe colour */
+    /** Accent colour: the card's edge, and a faint wash of it on the header. A `borderColor` and a `headerBackground` win over it. */
     accentColor?: SubtypeExprOrValue<StringType>;
     /** CSS padding shorthand for the body (default `"18px 20px"`). */
     bodyPadding?: SubtypeExprOrValue<StringType>;
