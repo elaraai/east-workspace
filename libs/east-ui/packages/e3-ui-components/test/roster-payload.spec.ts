@@ -195,7 +195,7 @@ describe("the Roster's payload over the warehouse's records", () => {
             reads: ["roster_activities", "roster_duties", "roster_positions", "roster_shift_times", "roster_staff", "roster_teams"],
         }), true]);
         assert.ok(isTypeEqual(fromEastTypeValue(value.duty.rowType), Duty));
-        assert.deepEqual([value.duty.roles.position, value.duty.roles.activity], [true, true]);
+        assert.deepEqual([value.duty.roles.position, value.duty.roles.activity], [some("role"), some("task")]);
     });
 
     test("the People layout's additions cross the wire (#1406): each shift's colour token, the patterns in their order, the Patterns tab under its name and icon, the month, and the display settings", async () => {

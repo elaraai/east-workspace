@@ -466,6 +466,33 @@ test("a reload keeps the drafts in this tab: the task typed and the job added ar
     expect(drafted(container)).toBe(0);
 });
 
+test("a change saved after an earlier Save of it was refused stays saved: the page loaded again before the Save is read back shows it, with nothing left to save", async () => {
+    const booked = ex.sheetBookedJobs;
+    const first = await h.mount(bookedJobs);
+    // Two jobs changed in one Save. Its answer is lost; sent again, it is refused for the job that bands both edges.
+    await typeInto(cells(first.container, "task")[2]!, "CNC routing, both faces");
+    await typeInto(cells(first.container, "task")[1]!, "Edge banding, both edges");
+    const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === booked.name, "lost");
+    await act(async () => { click(toolbar(first.container).getByRole("button", { name: "Save" })); });
+    await waitFor(() => expect(banners(first.container)).toEqual(["unknown"]), { timeout: 15_000 });
+    losing();
+    await press(toolbar(first.container).getByRole("button", { name: editingMessages.retryRequest() }));
+    expect(banners(first.container)).toEqual(["rejected"]);
+    // That job put back, the next Save is taken, and the page loaded again while the record's read back is on its way.
+    await typeInto(cells(first.container, "task")[1]!, "Edge banding");
+    const readBack = h.e3.hold((request) => request.kind === "read" && request.dataset === `records.${booked.name}`);
+    await act(async () => { click(toolbar(first.container).getByRole("button", { name: "Save" })); });
+    await readBack.holding;
+    await settle();
+    expect(statusLine(first.container)).toBe("Saved — reading it back…");
+    reloadPage();
+    readBack.release();
+    const { container } = await h.mount(bookedJobs);
+    await waitFor(() => expect(tasks(container).slice(1, 3)).toEqual(["Edge banding", "CNC routing, both faces"]));
+    expect([drafted(container), banners(container)]).toEqual([0, []]);
+    expect((await h.read(booked)).get("J-0003")!.task).toBe("CNC routing, both faces");
+});
+
 test("a reload keeps a cell's text that could not be read as it was typed: drawn so, and its issue still holding Save", async () => {
     const first = await h.mount(ex.sheetBasic);
     await typeInto(cells(first.container, "qty")[0]!, "twelve");

@@ -18,7 +18,7 @@ import {
 } from "@elaraai/east";
 import { Editing, EditingDraftTypeFor } from "@elaraai/east-ui/internal";
 import { formatters } from "../format/index.js";
-import { conflictViewOf, rangeViewOf } from "./conflict-view.js";
+import { conflictViewOf, rangeViewOf, valueViewOf, type ConflictValueWords } from "./conflict-view.js";
 import { sentenceOf } from "./messages.js";
 import { liftDraft } from "./draft.js";
 import { EntryMerger } from "./merge.js";
@@ -52,11 +52,11 @@ const draft = (value: RowValue): option<unknown> => some(liftDraft(Draft, value)
 const cleared = (value: RowValue, field: keyof RowValue): option<unknown> =>
     some({ ...(liftDraft(Draft, value) as Record<string, unknown>), [field]: variant("missing", null) });
 
-/** The one conflict of an entry keyed `Works 10012`, in words. */
-function viewOf(was: option<unknown>, mine: option<unknown>, theirs: option<unknown>) {
+/** The one conflict of an entry keyed `Works 10012`, in words; `all` as Show all opens it. */
+function viewOf(was: option<unknown>, mine: option<unknown>, theirs: option<unknown>, all = false) {
     const points = merger.conflicts(was, mine, theirs);
     expect(points).toHaveLength(1);
-    return conflictViewOf(Draft, { id: "Works 10012", key: "Works 10012", keyType: StringType, at: points[0]!.at, was, draft: mine, source: theirs }, WORDS);
+    return conflictViewOf(Draft, { id: "Works 10012", key: "Works 10012", keyType: StringType, at: points[0]!.at, was, draft: mine, source: theirs }, WORDS, undefined, all);
 }
 
 describe("a conflict in words", () => {
@@ -112,6 +112,12 @@ describe("a conflict in words", () => {
         expect([view.label, view.yours, view.theirs, view.yoursForm]).toEqual([["Due"], WORDS.date(later), WORDS.date(latest), "mono"]);
     });
 
+    test("a date with a time of day is written with it, beside one that has none", () => {
+        const noon = new Date(Date.UTC(2026, 10, 16, 12));
+        const view = viewOf(draft(row()), draft(row({ due: some(noon) })), draft(row({ due: some(week) })));
+        expect([view.yours, view.theirs]).toEqual([WORDS.dateTime(noon), WORDS.date(week)]);
+    });
+
     test("a part both added where the entry held none reads as it began: Empty", () => {
         const next = new Date(Date.UTC(2026, 10, 16));
         const withWeek = (hours: number) => new SortedMap([["Crew 1", { lead: "North", hours: new SortedMap([[week, 40], [next, hours]], compareFor(DateTimeType)) }]], compareFor(StringType));
@@ -133,9 +139,10 @@ describe("a conflict in words", () => {
         expect([mine.yoursForm, mine.theirsForm]).toEqual(["text", "absent"]);
     });
 
-    test("an entry changed in more than three fields before the other side removed it reads its first three, then says there are more", () => {
-        const view = viewOf(draft(row()), draft(row({ hours: 1, note: "Late", done: true, due: some(week) })), none);
-        expect([view.yours, view.was]).toEqual(["Hours: 1 · Note: Late · Done: Yes · …", "Hours: 442 · Note: On track · Done: No · …"]);
+    test("an entry changed in more than three fields before the other side removed it reads its first three, then how many more there are; whole, every one", () => {
+        const [short, whole] = [false, true].map((all) => viewOf(draft(row()), draft(row({ hours: 1, note: "Late", done: true, due: some(week) })), none, all));
+        expect([short!.yours, short!.was]).toEqual(["Hours: 1 · Note: Late · Done: Yes · … and 1 more", "Hours: 442 · Note: On track · Done: No · … and 1 more"]);
+        expect([whole!.yours, whole!.was]).toEqual([`Hours: 1 · Note: Late · Done: Yes · Due: ${WORDS.date(week)}`, "Hours: 442 · Note: On track · Done: No · Due: Cleared"]);
     });
 
     test("a field changed to a value that reads as it began is written in full on every side, so the two read apart", () => {
@@ -220,57 +227,122 @@ describe("an item's start and end, read as one range", () => {
     const Job = StructType({ name: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
     const JobDraft = EditingDraftTypeFor(Job);
     const DATES = { start: "start", end: "end" };
-    const at = (day: number, hour = 6) => new Date(Date.UTC(2026, 10, day, hour));
+    const at = (day: number, hour = 0) => new Date(Date.UTC(2026, 10, day, hour));
     const run = (start: Date, end: Date) => some(liftDraft(RunDraft, { name: "Press 1", start, end }));
-    /** A range's card over the merge's own conflicts: an end both changed reads each side's; one only the draft holds, the draft carried over. */
+    /** A range's card over the merge's own conflict, which is one: its start and its end are one value. */
     const viewOf = (draftType: typeof RunDraft | typeof JobDraft, was: option<unknown>, draft: option<unknown>, source: option<unknown>) => {
-        const merged = new EntryMerger(draftType).merge(was, draft, source);
-        const clashes = new Set(merged.points.map((point) => (point.at[0]?.kind === "field" ? point.at[0].name : "")));
-        const end = (field: string) => (clashes.has(field)
-            ? { was: merged.ancestor!, yours: draft, theirs: source }
-            : { was: merged.ancestor!, yours: merged.draft, theirs: merged.draft });
-        return { clashes: [...clashes].sort(), view: rangeViewOf(draftType, DATES, { id: "R1", key: undefined, keyType: undefined, start: end("start"), end: end("end") }, WORDS) };
+        const merged = new EntryMerger(draftType, () => [["start", "end"]]).merge(was, draft, source);
+        expect(merged.points).toHaveLength(1);
+        return rangeViewOf(draftType, DATES, { id: "R1", key: undefined, keyType: undefined, at: merged.points[0]!.at, was: merged.ancestor!, draft: merged.draft, source }, WORDS);
     };
 
     test("a run moved both ways reads as one range on each side, and as it began", () => {
-        const { clashes, view } = viewOf(RunDraft, run(at(16), at(20)), run(at(17), at(21)), run(at(23), at(27)));
-        expect(clashes).toEqual(["end", "start"]);
+        const view = viewOf(RunDraft, run(at(16), at(20)), run(at(17), at(21)), run(at(23), at(27)));
         expect([view.label, view.yours, view.theirs, view.was]).toEqual([["Dates"], WORDS.range(at(17), at(21)), WORDS.range(at(23), at(27)), WORDS.range(at(16), at(20))]);
     });
 
-    test("only its end both changed: each side reads the range whole, its start as the draft carried it over", () => {
-        // Here the end went to the 22nd; there the run moved to the 23rd–27th: the start combines, the end clashes.
-        const { clashes, view } = viewOf(RunDraft, run(at(16), at(20)), run(at(16), at(22)), run(at(23), at(27)));
-        expect(clashes).toEqual(["end"]);
-        expect([view.yours, view.theirs]).toEqual([`${WORDS.date(at(23))} – ${WORDS.date(at(22))}`, WORDS.range(at(23), at(27))]);
+    test("only its end changed here and all of it there, or its start here and its end there: each side reads its own range whole", () => {
+        const all = viewOf(RunDraft, run(at(16), at(20)), run(at(16), at(22)), run(at(23), at(27)));
+        expect([all.yours, all.theirs]).toEqual([WORDS.range(at(16), at(22)), WORDS.range(at(23), at(27))]);
+        const apart = viewOf(RunDraft, run(at(16), at(20)), run(at(17), at(20)), run(at(16), at(21)));
+        expect([apart.yours, apart.theirs]).toEqual([WORDS.range(at(17), at(20)), WORDS.range(at(16), at(21))]);
     });
 
-    test("two sides alike to the day are written with their times, so they read apart", () => {
-        const { view } = viewOf(RunDraft, run(at(16), at(20)), run(at(16, 9), at(20)), run(at(16, 10), at(20)));
-        expect([view.yours, view.theirs]).toEqual([`${WORDS.dateTime(at(16, 9))} – ${WORDS.dateTime(at(20))}`, `${WORDS.dateTime(at(16, 10))} – ${WORDS.dateTime(at(20))}`]);
+    describe("with other fields of its value, as all a choice takes", () => {
+        const Booking = StructType({
+            start: DateTimeType, end: DateTimeType, bay: StringType, crew: OptionType(StringType), quantity: FloatType, split: DictType(StringType, FloatType), lands: DictType(StringType, DateTimeType),
+        });
+        const BookingDraft = EditingDraftTypeFor(Booking);
+        type BookingValue = ValueTypeOf<typeof Booking>;
+        const WHOLE = { start: "start", end: "end", with: ["bay", "crew", "quantity", "split", "lands"] }, AMOUNT = { lead: "quantity", with: ["split"], label: "Tonnes" };
+        const splitOf = (parts: Record<string, number>) => new SortedMap(Object.entries(parts), compareFor(StringType));
+        const landsOf = (...lands: [string, Date][]) => new SortedMap(lands, compareFor(StringType));
+        const BASE: BookingValue = { start: at(16), end: at(20), bay: "A", crew: none, quantity: 30, split: splitOf({ "K-109": 30 }), lands: landsOf() };
+        /** The card of two changes of one booking; `all` as Show all opens it. */
+        const cardOf = (mine: Partial<BookingValue>, theirs: Partial<BookingValue>, value: typeof WHOLE | typeof AMOUNT = WHOLE, words?: ConflictValueWords, all = false) => {
+            const draft = (changed: Partial<BookingValue>) => some(liftDraft(BookingDraft, { ...BASE, ...changed }));
+            const fields = "start" in value ? [value.start, value.end, ...value.with] : [value.lead, ...value.with];
+            const { points, ancestor } = new EntryMerger(BookingDraft, () => [fields]).merge(draft({}), draft(mine), draft(theirs));
+            expect(points).toHaveLength(1);
+            return valueViewOf(BookingDraft, { id: "B1", key: undefined, keyType: undefined, at: points[0]!.at, was: ancestor!, draft: draft(mine), source: draft(theirs) }, value, WORDS, words, all);
+        };
+
+        test("the dates, then each other field the two hold otherwise, after its name, however many; one the two hold alike is not said", () => {
+            const two = cardOf({ start: at(17), bay: "B" }, { start: at(18), bay: "C" });
+            expect(two).toEqual({ name: "B1", path: [], label: ["Dates"], yours: `${WORDS.range(at(17), at(20))} · Bay: B`, theirs: `${WORDS.range(at(18), at(20))} · Bay: C`,
+                was: `${WORDS.range(at(16), at(20))} · Bay: A`, yoursForm: "text", theirsForm: "text" });
+            const all = cardOf({ start: at(17), bay: "B", crew: some("2"), quantity: 24, split: splitOf({ "K-110": 24 }) }, { start: at(18) });
+            expect(all.yours).toBe(`${WORDS.range(at(17), at(20))} · Bay: B · Crew: 2 · Quantity: 24 · K-110 24`);
+            expect(all.theirs).toBe(`${WORDS.range(at(18), at(20))} · Bay: A · Crew: Cleared · Quantity: 30 · K-109 30`);
+        });
+
+        test("the dates alike, the first field that differs is the card's own, under its label; and in the collection's words for a value", () => {
+            const bay = cardOf({ bay: "B" }, { bay: "C" }, WHOLE, (_at, value) => (typeof value === "string" ? `Bay ${value}` : undefined));
+            expect([bay.label, bay.yours, bay.theirs, bay.was]).toEqual([["Bay"], "Bay B", "Bay C", "Bay A"]);
+        });
+
+        test("a side that left the dates as they were reads them as they were, and not in full", () => {
+            const view = cardOf({ start: at(17) }, { bay: "C" });
+            expect([view.yours, view.theirs]).toEqual([`${WORDS.range(at(17), at(20))} · Bay: A`, `${WORDS.range(at(16), at(20))} · Bay: C`]);
+        });
+
+        test("a quantity under the collection's word for one, with its split by its entries: never how many there are, nor that one side's are removed", () => {
+            const view = cardOf({ quantity: 24, split: splitOf({ "K-110": 24 }) }, { quantity: 36, split: splitOf({ "K-109": 30, "K-101": 6 }) }, AMOUNT);
+            expect([view.label, view.yours, view.theirs, view.was]).toEqual([["Tonnes"], "24 · K-110 24", "36 · K-101 6 · K-109 30", "30 · K-109 30"]);
+        });
+
+        test("a split alone: each side's own, the entries the two hold otherwise first, the first three, then how many more — whole, every one in its own order; an empty one reads None", () => {
+            const theirs = { split: splitOf({ "K-101": 6, "K-102": 6, "K-109": 30, "K-110": 1, "K-210": 12 }) }, mine = { split: splitOf({ "K-109": 30, "K-210": 18 }) };
+            const view = cardOf(mine, theirs, AMOUNT), whole = cardOf(mine, theirs, AMOUNT, undefined, true);
+            expect([view.label, view.yours, view.theirs]).toEqual([["Split"], "K-210 18 · K-109 30", "K-101 6 · K-102 6 · K-110 1 · … and 2 more"]);
+            expect([whole.label, whole.yours, whole.theirs]).toEqual([["Split"], "K-109 30 · K-210 18", "K-101 6 · K-102 6 · K-109 30 · K-110 1 · K-210 12"]);
+            expect(cardOf({ split: splitOf({}) }, theirs, AMOUNT).yours).toBe("None");
+        });
+
+        test("a map's keys are in the collection's words for the rows they name, asked at the map's own place; one it has no words for reads as it is", () => {
+            const asked: string[] = [];
+            const view = cardOf({ split: splitOf({ "K-110": 24 }) }, { split: splitOf({ "K-109": 24 }) }, AMOUNT, (place, value, type) => {
+                asked.push(`${place.map((step) => (step.kind === "field" ? step.name : step.kind)).join("/")}: ${type?.type}`);
+                return value === "K-110" ? "Kiln 110" : undefined;
+            });
+            expect([view.yours, view.theirs, [...new Set(asked)]]).toEqual(["Kiln 110 24", "K-109 24", ["split/variant: Dict", "split/variant: String"]]);
+        });
+
+        test("a map one side holds nothing of is said by its name on every side, an entry of a time with its hour", () => {
+            const view = cardOf({ bay: "B" }, { lands: landsOf(["S-A4", at(17, 13)]) });
+            expect([view.label, view.yours, view.theirs, view.was]).toEqual([["Bay"], "B · Lands: None", `A · Lands: S-A4 ${WORDS.dateTime(at(17, 13))}`, "A · Lands: None"]);
+            // Both hold one, where neither did: what it began as still says none of what.
+            const both = cardOf({ bay: "B", lands: landsOf(["S-A3", at(17)]) }, { lands: landsOf(["S-A4", at(17, 13)]) });
+            expect([both.yours, both.was]).toEqual([`B · Lands: S-A3 ${WORDS.date(at(17))}`, "A · Lands: None"]);
+        });
     });
 
-    test("one side alike to the day to what both began from writes all three with their times, a range within one day its date once", () => {
+    test("a range with a time of day is written with it, and then so are all three, one at midnight too", () => {
+        const view = viewOf(RunDraft, run(at(16), at(20)), run(at(17, 9), at(20)), run(at(18), at(21)));
+        expect([view.yours, view.theirs, view.was]).toEqual([
+            `${WORDS.dateTime(at(17, 9))} – ${WORDS.dateTime(at(20))}`, `${WORDS.dateTime(at(18))} – ${WORDS.dateTime(at(21))}`, `${WORDS.dateTime(at(16))} – ${WORDS.dateTime(at(20))}`,
+        ]);
+    });
+
+    test("a range within one day is written with its date once", () => {
         // There the run moved within its day; here, to another day.
-        const { view } = viewOf(RunDraft, run(at(16), at(16, 14)), run(at(18), at(18, 14)), run(at(16, 7), at(16, 15)));
+        const view = viewOf(RunDraft, run(at(16), at(16, 14)), run(at(18), at(18, 14)), run(at(16, 7), at(16, 15)));
         expect([view.yours, view.theirs, view.was]).toEqual([
             `${WORDS.dateTime(at(18))} – ${WORDS.time(at(18, 14))}`, `${WORDS.dateTime(at(16, 7))} – ${WORDS.time(at(16, 15))}`, `${WORDS.dateTime(at(16))} – ${WORDS.time(at(16, 14))}`,
         ]);
     });
 
-    test("a moment, its start and end the same, reads once — with its time where two read alike to the day", () => {
-        const { view } = viewOf(RunDraft, run(at(16), at(16)), run(at(16, 9), at(16, 9)), run(at(16, 10), at(16, 10)));
+    test("a moment, its start and end the same, reads once", () => {
+        const view = viewOf(RunDraft, run(at(16), at(16)), run(at(16, 9), at(16, 9)), run(at(16, 10), at(16, 10)));
         expect([view.yours, view.theirs, view.was]).toEqual([WORDS.dateTime(at(16, 9)), WORDS.dateTime(at(16, 10)), WORDS.dateTime(at(16))]);
     });
 
     test("an item unscheduled reads cleared once; one the source removed reads removed", () => {
         const job = (start: option<Date>, end: option<Date>) => some(liftDraft(JobDraft, { name: "Batch 42", start, end }));
-        const { view } = viewOf(JobDraft, job(some(at(16)), some(at(20))), job(some(at(17)), some(at(21))), job(none, none));
+        const view = viewOf(JobDraft, job(some(at(16)), some(at(20))), job(some(at(17)), some(at(21))), job(none, none));
         expect([view.yours, view.theirs]).toEqual([WORDS.range(at(17), at(21)), editingMessages.conflictCleared()]);
         const gone = rangeViewOf(RunDraft, DATES, {
-            id: "R1", key: undefined, keyType: undefined,
-            start: { was: run(at(16), at(20)), yours: run(at(17), at(21)), theirs: none },
-            end: { was: run(at(16), at(20)), yours: run(at(17), at(21)), theirs: none },
+            id: "R1", key: undefined, keyType: undefined, at: [{ kind: "field", name: "start" }], was: run(at(16), at(20)), draft: run(at(17), at(21)), source: none,
         }, WORDS);
         expect(gone.theirs).toBe(editingMessages.conflictRemoved());
     });

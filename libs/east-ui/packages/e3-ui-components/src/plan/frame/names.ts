@@ -17,8 +17,8 @@
  */
 
 import { useCallback, useMemo, useRef } from "react";
-import { parseFor, printFor, type ValueTypeOf } from "@elaraai/east";
-import { ScheduleResourceRefType } from "@elaraai/e3-ui/internal";
+import { StringType, equalFor, parseFor, printFor, type ValueTypeOf } from "@elaraai/east";
+import { ScheduleResourceRefType, type PlanPayloadType } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, useTrackedEvaluation } from "@elaraai/east-ui-components";
 import type { PlanRowValue } from "../model.js";
 import type { PlanCanvasInspect } from "../root/inspect.js";
@@ -29,6 +29,35 @@ export type PlanResourceRef = ValueTypeOf<typeof ScheduleResourceRefType>;
 
 /** A resource's name by its landing and its key: its key, as its row draws it, while no name is known. */
 export type PlanResourceNames = (ref: PlanResourceRef) => string;
+
+/** One event kind, as the payload carries it. */
+type PlanEventKindValue = ValueTypeOf<typeof PlanPayloadType>["events"][number];
+
+const textEqual = equalFor(StringType);
+
+/**
+ * The name of the row whose key an event's field holds, as a conflict's card says it
+ * (`../../shared/schedule/conflict-names.ts`): its resource by its landing row's name, the row beneath its resource by
+ * that row's. The canvas's own rows name them, with no read of its own. A key beneath a resource is told apart by the
+ * resource too, which the card's value does not say: it is named only where the canvas holds every row of its series,
+ * and every row that has the key names it alike.
+ *
+ * @param inspect - What the canvas reads of its rows
+ * @param kind - The event's kind
+ * @param field - The field
+ * @param key - The key's text
+ * @param slot - The series its resource's row lands on, where the field is its resource's
+ * @returns The name; `undefined` for a field that holds no such key, and for one no name is known for
+ */
+export function planConflictName(
+    inspect: Pick<PlanCanvasInspect, "resource" | "resources">, kind: Pick<PlanEventKindValue, "child">, field: string, key: string, slot: string | undefined,
+): string | undefined {
+    if (slot !== undefined) return inspect.resource({ kind: slot, key })?.gutter.label;
+    const child = getSomeorUndefined(kind.child);
+    if (child === undefined || !textEqual(child.field, field)) return undefined;
+    const [name, ...others] = new Set(inspect.resources(child.of)?.filter((row) => textEqual(resourceKeyOf(row.id) ?? "", key)).map((row) => row.gutter.label));
+    return others.length > 0 ? undefined : name;
+}
 
 /** A resource as East prints it: what its read is kept under. */
 const printRef = printFor(ScheduleResourceRefType);

@@ -437,7 +437,7 @@ export function useFlowchartEditing(value: FlowchartValue, storageKey: string, r
             out.push({
                 key: sort, name: kind.name, editing: kind.editing.value, entries: kind.entries, newKey: kind.newKey, ready, fields: kind.fields,
                 locked: kind.locked, externalSources: kind.externalSources, solutionSource: kind.solutionSource,
-                drawsLanded: kind.entries.type === "some",
+                together: kind.together, drawsLanded: kind.entries.type === "some",
             });
         }
         return out;

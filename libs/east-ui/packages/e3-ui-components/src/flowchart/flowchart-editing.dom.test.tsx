@@ -1016,16 +1016,19 @@ describe("Save (R12)", () => {
         expect(laneSelected(c)).toBe("sort");
     });
 
-    test("a state moved to one lane here and to another by another session is one conflict, at its lane alone — each side and what it was named by the lane's label, never its key; its order, moved here only, carried — and the draft chosen saves over theirs", async () => {
+    test("a state moved to one lane here and to another by another session is one conflict, of its place: its lane and its order in it, each lane by its label, never its key — theirs taken leaves nothing of mine, never my order in their lane, and the draft chosen saves over theirs", async () => {
         const states = await h.read(ex.depotStates);
         const { container: c } = await h.mountExample(ex.flowchartDepotEditing);
         const held = centre(c, "HLD"), cleared = centre(c, "CLR");
         await drag(node(c, "SRD")!, centre(c, "SRD"), { x: held.x, y: (held.y + cleared.y) / 2 });
-        // Another session's move: its lane alone, its order as it was — the one field both changed.
+        // Another session's move: its lane alone, its order as it was.
         await h.patch(ex.depotStates, changed(states, { SRD: { ...states.get("SRD")!, phase: "induct" } }));
         const [card, ...more] = await conflictCards(c);
-        expect([card!.item, card!.yours, card!.theirs, more]).toEqual(["SRD", "Yours, Hold", "Theirs, Induct, Changed since you started editing · was Sort", []]);
+        expect([card!.item, card!.yours, card!.theirs, more]).toEqual(["SRD", "Yours, Hold · Seq: 1.5", "Theirs, Induct · Seq: 2, Changed since you started editing · was Sort · Seq: 2", []]);
         expect(node(c, "SRD")!.hasAttribute("data-conflict")).toBe(true);
+        await gesture(() => { fireEvent.click(card!.radio("source")); });
+        expect(pending(c)).toBe(pendingText(0));
+        await press(editingMessages.undo());
         await gesture(() => { fireEvent.click(card!.radio("draft")); });
         expect(await save()).toEqual([ex.depotStates.name]);
         expect(printStates(await h.read(ex.depotStates))).toBe(printStates(changed(states, { SRD: { ...states.get("SRD")!, phase: "hold", seq: 1.5 } })));

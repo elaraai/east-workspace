@@ -160,7 +160,7 @@ export function conflictPlacerOf(cellsAt: SheetRootValue["cellsAt"], columns: Sh
         if (read.byDay.has(at)) return read.byDay.get(at);
         let taken = read.taken;
         if (taken === undefined) {
-            try { taken = merger.takeSource(sides.draft, sides.source, point.path); } catch { taken = null; }
+            try { taken = merger.takeSourceAt(sides.draft, sides.source, point.places); } catch { taken = null; }
             read.taken = taken;
         }
         const mine = ownAt(sides, day);

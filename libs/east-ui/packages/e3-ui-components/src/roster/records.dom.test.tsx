@@ -15,8 +15,8 @@
  * (B17).
  */
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { fireEvent, waitFor, within } from "@testing-library/react";
-import { DateTimeType, SortedSet, StringType, compareFor, equalFor, none, variant } from "@elaraai/east";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { DateTimeType, SortedSet, StringType, compareFor, equalFor, none, some, variant } from "@elaraai/east";
 import { editingMessages } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/roster/roster";
 import {
@@ -238,6 +238,24 @@ describe("one history over the Roster's records (#1369)", () => {
         expect(document.querySelector("[data-conflict-card]")!.textContent).toContain(editingMessages.conflictDates());
     });
 
+    test("B9 — a duty given another position and activity here, and others there, is a conflict of each, every side named by its label and never by its key", async () => {
+        const { container: c } = await h.mount(ex.rosterWarehouse);
+        await press(assignment(c, "s37"));
+        for (const [field, label] of [["position", "Deputy supervisor"], ["activity", "Unloading"]] as const) {
+            await press(slot(c, "end").querySelector<HTMLElement>(`[data-field="${field}"] [data-scope=select][data-part=trigger]`));
+            await press(within(screen.getByRole("listbox")).getByRole("option", { name: label }));
+        }
+        // Another session gives the same duty a position and an activity of its own.
+        const duties = await h.read(ex.rosterDuties);
+        duties.set("s37", { ...duties.get("s37")!, role: "acting", task: some("rcvqa") });
+        await h.patch(ex.rosterDuties, duties);
+        await waitFor(() => expect(c.querySelector('[data-session-banner="conflicts"]')).not.toBeNull());
+        expect((await conflictCards(c)).map(({ item, yours, theirs }) => [item, yours, theirs])).toEqual([
+            ["C. Clover", "Yours, Deputy supervisor", "Theirs, Acting supervisor, Changed since you started editing · was Associate"],
+            ["C. Clover", "Yours, Unloading", "Theirs, Receiving QA, Changed since you started editing · was Put-away"],
+        ]);
+    });
+
     test("B11 — coverage, pay and checks read every duty of the week, whatever the rail shows; a fit is sent none of them and answers of the staff it reads", async () => {
         const { container: c, store } = await open(ex.rosterWarehouse);
         const coverage = marks(c), cost = stat(c, "Cost"), issues = issueCount(c);
@@ -331,7 +349,7 @@ describe("one history over the Roster's records (#1369)", () => {
 });
 
 describe("the conflicts example (rosterConflicts)", () => {
-    test("a duty moved to another shift here, then Someone else saves, is one conflict, its times whole on each side, named by whose it is", async () => {
+    test("a duty moved to another shift here, then Someone else saves, is one conflict, its times whole on each side, named by whose it is, its shift and its group by their labels", async () => {
         const { container: c } = await h.mount(ex.rosterConflicts);
         await drop(assignment(c, "d-1"), cell(c, 0, "dispatch", "late"));
         // Someone else's save moves every duty half an hour later: theirs and the move here differ.
@@ -341,6 +359,8 @@ describe("the conflicts example (rosterConflicts)", () => {
         expect(more).toEqual([]);
         expect(card!.item).toBe("Ada Brook");
         expect(document.querySelector("[data-conflict-card]")!.textContent).toContain(editingMessages.conflictDates());
+        expect(card!.yours).toContain(" · Shift: Late · Team: Dispatch");
+        expect(card!.theirs).toContain(" · Shift: Early · Team: Inbound");
         expect(assignment(c, "d-1").hasAttribute("data-conflict")).toBe(true);
     });
 

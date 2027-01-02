@@ -363,7 +363,7 @@ export function useSchematicEditing(value: SchematicValue, storageKey: string, r
                 out.push({
                     key: kind.key, name: kind.name, editing: kind.editing.value, entries: kind.entries, newKey: kind.newKey, ready, fields: kind.fields,
                     locked: kind.locked, externalSources: kind.externalSources, solutionSource: kind.solutionSource,
-                    drawsLanded: areas.has(kind.key),
+                    together: kind.together, drawsLanded: areas.has(kind.key),
                 });
             }
             const details = someOf(kind.details);

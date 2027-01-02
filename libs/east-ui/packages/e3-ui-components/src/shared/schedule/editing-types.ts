@@ -201,6 +201,8 @@ export interface ScheduleEditingRecord {
      * holds Save as the app's check does, naming the row and the field. None unless given.
      */
     readonly fields?: readonly FieldSpecValue[] | undefined;
+    /** Its fields that are one value, a list for each value (`whole-values.ts`): a state's lane and order, a link's two ends. None unless given. */
+    readonly together?: readonly (readonly string[])[] | undefined;
     /**
      * Whether the builder draws what a confirmed Save landed of it over the rows it read before the commit, until they
      * are read again (`EditSession.landed`): a record read by key whose rows the builder reads apart from the
@@ -704,8 +706,8 @@ export interface ScheduleEditingArgs<I extends Item = Item> {
      */
     following?: ScheduleFollowing | undefined;
     /**
-     * What a conflict at a kind's quantity, or at its split across resources, is called — the builder's own word for
-     * a quantity: the two change together, so the conflicts popover shows them as one card under it.
+     * What a conflict at a kind's quantity and its split is called — the builder's own word for a quantity
+     * (`whole-values.ts`).
      */
     quantityLabel?: string | undefined;
     /**

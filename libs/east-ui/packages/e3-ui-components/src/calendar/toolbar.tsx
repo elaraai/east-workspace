@@ -22,6 +22,7 @@ import { SEARCH_BOX_RANK } from "../shared/schedule/search-rank.js";
 import { eventsNotCounted } from "../shared/schedule/words.js";
 import { Seg } from "../shared/schedule/segments.js";
 import type { ScheduleOverlaps } from "../shared/schedule/overlaps.js";
+import type { scheduleConflictValue } from "../shared/schedule/conflict-names.js";
 import { scheduleIssueName } from "../shared/schedule/editing.js";
 import type { CalendarCommands } from "./actions.js";
 import type { CalendarWords } from "./messages.js";
@@ -90,6 +91,8 @@ interface ToolbarArgs {
      * it (`../shared/schedule/field-ask.tsx`); one naming no field asks for none.
      */
     askField?: ((kind: string, entry: string, field: option<string>) => void) | undefined;
+    /** A conflict's value in the Calendar's words: the resource an event is on by its name. */
+    conflictValue?: ReturnType<typeof scheduleConflictValue> | undefined;
 }
 
 /**
@@ -197,6 +200,7 @@ export function useCalendarToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarItem
         commands !== undefined && historyToolbarItem({ session: commands.editing.history, words, editing: false, onAction, locked: args.locked === true,
             // A conflict's event, named as its kind's banners name it.
             where: issue => { const kind = kindOfIssue(commands, issue); return kind === undefined ? issue.entry : scheduleIssueName(commands.editing, kind, issue.entry); },
+            conflictValue: args.conflictValue,
             onIssue: issue => { const kind = kindOfIssue(commands, issue); if (kind !== undefined) goTo(kind, issue.entry, issue.field); },
             // A stored event's breach (#1585): a warning beside the issues, holding no Save, gone to as an issue is.
             warnings: args.warnings?.map(warning => ({ text: warning.text, go: () => goTo(warning.kind, warning.key, some(warning.field)) })) }),

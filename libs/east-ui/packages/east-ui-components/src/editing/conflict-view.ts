@@ -6,14 +6,18 @@
 /**
  * How a conflict reads to a person — the conflicts popover's words for one
  * (merge.ts): which entry, where in it, and each side's value there, in plain
- * words. Yes or No; a number or a date in the reader's locale; text as it is;
- * a choice by its name, then its details; a list or a map by its size;
- * absence said in words. Where two of the three — Yours, Theirs and what both
- * began from — would read the same — numbers alike to the digits shown, dates
- * alike to the day — all three are written in full, so they read apart. A
- * function has no fuller form than its type, so two of them read alike. A
- * range written in full writes its date once where it falls in one day, and a
- * moment, its two ends the same, once.
+ * words. Yes or No; a number or a date in the reader's locale, a date with its
+ * time of day where it has one; text as it is; a choice by its name, then its
+ * details; a list or a map by its size; absence said in words. Where two of
+ * the three — Yours, Theirs and what both began from — would read the same —
+ * numbers alike to the digits shown — all three are written in full, so they
+ * read apart. A function has no fuller form than its type, so two of them
+ * read alike. A range with a time of day in any of the three is written with
+ * it in all: its date once where it falls in one day, and a moment, its two
+ * ends the same, once.
+ *
+ * A list of more than three parts reads the first three, then how many more
+ * there are; whole, as Show all opens it, every one.
  *
  * A collection may have words of its own for a value ({@link
  * ConflictValueWords}) — a date as its column writes it, a lane by its label.
@@ -25,16 +29,16 @@
  * A conflict of a whole entry — one side removed it while the other changed
  * it, or both added it — reads as what was changed, never the entry's first
  * fields: the side that holds the entry, each field it changed (`Hours: 450`,
- * the first three, then that there are more) against `Removed`, with what
+ * the first three, then how many more) against `Removed`, with what
  * those fields began as; both added, the fields the two hold otherwise. A
  * field whose two readings are alike is written in full in both.
  *
  * @packageDocumentation
  */
-import { DateTimeType, StringType, equalFor, parseFor, printFor, toEastTypeValue, unchangedFor, type EastType, type PatchPath, type option, type variant } from "@elaraai/east";
+import { DateTimeType, StringType, equalFor, none, parseFor, printFor, toEastTypeValue, unchangedFor, type EastType, type PatchPath, type PatchPathSegment, type option, type variant } from "@elaraai/east";
 import { isDraftField } from "./merge.js";
 import { sentenceOf, type EditingWords } from "./messages.js";
-import type { ConflictRange } from "./session.js";
+import type { ConflictRange, ConflictTogether } from "./session.js";
 
 const textEqual = equalFor(StringType);
 const instantEqual = equalFor(DateTimeType);
@@ -43,6 +47,9 @@ const instantEqual = equalFor(DateTimeType);
 function anyAlike(texts: readonly string[]): boolean {
     return texts.some((text, i) => texts.slice(i + 1).some((other) => textEqual(text, other)));
 }
+
+/** Whether an instant has a time of day: one at midnight is its day, as a board of days holds one. */
+const hasTime = (at: Date): boolean => at.getTime() % 86_400_000 !== 0;
 
 /** Two instants as a range written in full: a moment once, and the date once where both fall in one day — `Oct 1, 2026, 11:15 – 16:15`. */
 function fullRange(from: Date, to: Date, words: EditingWords): string {
@@ -82,7 +89,8 @@ export interface ConflictView {
  * step holds the lane's key, a date as its column writes it — or `undefined`
  * to read it as a card does by default. `at` is the value's place in the
  * entry's draft — a field's own value is under its draft's `value` case — and
- * `type` the type the value has there.
+ * `type` the type the value has there. A key of a map that is part of a value
+ * of several fields ({@link valueViewOf}) is asked for at the map's place.
  */
 export type ConflictValueWords = (at: PatchPath, value: unknown, type: EastType | undefined) => string | undefined;
 
@@ -104,6 +112,15 @@ export interface ConflictValues {
     readonly source: option<unknown>;
 }
 
+/** How many of a value's parts a side reads before it says how many more there are. */
+const MOST_READ = 3;
+
+/** Some texts, every one (`all`) or the first few, then how many more there are — `K-101 6 · K-102 6 · K-109 6 · … and 1 more`. */
+function listOf(texts: readonly string[], words: EditingWords, all: boolean): string {
+    const more = all ? 0 : texts.length - MOST_READ;
+    return more <= 0 ? texts.join(" · ") : [...texts.slice(0, MOST_READ), words.m.conflictMore({ count: words.number(more) })].join(" · ");
+}
+
 /** A step down to a part, in words: a field's, an item's or a key's, or a choice's. */
 interface Step { readonly kind: "field" | "item" | "choice"; readonly words: string }
 
@@ -114,6 +131,12 @@ function isOption(type: EastType): boolean {
 
 /** A part of a draft: its type there, and its value — `undefined` for none. */
 interface Part { readonly type: EastType | undefined; readonly value: { readonly held: unknown } | undefined }
+
+/** Whether two sides hold the same at a part, a function by its program and what it captured. */
+function samePart(a: Part, b: Part): boolean {
+    if (a.value === undefined || b.value === undefined || a.type === undefined) return a.value === undefined && b.value === undefined;
+    return Object.is(a.type, b.type) && unchangedFor(toEastTypeValue(a.type))(a.value.held, b.value.held);
+}
 
 /**
  * The part of an entry's draft a conflict is at, walking its steps with the
@@ -187,10 +210,11 @@ function walk(draftType: EastType, value: option<unknown>, at: PatchPath, words:
  * @param type - Its type, where known
  * @param value - The value; `undefined` for none
  * @param words - The words
- * @param full - Every digit, and the time beside a date: what tells two values apart that read alike
+ * @param full - Every digit, and the time beside every date: what tells two values apart that read alike
+ * @param all - Every field of a block, never the first few alone
  * @returns The words
  */
-function describe(type: EastType | undefined, value: { readonly held: unknown } | undefined, words: EditingWords, full: boolean): string {
+function describe(type: EastType | undefined, value: { readonly held: unknown } | undefined, words: EditingWords, full: boolean, all = false): string {
     const { m } = words;
     if (value === undefined) return m.conflictCleared();
     const held = value.held;
@@ -201,9 +225,9 @@ function describe(type: EastType | undefined, value: { readonly held: unknown } 
         case "Integer": return full ? words.bare(held as bigint) : words.number(held as bigint);
         case "Float": return full ? words.float(held as number) : words.number(held as number);
         case "String": return (held as string).length === 0 ? m.conflictEmpty() : held as string;
-        case "DateTime": return full ? words.dateTime(held as Date) : words.date(held as Date);
+        case "DateTime": return full || hasTime(held as Date) ? words.dateTime(held as Date) : words.date(held as Date);
         case "Blob": return m.conflictFile({ size: words.number((held as Uint8Array).length) });
-        case "Ref": return describe(type.value, { held: (held as { value: unknown }).value }, words, full);
+        case "Ref": return describe(type.value, { held: (held as { value: unknown }).value }, words, full, all);
         case "Array": { const n = (held as readonly unknown[]).length; return m.conflictItems({ n, count: words.number(n) }); }
         case "Set": case "Dict": { const n = (held as ReadonlySet<unknown> | ReadonlyMap<unknown, unknown>).size; return m.conflictEntries({ n, count: words.number(n) }); }
         case "Vector": { const n = (held as ArrayLike<unknown>).length; return m.conflictNumbers({ n, count: words.number(n) }); }
@@ -211,8 +235,8 @@ function describe(type: EastType | undefined, value: { readonly held: unknown } 
         case "Recursive": return m.conflictTree();
         case "Struct": {
             // A block reads as its first fields.
-            const fields = Object.entries(type.fields).map(([name, field]) => `${m.conflictField({ field: name })}: ${describe(field, { held: (held as Record<string, unknown>)[name] }, words, full)}`);
-            return fields.length > 3 ? `${fields.slice(0, 3).join(" · ")} · …` : fields.join(" · ");
+            const fields = Object.entries(type.fields).map(([name, field]) => `${m.conflictField({ field: name })}: ${describe(field, { held: (held as Record<string, unknown>)[name] }, words, full, all)}`);
+            return listOf(fields, words, all);
         }
         case "Variant": {
             const choice = held as variant<string, unknown>;
@@ -221,14 +245,14 @@ function describe(type: EastType | undefined, value: { readonly held: unknown } 
             if (isDraftField(type)) {
                 if (choice.type === "missing") return m.conflictCleared();
                 if (choice.type === "invalid") return choice.value as string;
-                return describe(cases.value, { held: choice.value }, words, full);
+                return describe(cases.value, { held: choice.value }, words, full, all);
             }
             // An option reads as its value, or cleared.
             if (Object.keys(cases).length === 2 && "none" in cases && "some" in cases) {
-                return choice.type === "none" ? m.conflictCleared() : describe(cases.some, { held: choice.value }, words, full);
+                return choice.type === "none" ? m.conflictCleared() : describe(cases.some, { held: choice.value }, words, full, all);
             }
             const payload = cases[choice.type];
-            return payload === undefined || payload.type === "Null" ? sentenceOf(choice.type) : `${sentenceOf(choice.type)} · ${describe(payload, { held: choice.value }, words, full)}`;
+            return payload === undefined || payload.type === "Null" ? sentenceOf(choice.type) : `${sentenceOf(choice.type)} · ${describe(payload, { held: choice.value }, words, full, all)}`;
         }
         default: return printFor(toEastTypeValue(type))(held);
     }
@@ -288,9 +312,6 @@ function splitSteps(steps: readonly Step[]): { path: string[]; label: string[] }
     };
 }
 
-/** How many of a whole entry's changed fields a side reads, before it says there are more. */
-const MOST_FIELDS = 3;
-
 /** An entry's fields as one side holds them: their types, their values, and the steps from the entry down to them. */
 interface EntryFields {
     readonly at: PatchPath;
@@ -333,20 +354,21 @@ function entryFields(draftType: EastType, value: option<unknown>): EntryFields |
  * @param name - The field
  * @param words - The words
  * @param valueWords - The collection's own words for a value
- * @param full - Every digit, and the time beside a date
+ * @param full - Every digit, and the time beside every date
+ * @param all - Every field of a block
  * @returns The field's value in words
  */
-function fieldWords(side: EntryFields, name: string, words: EditingWords, valueWords: ConflictValueWords | undefined, full: boolean): string {
+function fieldWords(side: EntryFields, name: string, words: EditingWords, valueWords: ConflictValueWords | undefined, full: boolean, all: boolean): string {
     const type = side.types[name];
     const held = side.held[name];
-    if (full || valueWords === undefined) return describe(type, { held }, words, full);
+    if (full || valueWords === undefined) return describe(type, { held }, words, full, all);
     const at: PatchPath = [...side.at, { kind: "field", name }];
     if (type?.type === "Variant" && isDraftField(type)) {
         const cell = held as variant<string, unknown>;
         const said = textEqual(cell.type, "value") ? valueWords([...at, { kind: "variant", tag: "value" }], cell.value, (type.cases as Record<string, EastType>)["value"]) : undefined;
-        return said ?? describe(type, { held }, words, false);
+        return said ?? describe(type, { held }, words, false, all);
     }
-    return valueWords(at, held, type) ?? describe(type, { held }, words, false);
+    return valueWords(at, held, type) ?? describe(type, { held }, words, false, all);
 }
 
 /**
@@ -360,10 +382,11 @@ function fieldWords(side: EntryFields, name: string, words: EditingWords, valueW
  * @param conflict - Its three values
  * @param words - The words
  * @param valueWords - The collection's own words for a value, asked at each field's place
+ * @param all - Every field changed, never the first few alone
  * @returns Each side as it reads; `undefined` for a conflict of another kind, sides that hold the same fields, or drafts
  *   that are no struct of fields — read whole then, as any part is
  */
-function entryView(draftType: EastType, conflict: ConflictValues, words: EditingWords, valueWords: ConflictValueWords | undefined): Pick<ConflictView, "yours" | "theirs" | "yoursForm" | "theirsForm" | "was"> | undefined {
+function entryView(draftType: EastType, conflict: ConflictValues, words: EditingWords, valueWords: ConflictValueWords | undefined, all: boolean): Pick<ConflictView, "yours" | "theirs" | "yoursForm" | "theirsForm" | "was"> | undefined {
     const [began, mine, theirs] = [conflict.was.type === "some", conflict.draft.type === "some", conflict.source.type === "some"];
     const removedThere = began && mine && !theirs, removedHere = began && !mine && theirs, addedByBoth = !began && mine && theirs;
     const [a, b] = removedThere ? [entryFields(draftType, conflict.draft), entryFields(draftType, conflict.was)]
@@ -373,15 +396,12 @@ function entryView(draftType: EastType, conflict: ConflictValues, words: Editing
     const changed = Object.keys(a.types).filter((name) => !(name in b.types) || !unchangedFor(toEastTypeValue(a.types[name]!))(a.held[name], b.held[name]));
     if (changed.length === 0) return undefined;
     // Each field read on both sides: one whose two readings are alike is written in full in both, so they read apart.
-    const read = changed.slice(0, MOST_FIELDS).map((name) => {
-        const full = textEqual(fieldWords(a, name, words, valueWords, false), fieldWords(b, name, words, valueWords, false));
+    const read = changed.map((name) => {
+        const full = textEqual(fieldWords(a, name, words, valueWords, false, all), fieldWords(b, name, words, valueWords, false, all));
         const label = words.m.conflictField({ field: name });
-        return [`${label}: ${fieldWords(a, name, words, valueWords, full)}`, `${label}: ${fieldWords(b, name, words, valueWords, full)}`] as const;
+        return [`${label}: ${fieldWords(a, name, words, valueWords, full, all)}`, `${label}: ${fieldWords(b, name, words, valueWords, full, all)}`] as const;
     });
-    const list = (side: 0 | 1): string => {
-        const fields = read.map((pair) => pair[side]).join(" · ");
-        return changed.length > MOST_FIELDS ? `${fields} · …` : fields;
-    };
+    const list = (side: 0 | 1): string => listOf(read.map((pair) => pair[side]), words, all);
     const [first, second] = [list(0), list(1)];
     const removed = words.m.conflictRemoved();
     if (removedThere) return { yours: first, theirs: removed, yoursForm: "text", theirsForm: "absent", was: second };
@@ -396,12 +416,14 @@ function entryView(draftType: EastType, conflict: ConflictValues, words: Editing
  * @param conflict - Its three values, and where it is
  * @param words - The words
  * @param valueWords - The collection's own words for a value, where it has them
+ * @param all - Every part of a list, as Show all opens it; the first few by default
+ * @param read - How a value is read, where it has no words of the collection's: as the card reads one by default
  * @returns The conflict as a person reads it
  */
-export function conflictViewOf(draftType: EastType, conflict: ConflictValues, words: EditingWords, valueWords?: ConflictValueWords): ConflictView {
+export function conflictViewOf(draftType: EastType, conflict: ConflictValues, words: EditingWords, valueWords?: ConflictValueWords, all = false, read = describe): ConflictView {
     // A whole entry's conflict reads as what its sides changed, where its drafts are fields to read.
     if (conflict.at.length === 0) {
-        const whole = entryView(draftType, conflict, words, valueWords);
+        const whole = entryView(draftType, conflict, words, valueWords, all);
         if (whole !== undefined) {
             const named = conflict.keyType !== undefined && conflict.key !== undefined ? describe(conflict.keyType, { held: conflict.key }, words, false) : conflict.id;
             return { name: named, path: [], label: [], ...whole };
@@ -412,15 +434,16 @@ export function conflictViewOf(draftType: EastType, conflict: ConflictValues, wo
     const wasAt = walk(draftType, conflict.was, conflict.at, words);
     // A value in the collection's words where it has them, else as the card reads it — and in full as the card reads
     // it: a collection's words have no fuller form to tell two values apart.
-    const read = (type: EastType | undefined, value: { readonly held: unknown }, full: boolean): string =>
-        (full ? undefined : valueWords?.(conflict.at, value.held, type)) ?? describe(type, value, words, full);
+    const said = (type: EastType | undefined, value: { readonly held: unknown }, full: boolean): string =>
+        (full ? undefined : valueWords?.(conflict.at, value.held, type)) ?? read(type, value, words, full, all);
     // A part one side does not hold is removed there: the entry, an item or a key of it.
     const side = (at: { part: Part }, full: boolean): string =>
-        at.part.value === undefined ? words.m.conflictRemoved() : read(at.part.type, at.part.value, full);
-    const wasOf = (full: boolean): string | undefined => (wasAt.part.value !== undefined ? read(wasAt.part.type, wasAt.part.value, full)
+        at.part.value === undefined ? words.m.conflictRemoved() : said(at.part.type, at.part.value, full);
+    const wasOf = (full: boolean): string | undefined => (wasAt.part.value !== undefined ? said(wasAt.part.type, wasAt.part.value, full)
         : conflict.was.type === "some" ? words.m.conflictEmpty() : undefined);
-    // Any two of the three that read alike — Yours, Theirs, what both began from — and all three are written in full.
-    const began = wasOf(false);
+    // Any two of the three that read alike — Yours, Theirs, what both began from — and all three are written in full:
+    // but where a side left the part as it was, as it may one of several fields that are one value.
+    const began = [yoursAt, theirsAt].some((at) => samePart(at.part, wasAt.part)) ? undefined : wasOf(false);
     const alike = anyAlike([side(yoursAt, false), side(theirsAt, false), ...(began === undefined ? [] : [began])]);
     const { path, label } = splitSteps(yoursAt.steps);
     const { keyType, key } = conflict;
@@ -436,72 +459,47 @@ export function conflictViewOf(draftType: EastType, conflict: ConflictValues, wo
     };
 }
 
-/** One end of a range, on each side: the whole entry each side reads it from, present or absent. */
-export interface RangeEnd {
-    /** What both began from. */
-    readonly was: option<unknown>;
-    /** The draft: Yours. */
-    readonly yours: option<unknown>;
-    /** What a choice of Theirs leaves there: the source's value where the end conflicts, else the draft's. */
-    readonly theirs: option<unknown>;
-}
-
-/** A range's conflicts, as one card reads them: the entry, and each end's values. */
-export interface RangeValues {
-    /** The entry's id. */
-    readonly id: string;
-    /** A keyed source's key; `undefined` for an Array source's entry. */
-    readonly key: unknown;
-    /** A keyed source's key type; `undefined` for an Array source. */
-    readonly keyType: EastType | undefined;
-    /** Its start's values. */
-    readonly start: RangeEnd;
-    /** Its end's values. */
-    readonly end: RangeEnd;
+/** A field's place beside a conflict's, down to the value it holds: through its draft's own case, and an option's. */
+function fieldAt(draftType: EastType, beside: PatchPath, name: string, words: EditingWords): PatchPath {
+    const at: PatchPathSegment[] = [...beside.slice(0, -1), { kind: "field", name }];
+    let type = walk(draftType, none, at, words).part.type;
+    if (type?.type === "Variant" && isDraftField(type)) {
+        at.push({ kind: "variant", tag: "value" });
+        type = (type.cases as Record<string, EastType>)["value"];
+    }
+    if (type !== undefined && isOption(type)) at.push({ kind: "variant", tag: "some" });
+    return at;
 }
 
 /**
  * One end of a range on one side: the field's part of the entry's draft, and
- * the date it holds through the draft's own wrapper and an option, where it
- * holds one; `undefined` for an entry the side does not hold.
+ * the date it holds, where it holds one; `undefined` for an entry the side
+ * does not hold.
  */
-function endOf(draftType: EastType, value: option<unknown>, field: string, words: EditingWords): { part: Part; date: Date | undefined } | undefined {
+function endOf(draftType: EastType, value: option<unknown>, at: PatchPath, words: EditingWords): { part: Part; date: Date | undefined } | undefined {
     if (value.type !== "some") return undefined;
-    // An entry drafted whole holds its fields in its draft's own case.
-    const at: PatchPath = isDraftField(draftType) ? [{ kind: "variant", tag: "value" }, { kind: "field", name: field }] : [{ kind: "field", name: field }];
     const { part } = walk(draftType, value, at, words);
-    let type = part.type;
-    let held = part.value?.held;
-    while (type?.type === "Variant" && held !== undefined) {
-        const cell = held as variant<string, unknown>;
-        const cases = type.cases as Record<string, EastType>;
-        const option = Object.keys(cases).length === 2 && "none" in cases && "some" in cases;
-        const through = isDraftField(type) ? textEqual(cell.type, "value") : option && textEqual(cell.type, "some");
-        if (!through) break;
-        held = cell.value;
-        type = cases[cell.type];
-    }
-    return { part, date: type?.type === "DateTime" && held !== undefined ? held as Date : undefined };
+    return { part, date: part.type?.type === "DateTime" && part.value !== undefined ? part.value.held as Date : undefined };
 }
 
 /**
  * A range's conflict in words — an item's start and end as one value, its
- * dates: `Nov 16 – 20, 2026` on each side, written in full where two of the
- * sides and what both began from read alike to the day, so they read apart —
- * the date once within one day, a moment once. A side that does not hold the
- * entry reads removed.
+ * dates: `Nov 16 – 20, 2026` on each side, written in full where an end of any
+ * of them has a time of day — the date once within one day, a moment once. A
+ * side that does not hold the entry reads removed.
  *
  * @param draftType - The entry's draft type
  * @param range - The range's two fields
- * @param values - The entry, and each end's values
+ * @param conflict - Its three values, and where its start is
  * @param words - The words
  * @returns The conflict as a person reads it
  */
-export function rangeViewOf(draftType: EastType, range: ConflictRange, values: RangeValues, words: EditingWords): ConflictView {
+export function rangeViewOf(draftType: EastType, range: ConflictRange, conflict: ConflictValues, words: EditingWords): ConflictView {
     const { m } = words;
-    const side = (pick: (end: RangeEnd) => option<unknown>, full: boolean): string | undefined => {
-        const start = endOf(draftType, pick(values.start), range.start, words);
-        const end = endOf(draftType, pick(values.end), range.end, words);
+    const places = [range.start, range.end].map((name) => fieldAt(draftType, conflict.at, name, words));
+    const ends = (value: option<unknown>) => places.map((at) => endOf(draftType, value, at, words));
+    const side = (value: option<unknown>, full: boolean): string | undefined => {
+        const [start, end] = ends(value);
         if (start === undefined || end === undefined) return undefined;
         if (start.date !== undefined && end.date !== undefined) {
             return full ? fullRange(start.date, end.date, words) : words.range(start.date, end.date);
@@ -510,27 +508,86 @@ export function rangeViewOf(draftType: EastType, range: ConflictRange, values: R
         const from = describe(start.part.type, start.part.value, words, full), to = describe(end.part.type, end.part.value, words, full);
         return from === to ? from : `${from} – ${to}`;
     };
-    const began = side((end) => end.was, false);
-    const alike = anyAlike([side((end) => end.yours, false) ?? m.conflictRemoved(), side((end) => end.theirs, false) ?? m.conflictRemoved(), ...(began === undefined ? [] : [began])]);
+    // (A side that left the dates as they were, and changed another field of their value, reads as they were.)
+    const left = (value: option<unknown>) => places.every((at) => samePart(walk(draftType, value, at, words).part, walk(draftType, conflict.was, at, words).part));
+    const began = left(conflict.draft) || left(conflict.source) ? undefined : side(conflict.was, false);
+    const alike = [conflict.draft, conflict.source, conflict.was].some((value) => ends(value).some((end) => end?.date !== undefined && hasTime(end.date)))
+        || anyAlike([side(conflict.draft, false) ?? m.conflictRemoved(), side(conflict.source, false) ?? m.conflictRemoved(), ...(began === undefined ? [] : [began])]);
     // A side's range reads in mono where both its ends hold a date, absent where it holds no entry or no date at all.
-    const rangeForm = (pick: (end: RangeEnd) => option<unknown>): ValueForm => {
-        const start = endOf(draftType, pick(values.start), range.start, words);
-        const end = endOf(draftType, pick(values.end), range.end, words);
+    const rangeForm = (value: option<unknown>): ValueForm => {
+        const [start, end] = ends(value);
         if (start === undefined || end === undefined) return "absent";
         if (start.date !== undefined && end.date !== undefined) return "mono";
         return formOf(start.part) === "absent" && formOf(end.part) === "absent" ? "absent" : "text";
     };
-    const { keyType, key } = values;
+    const { keyType, key } = conflict;
     return {
-        name: keyType !== undefined && key !== undefined ? describe(keyType, { held: key }, words, false) : values.id,
+        name: keyType !== undefined && key !== undefined ? describe(keyType, { held: key }, words, false) : conflict.id,
         path: [],
         label: [m.conflictDates()],
-        yours: side((end) => end.yours, alike) ?? m.conflictRemoved(),
-        theirs: side((end) => end.theirs, alike) ?? m.conflictRemoved(),
-        yoursForm: rangeForm((end) => end.yours),
-        theirsForm: rangeForm((end) => end.theirs),
-        was: side((end) => end.was, alike),
+        yours: side(conflict.draft, alike) ?? m.conflictRemoved(),
+        theirs: side(conflict.source, alike) ?? m.conflictRemoved(),
+        yoursForm: rangeForm(conflict.draft),
+        theirsForm: rangeForm(conflict.source),
+        was: side(conflict.was, alike),
     };
+}
+
+/**
+ * A conflict of several fields that are one value, in words: all a choice
+ * takes. Each field the two sides hold otherwise reads as it does alone, the
+ * first under its own label — `Nov 16 – 20, 2026 · Bay: B` — and a map by its
+ * entries — `24 · K-110 24` — but after its name too where a side holds none:
+ * `Bay 1 · Lands: None`.
+ *
+ * @param draftType - The entry's draft type
+ * @param conflict - Its three values, and where the value's first field is
+ * @param value - The value's fields
+ * @param words - The words
+ * @param valueWords - The collection's own words for a value, where it has them
+ * @param all - Every part of a list, as Show all opens it; the first few by default
+ * @returns The conflict as a person reads it
+ */
+export function valueViewOf(draftType: EastType, conflict: ConflictValues, value: ConflictRange | ConflictTogether, words: EditingWords, valueWords?: ConflictValueWords, all = false): ConflictView {
+    const isRange = "start" in value;
+    const sides = (name: string): readonly [Part, Part] => {
+        const at = fieldAt(draftType, conflict.at, name, words);
+        return [walk(draftType, conflict.draft, at, words).part, walk(draftType, conflict.source, at, words).part];
+    };
+    const differs = (name: string): boolean => !samePart(...sides(name));
+    const views = isRange && [value.start, value.end].some(differs) ? [rangeViewOf(draftType, value, conflict, words)] : [];
+    for (const name of (isRange ? value.with ?? [] : [value.lead, ...value.with]).filter(differs)) {
+        const held = sides(name), at = fieldAt(draftType, conflict.at, name, words);
+        // A key of the map in the collection's words for the row it names, but in full.
+        const keyWords: KeyWords = (type, key, full) => (full ? undefined : valueWords?.(at, key, type)) ?? describe(type, { held: key }, words, full);
+        const view = conflictViewOf(draftType, { ...conflict, at }, words, valueWords, all, (type, part, to, full) => entriesOf(type, part, held, to, full, all, keyWords));
+        const label = !isRange && value.label !== undefined && textEqual(name, value.lead) ? [value.label] : view.label;
+        // A map's entries say what it is, where each side has some, and it began with some.
+        const said = [...held, ...(conflict.was.type === "some" ? [walk(draftType, conflict.was, at, words).part] : [])].every((side) => (mapOf(side)?.size ?? 0) > 0);
+        const named = (text: string): string => (views.length === 0 || said ? text : `${[...view.path, ...label].join(" ")}: ${text}`);
+        views.push({ ...view, label, yours: named(view.yours), theirs: named(view.theirs), was: view.was === undefined ? undefined : named(view.was) });
+    }
+    const [first] = views;
+    if (first === undefined || views.length === 1) return first ?? conflictViewOf(draftType, conflict, words, valueWords, all);
+    const joined = (of: "yours" | "theirs" | "was"): string => views.flatMap((view) => view[of] ?? []).join(" · ");
+    return { ...first, yours: joined("yours"), theirs: joined("theirs"), yoursForm: "text", theirsForm: "text", was: first.was === undefined ? undefined : joined("was") };
+}
+
+/** A map's key in words, given its type: written in full, or as the collection names it. */
+type KeyWords = (type: EastType, key: unknown, full: boolean) => string;
+
+/** The map a part holds, if it holds one. */
+const mapOf = ({ type, value }: Part): ReadonlyMap<unknown, unknown> | undefined => (type?.type === "Dict" ? value?.held as ReadonlyMap<unknown, unknown> | undefined : undefined);
+
+/** A map by its entries: in its own order, or, where the first few alone are read, those the two sides hold otherwise first. Any other value as a card reads it. */
+function entriesOf(type: EastType | undefined, value: { readonly held: unknown } | undefined, sides: readonly [Part, Part], words: EditingWords, full: boolean, all: boolean, keyWords: KeyWords): string {
+    if (type?.type !== "Dict" || value === undefined) return describe(type, value, words, full, all);
+    const entry = (side: Part, key: unknown): Part => ({ type: type.value, value: mapOf(side)?.has(key) === true ? { held: mapOf(side)!.get(key) } : undefined });
+    const [other, alike]: [string[], string[]] = [[], []];
+    for (const [key, held] of value.held as ReadonlyMap<unknown, unknown>) {
+        (!all && samePart(entry(sides[0], key), entry(sides[1], key)) ? alike : other).push(`${keyWords(type.key, key, full)} ${describe(type.value, { held }, words, full, all)}`);
+    }
+    return other.length + alike.length === 0 ? words.m.conflictNone() : listOf([...other, ...alike], words, all);
 }
 
 /** A run of a text's words: whether it differs from the other version's. */

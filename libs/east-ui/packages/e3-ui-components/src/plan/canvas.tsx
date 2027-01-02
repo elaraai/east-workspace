@@ -135,6 +135,7 @@ import type { LinkChoice } from "../shared/held-tools.js";
 import type { PlanLinkUnlink } from "./shell/LinksOverlay.js";
 import { DraftedStanding } from "../shared/schedule/drafted-rows.js";
 import { useDraftedRows } from "../shared/schedule/use-drafted-rows.js";
+import { scheduleConflictValue } from "../shared/schedule/conflict-names.js";
 import { scheduleIssueName, type ScheduleFollowing, type SchedulePoint } from "../shared/schedule/editing.js";
 import { useOptimiseMarks } from "../shared/func/use-optimise-marks.js";
 import { drawnKinds, usePlanEventDrag, type PlanConnecting, type PlanDropAnswer } from "./edit/event-drag.js";
@@ -178,6 +179,7 @@ import { usePlanFallback } from "./root/fallback.js";
 import { usePlanTree } from "./root/tree.js";
 import { usePlanKeptRoot } from "./root/kept.js";
 import { NONE_HIDDEN, drawnRowsOf, type PlanRowsHidden } from "./frame/hidden.js";
+import { planConflictName } from "./frame/names.js";
 import type { PlanCanvasParts, PlanSessionBanner } from "./root/chrome.js";
 import { useHostBound } from "./root/host-bound.js";
 import { PlanPlotWidthContext, createPlanPlotWidth } from "./root/plot-width.js";
@@ -2177,14 +2179,17 @@ export function usePlanCanvas({
     }, [editing.enabled, editing.historyKey, editing.session, where, kindSessions, kinds, naming, history]);
     // A conflict's item in the history bar's popover, named as its session's banners name its issues — by this
     // render's rows, read as the popover draws, so a window landing makes the history item no new props (CL9).
-    const namingNow = useRef({ sessions, where });
-    namingNow.current = { sessions, where };
+    const namingNow = useRef({ sessions, where, inspect });
+    namingNow.current = { sessions, where, inspect };
     const historyWhere = useCallback((issue: EditIssue) => {
         const key = history.sourceOf(issue);
         const naming = namingNow.current;
         const held = key === undefined ? undefined : naming.sessions.find((s) => stringEqual(s.key, key));
         return (held?.where ?? naming.where)(issue);
     }, [history]);
+    // And its value, where an event's field holds the key of a row or a lane, by that one's name, off the same rows.
+    const conflictValue = useMemo(() => scheduleConflictValue({ history, sessions: kindSessions, ...naming }, kinds,
+        (kind, field, key, slot) => planConflictName(namingNow.current.inspect, kind, field, key, slot)), [history, kindSessions, naming, kinds]);
     // The events whose rows break their kind's bounds (#1585), by their elements' keys: each element of one wears the warn
     // ring, stored or changed, and a stored one's breach is a warning beside the history's issues, holding no Save, gone
     // to as an issue of its session is. Read by a component of its own (`PlanBoundsReader`, in `provide`), which hands
@@ -2202,9 +2207,9 @@ export function usePlanCanvas({
     // of its sessions — or as its words, actions and warnings do, never as a window lands: the frame's toolbar is handed
     // the same history item, and draws and measures nothing again for it (#1398, CL9).
     const historyProps = useMemo(
-        () => (edits ? { session: history, words, editing: false, onAction: onHistory, onIssue, conflictItem, where: historyWhere, locked, warnings } : undefined),
+        () => (edits ? { session: history, words, editing: false, onAction: onHistory, onIssue, conflictItem, conflictValue, where: historyWhere, locked, warnings } : undefined),
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the history is mutable: its version says it moved
-        [edits, history, historyVersion, words, onHistory, onIssue, conflictItem, historyWhere, locked, warnings]);
+        [edits, history, historyVersion, words, onHistory, onIssue, conflictItem, conflictValue, historyWhere, locked, warnings]);
 
     // ── The treegrid (#819) ───────────────────────────────────────────────
     // Every item's place in the grid — the pinned rows first, a run not read

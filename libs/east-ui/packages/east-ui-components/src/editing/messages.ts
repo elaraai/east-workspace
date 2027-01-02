@@ -142,6 +142,12 @@ export interface EditingMessages {
     conflictWas: (p: { value: string }) => string;
     /** Where the data names no one who changed it. */
     conflictChangedSince: () => string;
+    /** What stands where its person changed the value by hand since they chose — `Changed by hand: 15:00 – 23:30`. */
+    conflictByHand: (p: { value: string }) => string;
+    /** Why a choice made cannot be made again: what it asks about is gone, changed by hand since, and Undo alone takes that back. */
+    conflictFixed: () => string;
+    /** How many were changed by hand since they were chosen, which a choice for every one leaves — `1 changed by hand, left as it is.` */
+    conflictsByHand: (p: { n: number; count: string }) => string;
     /** Go to the entry. */
     conflictGoTo: () => string;
     /** A range card's label: an item's start and end, read as one. */
@@ -192,6 +198,8 @@ export interface EditingMessages {
     conflictNumbers: (p: { n: number; count: string }) => string;
     /** A grid's size — `12 × 4 grid`. */
     conflictGrid: (p: { rows: string; cols: string }) => string;
+    /** How many more a list holds than a card reads — `… and 2 more`. */
+    conflictMore: (p: { count: string }) => string;
     /** A tree. */
     conflictTree: () => string;
     /** A file — `File · 2,400 bytes`. */
@@ -286,6 +294,9 @@ export const editingMessages: EditingMessages = {
     conflictTheirs: () => "Theirs",
     conflictWas: ({ value }) => `was ${value}`,
     conflictChangedSince: () => "Changed since you started editing",
+    conflictByHand: ({ value }) => `Changed by hand: ${value}`,
+    conflictFixed: () => "Changed by hand: Undo to choose again",
+    conflictsByHand: ({ n, count }) => `${count} changed by hand, left as ${plural(n, "it is", "they are")}.`,
     conflictGoTo: () => "Go to",
     conflictDates: () => "Dates",
     issueConflict: () => "Someone else changed this too — choose which version to keep",
@@ -312,6 +323,7 @@ export const editingMessages: EditingMessages = {
     conflictEntries: ({ n, count }) => `${count} ${plural(n, "entry", "entries")}`,
     conflictNumbers: ({ n, count }) => `${count} ${plural(n, "number", "numbers")}`,
     conflictGrid: ({ rows, cols }) => `${rows} × ${cols} grid`,
+    conflictMore: ({ count }) => `… and ${count} more`,
     conflictTree: () => "Tree",
     conflictFile: ({ size }) => `File · ${size} bytes`,
     issueInvalid: ({ value }) => `Invalid input: ${value}`,

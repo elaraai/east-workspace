@@ -201,7 +201,7 @@ describe("a booking (A56–A59)", () => {
         const [conflict, ...more] = await conflictCards(c);
         expect(more).toEqual([]);
         expect(document.querySelector("[data-conflict-card]")!.textContent).toContain("QTY");
-        expect([conflict!.yours, conflict!.theirs?.split(",").slice(0, 2).join(",")]).toEqual(["Yours, 30", "Theirs, 45"]);
+        expect([conflict!.yours, conflict!.theirs?.split(", Changed")[0]]).toEqual(["Yours, 30 · K-108 30", "Theirs, 45 · K-108 45"]);
     });
 
     test("two Saves at once, of different fields of one booking: the one that lands first reads its own back beside the other's and is done, never left waiting on it", async () => {
