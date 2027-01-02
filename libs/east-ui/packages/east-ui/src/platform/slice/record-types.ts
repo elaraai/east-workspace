@@ -254,6 +254,15 @@ export const RecordSliceDomainType = StructType({ from: StringType, to: StringTy
 export type RecordSliceDomainType = typeof RecordSliceDomainType;
 
 /**
+ * The lowest and the highest number the rows a page holds have of a field,
+ * both inclusive, both finite: a whole number's as a Float.
+ * @property min - The lowest.
+ * @property max - The highest.
+ */
+export const RecordSliceEndsType = StructType({ min: FloatType, max: FloatType });
+export type RecordSliceEndsType = typeof RecordSliceEndsType;
+
+/**
  * Record controls' non-generic handle, safe to embed in component IR.
  * @remarks The typed authoring handle adds data; chrome keeps only this shape.
  * @property key - Store identity.
@@ -272,7 +281,13 @@ export type RecordSliceDomainType = typeof RecordSliceDomainType;
  *   state. The read is counted as given: one that is to hold the page's scope names it, as the narrowing `read` answers does.
  * @property total - Exact count of the rows the source holds, what a narrowed count is out of: the record's primary rows,
  *   or on a scoped source the rows its page's scope holds (#1621); none while pending.
- * @property domain - Inclusive numeric/date extent, ignoring that field's range; none while pending or empty.
+ * @property domain - Inclusive numeric/date extent, ignoring that field's range and passing over unset and NaN; none while pending or empty.
+ * @property ends - A number field's lowest and highest over the rows the page holds, whatever is chosen: read off the index
+ *   `recordFieldIndex` names, or the scope's own values of a field the page is scoped by, so a field the rail does not offer has
+ *   them too. Unset, NaN and infinite numbers are passed over. Outer none is pending; inner none is a field no row holds a number of.
+ * @property firstValues - A field's first values in their own order, each once, at most as many as asked, over the rows the page
+ *   holds, whatever is chosen: read as `ends` is. An Option's are what it holds, as literals of the type it holds; each is labelled
+ *   by its own words. None is pending; an empty list is a field no row holds a value of.
  * @property values - Known values, each with its exact count under the other fields' choices, the chosen marked.
  * @property suggest - At most eight distinct String values with exact counts.
  * @property replaces - Field labels a new choice would replace.
@@ -298,6 +313,8 @@ export const RecordSliceBindType = StructType({
     countWhere: FunctionType([RecordSliceReadType], OptionType(IntegerType)),
     total: FunctionType([], OptionType(IntegerType)),
     domain: FunctionType([StringType], OptionType(RecordSliceDomainType)),
+    ends: FunctionType([StringType], OptionType(OptionType(RecordSliceEndsType))),
+    firstValues: FunctionType([StringType, IntegerType], OptionType(ArrayType(RecordSliceValueType))),
     values: FunctionType([StringType], ArrayType(RecordSliceCountType)),
     suggest: FunctionType([StringType, StringType], OptionType(ArrayType(RecordSliceCountType))),
     replaces: FunctionType([StringType], ArrayType(StringType)),
@@ -442,6 +459,8 @@ export const RecordSlicePrimitives = {
     countWhere: op("count_where", [RecordSliceReadType], OptionType(IntegerType)),
     total: op("total", [], OptionType(IntegerType)),
     domain: op("domain", [StringType], OptionType(RecordSliceDomainType)),
+    ends: op("ends", [StringType], OptionType(OptionType(RecordSliceEndsType))),
+    firstValues: op("first_values", [StringType, IntegerType], OptionType(ArrayType(RecordSliceValueType))),
     values: op("values", [StringType], ArrayType(RecordSliceCountType)),
     suggest: op("suggest", [StringType, StringType], OptionType(ArrayType(RecordSliceCountType))),
     replaces: op("replaces", [StringType], ArrayType(StringType)),

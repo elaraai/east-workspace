@@ -10,6 +10,12 @@
  * mirrored: its hours at its right edge, its cards and their connectors
  * pointing left. The hour at its top stays there as the day's bins change.
  *
+ * While Colour by is on (east-workspace#2172) a card is filled with its
+ * booking's colour, under its ticks, a swatch before its code; one its state
+ * fills — unsaved, selected, refusing a resource — has the swatch alone. Where
+ * the swatch leaves its amount no room beside its code, the amount stands at
+ * the end of its second line, where that has room.
+ *
  * Its parts — the lane pane, its cells, its cards — are the
  * `allocationBuilder` recipe's, its lanes as wide as the board gives them.
  *
@@ -22,7 +28,8 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowDown, faArrowLeft, faArrowRight, faCircleExclamation, faLinkSlash, faTriangleExclamation } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import { takeKey, useDragEventChip, useDropCell } from "@elaraai/east-ui-components";
-import { LoadingWash, PlaceholderShape, useRefusedDrag } from "@elaraai/east-ui-components/internal";
+import { LoadingWash, PlaceholderShape, useRefusedDrag, useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { useItemDescription } from "../shared/color/describe.js";
 import { MoveGhost } from "../shared/schedule/move-ghost.js";
 import { SourceTag } from "../shared/source-tag.js";
 import { remainderOf } from "./actions.js";
@@ -35,7 +42,7 @@ import { a, counted, one } from "./nouns.js";
 import type { AllocationGhost } from "./optimise.js";
 import { PANEL_HEAD, usePanelPlace, type PanelPlaces } from "./panel-places.js";
 import { heldScroll, type DayBands, type PanelCard, type PanelGhost, type PanelLanes } from "./panel-rows.js";
-import { binNoun, bookingFocusId, loadLine, opOf, quantityText, runMark, runTitle, timeText, type KindBoard, type PanelRun, type PanelsBoard } from "./panels-board.js";
+import { binNoun, bookingFocusId, bookingLook, colorTitle, loadLine, opOf, quantityText, runMark, runTitle, timeText, type KindBoard, type PanelRun, type PanelsBoard } from "./panels-board.js";
 import { holdsFor, panelDropTarget, panelGripCoord, panelTargetCoord, type PanelTarget } from "./panels-drag.js";
 import { ReadLine } from "./read-line.js";
 import { useRunPlace } from "./run-landing.js";
@@ -215,31 +222,33 @@ const CardBody = memo(function CardBody({ board, kind, card, mirrored, refuses, 
     if (mark !== undefined) marks.push(<Box key="load" as="span" css={styles.cardMark} data-mark={mark.mark} title={mark === LOAD_MARKS.under ? `${nameOf(allocations[0]!.key)} is under its minimum: ${allocationWords().load(holder!.loads!.get(allocations[0]!.key)!.fill, holder!.byKey.get(allocations[0]!.key)!, unit)}` : mark.says}><FontAwesomeIcon icon={mark.icon} aria-label={mark.says} /></Box>);
     // What a run of the optimiser did to it (#1409), while it is still the run's draft: its mark, and on hover how it came to be here.
     const op = opOf(board, kind, id);
+    const look = bookingLook(board, kind, id, draft || selected || refuses), worn = useSlotStyles("itemColor");
+    const title = colorTitle(runTitle(op, tip), look), described = useItemDescription(look?.said, body, title);
     const select = () => board.inspect({ type: "booking", kind: slot, id });
     const what = reserved ? `this ${one(labels.reservation)}` : code, holds = to === undefined ? "" : `${kind.flow === "in" ? `${labels.groups.allocated} to` : `${board.payload.stock.out} from`} ${to}`;
     const connector = to === undefined ? board.narrow ? `Choose ${a(labels.resource)} for ${what}` : `Drag the connector onto ${a(labels.resource)} to allocate ${what} · click to choose one`
         : board.narrow ? `${holds} · choose another` : `${holds} · drag the connector onto ${a(labels.resource)} to move it · click to choose another`;
-    return <Box {...body} ref={attach} css={styles.card} role="button" tabIndex={0} title={runTitle(op, tip)} aria-label={tip} aria-pressed={selected} data-scope="allocation" data-allocation-card={id} data-allocation-kind={slot}
+    const swatch = look?.swatch !== undefined && <Box as="span" css={worn.swatch} {...look.swatch} />, amount = !reserved && <Box as="span" css={styles.cardQty}>{quantity}</Box>;
+    const line = <Box as="span" css={styles.cardLine}>
+        <Box as="span" css={styles.cardTo} data-allocation-to="">
+            {to === undefined ? <><FontAwesomeIcon icon={faLinkSlash} /><span data-unlinked="">not linked</span></>
+                : <><FontAwesomeIcon icon={mirrored ? faArrowLeft : faArrowRight} />{to}{left !== undefined && <> · <Box as="span" css={styles.cardLeft} data-allocation-left="">{left}</Box></>}</>}
+        </Box>
+        {marks}
+        {origin !== undefined && <Box as="span" css={styles.cardSource} data-allocation-source=""><SourceTag origin={origin} says={says} size="bare" /></Box>}
+    </Box>;
+    const top = <Box as="span" css={styles.cardTop}>{swatch}<Box as="span" css={styles.cardCode} data-allocation-code="">{code}</Box>{swatch === false && amount}</Box>;
+    return <Box {...body} {...look?.props} aria-describedby={described.describedBy} ref={attach} css={look === undefined ? styles.card : [styles.card, worn.card]} role="button" tabIndex={0} title={title} aria-label={tip} aria-pressed={selected} data-scope="allocation" data-allocation-card={id} data-allocation-kind={slot}
         data-resources={allocations.map(({ key }) => key).join(" ")} data-reserved={reserved ? "" : undefined} data-locked={says !== undefined ? "" : undefined} data-draft={draft ? "" : undefined}
         data-conflict={kind.conflicted(id) ? "" : undefined} data-bounds={kind.bounded(id) ? "" : undefined} data-selected={selected ? "" : undefined} data-linked={linked} data-dim={dim ? "" : undefined}
-        data-refuses={refuses ? "" : undefined} {...runMark(op)} data-bins={bins > 1 ? bins : undefined} data-draggable={body === undefined ? undefined : ""} style={{ "--card-lane": card.lane, "--card-row": card.row, "--card-bins": bins } as CSSProperties}
+        data-refuses={refuses ? "" : undefined} {...runMark(op)} data-bins={bins > 1 ? bins : undefined} data-draggable={body === undefined ? undefined : ""} style={{ ...look?.props.style, "--card-lane": card.lane, "--card-row": card.row, "--card-bins": bins } as CSSProperties}
         onPointerDown={event => { drag.arm({ type: "body", kind: slot, booking: id }); body?.onPointerDown?.(event); refused?.onPointerDown(event); }} onClick={select}
         onKeyDown={event => { if (event.key === "Enter") { takeKey(event); select(); } else { if (event.key === " ") drag.arm({ type: "body", kind: slot, booking: id }); body?.onKeyDown?.(event); } }}>
         {/* A tick at each bin's edge, but where it is about to be cut. */}
         {Array.from({ length: bins - 1 }, (_, i) => i + 1).filter(at => cut === undefined || at !== cutBin).flatMap(at => (["start", "end"] as const).map(edge =>
             <Box key={`${at}:${edge}`} as="span" css={styles.binTick} data-edge={edge} style={{ "--tick-bin": at } as CSSProperties} />))}
-        <Box as="span" css={styles.cardTop}>
-            <Box as="span" css={styles.cardCode} data-allocation-code="">{code}</Box>
-            {!reserved && <Box as="span" css={styles.cardQty}>{quantity}</Box>}
-        </Box>
-        <Box as="span" css={styles.cardLine}>
-            <Box as="span" css={styles.cardTo} data-allocation-to="">
-                {to === undefined ? <><FontAwesomeIcon icon={faLinkSlash} /><span data-unlinked="">not linked</span></>
-                    : <><FontAwesomeIcon icon={mirrored ? faArrowLeft : faArrowRight} />{to}{left !== undefined && <> · <Box as="span" css={styles.cardLeft} data-allocation-left="">{left}</Box></>}</>}
-            </Box>
-            {marks}
-            {origin !== undefined && <Box as="span" css={styles.cardSource} data-allocation-source=""><SourceTag origin={origin} says={says} size="bare" /></Box>}
-        </Box>
+        {/* Coloured, its amount comes after both lines, to stand beside the first with room for it. */}
+        {swatch === false ? <>{top}{line}</> : <Box as="span" css={styles.cardFlow} data-allocation-flow="">{top}{line}{amount}</Box>}
         {cut !== undefined && <>
             <Box as="span" css={styles.cut} data-allocation-cut="" style={{ "--cut-bin": cutBin } as CSSProperties} />
             <Box as="span" css={styles.cutAmount} style={{ "--cut-bin": cutBin } as CSSProperties}>{quantityText(cut.quantity, unit)}</Box>
@@ -250,6 +259,7 @@ const CardBody = memo(function CardBody({ board, kind, card, mirrored, refuses, 
             onClick={event => { event.stopPropagation(); board.choose({ kind: slot, id }); }}>
             <Box as="span" css={styles.connectorMark} data-state={to === undefined ? "unlinked" : linkDraft ? "draft" : undefined} />
         </chakra.button>}
+        {described.words}
     </Box>;
 });
 

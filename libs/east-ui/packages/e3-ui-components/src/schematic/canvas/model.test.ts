@@ -4,7 +4,8 @@
  *
  * Pure derived-model tests (#183 WS3/WS5): the navigator tree's
  * containment nesting + item hosting rules, the symmetric
- * neighbour-fit declutter that drives semantic zoom, which cards have room for
+ * neighbour-fit declutter that drives semantic zoom, the swatch a colour puts
+ * on a card counted in it (east-workspace#2172), which cards have room for
  * their source's tag (east-workspace#2079), and the box the narrowing's matches
  * span (#1392).
  */
@@ -13,7 +14,7 @@ import { describe, test, expect } from "vitest";
 import { defaultValue, variant, some, none } from "@elaraai/east";
 import { SchematicDrawnItemType, SchematicDrawnLinkType, SchematicDrawnZoneType, type DrawnItem, type DrawnZone } from "./drawn";
 import {
-    PIN_DOT_W, PIN_GAP, PIN_PAD_X, SCHEMATIC_CARD_MAX_PX, buildCenterTree, buildNavTree, cardContentWidth, cardWhole, declutterTiers, matchesExtent, taggedCards,
+    CARD_SWATCH_PX, PIN_DOT_W, PIN_GAP, PIN_PAD_X, SCHEMATIC_CARD_MAX_PX, buildCenterTree, buildNavTree, cardContentWidth, cardWhole, declutterTiers, matchesExtent, taggedCards,
     tierSize,
 } from "./model";
 
@@ -132,6 +133,15 @@ describe("declutterTiers", () => {
         expect([...declutterTiers(row, tree, "card", needed, new Set()).values()]).toEqual(Array(8).fill("card"));
         // Selected, too narrow for its words: its pin, never a card that cuts its name.
         expect(declutterTiers(row, tree, "card", needed - 1, new Set(["K3"])).get("K3")).toBe("label");
+    });
+});
+
+describe("a category's swatch on a card (east-workspace#2172)", () => {
+    test("is counted in the card's width: one that no longer draws whole with it is a pin, with none it is the card it was", () => {
+        const rack = { ...item("K", 0, 0, "Rack R109432"), width: some(1) }, tree = buildCenterTree([rack]), whole = Math.ceil(cardContentWidth(rack));
+        const tier = (ppu: number, swatch?: number) => declutterTiers([rack], tree, "card", ppu, new Set(), swatch).get("K");
+        expect(cardContentWidth(rack, CARD_SWATCH_PX) - cardContentWidth(rack)).toBe(CARD_SWATCH_PX);
+        expect([tier(whole), tier(whole, CARD_SWATCH_PX), tier(whole + CARD_SWATCH_PX, CARD_SWATCH_PX)]).toEqual(["card", "label", "card"]);
     });
 });
 

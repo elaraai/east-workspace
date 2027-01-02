@@ -60,7 +60,7 @@ function fixture(fields: Field[]) {
         choose: (id, values) => choose(id, values.length === 0 ? undefined : variant("values", values)),
         range: vi.fn((id, from, to) => choose(id, variant("range", { from, to }))), prefix: (id, value) => choose(id, variant("prefix", value)),
         clear: id => choose(id, undefined), clearAll: () => write({ ...read(), where: new Map(), preset: none }),
-        count, countWhere: count, total: () => some(20n), domain, suggest,
+        count, countWhere: count, total: () => some(20n), domain, ends: () => none, firstValues: () => none, suggest,
         values: id => { const chosen = read().where.get(id); return config.fields.find(f => f.fieldId === id)!.values.map(value => {
             try { return { ...value, selected: chosen?.type === "values" && chosen.value.includes(value.value), count: count(), error: none }; }
             catch { return { ...value, selected: false, count: none, error: some("offline") }; }

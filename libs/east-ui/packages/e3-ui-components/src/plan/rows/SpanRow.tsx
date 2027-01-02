@@ -27,7 +27,9 @@
  * it (`data-draft`). A locked bar (#1541, U9) takes no move: no handle, no end
  * handles, nothing for Space to pick up, and a drag of it is refused at it. A
  * bar a load wrote names its source at its end (`element-source.tsx`,
- * east-workspace#2079).
+ * east-workspace#2079). While a colouring is on, an event's bar takes its
+ * event's colour, its look still saying how sure its job is
+ * (`element-color.tsx`, east-workspace#2172).
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a bar mounting works no style out.
@@ -41,6 +43,7 @@ import { useSlotClass } from "@elaraai/east-ui-components/internal";
 import { usePlanDispatch, usePlanGeometry, usePlanResolvers, usePlanScale, type PlanElementRefValue } from "../context.js";
 import { usePlanPlotWidth } from "../root/plot-width.js";
 import { decisionName, lockedTipFor, runName } from "../a11y.js";
+import { useItemDescription } from "../../shared/color/describe.js";
 import { statusAttributes } from "../../shared/status.js";
 import { quantityText } from "../quantity.js";
 import { usePlanWords } from "../words.js";
@@ -49,6 +52,7 @@ import type { PlanMovable } from "../edit/store.js";
 import type { DerivedBand, PlanRowId } from "../model.js";
 import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
+import { PlanItemSwatch, usePlanElementColor } from "./element-color.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
 import { PlanSourceTag, usePlanElementOrigin } from "./element-source.js";
@@ -192,6 +196,9 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
     // its own fill and takes the ring and glow, and says so on hover.
     const op = usePlanElementOp(run.key);
     const optimised = drafted ? op : undefined;
+    // Its event's colour while a colouring is on (east-workspace#2172): a draft, a removal and a rejection keep their fill.
+    const color = usePlanElementColor(run.key, run.colors, drafted || stateKey === "propRemoved" || stateKey === "rejected");
+    const described = useItemDescription(color.marks["data-item-said"], handle, optimised?.provenance);
     return (
         <div
             className={slot(styles.bar)}
@@ -209,6 +216,7 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
             data-runoff={runoff ? "" : undefined}
             data-locked={isLocked ? "" : undefined}
             data-narrow={hit.narrow ? "" : undefined}
+            {...color.marks}
             data-plan-note={locked}
             data-run={run.key}
             data-plan-frac={left.toFixed(4)}
@@ -223,15 +231,18 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
                 "--bar-w": `${width * 100}%`,
                 ...(hit.hitL > 0 ? { "--bar-hit-l": `${hit.hitL}px` } : {}),
                 ...(hit.hitR > 0 ? { "--bar-hit-r": `${hit.hitR}px` } : {}),
+                ...color.style,
             } as CSSProperties}
             {...handle}
             {...refused}
+            aria-describedby={described.describedBy}
             // Carried by the keyboard (#825) — dimmed as a dragged origin is.
             data-dragging={carried ? "" : undefined}
             data-selected={select.selected ? "" : undefined}
             aria-pressed={select.selectable ? select.selected : undefined}
             onClick={select.onClick}
         >
+            <PlanItemSwatch color={color} />
             {/* Its label (`data-plan-label`): hidden below a letter and the ellipsis, its hover saying it (#1264). */}
             <span className={slot(styles.barLabel)} data-plan-label="">{run.label}</span>
             {qty !== undefined && <span className={slot(styles.barQty)}>{qty}</span>}
@@ -240,6 +251,7 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
             )}
             <PlanSourceTag origin={origin} styles={styles} />
             {ends !== undefined && <PlanMoveEdges ends={ends} className={edgeClass} />}
+            {described.words}
         </div>
     );
 }

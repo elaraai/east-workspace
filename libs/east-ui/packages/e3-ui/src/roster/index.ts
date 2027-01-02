@@ -37,6 +37,7 @@ import {
 import { EastUI, type UIElement } from "@elaraai/east-ui";
 import { RecordSlicesChromeType, RowSourceType, type RecordSlicesChromeOptions } from "@elaraai/east-ui/internal";
 import { FuncBindingType, boundFuncSignature, type BoundDraftsFunc, type BoundFunc } from "../bind/func.js";
+import { initialColorOf } from "../color/resolve.js";
 import { scheduleCheck } from "../schedule/index.js";
 import type { ScheduleEventKind } from "../schedule/events.js";
 import { ScheduleAuthorTabType, buildScheduleTab } from "../schedule/library.js";
@@ -136,6 +137,8 @@ export type RosterOptimiseBindingType = typeof RosterOptimiseBindingType;
  * @property reference - The reference record the app's check reads (#1551): its rows in a window, through the slice's `reference` source, as bytes beside their type; `none` without one
  * @property fit - The app's fit, by its `e3.function`'s name and the records it lists in `drafts` (#1334, east-workspace#1624): who fits a Find fix's need, asked with the Roster's unsaved edits of those records as drafts; `none`, no Find fix is offered
  * @property optimise - The app's optimiser, by its `e3.function`'s name, and whether it takes the duties at the week's edges (#1553): what the Elara eye calls over the week in view, its result one edit of the session; `none`, no eye (#1409)
+ * @property initialColor - The colouring of the duties' `colorings` it starts with, by its name (east-workspace#2172); `none`, none of them
+ * @property colorReadOnly - Whether its colours are the app's alone: a person picks what to colour by, and changes none of them (east-workspace#2172)
  * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Roster's own alone
  * @property library - The library's tabs, in order
  * @property inspector - Whether the inspector pane shows
@@ -164,6 +167,8 @@ export const RosterPayloadType = StructType({
     reference: OptionType(ScheduleReferenceType),
     fit: OptionType(FuncBindingType),
     optimise: OptionType(RosterOptimiseBindingType),
+    initialColor: OptionType(StringType),
+    colorReadOnly: BooleanType,
     toolbarItems: ToolbarItemsType,
     library: ArrayType(RosterLibraryTabType),
     inspector: BooleanType,
@@ -308,6 +313,16 @@ export interface RosterProps<R extends EastType = EastType, P extends EastType =
      * type, and checks the handle at build, naming what it asks and answers.
      */
     optimise?: OptimiseHandle;
+    /**
+     * The colouring its Colour by control starts with, by its name in the duty kind's `color`. Left out, its duties are
+     * drawn with none until a person picks one; a person's own pick, once made, stands over it.
+     */
+    initialColor?: string;
+    /**
+     * Whether its colours are the app's alone; off by default. On, a person still picks what to colour by, and changes no
+     * colour and no end: the menu lists the colourings and opens nothing under them, and what they changed before is not used.
+     */
+    colorReadOnly?: SubtypeExprOrValue<BooleanType>;
     /**
      * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
      * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
@@ -631,7 +646,7 @@ export function rosterEdits(
  *   kind with no `group`; `positions` beside a duty kind with no `position` role; `pay` without `currency`; a `pay`, a
  *   or a `check` over another type; a `fit` that is not `Func.bind` of a function from `FitRequest` to `FitResult`
  *   (east-workspace#1624), or an `optimise` that is not `Func.bind` of a function from `OptimiseRequest()` (or
- *   `OptimiseRequest({ edges: true })`, its `key` the duties' key type) to `OptimiseResult(D)` over the duties' record (#1409, east-workspace#1622); `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); a library tab listed twice; a `view.period` its layout does not take, naming each
+ *   `OptimiseRequest({ edges: true })`, its `key` the duties' key type) to `OptimiseResult(D)` over the duties' record (#1409, east-workspace#1622); `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); an `initialColor` naming none of the duties' colourings (east-workspace#2172); a library tab listed twice; a `view.period` its layout does not take, naming each
  *   layout's periods; a `views` that lists nothing, names no layout, or leaves out `view.layout`; a `viewPeriods` that lists nothing, names no period, leaves out `view.period` or leaves a layout offered no period; `Roster.library.patterns()` without `patterns`; a `tileTimes` other than `"always"` or
  *   `"different"`, or a `letters` that is no boolean (#1406); a duty kind whose slot is `reference`, and a `check` that does not
  *   go with the slice's reference record (#1551) — a `reference` source and no check, a check over a reference the slice holds
@@ -709,6 +724,7 @@ export function createRosterPayload<R extends EastType, P extends EastType = nev
     if (slot === SCHEDULE_REFERENCE) {
         throw new Error("Roster: events.reference names the slice's `reference` source, the record the check reads beside the duties — name the duty kind otherwise: events={{ duty: … }}");
     }
+    const initialColor = initialColorOf("Roster", [{ slot, color: kind.color }], props.initialColor);
     // Who is rostered: the people, and optionally the agencies.
     const resources = (props.resources ?? {}) as Readonly<Record<string, ScheduleResourceKind<EastType, EastType>>>;
     for (const name of Object.keys(resources)) {
@@ -813,6 +829,7 @@ export function createRosterPayload<R extends EastType, P extends EastType = nev
             reference: reference === undefined ? none : some(scheduleReference(bound.parts[SCHEDULE_REFERENCE]!, reference, "Roster")),
             fit: fit === undefined ? none : some(fit),
             optimise: optimise === undefined ? none : some(optimise),
+            initialColor, colorReadOnly: props.colorReadOnly ?? false,
             toolbarItems: appItems,
             library: tabs,
             inspector: props.inspector ?? false,

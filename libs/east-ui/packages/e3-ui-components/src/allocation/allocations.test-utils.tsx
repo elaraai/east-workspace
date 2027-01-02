@@ -33,8 +33,8 @@ import {
 import type { Noun } from "./nouns.js";
 import type { FitReply, Placement } from "./panel-fit.js";
 import { usePanelsInspector } from "./panel-inspector.js";
-import { holderScale, laneOverlapIssues, stockIssues, type CutPreview, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
-import { DAY, payloadOf } from "./panels-chrome.test-utils.js";
+import { NO_COLORS, holderScale, laneOverlapIssues, stockIssues, type CutPreview, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { DAY, payloadOf, useTestColor } from "./panels-chrome.test-utils.js";
 import { askedOf, panelTargetKey, panelVerdict, type PanelCardGrip, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import { focusesOf, type PanelSelection } from "./panels-model.js";
 import { movesByResource, movesOf, stockViews } from "./stock.js";
@@ -81,7 +81,7 @@ export function inspectorPayload(stocked = true, change: (part: AllocationPayloa
             const kind = {
                 ...part, initial: () => none,
                 booking: {
-                    ...part.booking, rowType: toEastTypeValue(ScheduleAllocationBookingType), read: (bytes: Uint8Array) => decodeRoles(bytes), write: (_was: Uint8Array, roles: Roles) => encodeRoles(roles),
+                    ...part.booking, rowType: toEastTypeValue(ScheduleAllocationBookingType), read: (bytes: Uint8Array) => ({ roles: decodeRoles(bytes), colors: [] }), write: (_was: Uint8Array, roles: Roles) => encodeRoles(roles),
                     create: (roles: Roles) => encodeRoles(roles), kind: { ...part.booking.kind, editing: { ...part.booking.kind.editing, sourceId: part.source }, externalSources: [], solutionSource: none, inspector: none, schedule: { quantity: none } },
                 },
             } as unknown as AllocationPayload["kinds"][number];
@@ -107,8 +107,8 @@ export function world(options: WorldOptions, commands: (slot: Slot, kind: Omit<K
         const plan = dayOf((options.plan[slot] ?? []).map(([id, b]) => [id, rowed(b)] as const)), held = dayOf((options.held ?? options.plan)[slot]?.map(([id, b]) => [id, rowed(b)] as const) ?? []);
         const kind = {
             slot, value, domain, context: allocationContext(value), lanes: part.booking.lanes, holder: part.booking.allocations, flow: part.booking.flow.type, bin: binLength(part.every), across: false, plan, held,
-            today: { plan: today(plan), held: today(held) }, drafted: undefined, lanesShown: all, requestsShown: all, conflicted: () => false, bounded: () => false,
-            stored: new Map([...held.bookings].map(([id, b]): [string, StoredBooking] => [id, { roles: rolesOf(b), bytes: encodeRoles(rolesOf(b)), row: b.row }])),
+            today: { plan: today(plan), held: today(held) }, drafted: undefined, colorsOf: () => NO_COLORS, lanesShown: all, requestsShown: all, conflicted: () => false, bounded: () => false,
+            stored: new Map([...held.bookings].map(([id, b]): [string, StoredBooking] => [id, { roles: rolesOf(b), colors: NO_COLORS, bytes: encodeRoles(rolesOf(b)), row: b.row }])),
             fit: {
                 ask: (placements: readonly Placement[]) => { asked.push(...placements); }, error: undefined, retry: () => {},
                 reply: (placements: readonly Placement[]): FitReply => options.reply ?? { state: "judged", verdicts: placements.map(judge), basis: "" },
@@ -186,11 +186,12 @@ export function InspectorHost({ options, probe, beside }: { readonly options: In
         value: kind.value, domain: kind.domain, day, plan: kind.plan, held: kind.held, period: status, heldPeriod: status, read: kind.stored, editing, ready: true, retained: options.retained, editableAt: () => options.closed !== true,
     }, (next: Selection | undefined) => select(next === undefined ? undefined : next.type === "booking" ? { type: "booking", kind: slot, id: next.id } : next.type === "resource" ? { type: "resource", slot: "racks", key: next.key }
         : { type: "slot", kind: slot, lane: next.lane, at: new Date(next.at) }), () => {}, refuse));
+    const color = useTestColor(made.payload);
     const { payload, kinds, holder } = made, bookings = new Map(kinds.map(kind => [kind.slot, { slot: kind.slot, lanes: kind.lanes, holder: kind.holder, flow: kind.flow, across: false, bin: kind.bin, bookings: kind.plan.bookings }] as const));
     const base = {
         payload, storageKey: "test", styles: {}, format, words: { ...format, m: allocationMessages }, day, period, range: periodRange(day, period, false), kinds, holders: [holder], bookings, editing, selection, select, inspect,
         kindOf: (slot: string) => kinds.find(kind => kind.slot === slot), holderOf: (slot: string) => slot === "racks" ? holder : undefined, focus: focusesOf(selection, bookings), editable: options.closed !== true, current: true,
-        retained: options.retained ?? false, read: { state: "held" }, refusals: options.refusals ?? [], cut, setCut, refuse, refusal, dismissRefusal: () => setRefusal(undefined), pick, setPick, chooser, choose, toDay: () => {}, reveal: () => {},
+        retained: options.retained ?? false, read: { state: "held" }, refusals: options.refusals ?? [], cut, setCut, bars: undefined, color, refuse, refusal, dismissRefusal: () => setRefusal(undefined), pick, setPick, chooser, choose, toDay: () => {}, reveal: () => {},
         issues: [...kinds.flatMap(kind => [...kind.domain.check(day, kind.today.plan, kind.context).filter(({ kind: { type } }) => type === "unlinked" || type === "unallocated").map(issue => ({ kind: kind.slot, issue })), ...laneOverlapIssues(kind)]), ...stockIssues(holder, period)],
     } as unknown as Omit<PanelsBoard, "drag">;
     const verdict = (grip: PanelGrip, target: PanelTarget) => panelVerdict(base, askedOf(base, grip), grip, target), judge = options.judge ?? fitsAll();

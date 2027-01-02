@@ -34,6 +34,11 @@
  * - **A row that holds its own key**: where a state's, a transition's or a
  *   lane's row holds its key in a field too, `keyField` names it, and a row
  *   the Flowchart adds holds its key there, and is saved with it.
+ * - **The states' colours** (east-workspace#2172): a states kind's `color`
+ *   lists the ways the Colour by control may colour them (`Color`), settled
+ *   over its rows as an event kind's are (`color/resolve.ts`): each state's
+ *   roles carry its answer to each, stored and drafted alike, worked out by
+ *   the one function of the row (`colorsEvalOf`). No other kind takes one.
  * - **How a kind is bound follows how it is read** (R3): a state or a
  *   transition `Record.bind(record)`, editable — read whole, or through its
  *   source of the slice with `entries: Data.bindPaged(record)` beside it —
@@ -67,16 +72,19 @@
  */
 
 import {
-    ArrayType, BlobType, East, FloatType, IntegerType, OptionType, SetType, StringType,
+    ArrayType, BlobType, East, Expr, FloatType, IntegerType, OptionType, SetType, StringType,
     defaultValue, isImmutableType, isTypeEqual, none, some, toEastTypeValue, variant,
     type BlockBuilder, type DictType, type EastType, type ExprType, type FunctionType, type ImmutableType, type StructType,
 } from "@elaraai/east";
 import type { FieldHints } from "@elaraai/east-ui/internal";
+import type { Coloring } from "../color/helpers.js";
+import { coloringsOf, type ColoringList } from "../color/resolve.js";
+import { ItemColorsType } from "../color/types.js";
 import { fieldOf, type FieldName, type FieldsOf } from "../schedule/fields.js";
 import { scheduleNewValues, type ScheduleNewValues } from "../schedule/values.js";
 import { checkEntries, keyOfText, keyTextOf, optionOf, typeText } from "../schedule/window.js";
 import {
-    accessorRole, called, checkMadeKeys, fieldTypeOf, keyBuilderOf, kindBinding, kindLockEval, kindSourceRows, kindWholeRows, readOf, recordSide, roleField, rowWith, rowsReadOf,
+    accessorRole, called, checkMadeKeys, colorsEvalOf, fieldTypeOf, keyBuilderOf, kindBinding, kindLockEval, kindSourceRows, kindWholeRows, readOf, recordSide, roleField, rowWith, rowsReadOf,
     storedRows, valuesTypeOf,
     type KindAccessor as Accessor, type KindBinding, type KindKeyBuilder, type KindLockedAccessor, type KindRowInspector as RowInspector, type KindRowKeys, type RecordSide,
 } from "../utils/record-kind.js";
@@ -417,6 +425,8 @@ export interface FlowchartStates extends FlowchartKindDeclaration<"states", type
     readonly inspectorReads: boolean;
     /** Its details' row type and the rail's source whose picks weigh them (#1522); `undefined` for details none weighs, or none. */
     readonly weighedBy: { readonly source: string; readonly rowType: StructType } | undefined;
+    /** The ways its states may be coloured, by name (east-workspace#2172): what the Flowchart's `initialColor` names one of; `undefined` for none. */
+    readonly color: ColoringList;
 }
 
 /** The transitions, declared. */
@@ -534,6 +544,12 @@ export interface FlowchartStatesSpec<R extends StructType, L extends string, O e
     fields?: FieldHints<R["fields"]>;
     /** The app's lock on a state, over the row and its key: `some(reason)` or `true` locks it fail-closed. */
     locked?: KindLockedAccessor<R, K>;
+    /**
+     * The ways the Flowchart's Colour by control may colour its states, by name (`Color.category`, `Color.range`,
+     * `Color.when`, east-workspace#2172): what a person picks from, in this order. An end no state is keyed by, and every
+     * transition, decision and lane, keep their look whichever is on.
+     */
+    color?: { readonly [name: string]: Coloring<NoInfer<R>> };
     /** Its own Details in the inspector, in place of its form. */
     inspector?: RowInspector<R>;
 }
@@ -549,7 +565,7 @@ export interface FlowchartStatesSpec<R extends StructType, L extends string, O e
  *   them — read whole, or through the slice's `states` source with `entries: Data.bindPaged(record)` — or `Data.bind(record)`,
  *   read whole, or `Data.bindPaged(record)`, read through their source, to read them only
  * @param spec - What one is called, its icon, the fields its roles are, its accessors, and its cards, `values`, form,
- *   Details and check
+ *   Details, check and colourings
  * @returns The states, for the Flowchart's `states`
  * @throws {Error} Naming the role or the binding (R2, R3): a role naming a field the row lacks, or one of another type —
  *   a `lane` of a type no Dict is keyed by among them; `label` and `lane`, or `lane` and `order`, naming one field; an accessor returning
@@ -558,8 +574,9 @@ export interface FlowchartStatesSpec<R extends StructType, L extends string, O e
  *   a `rowKey` building another type than the states' key, naming both, or reading the field `keyField` names; a `newKey`
  *   that is no East function from a Set of the states' keys to one, or one beside `rowKey`; details keyed by another type
  *   than the states;
- *   and a record that is no binding of a record of structs, a `Record.bind` without its patch door, or `entries`
- *   beside a read-only binding
+ *   a record that is no binding of a record of structs, a `Record.bind` without its patch door, or `entries`
+ *   beside a read-only binding; and, as `<Flowchart>` builds them, a `color` over rows of another type, or one whose values
+ *   or ends nothing the page reads says, naming the index to list (east-workspace#2172)
  *
  * @example
  * ```tsx
@@ -719,18 +736,22 @@ export function flowchartStates<R extends StructType, L extends FlowchartKeyFiel
     const laneText = lane === undefined ? undefined : keyTextOf(lane.type);
     const laneKey = lane === undefined ? undefined : keyOfText(lane.type);
 
-    // One state's roles, from its row and its key: its lane's key as its text.
+    // One state's roles, from its row and its key: its lane's key as its text, and its answer to each way it may be
+    // coloured, which the build works out over the rows its read gives (east-workspace#2172).
     const lockEval = kindLockEval(bound, where, spec.locked);
-    const rolesOf = East.function([rowType, bound.keyType], FlowchartStateRolesType, ($, row, key) => {
-        const text = laneText === undefined ? undefined : $.const(laneText);
-        return East.value({
-            label: textOf(row, label),
-            lane: text === undefined ? none : some(text(fieldOf(row, laneField!))),
-            order: orderField === undefined ? none : some(fieldOf(row, orderField)),
-            members: called($, membersOf, row, key, (m) => m, none),
-            locked: called($, lockEval, row, key, (l) => l, none),
-        } as never, FlowchartStateRolesType);
-    }) as unknown as RolesOf;
+    const rolesWith = (colors: ExprType<FunctionType<[EastType], ItemColorsType>> | undefined) =>
+        East.function([rowType, bound.keyType], FlowchartStateRolesType, ($, row, key) => {
+            const text = laneText === undefined ? undefined : $.const(laneText);
+            const colorsOf = colors === undefined ? undefined : $.const(colors);
+            return East.value({
+                label: textOf(row, label),
+                lane: text === undefined ? none : some(text(fieldOf(row, laneField!))),
+                order: orderField === undefined ? none : some(fieldOf(row, orderField)),
+                members: called($, membersOf, row, key, (m) => m, none),
+                locked: called($, lockEval, row, key, (l) => l, none),
+                colors: colorsOf === undefined ? [] : colorsOf(row),
+            } as never, FlowchartStateRolesType);
+        }) as unknown as RolesOf;
 
     // The row with a gesture's roles written over `source`, each where given, every other field as it was (R8): its
     // lane's key read back from its text — `none`, the write refused, for a text no lane's key prints as (#1549).
@@ -771,30 +792,43 @@ export function flowchartStates<R extends StructType, L extends FlowchartKeyFiel
         weighedBy: details?.source === undefined ? undefined : { source: details.source, rowType: details.rowType },
         hasTemplates: templates !== undefined,
         templatesSource: templates?.source,
+        color: spec.color,
         build(part, every) {
             const { rows, byKey } = readsOf(bound, entries, part, where, "states", every);
             const side = recordSide(bound, entries, byKey, spec, [label.field, laneField, orderField], where);
-            return East.value({
-                ...side,
-                name,
-                icon,
-                rows: storedRows(rows, bound.keyType, rolesOf, FlowchartStateEntryType),
-                // Rows a reader read by key through the states' source — a hidden end's, Find's — made stored states (R6, R17).
-                rowsOf: rowsReadOf(bound.keyType, rowType, rolesOf, FlowchartStateEntryType),
-                read: readOf(bound.keyType, rowType, rolesOf, FlowchartStateRolesType),
-                write,
-                create,
-                templates: templates?.items ?? East.value([], ArrayType(FlowchartTemplateType)),
-                templatesSource: templates?.source === undefined ? none : some(templates.source),
-                // The field naming a state's lane: a conflict on it named by the lane's label (#1503).
-                laneField: laneField === undefined ? none : some(laneField),
-                // Its details, read as the states are: whole, or by the drawn rows' keys (#1507, R19).
-                details: details === undefined ? none : some(details.build("states", where, part !== undefined)),
-                // A new state's key, from its row (#1549).
-                rowKey: keyBuilt === undefined ? none : some(keyBuilt),
-                // Its record's key type: what each key's text is printed from and read back at (#1549).
-                keyType: toEastTypeValue(bound.keyType),
-            } as never, FlowchartStateKindType) as ExprType<typeof FlowchartStateKindType>;
+            return Expr.block(($) => {
+                // The ways the states may be coloured (east-workspace#2172): what their record, read whole, holds of a field
+                // is every state's, read once, for a colouring that needs it; read through their source, the slice says it.
+                let held: ExprType<DictType<EastType, EastType>> | undefined;
+                const colored = coloringsOf(spec.color, {
+                    builder: "Flowchart", rowType, part,
+                    whole: part !== undefined ? undefined : () => (held ??= $.const(rows().unwrap("some")) as ExprType<DictType<EastType, EastType>>),
+                });
+                const answers = colorsEvalOf(rowType, colored.of);
+                const rolesOf = rolesWith(answers === undefined ? undefined : $.const(answers));
+                return East.value({
+                    ...side,
+                    name,
+                    icon,
+                    rows: storedRows(rows, bound.keyType, rolesOf, FlowchartStateEntryType),
+                    // Rows a reader read by key through the states' source — a hidden end's, Find's — made stored states (R6, R17).
+                    rowsOf: rowsReadOf(bound.keyType, rowType, rolesOf, FlowchartStateEntryType),
+                    read: readOf(bound.keyType, rowType, rolesOf, FlowchartStateRolesType),
+                    write,
+                    create,
+                    templates: templates?.items ?? East.value([], ArrayType(FlowchartTemplateType)),
+                    templatesSource: templates?.source === undefined ? none : some(templates.source),
+                    // The field naming a state's lane: a conflict on it named by the lane's label (#1503).
+                    laneField: laneField === undefined ? none : some(laneField),
+                    // Its details, read as the states are: whole, or by the drawn rows' keys (#1507, R19).
+                    details: details === undefined ? none : some(details.build("states", where, part !== undefined)),
+                    // A new state's key, from its row (#1549).
+                    rowKey: keyBuilt === undefined ? none : some(keyBuilt),
+                    colorings: colored.colorings,
+                    // Its record's key type: what each key's text is printed from and read back at (#1549).
+                    keyType: toEastTypeValue(bound.keyType),
+                } as never, FlowchartStateKindType);
+            }) as ExprType<typeof FlowchartStateKindType>;
         },
     };
 }

@@ -14,12 +14,17 @@
  * record serve a gesture's original and a Save's confirmation, at the revision
  * the Save committed; a row they do not hold is read by its key.
  *
+ * A draft's answers to its kind's colourings (east-workspace#2172) come from its
+ * own row, as a stored booking's do, and follow what they read beside the row
+ * (`use-draft-reads.ts`).
+ *
  * @packageDocumentation
  */
 
 import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { StringType, equalFor, type ValueTypeOf } from "@elaraai/east";
 import type { FieldSpecValue, RecordSliceBindType } from "@elaraai/east-ui/internal";
+import { ScheduleAllocationBookingReadType } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, type EditHistory, type EditSession, type EntryVersion } from "@elaraai/east-ui-components";
 import { isBounded } from "../shared/bounds.js";
 import {
@@ -27,13 +32,14 @@ import {
 } from "../shared/schedule/editing.js";
 import { timeRange } from "../shared/schedule/instant.js";
 import { draftedRow, keptAtRevision, periodRowRead, rowCodec, windowRead } from "../shared/schedule/records.js";
+import { useDraftReads } from "../shared/schedule/use-draft-reads.js";
 import type { AllocationReads, StoredByKind } from "./data.js";
 import { allocationDomain, dayKey, periodSpan, type AllocationPayload, type DraftedBooking, type KindPart } from "./model.js";
 
 /** What a change names the periods' record by in the history — its days', or its weeks' (#1550): no booking kind's slot. */
 export const PERIODS = "allocation.periods";
 
-const keyEqual = equalFor(StringType);
+const keyEqual = equalFor(StringType), sameRead = equalFor(ScheduleAllocationBookingReadType);
 
 /**
  * The fields of the booking kind's form a booking's numbers are held to the bounds of (#1585), from its row: every bounded one,
@@ -49,7 +55,7 @@ export function bookingBounds(booking: KindPart["booking"]): (row: unknown) => r
     const reserved = quantity === undefined ? bounded : bounded.filter(spec => !(spec.path.length === 1 && keyEqual(spec.path[0]!, quantity)));
     if (reserved.length === bounded.length) return () => bounded;
     const { encodeRow } = allocationDomain(booking.rowType);
-    return row => booking.read(encodeRow(row)).request.type === "none" ? reserved : bounded;
+    return row => booking.read(encodeRow(row)).roles.request.type === "none" ? reserved : bounded;
 }
 
 /** Every drafted booking of a kind, by key: its bytes, its roles and its row, or `undefined` for one removed. */
@@ -134,29 +140,11 @@ export function useAllocationEditing(value: AllocationPayload, storageKey: strin
         kinds, records, reads: rowReads, standing, storageKey, joined: NO_JOINED, range, recordSlices, quantityLabel: value.labels.quantity, boundsOf, autosave: value.settings.autosave,
     });
     const sessionOf = (key: string): EditSession<ScheduleEntryRef> | undefined => schedule.sessions.find(held => held.kind === key)?.session;
-    // Each draft decoded once: a session keeps an entry's version the same object until a gesture replaces it.
-    const bookingCache = useRef(new WeakMap<EntryVersion<ScheduleEntryRef>, DraftedBooking>());
+    const bookingKinds = useMemo(() => parts.map(({ booking }) => ({ key: booking.kind.key, rowType: booking.rowType, read: booking.read, same: sameRead })), [parts]);
+    const bookings = useDraftReads(schedule, bookingKinds);
+    // Each period's draft encoded once: a session keeps an entry's version the same object until a gesture replaces it.
     const periodCache = useRef(new WeakMap<EntryVersion<ScheduleEntryRef>, Uint8Array>());
     const drafts = schedule.drafts;
-    const bookings = useMemo(() => new Map(parts.map(({ booking }) => {
-        const slot = booking.kind.key, session = sessionOf(slot), domain = allocationDomain(booking.rowType);
-        const out = new Map<string, DraftedBooking | undefined>();
-        for (const id of schedule.draftsOf(slot).keys()) {
-            const entry = session?.entries.get(id);
-            const drafted = draftedRow(entry);
-            if (entry === undefined || drafted === undefined) { out.set(id, undefined); continue; }
-            let held = bookingCache.current.get(entry);
-            if (held === undefined) {
-                const bytes = domain.encodeRow(drafted.row);
-                held = { bytes, roles: booking.read(bytes), row: drafted.row };
-                bookingCache.current.set(entry, held);
-            }
-            out.set(id, held);
-        }
-        return [slot, out] as const;
-        // The drafts move with every gesture: their bytes say when.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    })), [drafts, parts]);
     const periods = useMemo(() => {
         const out = new Map<string, Uint8Array | undefined>();
         if (value.periods.type !== "some") return out;

@@ -287,6 +287,11 @@ const MEMBERS = {
  *   its text: a String key as itself, any other as East prints it.
  * - **Its details** (`Schematic.details`): a record keyed as its kind is,
  *   whose status, bar, figure and second line the cards draw.
+ * - **Its colours** (east-workspace#2172): an item kind's `color` is a function
+ *   giving each item's own, or the ways its Colour by control may colour its
+ *   items, by name (`Color.category`, `Color.range`, `Color.when`), and
+ *   `initialColor` the one it starts with. An item running warm or hot keeps
+ *   its alarm as its edge, whatever it is coloured by.
  * - **Its narrowing** is one `Slice.bindRecords`: a source named after a
  *   kind's slot narrows that kind, read complete through it, and each other
  *   source the templates list or the author's tab that names it.

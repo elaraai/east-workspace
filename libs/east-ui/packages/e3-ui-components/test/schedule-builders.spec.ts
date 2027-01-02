@@ -9,8 +9,9 @@
  * e3 itself (#1379): the Roster's and the Allocation's roles on
  * `Schedule.events`, read and written through a kind's `buildRoster` and
  * `buildAllocation`; an optional `title`; `Schedule.periods`, what a builder
- * publishes; and a new row's own fields from the app's `values` (#1526), held
- * at build to the fields no role maps. Each is built against the platform a UI task's preview
+ * publishes; a new row's own fields from the app's `values` (#1526), held
+ * at build to the fields no role maps; and a row's answers to the ways its
+ * kind lists to colour it, beside its roles (#2172). Each is built against the platform a UI task's preview
  * gives it, so the record it reads is e3's and an Apply commits through its
  * patch door; a record read a period at a time is paged by e3, its searches
  * and pages counted from the harness's request log, and never read whole
@@ -21,7 +22,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { ArrayType, DateTimeType, East, OptionType, SetType, SortedMap, SortedSet, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, printFor, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Editing } from "@elaraai/east-ui/internal";
-import { Data, Record, Schedule } from "@elaraai/e3-ui/internal";
+import { Color, Data, ItemColorsType, Record, Schedule } from "@elaraai/e3-ui/internal";
 import { datasetGetStatus } from "@elaraai/e3-api-client";
 import * as sx from "@elaraai/e3-ui/examples/schedule/schedule";
 import type { E3Request } from "../src/e3-web.test-utils.js";
@@ -53,6 +54,9 @@ const allocationRolesEqual = equalFor(Schedule.Types.AllocationRoles);
 /** The roles the yard maps no field to: its bookings have no end, and each allocation starts as its booking does. */
 const ENDLESS = { end: none, lands: new SortedMap<string, Date>([], byString), amounts: new SortedMap<Date, number>([], byDate) };
 const statusEqual = equalFor(Schedule.Types.PeriodStatus);
+const colorsEqual = equalFor(ItemColorsType);
+/** What a row answers a colouring by one of its text fields: the field's `.east` text, or none. */
+const named = (text: string) => variant("String", printFor(StringType)(text));
 
 /** The warehouse's duty kind, every one of the Roster's roles mapped, its hours less the unpaid break. */
 const dutyProgram = East.function([], Schedule.Types.RosterKind, ($) => {
@@ -93,6 +97,18 @@ const looseProgram = East.function([], Schedule.Types.RosterKind, ($) => {
     }).buildRoster("duty");
 });
 
+/** A duty kind its app colours by its team, by its task, which a duty may lack, and by its unpaid break. */
+const colorDutyProgram = East.function([], Schedule.Types.RosterKind, ($) => {
+    const duties = $.let(Record.bind(sx.scheduleDuties, ["patch"]));
+    return Schedule.events(duties, {
+        name: "Duty", icon: "user-clock", start: "start", end: "end", resource: { field: "who", of: { staff: "people", agency: "agencies" } }, shift: "shift", group: "team",
+        color: {
+            team: Color.category(sx.ScheduleDuty, "team"), task: Color.category(sx.ScheduleDuty, "task"),
+            rest: Color.range(sx.ScheduleDuty, "unpaidBreak", { min: 0, max: 60 }),
+        },
+    }).buildRoster("duty");
+});
+
 /** A duty kind with only the Roster's required roles: no title, no position, no activity, no hours accessor. */
 const plainProgram = East.function([], Schedule.Types.RosterKind, ($) => {
     const duties = $.let(Record.bind(sx.schedulePlainDuties, ["patch"]));
@@ -107,6 +123,19 @@ const bookingProgram = East.function([], Schedule.Types.AllocationKind, ($) => {
     return Schedule.events(bookings, {
         name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
         quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+    }).buildAllocation("booking");
+});
+
+/** A booking kind its app colours by its bay, by its kind, which a booking may lack, and by its quantity. */
+const colorBookingProgram = East.function([], Schedule.Types.AllocationKind, ($) => {
+    const bookings = $.let(Record.bind(sx.scheduleBookings, ["patch"]));
+    return Schedule.events(bookings, {
+        name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+        quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+        color: {
+            bay: Color.category(sx.ScheduleBooking, "bay"), spec: Color.category(sx.ScheduleBooking, "spec"),
+            quantity: Color.range(sx.ScheduleBooking, "m3", { min: 0, max: 50 }),
+        },
     }).buildAllocation("booking");
 });
 
@@ -150,11 +179,11 @@ describe("Schedule.events — the Roster's roles (buildRoster)", () => {
     test("reads a duty's roles: its times, its person or agency, its shift and group, its position, its activity and its hours", async () => {
         const dutyKind = await builtRoster(dutyProgram);
         const [D1, D2] = [await duty("d1"), await duty("d2")];
-        assert.ok(rosterRolesEqual(dutyKind.read(encodeDuty(D1), "d1"), {
+        assert.ok(rosterRolesEqual(dutyKind.read(encodeDuty(D1), "d1").roles, {
             start: D1.start, end: D1.end, resource: some({ kind: "people", key: "w-01" }),
             shift: "early", group: some("inbound"), position: some("lead"), activity: some("unloading"), hours: 9.5,
         }));
-        const agency = dutyKind.read(encodeDuty(D2), "d2");
+        const agency = dutyKind.read(encodeDuty(D2), "d2").roles;
         assert.ok(equalFor(OptionType(Schedule.Types.ResourceRef))(agency.resource, some({ kind: "agencies", key: "a-1" })), "an agency's request, by the variant's case");
         assert.equal(agency.hours, 8, "the hours accessor reads the row");
         assert.deepEqual([dutyKind.roles.position, dutyKind.roles.activity], [true, true]);
@@ -172,7 +201,7 @@ describe("Schedule.events — the Roster's roles (buildRoster)", () => {
             ...D1, who: variant("agency", "a-2"), start: at("2027-03-08T14:00:00Z"), end: at("2027-03-08T22:00:00Z"),
             shift: "late", team: "picking", role: "crew", task: none,
         }), "the unpaid break, the cost centre and the note are the row's own");
-        assert.equal(dutyKind.write(encodeDuty(D1), { ...dutyKind.read(encodeDuty(D1), "d1"), resource: some({ kind: "machines", key: "m1" }) }).type, "none",
+        assert.equal(dutyKind.write(encodeDuty(D1), { ...dutyKind.read(encodeDuty(D1), "d1").roles, resource: some({ kind: "machines", key: "m1" }) }).type, "none",
             "a resource of a kind the duty kind does not take is refused");
     });
 
@@ -180,12 +209,12 @@ describe("Schedule.events — the Roster's roles (buildRoster)", () => {
         const looseKind = await builtRoster(looseProgram);
         assert.equal(looseKind.roles.noGroup, true);
         const D1 = await duty("d1");
-        const roles = looseKind.read(encodeDuty(D1), "d1");
+        const { roles } = looseKind.read(encodeDuty(D1), "d1");
         assert.ok(equalFor(OptionType(StringType))(roles.group, D1.task), "the field as the row holds it");
         const unplaced = looseKind.write(encodeDuty(D1), { ...roles, group: none });
         if (unplaced.type !== "some") assert.fail("expected the duty written in no group");
         assert.ok(dutyEqual(decodeDuty(unplaced.value), { ...D1, task: none }), "in no group: none, every other field the row's own");
-        const placed = looseKind.write(unplaced.value, { ...looseKind.read(unplaced.value, "d1"), group: some("picking") });
+        const placed = looseKind.write(unplaced.value, { ...looseKind.read(unplaced.value, "d1").roles, group: some("picking") });
         if (placed.type !== "some") assert.fail("expected the duty placed");
         assert.ok(dutyEqual(decodeDuty(placed.value), { ...D1, task: some("picking") }), "placed in a group");
         const created = looseKind.create({ ...roles, group: none, pattern: none });
@@ -194,7 +223,7 @@ describe("Schedule.events — the Roster's roles (buildRoster)", () => {
         // A kind whose group is a String field holds every duty in a group: a write or a new duty in none is refused.
         const dutyKind = await builtRoster(dutyProgram);
         assert.equal(dutyKind.roles.noGroup, false);
-        const held = dutyKind.read(encodeDuty(D1), "d1");
+        const held = dutyKind.read(encodeDuty(D1), "d1").roles;
         assert.equal(dutyKind.write(encodeDuty(D1), { ...held, group: none }).type, "none");
         assert.equal(dutyKind.create({ ...held, group: none, pattern: none }).type, "none");
     });
@@ -233,7 +262,7 @@ describe("Schedule.events — the Roster's roles (buildRoster)", () => {
         }), "a pattern's four-hour duty: no break, and the pattern named; a duty holding no position keeps the field's default");
         // A stored duty is written by its roles alone: its own fields are its own, whatever `values` gives a new one.
         const D1 = await duty("d1");
-        const moved = dutyKind.write(encodeDuty(D1), { ...dutyKind.read(encodeDuty(D1), "d1"), shift: "late" });
+        const moved = dutyKind.write(encodeDuty(D1), { ...dutyKind.read(encodeDuty(D1), "d1").roles, shift: "late" });
         if (moved.type !== "some") assert.fail("expected the duty written");
         assert.ok(dutyEqual(decodeDuty(moved.value), { ...D1, shift: "late" }));
     });
@@ -274,8 +303,24 @@ describe("Schedule.events — the Roster's roles (buildRoster)", () => {
         assert.deepEqual([...rows.value.keys()], ["d1", "d2"], "d3 is a later week's");
         const d1 = rows.value.get("d1")!;
         assert.ok(dutyEqual(decodeDuty(d1.row), D1));
-        assert.ok(rosterRolesEqual(d1.roles, dutyKind.read(encodeDuty(D1), "d1")), "the pass that reads the row reads its roles as `read` does");
+        assert.ok(rosterRolesEqual(d1.roles, dutyKind.read(encodeDuty(D1), "d1").roles), "the pass that reads the row reads its roles as `read` does");
         assert.ok(isTypeEqual(fromEastTypeValue(dutyKind.rowType), sx.ScheduleDuty));
+    });
+
+    test("answers each way its kind lists to colour a duty, in order, beside its roles: a drafted row as the stored one, and none for a kind that lists none (#2172)", async () => {
+        const colored = await builtRoster(colorDutyProgram);
+        assert.deepEqual(colored.kind.colorings.map(({ key }) => key), ["team", "task", "rest"]);
+        const answers = (row: ValueTypeOf<typeof sx.ScheduleDuty>) =>
+            [named(row.team), row.task.type === "some" ? named(row.task.value) : variant("Null", null), variant("Float", row.unpaidBreak)];
+        const rows = colored.rows(at("2027-03-07T00:00:00Z"), at("2027-03-14T00:00:00Z"));
+        if (rows.type !== "some") assert.fail("expected the rows");
+        for (const key of ["d1", "d2"]) assert.ok(colorsEqual(rows.value.get(key)!.colors, answers(await duty(key))), key);
+        const draft = { ...await duty("d1"), team: "picking", task: none, unpaidBreak: 45 };
+        assert.ok(colorsEqual(colored.read(encodeDuty(draft), "d1").colors, answers(draft)), "a duty as it is drafted");
+        const plain = await builtRoster(dutyProgram);
+        const plainRows = plain.rows(at("2027-03-07T00:00:00Z"), at("2027-03-14T00:00:00Z"));
+        if (plainRows.type !== "some") assert.fail("expected the rows");
+        assert.deepEqual([plain.kind.colorings, plain.read(encodeDuty(draft), "d1").colors, plainRows.value.get("d1")!.colors], [[], [], []]);
     });
 
     test("carries the kind's session over the record: its patch door, and its form over the fields no role writes", async () => {
@@ -295,7 +340,7 @@ describe("Schedule.events — the Allocation's roles (buildAllocation)", () => {
     test("reads a booking's roles: its time, lane, request, quantity, allocations, hold and kind", async () => {
         const bookingKind = await builtAllocation(bookingProgram);
         const B1 = await booking();
-        assert.ok(allocationRolesEqual(bookingKind.read(encodeBooking(B1)), {
+        assert.ok(allocationRolesEqual(bookingKind.read(encodeBooking(B1)).roles, {
             at: B1.at, lane: "B-1", request: some("LD-2203"), quantity: 24, allocations: new SortedMap([["K-109", 24]], byString),
             hold: variant("days", 9), kind: some("MC14"), ...ENDLESS,
         }));
@@ -371,10 +416,28 @@ describe("Schedule.events — the Allocation's roles (buildAllocation)", () => {
         assert.deepEqual([...rows.value.keys()], ["3103"]);
         const read = rows.value.get("3103")!;
         assert.ok(bookingEqual(decodeBooking(read.row), B1));
-        assert.ok(allocationRolesEqual(read.roles, bookingKind.read(encodeBooking(B1))));
+        assert.ok(allocationRolesEqual(read.roles, bookingKind.read(encodeBooking(B1)).roles));
         const none_ = bookingKind.rows(at("2027-05-12T00:00:00Z"), at("2027-05-13T00:00:00Z"));
         if (none_.type !== "some") assert.fail("expected the rows");
         assert.equal(none_.value.size, 0);
+    });
+
+    test("answers each way its kind lists to colour a booking, in order, beside its roles: a drafted row as the stored one, and none for a kind that lists none (#2172)", async () => {
+        const colored = await builtAllocation(colorBookingProgram);
+        assert.deepEqual(colored.kind.colorings.map(({ key }) => key), ["bay", "spec", "quantity"]);
+        const answers = (row: ValueTypeOf<typeof sx.ScheduleBooking>) =>
+            [named(row.bay), row.spec.type === "some" ? named(row.spec.value) : variant("Null", null), variant("Float", row.m3)];
+        const day = [at("2027-05-11T00:00:00Z"), at("2027-05-12T00:00:00Z")] as const;
+        const rows = colored.rows(...day);
+        if (rows.type !== "some") assert.fail("expected the rows");
+        const B1 = await booking();
+        assert.ok(colorsEqual(rows.value.get("3103")!.colors, answers(B1)));
+        const draft = { ...B1, bay: "B-2", spec: none, m3: 12 };
+        assert.ok(colorsEqual(colored.read(encodeBooking(draft)).colors, answers(draft)), "a booking as it is drafted");
+        const plain = await builtAllocation(bookingProgram);
+        const plainRows = plain.rows(...day);
+        if (plainRows.type !== "some") assert.fail("expected the rows");
+        assert.deepEqual([plain.kind.colorings, plain.read(encodeBooking(draft)).colors, plainRows.value.get("3103")!.colors], [[], [], []]);
     });
 });
 

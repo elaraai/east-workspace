@@ -105,6 +105,10 @@
  *     lock the design system's Tag — 20 tall, padded 0 8, `bg.subtle` behind
  *     the subtle rule at radius `sm`, mono 10/500 in `fg.muted`, the paper on
  *     a selected row — after the value or alone, cut with an ellipsis.
+ *     Colour by (east-workspace#2172): a cell its row's colour fills wears the
+ *     `itemColor` recipe's `cell`, whatever the pointer does, and a colour that
+ *     fills none is that recipe's swatch, in the Sheet's `colorSwatch`, 8
+ *     before a cell's words, its number or its checkbox.
  *     A loaded row's source's tag at the end of its first cell, 8 after the
  *     value, in the Sheet's room for it (`TAG_ROOM_SLOTS`,
  *     east-workspace#2079) — and none beside a mark's lock where the cell has
@@ -521,7 +525,8 @@ export const recordSlotRecipe = defineSlotRecipe({
             ...HELD,
             /* …and, as the columns scroll under it, over its stretch of the row's rule, the select column's cell's too. */
             ...STUCK_CELL,
-            "&[data-steps]": { _hover: { background: "bg.subtle" } },
+            /* …its row's colour kept where that fills it (east-workspace#2172), as a still cell's is below. */
+            "&[data-steps]:where(:not([data-item-color]))": { _hover: { background: "bg.subtle" } },
             /* …its value takes the pointer's hand — a press there steps it, one beside it selects (east-workspace#1915) — and
                in a phone's frame, where the whole cell is its value, the whole cell; a still one's, none. */
             "&[data-steps]:not([data-still]) [data-step-value]": { cursor: "pointer" },
@@ -530,11 +535,12 @@ export const recordSlotRecipe = defineSlotRecipe({
             "&[data-active]": { background: "bg.subtle", boxShadow: "{shadows.focusInset}", _hover: { background: "bg.subtle" } },
             /* …and a number its field's bounds don't hold, whatever row holds it (#1585). */
             "&[data-required], &[data-bounds]": { background: REQUIRED_WASH, _hover: { background: REQUIRED_WASH } },
-            "&[data-still]": { cursor: "default", _hover: { background: "transparent" } },
+            "&[data-still]": { cursor: "default" },
+            "&[data-still]:where(:not([data-item-color]))": { _hover: { background: "transparent" } },
             /* …but a still pinned cell keeps its row's paper under the pointer: the columns scroll under it. */
-            "&[data-pinned][data-still]": { _hover: { background: "inherit" } },
+            "&[data-pinned][data-still]:where(:not([data-item-color]))": { _hover: { background: "inherit" } },
             /* …and so does a still held one (east-workspace#1915). */
-            "&[data-held][data-still]": { _hover: { background: "inherit" } },
+            "&[data-held][data-still]:where(:not([data-item-color]))": { _hover: { background: "inherit" } },
             "&[data-still][data-dirty]": { _hover: { background: "brandTint" } },
             "&[data-still][data-active]": { _hover: { background: "bg.subtle" } },
             /* A conflict not yet chosen: the warn ring inside the cell; active, the brand's 2px at its edge with the warn just inside,

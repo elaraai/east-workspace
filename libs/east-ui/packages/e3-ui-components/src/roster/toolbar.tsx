@@ -64,6 +64,8 @@ interface ToolbarArgs extends RosterWindow {
     where?: ((issue: EditIssue) => string) | undefined;
     /** A conflict's Go to: its item shown and selected. */
     onConflict?: ((issue: EditIssue) => void) | undefined;
+    /** Colour by's item, straight after the rail (east-workspace#2172); `undefined` for a Roster whose app lists no colourings. */
+    colorBy: ToolbarItem | undefined;
     /** Search Records over the people's keys (#1398); `undefined` with no one to seek. */
     search?: KeySearchSource | undefined;
     /** The Elara eye (#1409): the run's toolbar item, listed between the issues item and the history item; `undefined` with no optimiser. */
@@ -189,6 +191,7 @@ export function useRosterToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarItem |
         items={Array.from({ length: 7 }, (_, day) => ({ key: String(day), label: words.weekday(new Date(start.getTime() + day * DAY)) }))} />;
     return [
         ...rail,
+        args.colorBy,
         switches && { key: "roster.layout", side: "start", rank: HOST_RANK + 1, bundle: "roster.view", forms: [<Seg label="Layout" scope="roster" name="layout" items={layouts} active={view.layout} onPick={args.setLayout} />, null] },
         // The layout's own periods, in every form of the row (#1406, P1).
         picksPeriod && { key: "roster.period", side: "start", rank: HOST_RANK + 1, bundle: "roster.view", forms: [<Seg label="Period" scope="roster" name="period" items={periods} active={view.period} onPick={period} />, null] },

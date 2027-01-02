@@ -45,6 +45,7 @@ import type { PlanRowId } from "../model.js";
 import { usePlanWords, type PlanWords } from "../words.js";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import { barArmMax, barCellTotal, resolveBarStages, type BarsArmValue } from "./bar-stages.js";
+import { usePlanBarStages } from "./element-color.js";
 
 type Styles = Record<string, Record<string, unknown>>;
 type HeatCellsValue = ValueTypeOf<typeof Plan.Types.HeatCells>;
@@ -268,10 +269,11 @@ interface BarCellsProps {
 
 /**
  * Stacked vertical bar cells (#1983), each the shared bar (`shared/bars/stacked-bar.tsx`) — isolated in its own
- * component so only mounted bar rows subscribe to the canvas's legend hover highlight store.
+ * component so only mounted bar rows subscribe to the canvas's legend hover highlight store, and hear of a colouring: its
+ * parts step down one hue while one is on (east-workspace#2172).
  */
 function BarCells({ arm, ctx, element, cellBox, cellAttrs, clickCell, scale, w }: BarCellsProps) {
-    const stages = useMemo(() => resolveBarStages(arm), [arm]), run = useBarRun(stages);
+    const stages = useMemo(() => resolveBarStages(arm), [arm]), run = useBarRun(usePlanBarStages(stages));
     const format = getSomeorUndefined(arm.format);
     const declaredMax = getSomeorUndefined(arm.max);
     const warn = getSomeorUndefined(arm.warnAt);

@@ -623,8 +623,16 @@ export function buildComplete(rowType: StructType): ExprType<FunctionType<[Struc
     }) as unknown as ExprType<FunctionType<[StructType], OptionType<StructType>>>;
 }
 
-/** A group's draft → the group it stands for, `none` while its own fields or any line is incomplete. */
-function buildCompleteGroup(groupType: StructType, linesField: string, completeLine: ExprType<FunctionType<[StructType], OptionType<StructType>>>): ExprType<FunctionType<[StructType], OptionType<StructType>>> {
+/**
+ * A group's draft → the group it stands for, `none` while its own fields or any line is incomplete.
+ *
+ * @param groupType - The group's row type
+ * @param linesField - Its field holding the lines
+ * @param completeLine - A line's draft → its row, or `none` ({@link buildComplete} over the line type)
+ * @returns The draft → its group, or `none`
+ * @internal
+ */
+export function buildCompleteGroup(groupType: StructType, linesField: string, completeLine: ExprType<FunctionType<[StructType], OptionType<StructType>>>): ExprType<FunctionType<[StructType], OptionType<StructType>>> {
     const draftType = SheetDraftGroupTypeFor(groupType, linesField as never) as StructType;
     const lineType = sheetLinesOf(groupType, linesField).lineType;
     const fields = Object.entries(groupType.fields as Record<string, EastType>);

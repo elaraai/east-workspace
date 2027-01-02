@@ -35,6 +35,7 @@
 import { FloatType, OptionType, StringType, compareFor, equalFor, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import type { Flowchart } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, type Formatters, type TickFormatOpt } from "@elaraai/east-ui-components";
+import type { ItemColors } from "../shared/color/look.js";
 import { STRING_KEYS, kindKeysOf, type KeyedKind, type KindKeys } from "../shared/schedule/kind-keys.js";
 import type { FlowchartWords } from "./messages.js";
 
@@ -133,6 +134,8 @@ export interface ModelNode {
      * click. One the narrowing leaves out draws nowhere.
      */
     readonly inPlaceKeys: string[];
+    /** Its answers to the states' colourings, in their order (east-workspace#2172); `undefined` for a ghost, which no row colours. */
+    readonly colors: ItemColors | undefined;
     /** True for the derived "No state row" ghost. */
     readonly ghost: boolean;
     /** Whether the narrowing leaves it out, drawn faded (R6); a ghost is, when every transition naming it is. */
@@ -442,6 +445,7 @@ export function buildModel(rows: FlowchartRows, words: FlowchartWords): Flowchar
             order: getSomeorUndefined(state.roles.order),
             members: getSomeorUndefined(state.roles.members),
             inPlaceKeys: [],
+            colors: state.roles.colors,
             ghost: false,
             dimmed: state.dimmed,
         };
@@ -469,7 +473,7 @@ export function buildModel(rows: FlowchartRows, words: FlowchartWords): Flowchar
         const band = Math.min(Math.max(nearBand, 0), lanes.length - 1);
         const ghost: ModelNode = {
             key, label: words.m.noStateRow(), laneIndex: band, laneOrder: nextInBand(band), lane: undefined, order: undefined,
-            members: undefined, inPlaceKeys: [], ghost: true, dimmed,
+            members: undefined, inPlaceKeys: [], colors: undefined, ghost: true, dimmed,
         };
         nodes.push(ghost);
         nodesByKey.set(key, ghost);

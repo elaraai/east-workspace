@@ -243,6 +243,9 @@ const operations: Record<keyof typeof RecordSlicePrimitives, Operation> = {
     // The rows the source holds: on a scoped source, those its page's scope holds (#1621).
     total: c => c.total(),
     domain: (c, field) => c.domain(field as string),
+    // Over the rows the page holds, whatever is chosen: a field's ends and its first values, off the index that answers it.
+    ends: (c, field) => c.ends(field as string),
+    firstValues: (c, field, count) => c.firstValues(field as string, count as bigint),
     values: (c, field) => c.values(field as string),
     suggest: (c, field, text) => c.suggest(field as string, text as string),
     replaces: (c, field) => c.replaces(field as string),

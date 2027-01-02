@@ -12,8 +12,9 @@
  * every surface with the live camera and calls the painter behind the paint's
  * identity short-circuit (invariant 2); the minimap's paint, from the same
  * snapshot (#1393); the builder's reveal, heard through `RevealTell` for the
- * painted placeholders (#1398, invariant 30), and a pulse's breath (#1392,
- * invariant 22) — neither rendering the canvas. The painter is `paint.ts`, pure.
+ * painted placeholders (#1398, invariant 30), a pulse's breath (#1392,
+ * invariant 22), and the colours' legend holding one up (east-workspace#2172) —
+ * none rendering the canvas. The painter is `paint.ts`, pure.
  *
  * The snapshot reads every part's state and every part's behaviour reads the
  * snapshot: {@link usePaint} is made after the camera's, the selection's, the
@@ -29,12 +30,14 @@ import type { SchematicDensity } from "../area.js";
 import type { SchematicValue } from "../data.js";
 import type { SchematicDropMark } from "../drop.js";
 import type { SchematicNarrowedLook } from "../narrowing.js";
+import type { ColorBy } from "../../shared/color/use-color-by.js";
 import type { Viewport } from "./camera";
 import type { DrawnItem, DrawnZone, SchematicDrawn } from "./drawn";
+import { itemPaints, type ItemLooks, type ItemPaint, type PaintReading } from "./item-paints";
 import { paintMinimap } from "./minimap";
 import type { LodTier, WorldBox } from "./model";
-import { paintSchematic, type RGB, type SchematicPaintEffect, type SchematicPalette } from "./paint";
-import { readPalette, useThemeVersion } from "./theme";
+import { paintSchematic, paintsOthers, type RGB, type SchematicPaintEffect, type SchematicPalette } from "./paint";
+import { probeSignature, readPalette, useThemeVersion } from "./theme";
 import { entityTints, tintsOf, type SchematicTints } from "./tints";
 import type { Camera } from "./use-camera";
 import type { CanvasSelection } from "./use-canvas-selection";
@@ -126,6 +129,12 @@ export interface PaintProps {
     readonly matches: ReadonlySet<string>;
     /** The items wearing the conflicts' warn ring, by key: holding a conflict not yet chosen, or a row its fields' bounds don't hold (#1585). */
     readonly conflicted: ReadonlySet<string>;
+    /** What a colour's swatch takes of a card's head (`CARD_SWATCH_PX`): `0` while the cards draw none. */
+    readonly swatch: number;
+    /** Each item's look while Colour by is on (east-workspace#2172), and the colours they name; `undefined` with nothing on. */
+    readonly looks: ItemLooks | undefined;
+    /** Which of the legend's entries is held up; `undefined` with no colourings. */
+    readonly highlight: ColorBy["highlight"] | undefined;
     /** The camera (`use-camera.ts`). */
     readonly camera: Camera;
     /** What is selected, and the report's context the snapshot writes (`use-canvas-selection.ts`). */
@@ -211,6 +220,10 @@ export interface CanvasSnapshot {
     readonly palette: SchematicPalette | null;
     /** Each entity's colour, by its id, as the probe resolved it. */
     readonly tints: ReadonlyMap<string, RGB>;
+    /** What a colour's swatch takes of a card's head: `0` while the cards draw none. */
+    readonly swatch: number;
+    /** Each item's colour by Colour by, by its id, as the probe resolved it; `undefined` with nothing on. */
+    readonly colored: ReadonlyMap<string, ItemPaint> | undefined;
 }
 
 /** The paint path, as {@link usePaint} gives it. */
@@ -232,6 +245,8 @@ export interface Paint {
     readonly washLayerRef: RefObject<HTMLDivElement | null>;
     /** Every colour the drawing names, and each entity's: what the probe holds (`tints.ts`). */
     readonly tintIndex: SchematicTints;
+    /** What the probe draws by: the drawing's colours and its items' (`theme.tsx`). */
+    readonly signature: string;
     /** The theme bridge's probe's element (`theme.tsx`). */
     readonly probeRef: RefObject<HTMLDivElement | null>;
     /** What draws selected: the selection, or what a marquee in flight would select. */
@@ -251,14 +266,14 @@ export interface Paint {
 /**
  * The paint path (see the module docs).
  *
- * @param props - What the snapshot holds — the drawing and what it draws in view, the camera, what is selected, the
- *   gestures' state, the drop's mark, the narrowing's look and what stands in — and the minimap's
+ * @param props - What the snapshot holds — the drawing and what it draws in view, its items' colours, the camera, what is
+ *   selected, the gestures' state, the drop's mark, the narrowing's look and what stands in — and the minimap's
  * @returns The surfaces' refs, the probe's colours and its ref, what the cards draw selected, the snapshot's ref, the
  *   apply, what hears the reveal, and the minimap's paint's ref
  */
 export function usePaint({
     value, data, paintValue, visibleItems, tiers, centers, layerHiddenKeys, layerAlpha, connectDraftWorld, litShown, wasLink, dropMark, paintEffect, fitBox,
-    density, stale, retained, showMinimap, minimapBox, shownZones, minimapDensities, minimapItems, look, matches, conflicted, camera, canvasSelection, gestureState,
+    density, stale, retained, showMinimap, minimapBox, shownZones, minimapDensities, minimapItems, look, matches, conflicted, swatch, looks, highlight, camera, canvasSelection, gestureState,
 }: PaintProps): Paint {
     const { size, dpr, cameraRef, cameraSnapshot, fit, home, maxZoom } = camera;
     const { selection, zoneSelection, selected, selectedLink, commitCtx, commitCtxRef } = canvasSelection;
@@ -286,12 +301,17 @@ export function usePaint({
     // per colour; the commit-phase snapshot below reads it when the colours named
     // or the theme change, never in the render body.
     const tintIndex = useMemo(() => tintsOf(data), [data]);
+    const signature = probeSignature(tintIndex.signature, looks?.signature ?? "");
     const themeVersion = useThemeVersion();
     const probeRef = useRef<HTMLDivElement | null>(null);
     /** What the probe last read, and for which colours — by their signature — and which theme. */
-    const paletteRef = useRef<{ signature: string; theme: number; palette: SchematicPalette; tints: ReadonlyMap<string, RGB> } | null>(null);
+    const paletteRef = useRef<{
+        signature: string; theme: number; palette: SchematicPalette; tints: ReadonlyMap<string, RGB>; paints: ReadonlyMap<string, PaintReading>;
+    } | null>(null);
     /** Each entity's colour, and the colours and the drawing it was resolved for. */
     const entityTintsRef = useRef<{ byEntity: unknown; tints: unknown; byId: ReadonlyMap<string, RGB> } | null>(null);
+    /** Each item's colour by Colour by, and the looks and the colours it was resolved for. */
+    const itemPaintsRef = useRef<{ looks: ItemLooks; paints: unknown; byId: ReadonlyMap<string, ItemPaint> } | null>(null);
 
     // --- Single synchronized camera apply (Phase 2). ------------------------
     // While a marquee drag is in flight, the CANVAS previews the would-be
@@ -318,10 +338,11 @@ export function usePaint({
         density,
         // What stands in for a new narrowing (#1398): kept, its words painted in the third ink; retained, no gesture edits.
         stale, retained,
-        extent: value.extent,
+        extent: value.extent, swatch,
         minimap: showMinimap && minimapBox !== undefined ? { box: minimapBox, zones: shownZones, densities: minimapDensities, items: minimapItems } : undefined,
         palette: null as SchematicPalette | null,
         tints: NO_TINTS,
+        colored: undefined as ReadonlyMap<string, ItemPaint> | undefined,
     };
     const renderSnapRef = useRef(renderSnap);
     // The pulse's phase (0..1), moved by its ticker and read at paint time, with no render: the animation's own.
@@ -338,6 +359,7 @@ export function usePaint({
         lay: unknown; alp: unknown;
         dl: unknown; cf: number; slk: unknown; sle: boolean; dm: unknown; eff: unknown; phase: number;
         lit: string | undefined; was: string | undefined; cs: number; den: unknown; ph: boolean; st: boolean; cfl: ReadonlySet<string>;
+        col: unknown; ent: string | undefined;
     } | null>(null);
 
     // Apply the LIVE camera to ALL surfaces in one step: card-layer CSS vars +
@@ -380,6 +402,8 @@ export function usePaint({
         const cfPhase = cf !== null ? Math.min(1, (performance.now() - cf.t0) / 450) : -1;
         const cardSizes = cardSizesRef.current;
         const cardSizesVersion = cardSizesVersionRef.current;
+        // The legend's entry held up, while the items are coloured: read at paint time, as the reveal is.
+        const entry = snap.colored === undefined ? undefined : highlight?.get();
         const last = lastPaintRef.current;
         if (last !== null
             && last.zoom === cam.zoom && last.tx === cam.tx && last.ty === cam.ty
@@ -391,7 +415,8 @@ export function usePaint({
             && last.slk === snap.selectedLink && last.sle === snap.selectedLinkEditable && last.dm === snap.dropMark
             && last.eff === snap.paintEffect && last.phase === pulsePhaseRef.current
             && last.lit === snap.lit && last.was === snap.wasLink && last.cs === cardSizesVersion && last.den === snap.density
-            && last.ph === placeholdersRef.current && last.st === snap.stale && last.cfl === snap.conflicted) return;
+            && last.ph === placeholdersRef.current && last.st === snap.stale && last.cfl === snap.conflicted
+            && last.col === snap.colored && last.ent === entry) return;
         lastPaintRef.current = {
             zoom: cam.zoom, tx: cam.tx, ty: cam.ty, vis: snap.visibleItems, tiers: snap.tiers,
             sel: snap.renderSelected, zsel: snap.zoneSelection, pal, tints: snap.tints, w: sz.w, h: sz.h, dpr: dprLive, val: snap.value,
@@ -400,6 +425,7 @@ export function usePaint({
             slk: snap.selectedLink, sle: snap.selectedLinkEditable, dm: snap.dropMark,
             eff: snap.paintEffect, phase: pulsePhaseRef.current,
             lit: snap.lit, was: snap.wasLink, cs: cardSizesVersion, den: snap.density, ph: placeholdersRef.current, st: snap.stale, cfl: snap.conflicted,
+            col: snap.colored, ent: entry,
         };
         const bw = Math.round(sz.w * dprLive), bh = Math.round(sz.h * dprLive);
         if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
@@ -443,11 +469,20 @@ export function usePaint({
                 stale: snap.stale,
                 // The theme's colour tokens: a dot whose token names none draws, and is stacked by, its tone.
                 colours: THEME_COLOURS,
+                // The items' colours while Colour by is on, and the entry its legend holds up (east-workspace#2172).
+                ...(snap.colored !== undefined ? { colored: snap.colored } : {}),
+                ...(entry !== undefined ? { litEntry: entry } : {}),
             });
         } catch (err) {
             console.error("[Schematic] paint failed (frame skipped):", err);
         }
-    }, [cameraRef, connectFlashRef]);
+        // The colours' legend names Others while an element so marked is drawn (`shared/color/said.ts`): a marker is none,
+        // so the canvas wears the mark for those it paints. A card wears its own.
+        canvas.toggleAttribute("data-item-others", snap.colored !== undefined && paintsOthers(snap.visibleItems, snap.tiers, snap.colored, snap.paintEffect));
+    }, [cameraRef, connectFlashRef, highlight]);
+
+    // The colours' legend holding one up, or letting it go: painted, with no render of the canvas.
+    useEffect(() => highlight?.subscribe(applyCamera), [highlight, applyCamera]);
 
     // A card's size moving (#1403): the map is written in place, so its version moves for the short-circuit, then the apply.
     const applyCardSizes = useCallback(() => {
@@ -500,9 +535,9 @@ export function usePaint({
     useLayoutEffect(() => {
         const probe = probeRef.current;
         let read = paletteRef.current;
-        if (probe !== null && (read === null || read.signature !== tintIndex.signature || read.theme !== themeVersion)) {
+        if (probe !== null && (read === null || read.signature !== signature || read.theme !== themeVersion)) {
             const reading = readPalette(probe);
-            read = { signature: tintIndex.signature, theme: themeVersion, palette: reading.palette, tints: reading.tints };
+            read = { signature, theme: themeVersion, palette: reading.palette, tints: reading.tints, paints: reading.paints };
             paletteRef.current = read;
         }
         let resolved = entityTintsRef.current;
@@ -510,7 +545,12 @@ export function usePaint({
             resolved = { byEntity: tintIndex.byEntity, tints: read.tints, byId: entityTints(tintIndex.byEntity, read.tints) };
             entityTintsRef.current = resolved;
         }
-        renderSnapRef.current = { ...renderSnap, palette: read?.palette ?? null, tints: resolved?.byId ?? NO_TINTS };
+        // The items' colours, by Colour by: resolved again as the looks move, or the colours the probe read.
+        let painted = itemPaintsRef.current;
+        if (looks === undefined || read === null) painted = null;
+        else if (painted === null || painted.looks !== looks || painted.paints !== read.paints) painted = { looks, paints: read.paints, byId: itemPaints(looks, read.paints) };
+        itemPaintsRef.current = painted;
+        renderSnapRef.current = { ...renderSnap, palette: read?.palette ?? null, tints: resolved?.byId ?? NO_TINTS, colored: painted?.byId };
         commitCtxRef.current = commitCtx;
         applyCamera();
         applyMinimap();
@@ -549,7 +589,7 @@ export function usePaint({
     // because EVERY commit re-snapshots then applies, and the identity
     // short-circuit makes the no-change case free.)
     return {
-        drawRef, cardSizesRef, applyCardSizes, cardLayerRef, gridRef, washLayerRef, tintIndex, probeRef, renderSelected, renderSnapRef, applyCamera, onReveal,
+        drawRef, cardSizesRef, applyCardSizes, cardLayerRef, gridRef, washLayerRef, tintIndex, signature, probeRef, renderSelected, renderSnapRef, applyCamera, onReveal,
         placeholdersRef, minimapPaintRef,
     };
 }

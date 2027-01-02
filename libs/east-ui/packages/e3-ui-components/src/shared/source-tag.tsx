@@ -11,7 +11,9 @@
  * It is the source's own name, or the label or the icon the page binds the
  * record with (`Record.bind(record, { sources })`). It is drawn trimmed to the
  * room its row has, so hovering it says why the row takes no edit, which names
- * the source whole. Its look and its sizes are the `sourceTag` recipe's.
+ * the source whole. Its look and its sizes are the `sourceTag` recipe's: each
+ * has a fill of its own, `bare` too, so on an item Colour by fills it keeps its
+ * own ink (`data-item-ground`).
  *
  * @packageDocumentation
  */
@@ -51,10 +53,10 @@ function Tag({ origin: { record, source }, says, size }: { origin: RowOrigin; sa
     const slot = useSlotClass();
     const tag = defaultRecordRuntime.sourceTagOf(record, source);
     return tag?.type === "icon" ? (
-        <span className={slot(styles["root"])} data-slot="sourceTag" data-source={source} data-icon="" role="img" aria-label={source} title={says}>
+        <span className={slot(styles["root"])} data-slot="sourceTag" data-item-ground="" data-source={source} data-icon="" role="img" aria-label={source} title={says}>
             <FontAwesomeIcon icon={[tag.value.prefix as IconPrefix, tag.value.name as IconName]} aria-hidden />
         </span>
     ) : (
-        <span className={slot(styles["root"])} data-slot="sourceTag" data-source={source} title={says}>{tag?.value ?? source}</span>
+        <span className={slot(styles["root"])} data-slot="sourceTag" data-item-ground="" data-source={source} title={says}>{tag?.value ?? source}</span>
     );
 }

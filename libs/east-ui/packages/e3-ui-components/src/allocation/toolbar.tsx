@@ -7,7 +7,8 @@
  * The board's one toolbar (§7, A1): the date, the layout, the day's status,
  * the narrowing's one rail over its bookings, its lanes, its resources and its
  * requests, and each one's count, in both layouts (#1336, #1339) — the bookings'
- * day the board's own navigation, never a chip of the rail (#1372) — the
+ * day the board's own navigation, never a chip of the rail (#1372) — Colour by
+ * straight after it (east-workspace#2172), the
  * issues chip, Search Records over the bookings' keys (#1398), worded so — its box the first
  * thing the row folds, to its icon (ruled 25 Oct 2026) — the shared history
  * and Publish — each folding by its rank, the history last of the ladder, and
@@ -119,6 +120,8 @@ interface ToolbarArgs {
      * board's own navigation.
      */
     rail: { readonly nouns: Readonly<Record<string, string>>; readonly kinds: readonly string[] };
+    /** Colour by's control; `undefined` for an app that lists no colourings. */
+    colorBy: ToolbarItem | undefined;
     /** What Search Records searches, in the plural, in running text. */
     searches: string;
     value: AllocationValue;
@@ -263,20 +266,22 @@ export function useAllocationToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarIt
     const marker = (date: Date) => { const held = args.picker.get(date); return <PickerDot styles={styles} mark={held === undefined ? "empty" : held.type === "other" ? "draft" : held.type} />; };
     const weekly = byWeek(value);
     const legend = <PickerLegend styles={styles} scope="allocation" />;
-    const navigation = (compact = false, combined = false, withEye = false) => <TimeNavigator scope="allocation" date={view.date} period={period}
-        sunday={value.settings.weekStart.type === "sunday"} onChange={args.setDate} compact={compact} label={combined ? "View" : "Choose plan day"}
+    const navigation = (form: { shortLabel?: boolean; compact?: boolean } = {}, combined = false, withEye = false) => <TimeNavigator scope="allocation" date={view.date} period={period}
+        sunday={value.settings.weekStart.type === "sunday"} onChange={args.setDate} {...form} label={combined ? "View" : "Choose plan day"}
         initialPanel="day" onWeeks={args.onPickerWeeks} legend={legend} dayMarker={marker} {...(weekly ? { weekMarker: marker } : {})}
         controls={combined ? controls(withEye) : undefined} />;
     return [
         ...rail,
+        args.colorBy,
         // With neither switch, nothing folds into the View, so no View to fold to.
         switches && { key: "allocation.layout", side: "start", rank: HOST_RANK + 1, bundle: "allocation.view", forms: [layoutSeg("layout"), null] },
         picksPeriod && { key: "allocation.period", side: "start", rank: HOST_RANK + 1, bundle: "allocation.view", forms: [periodSeg("period"), null] },
         (switches || picksPeriod) && { key: "allocation.view", side: "start", rank: [HOST_RANK + 1, HOST_RANK + 6], bundle: ["allocation.view", "allocation.controls"], forms: [null, menu, null] },
-        // The day's navigation: compact, then the View holding the date and the controls; and, with an eye, at the row's
-        // floor the View holding its entry too, in the step that takes the eye from the row (a rung of the floor).
-        { key: "allocation.navigation", side: "start", rank: [HOST_RANK + 4, HOST_RANK + 6, OPTIMISE_RANK], bundle: [undefined, "allocation.controls", EYE_INTO_VIEW],
-            forms: [navigation(), navigation(true), navigation(true, true), ...(eye === undefined ? [] : [navigation(true, true, true)])] },
+        // The day's navigation: its date short between its steps, then without them, as the Plan's folds; then the View holding
+        // the date and the controls; and, with an eye, at the row's floor the View holding its entry too, in the step that takes
+        // the eye from the row (a rung of the floor).
+        { key: "allocation.navigation", side: "start", rank: [HOST_RANK + 4, HOST_RANK + 5, HOST_RANK + 6, OPTIMISE_RANK], bundle: [undefined, undefined, "allocation.controls", EYE_INTO_VIEW],
+            forms: [navigation(), navigation({ shortLabel: true }), navigation({ compact: true }), navigation({ compact: true }, true), ...(eye === undefined ? [] : [navigation({ compact: true }, true, true)])] },
         // Its icon, then — in the narrowest frame — into the View's popover with the controls (A1): a chip that cannot fold would run the row
         // past its end at 294px.
         focused && { key: "allocation.focus", side: "start", rank: [HOST_RANK + 2, HOST_RANK + 6], bundle: [undefined, "allocation.controls"],

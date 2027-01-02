@@ -15,8 +15,9 @@
  *
  * - **the toolbar** — the title and the count of the record's rows, the day
  *   picker where the Record reads its cells at a day and the page gives it
- *   `onDayChange` (east-workspace#1844), the rail over the record's slice, the
- *   status line, the cases offered to the ticked rows where the Record has an
+ *   `onDayChange` (east-workspace#1844), the rail over the record's slice,
+ *   Colour by where the page lists ways to colour its rows
+ *   (east-workspace#2172), the status line, the cases offered to the ticked rows where the Record has an
  *   action column (east-workspace#1915, B5), Add and Delete, and the history
  *   bar (`toolbar.tsx`, FR2–FR7); the status line says the last gesture's
  *   words, a step of the history's, how many rows are ticked — and how many of
@@ -63,7 +64,8 @@
  *   title's field, as Add and Duplicate do — and the history bar's Issues and
  *   an issue's line, in the field the issue names — its open tab kept per
  *   viewer;
- * - **the footer** — the rows shown of the record's, the record's last save,
+ * - **the footer** — under the legend of the colours its rows are drawn in,
+ *   while Colour by is on — the rows shown of the record's, the record's last save,
  *   the stale note and the legend (`footer.tsx`, FT1, FT2); and, beside a day
  *   picker, while drafts stand at days it does not show, how many and where,
  *   with a way to the earliest that moves the picker and nothing else; and,
@@ -161,17 +163,17 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type RefObject } from "react";
 import { Box, useRecipe, useToken, type SystemStyleObject } from "@chakra-ui/react";
-import { SortedSet, StringType, compareFor, equivalentFor, fromEastTypeValue, type ValueTypeOf } from "@elaraai/east";
+import { SortedSet, StringType, compareFor, equalFor, equivalentFor, fromEastTypeValue, type ValueTypeOf } from "@elaraai/east";
 import { RecordComponent, RecordPayloadType, type sheetKeys } from "@elaraai/e3-ui/internal";
 import {
     BannerView, BuilderFrame, NARROW_FRAME, SessionBanners, getSomeorUndefined, historyShortcut, implementUIComponent, takeKey, typedInto, useContainerWidth,
-    useFormatters, usePersistedState, type BuilderFramePanes, type EditIssue, type HistoryAction,
+    useDataStable, useFormatters, usePersistedState, type BuilderFramePanes, type EditIssue, type HistoryAction,
 } from "@elaraai/east-ui-components";
 import {
     FOLD_WIDTH, HELD_MIN_SCROLL, LoadingReveal, keptRead, useDensity, useSlotStyles, type LoadingLineValue, type SlotStyles,
 } from "@elaraai/east-ui-components/internal";
 import {
-    SheetGrid, SheetProvider, useSheetEntries, useSheetFooter, useSheetHistory, useSheetInspect, useSheetLoading, useSheetToolbarParts, useSheetToolbarRef,
+    SheetGrid, SheetProvider, useSheetEntries, useSheetFooter, useSheetHistory, useSheetInspect, useSheetLegend, useSheetLoading, useSheetToolbarParts, useSheetToolbarRef,
     type SheetEntryHold, type SheetHost,
 } from "../sheet/index.js";
 import { actionColumnOf, type ActionCase } from "../sheet/actions/model.js";
@@ -210,6 +212,8 @@ type RecordKeys = ReturnType<typeof sheetKeys>;
 
 /** The payload's equivalence: its data, and its functions by their IR and what they capture. */
 const payloadEquivalent = equivalentFor(RecordPayloadType);
+/** Whether two payloads start with one colouring. */
+const sameChoice = equalFor(RecordPayloadType.fields.initialColor);
 
 /** The select column's width, px (SL1): 20 in, the 14 box, 12 out. */
 const SELECT_PX = 46;
@@ -485,6 +489,7 @@ export const EastChakraRecord = memo(function EastChakraRecord({ value, storageK
     const railExtras = useMemo(() => (hiddenCount === 0 ? undefined : [columnsHiddenExtra(hiddenCount, words.number(hiddenCount), onShowAll, openColumns)]),
         [hiddenCount, words, onShowAll, openColumns]);
     const rowKeys = useSheetKeys(value.sheet.editing);
+    const initialColor = useDataStable(value.initialColor, sameChoice);
     const host = useMemo((): SheetHost => ({
         grid: {
             rowPx, leadPx: tickable ? SELECT_PX : 0, leadRun: "check", runStyles: styles, Row: RecordRow, Header: RecordHeader, Empty: RecordEmpty,
@@ -517,8 +522,11 @@ export const EastChakraRecord = memo(function EastChakraRecord({ value, storageK
         columnWords,
         // The columns held at the grid's ends as the rest scroll between them.
         held: holdsOf,
+        // The colouring its rows start in, and whether its colours are the app's alone (east-workspace#2172).
+        initialColor,
+        colorReadOnly: value.colorReadOnly,
     }), [rowPx, tickable, phone, styles, inspector, onOpen, onHistory, cellEditor, forms, value.autosave, draftDays, hidden, railExtras, folds, foldable, showColumns,
-        showDay, columnWords, holdsOf, rowKeys]);
+        showDay, columnWords, holdsOf, initialColor, value.colorReadOnly, rowKeys]);
     const noun = useMemo((): RecordNoun => getSomeorUndefined(value.noun) ?? rm.rowNoun(), [value.noun]);
     const title = getSomeorUndefined(value.title);
     // A button cell's control (east-workspace#1915, B4-4): the design system's ghost button at `xs` — an icon alone's, the
@@ -587,6 +595,7 @@ function RecordFrame({ value, keys, styles, frameRef, panesRef, tab, onTab, onOp
     const toolbarRef = useSheetToolbarRef();
     const entries = useSheetEntries();
     const footer = useSheetFooter();
+    const colorLegend = useSheetLegend();
     const loading = useSheetLoading();
     const { session, onAction } = useSheetHistory();
     const inspect = useSheetInspect();
@@ -798,9 +807,10 @@ function RecordFrame({ value, keys, styles, frameRef, panesRef, tab, onTab, onOp
                     start={start}
                     end={end}
                     minMain={MIN_MAIN_PX}
-                    footer={<RecordFooter styles={styles} count={count} saved={saved} stale={stale} recordSlice={rowsPart} legend={legend} live={statusLine.text}
+                    // The colours' legend stands over the footer, whose own says the cells' tones (east-workspace#2172).
+                    footer={<>{colorLegend}<RecordFooter styles={styles} count={count} saved={saved} stale={stale} recordSlice={rowsPart} legend={legend} live={statusLine.text}
                         refused={statusLine.refused} band={statusCut} loading={footer.loading} noun={footer.noun} onRetry={footer.onRetry} drafts={draftsLine}
-                        cantAct={cantActLine} />}
+                        cantAct={cantActLine} /></>}
                     loading={loading.cold}
                     busy={loading.busy}
                     loadingPitch={loading.pitch}

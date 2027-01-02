@@ -25,7 +25,8 @@ shared x-axis with `<AlignedStack>`.
 - **Series 1 is always `--brand-d`** (line width 1.5–2).
 - Comparison/scenario series take accent hues in fixed order:
   **teal → purple → blue → orange** (`--teal-500`, `--purple-500`,
-  `--blue-500`, `--orange-500`). Accents appear ONLY inside chart marks.
+  `--blue-500`, `--orange-500`). Outside chart marks they appear only as a
+  builder's item colours, in an order of their own (`component-rules.md` §1).
 - Positive/negative encodes as `--pos`/`--neg` (driver bars included).
 - Observed/actual reference series: `--ink-3` solid 1.5px. "Do nothing"
   baselines: `--ink-4` dashed 1.5px with a mono end label.
@@ -46,14 +47,16 @@ inside a chart are 6%.
 ## Sequential ramp — `--heat-1` … `--heat-5`
 
 The one ramp for the magnitude of one measure: heat cells (`<Matrix>`,
-`<Calendar>`) and map areas and hexes. `--brand-d` mixed into `--paper` at
+`<Calendar>`), map areas and hexes, and the items a builder colours by a
+number. `--brand-d` mixed into `--paper` at
 12 / 32 / 56%, then `--brand-d`, then `--brand-dd`, declared per theme.
 Five equal-width steps; the top step is closed with `≥` and values above
 the domain clamp to it; zero is a value (step 1); no data is `--paper`
 ("no data" in a cell, the lattice alone on a map). Value text `--ink` on
 steps 1–3, `--paper` on 4–5. Good / at-risk / bad against a threshold is
 not a magnitude — it takes the valence washes. Never on chrome, never for
-categories (those take the series order). A map hex on the ramp is filled
+categories (those take the series order, or on a builder's items the item
+order). A map hex on the ramp is filled
 with no stroke; the lattice gutter separates it from its neighbours.
 
 ## Canonical chart shapes

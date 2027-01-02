@@ -91,6 +91,7 @@ import {
     RecordSliceConfigType, resolveRowSource, type RecordSliceAffordance, type RecordSlicesChromeOptions,
 } from "@elaraai/east-ui/internal";
 import { FuncBindingType } from "../bind/func.js";
+import { initialColorOf } from "../color/resolve.js";
 import type { OptimiseHandle } from "../utils/optimise.js";
 import { PlanEventKindType, ScheduleCandidateType } from "../schedule/types.js";
 import { PlanCanConnectType, PlanCanDropType } from "./candidate.js";
@@ -240,6 +241,9 @@ export const PlanVocabularyType = StructType({
  *   app's record, drawn beside the canvas's own links (`plan.links`), made with the Connect tool and shown in the inspector
  * @property canConnect - The connect veto (#1541, U10): the link a Connect would draw to its refusal's message; `none`,
  *   every pair a link kind's ends take is drawn
+ * @property initialColor - The colouring of its event kinds' `colorings` it starts with, by its name (east-workspace#2172);
+ *   `none`, none of them
+ * @property colorReadOnly - Whether its colours are the app's alone: a person picks what to colour by, and changes none of them (east-workspace#2172)
  * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Plan's
  *   own alone
  */
@@ -257,6 +261,8 @@ export const PlanPayloadType = StructType({
     narrowed: DictType(StringType, RowSourceType(ArrayType(StringType))),
     linkKinds: ArrayType(PlanLinkKindType),
     canConnect: OptionType(PlanCanConnectType),
+    initialColor: OptionType(StringType),
+    colorReadOnly: BooleanType,
     toolbarItems: ToolbarItemsType,
 });
 
@@ -472,6 +478,16 @@ export interface PlanProps<K extends PlanAxisKindLiteral = PlanAxisKindLiteral, 
      * `drafts` is refused as the page is evaluated, naming the record.
      */
     optimise?: OptimiseHandle;
+    /**
+     * The colouring its Colour by control starts with, by its name in an event kind's `color`. Left out, its events are
+     * drawn with none until a person picks one; a person's own pick, once made, stands over it.
+     */
+    initialColor?: string;
+    /**
+     * Whether its colours are the app's alone; off by default. On, a person still picks what to colour by, and changes no
+     * colour and no end: the menu lists the colourings and opens nothing under them, and what they changed before is not used.
+     */
+    colorReadOnly?: SubtypeExprOrValue<BooleanType>;
     /**
      * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
      * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
@@ -761,7 +777,8 @@ function checkedRowsRange(config: ExprType<RecordSliceConfigType>): ExprType<Nul
  *   its day index (`window`) — naming the series and summary indexes to declare over the kind's own fields (#1039,
  *   #1541); a key the Plan gives its event rows that another series has; a `slice` that is not
  *   `{ slice: Slice.bindRecords(…) }` — `Slice.bind`, a single `Slice.bindRecord`, the bare handle — or names a source
- *   nothing names, `data` beside its `rows` source, and a kind's own `slice` or `filter` (#1344); an axis stating no
+ *   nothing names, `data` beside its `rows` source, and a kind's own `slice` or `filter` (#1344); two event kinds' colourings
+ *   of one name that cannot be one, or an `initialColor` naming none of them (east-workspace#2172); an axis stating no
  *   window beside a slice whose every source is the `rows` source, which holds none; a templates list written in the
  *   code or naming no source of the slice (#1340); `toolbarItems` that is no list of declared items, or two of them
  *   under one key (east-workspace#1844); and everything the canvas refuses ({@link createPlanRoot}). An axis
@@ -775,7 +792,7 @@ function checkedRowsRange(config: ExprType<RecordSliceConfigType>): ExprType<Nul
  * @internal
  */
 export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
-    const { events, rows, date, autosave, searchRecords, canDrop, canConnect, optimise, library, inspector, vocabulary, slice, record, onPatch, ready, links: linksProp, toolbarItems, ...canvas } = props as PlanAnyProps;
+    const { events, rows, date, autosave, searchRecords, canDrop, canConnect, optimise, library, inspector, vocabulary, slice, record, onPatch, ready, links: linksProp, initialColor, colorReadOnly = false, toolbarItems, ...canvas } = props as PlanAnyProps;
     const words = planVocabulary(vocabulary);
     // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
     const appItems = toolbarItemsOf("Plan", toolbarItems);
@@ -809,6 +826,8 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
         scheduleEventKindsCheck(events, "Plan");
         scheduleTitled(events, "Plan");
     }
+    // The colouring it starts with is one its event kinds list, and a name two of them share is one line in the menu.
+    const startsWith = initialColorOf("Plan", eventKinds.map(([slot, { color }]) => ({ slot, color })), initialColor);
     // The series the event kinds land on (#1541, U1): each resources series and kinds case in `series`, known as the
     // Plan is built.
     const landings = events === undefined ? [] : eventLandings(canvas.series, eventKinds);
@@ -985,16 +1004,16 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
             // A link joins two events: a Plan of no event kinds has no link kind, and no veto of one.
             return East.value({
                 plan, landings: onWire, events: [], seam: none, paged, optimise: optimiser, settings, library: tabs, inspector: inspected, vocabulary: words, narrowed,
-                linkKinds: [], canConnect: none, toolbarItems: appItems,
+                linkKinds: [], canConnect: none, initialColor: startsWith, colorReadOnly, toolbarItems: appItems,
             } as never, PlanPayloadType);
         }
         // The payload is assembled in one function, so each kind is built once: the seam made inside it captures the very
         // array of event kinds the payload holds (#1192).
         const assemble = East.function(
             [PlanRootType, ArrayType(PlanEventKindType), OptionType(FuncBindingType), PlanSettingsType, ArrayType(PlanLibraryTabType), NarrowedType,
-                ArrayType(PlanLinkKindType), ToolbarItemsType],
+                ArrayType(PlanLinkKindType), ToolbarItemsType, BooleanType],
             PlanPayloadType,
-            (_$, root, built, optimiseFn, chosen, listed, keys, linked, items) => East.value({
+            (_$, root, built, optimiseFn, chosen, listed, keys, linked, items, locked) => East.value({
                 plan: root,
                 landings: onWire,
                 events: built,
@@ -1009,6 +1028,8 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
                 narrowed: keys,
                 linkKinds: linked,
                 canConnect: connectVeto === undefined ? none : some(connectVeto),
+                initialColor: startsWith,
+                colorReadOnly: locked,
                 toolbarItems: items,
             } as never, PlanPayloadType),
         );
@@ -1025,6 +1046,7 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
             // Each link kind, under its slot, in the order `links` lists them (#1541, U10).
             given.kinds.map(([slot, kind]) => kind.build(slot)),
             appItems,
+            colorReadOnly,
         );
     }) as ExprType<PlanPayloadType>;
 }

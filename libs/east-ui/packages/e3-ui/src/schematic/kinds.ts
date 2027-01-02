@@ -68,11 +68,14 @@
  */
 
 import {
-    ArrayType, BlobType, DictType, East, FloatType, OptionType, SetType, StringType, StructType,
+    ArrayType, BlobType, DictType, East, Expr, FloatType, OptionType, SetType, StringType, StructType,
     defaultValue, isImmutableType, isTypeEqual, none, some, toEastTypeValue, variant,
     type EastType, type ExprType, type FunctionType, type ImmutableType, type SubtypeExprOrValue, type VariantType,
 } from "@elaraai/east";
-import type { FieldHints } from "@elaraai/east-ui/internal";
+import { ColorSchemeType, type FieldHints } from "@elaraai/east-ui/internal";
+import type { Coloring } from "../color/helpers.js";
+import { coloringsOf, type ColoringList } from "../color/resolve.js";
+import { ItemColorsType } from "../color/types.js";
 import type { ScheduleStatusCasesOf, ScheduleStatusField } from "../schedule/events.js";
 import {
     fieldOf, keyFieldRef, keyFieldRole, keyFieldSlots,
@@ -81,7 +84,7 @@ import {
 import { scheduleNewValues, type ScheduleNewValues } from "../schedule/values.js";
 import { checkEntries, optionOf, typeText } from "../schedule/window.js";
 import {
-    accessorRole, called, checkMadeKeys, fieldTypeOf, keyBuilderOf, kindBinding, kindLockEval, kindSourceRows, kindWholeRows, linkEndFields, linkEndsWriter, readOf, recordSide,
+    accessorRole, called, checkMadeKeys, colorsEvalOf, fieldTypeOf, keyBuilderOf, kindBinding, kindLockEval, kindSourceRows, kindWholeRows, linkEndFields, linkEndsWriter, readOf, recordSide,
     roleField, rowWith, rowsReadOf,
     storedRows, valuesTypeOf,
     type KindAccessor as Accessor, type KindBinding, type KindKeyBuilder, type KindLockedAccessor, type KindRowInspector as RowInspector, type KindRowKeys, type RecordSide,
@@ -517,8 +520,17 @@ export interface SchematicItemsConfig<R extends StructType, X extends string, Y 
     status?: SchematicStatusConfig<R, SF>;
     /** An override of its status colour. */
     tone?: Accessor<R, OptionType<typeof SchematicToneType>, K>;
-    /** An override of its status colour: a theme colour token (`status.warn`, `heat.3`). */
-    color?: Accessor<R, OptionType<StringType>, K>;
+    /**
+     * Its colours: one of two things, and a kind gives one or the other.
+     *
+     * A function is an item's own colour, over its status's: a theme colour token (`status.warn`, `heat.3`), of its row and
+     * its key. It says nothing of what the colour means, so its kind is offered no way to colour by.
+     *
+     * An object is the ways the Schematic's Colour by control may colour the items, by name (`Color.category`,
+     * `Color.range`, `Color.when`), in this order (east-workspace#2172): a person picks one, its legend says what each colour means, and
+     * with one on, an item running warm or hot keeps its alarm as its edge.
+     */
+    color?: Accessor<R, OptionType<StringType>, K> | { readonly [name: string]: Coloring<NoInfer<R>> };
     /** Its footprint's stroke. */
     weight?: Accessor<R, OptionType<FloatType>, K>;
     /** Its footprint's fill. */
@@ -542,6 +554,11 @@ export interface SchematicItemsConfig<R extends StructType, X extends string, Y 
     fields?: FieldHints<R["fields"]>;
     /** Its own Details in the inspector, in place of its form. */
     inspector?: RowInspector<R>;
+}
+
+/** Whether an item kind's `color` is the ways its items may be coloured, by name, rather than a function of the row. */
+function isColoringList(color: unknown): color is NonNullable<ColoringList> {
+    return typeof color === "object" && color !== null && !(color instanceof Expr);
 }
 
 /** A kind, declared: what the Schematic's `items`, `zones`, `links` or `nets` take, by slot. */
@@ -576,6 +593,8 @@ interface KindDeclaration<D extends string, W extends EastType> {
 export interface SchematicItems extends KindDeclaration<"items", typeof SchematicItemKindType> {
     /** Whether its `x` and `y` are Options: its rows with no position are its backlog. */
     readonly backlog: boolean;
+    /** The ways its items may be coloured, by name; `undefined` for a kind that lists none, or whose `color` is a function. */
+    readonly color: ColoringList;
 }
 
 /**
@@ -591,14 +610,16 @@ export interface SchematicItems extends KindDeclaration<"items", typeof Schemati
  * @param config - Its name and icon, the fields its roles are, its accessors, and its details, templates, form, Details and check
  * @returns The kind, for the Schematic's `items`, by slot
  * @throws {Error} Naming the role or the binding (SC1, SC33, SC35): a role naming a field the row lacks, or one of another
- *   type; `x` and `y` of different types; an accessor returning another type; a `footprint` naming a field rather than
+ *   type; `x` and `y` of different types; an accessor returning another type; a `color` that is neither an accessor nor
+ *   the ways its items may be coloured, by name; a `footprint` naming a field rather than
  *   an accessor building the shape (D35), or without `width` and `height`; a status, a meter, a metric or a second line
  *   given both here and by its details; details keyed by another type than the kind, naming both; templates written in
  *   the code, or giving other fields than every field but `x` and `y`; a `rowKey` building another type than the kind's
  *   key, naming both, or reading the field `keyField` names; a `newKey` that is no East function from a Set of the kind's
  *   keys to one, or one beside `rowKey`; a
  *   `keyField` that is no field of the row of the kind's key type, or that a role writes; and a record that is no
- *   binding of a record of structs, a `Record.bind` without its patch door, or `entries` beside a read-only binding
+ *   binding of a record of structs, a `Record.bind` without its patch door, or `entries` beside a read-only binding.
+ *   Its colourings' refusals are made as the Schematic is built, which knows how it reads the kind (`coloringsOf`)
  */
 export function schematicItems<R extends StructType, X extends SchematicPlaceField<R>, Y extends SchematicPlaceField<R>, SF extends ScheduleStatusField<R> = never,
     K extends EastType = StringType>(record: SchematicRecord<R, K>, config: SchematicItemsConfig<R, X, Y, SF, K>): SchematicItems {
@@ -643,7 +664,13 @@ export function schematicItems<R extends StructType, X extends SchematicPlaceFie
     const metricOf = accessorRole(bound.keyType, rowType, where, "metric", OptionType(StringType), "an Option of a String", config.metric);
     const meterOf = accessorRole(bound.keyType, rowType, where, "meter", SchematicMeterType, "a Schematic.Types.Meter, { value, max }", config.meter);
     const toneOf = accessorRole(bound.keyType, rowType, where, "tone", OptionType(SchematicToneType), "an Option of a Schematic.Types.Tone", config.tone);
-    const colorOf = accessorRole(bound.keyType, rowType, where, "color", OptionType(StringType), "an Option of a String, a theme colour token", config.color);
+    // Its colour's two forms: a function of the row, an item's own, or the ways the items may be coloured, by name.
+    if (config.color !== undefined && typeof config.color !== "function" && !isColoringList(config.color)) {
+        throw new Error(`${where}: \`color\` is an accessor giving an item's own colour, (row, key) => an Option of a String, a theme colour token, ` +
+            "or the ways its items may be coloured, by name: { owner: Color.category(RowType, \"owner\") }");
+    }
+    const color = isColoringList(config.color) ? config.color : undefined;
+    const colorOf = accessorRole(bound.keyType, rowType, where, "color", OptionType(StringType), "an Option of a String, a theme colour token", color === undefined ? config.color : undefined);
     const weightOf = accessorRole(bound.keyType, rowType, where, "weight", OptionType(FloatType), "an Option of a Float", config.weight);
     const fillOf = accessorRole(bound.keyType, rowType, where, "fillOpacity", OptionType(FloatType), "an Option of a Float", config.fillOpacity);
     const details = detailsOf(config.details, CARD_ROLES.filter((r) => (config as unknown as Record<string, unknown>)[r] !== undefined), where, bound.keyType);
@@ -656,9 +683,9 @@ export function schematicItems<R extends StructType, X extends SchematicPlaceFie
     // A new item's key, built from its row (#1549).
     const keyBuilt = keyBuilderOf(bound.keyType, rowType, where, "an item", config.rowKey, config.keyField);
 
-    // One item's roles, from its row and its key.
+    // One item's roles, from its row and its key — and its answer to each way its kind may be coloured.
     const lockEval = kindLockEval(bound, where, config.locked);
-    const rolesOf = East.function([rowType, bound.keyType], SchematicItemType, ($, row, key) => {
+    const rolesWith = (colorsEval: ReturnType<typeof colorsEvalOf>) => East.function([rowType, bound.keyType], SchematicItemType, ($, row, key) => {
         const PointOption = OptionType(SchematicPointType);
         let position: unknown;
         if (backlog) {
@@ -693,6 +720,7 @@ export function schematicItems<R extends StructType, X extends SchematicPlaceFie
             weight: called($, weightOf, row, key, (w) => w, none),
             fillOpacity: called($, fillOf, row, key, (f) => f, none),
             locked: called($, lockEval, row, key, (l) => l, none),
+            colors: colorsEval === undefined ? East.value([], ItemColorsType) : $.const(colorsEval)(row as never),
         } as never, SchematicItemType);
     }) as unknown as ExprType<FunctionType<[EastType, EastType], EastType>>;
 
@@ -729,10 +757,27 @@ export function schematicItems<R extends StructType, X extends SchematicPlaceFie
         keyType: bound.keyType,
         name: config.name,
         backlog,
+        color,
         hasTemplates: templates !== undefined,
         templatesSource: templates?.source,
-        build(slot, part, every = false) {
+        build: (slot, part, every = false) => Expr.block(($) => {
             const { rows, byKey } = readsOf(bound, entries, slot, part, where, every);
+            // The ways its items may be coloured, and an item's answer to each. What a record read whole holds of a field is
+            // every row's: read once, for a colouring that needs it.
+            let held: ExprType<DictType<EastType, EastType>> | undefined;
+            const colored = coloringsOf(color, {
+                builder: "Schematic", rowType, part,
+                whole: part !== undefined ? undefined
+                    : () => (held ??= $.const((bound.handle as unknown as { read: () => ExprType<DictType<EastType, EastType>> }).read())),
+                status: status === undefined ? undefined : {
+                    field: status.field,
+                    cases: status.cases.map((c) => {
+                        const look = fieldOf(status.table, c) as unknown as ExprType<typeof SchematicStatusType>;
+                        return { case: c, label: look.label, tone: East.value(look.tone, ColorSchemeType) };
+                    }),
+                },
+            });
+            const rolesOf = rolesWith(colorsEvalOf(rowType, colored.of));
             // Its form over the fields no role writes, and over its centre and its box, as an Allocation's over its quantity:
             // a hint on one holds it to its bounds as a form field's does, and Details leaves them out of the form (#1585).
             const side = recordSide(bound, entries, byKey, config, [labelField, layerField, status?.field], where);
@@ -744,6 +789,7 @@ export function schematicItems<R extends StructType, X extends SchematicPlaceFie
                 details: details === undefined ? none : some(details.build(slot, part !== undefined)),
                 backlog,
                 status: status === undefined ? [] : status.cases.map((c) => ({ case: c, status: fieldOf(status.table, c) })),
+                colorings: colored.colorings,
                 rows: storedRows(rows, bound.keyType, rolesOf, SchematicItemEntryType),
                 rowsOf: rowsReadOf(bound.keyType, rowType, rolesOf, SchematicItemEntryType),
                 // The paged read the kind's rows are read by key through: a reader asks the far ends of the links and nets
@@ -763,7 +809,7 @@ export function schematicItems<R extends StructType, X extends SchematicPlaceFie
                 // Its record's key type: what each key's text is printed from and read back at (#1549).
                 keyType: toEastTypeValue(bound.keyType),
             } as never, SchematicItemKindType) as ExprType<typeof SchematicItemKindType>;
-        },
+        }) as ExprType<typeof SchematicItemKindType>,
     };
 }
 

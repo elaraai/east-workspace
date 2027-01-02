@@ -27,17 +27,21 @@
  * - Search Records finds an event past the cap by its key, and a pick of it
  *   goes to it and draws it where it is, read by its key alone — selected and
  *   given the keyboard there — the window still unread (#1398).
+ * - Past the cap an event Search Records draws alone wears no colour of Colour
+ *   by, and the colours' legend says to zoom in, once every kind they are of is
+ *   past it (#2172).
  */
 import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import { East, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
-import { Calendar, Data, Record } from "@elaraai/e3-ui/internal";
+import { Calendar, Color, Data, Record } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/plan/plan-windows";
-import type { PrintJob } from "@elaraai/e3-ui/examples/plan/plan-events";
+import { PrintJob } from "@elaraai/e3-ui/examples/plan/plan-events";
 import type { TreePath } from "@elaraai/e3-types";
 import { act, e3Harness, settle, slot } from "../e3-web-mount.test-utils.js";
 import type { E3Request } from "../e3-web.test-utils.js";
+import { colorEntries, colorLegend } from "../shared/color/color-by.test-utils.js";
 import { eventKey, resourceKey } from "./model.js";
 import "./index.js";
 
@@ -185,6 +189,31 @@ const wholeCalendar = { fn: East.function([], UIComponentType, (_$) => Reactive.
         view: { layout: "timeline", period: "week", date: MONDAY }, now: NOW,
     });
 }))) };
+
+/**
+ * The jobs on Monday, narrowed through the rail and coloured by their stock; with `both`, beside them a second kind under the same
+ * colouring, over the stock jobs, a record of the same jobs that no proof is booked in.
+ */
+const colorCapCalendar = (both: boolean) => ({ fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+    const presses = $.const(Data.bind(ex.planWindowPresses));
+    const jobs = $.const(Record.bind(ex.planWindowJobs, ["patch"]));
+    const stocked = $.const(Record.bind(ex.planStockJobs, ["patch"]));
+    const entries = $.const(Data.bindPaged(ex.planWindowJobs));
+    const slice = $.const(Slice.bindRecords("calendar.cap.color.dom", {
+        job: { source: Data.bindPaged(ex.planWindowJobs, { indexes: ["plan_window_jobs_by_time"] }), fields: { start: { label: "Dates" } }, range: "start" },
+    }));
+    const stock = { stock: Color.category(PrintJob, "stock", { label: "Stock" }) };
+    const kind = { icon: "file-lines", title: "title", start: "start", end: "end", resource: { field: "press", of: "presses" } } as const;
+    return Calendar({
+        slice: { slice },
+        resources: { presses: Calendar.resources(presses.read(), { name: "Presses", icon: "print", label: (p) => p.name }) },
+        events: {
+            job: Calendar.events(jobs, { ...kind, name: "Print job", entries, color: stock }),
+            ...(both ? { stocked: Calendar.events(stocked, { ...kind, name: "Stock job", color: stock }) } : {}),
+        },
+        initialColor: "stock", view: { period: "day", date: MONDAY }, now: NOW,
+    });
+}))) });
 
 // ── What the Calendar draws ──────────────────────────────────────────────────
 
@@ -358,5 +387,36 @@ describe("Search Records past the cap (#1398)", () => {
         expect(notice(c)).not.toBeNull();
         expect(windowRead()).toBe(false);
         expect(h.requests("read", JOBS)).toEqual([]);
+    });
+});
+
+// ============================================================================
+// Colour by past the cap (#2172)
+// ============================================================================
+
+describe("Colour by past the cap (#2172)", () => {
+    test("with the one kind it is of past the cap, the legend says to zoom in, and an event Search Records draws alone wears no colour; a day the proofs leave behind has both", async () => {
+        await bookProofs();
+        const { container: c } = await h.mount(colorCapCalendar(false), { storageKey: "cap-color" });
+        await settle();
+        expect([eventsDrawn(c).length, colorLegend(c)!.textContent, colorEntries(c).length]).toEqual([0, "StockZoom in for the colours", 0]);
+        await press(c, "radio", "Day");
+        await pasteIntoSearch(c, "X-00005");
+        await waitFor(() => expect(lines(c)).toHaveLength(1), { timeout: 10_000 });
+        await act(async () => { fireEvent.keyDown(searchBox(c).querySelector("input")!, { key: "Enter" }); });
+        await settle();
+        await waitFor(() => expect(jobEvent(c, "X-00005")).not.toBeNull(), { timeout: 10_000 });
+        expect(c.querySelectorAll("[data-item-color], [data-item-swatch]")).toHaveLength(0);
+        await press(c, "button", "Next day");
+        await waitFor(() => expect(jobEvent(c, "W-0003")).not.toBeNull(), { timeout: 10_000 });
+        expect([notice(c), colorEntries(c).length, jobEvent(c, "W-0003")!.getAttribute("data-item-color")]).toEqual([null, 3, "value"]);
+    });
+
+    test("with another kind it is of within the cap, that one's events have their colours and the legend names them; the banner names the kind past it", async () => {
+        await bookProofs();
+        const { container: c } = await h.mount(colorCapCalendar(true), { storageKey: "cap-color-both" });
+        await settle();
+        const drawn = [...eventsDrawn(c)];
+        expect([notice(c) !== null, drawn.length > 0, drawn.every((el) => el.getAttribute("data-item-color") === "value"), colorEntries(c).length]).toEqual([true, true, true, 3]);
     });
 });

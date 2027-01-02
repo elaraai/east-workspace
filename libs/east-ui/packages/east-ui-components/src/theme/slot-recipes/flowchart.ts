@@ -68,12 +68,20 @@
  * its lock refuses was made on it, it wears the shared refusal's edge and wash
  * (`refusedEdit`); on the canvas's own drawing, a lane's header's strip and a
  * diamond are ringed so, and a line takes the danger ink.
+ *
+ * While Colour by is on (east-workspace#2172) a state wears its colour by the
+ * `itemColor` recipe's parts, and what is its own is here: a compact card is
+ * filled whole; a card with details in its head alone, its reads standing on
+ * paper; the swatch stands 8 before the key, or the name. How faint the dim
+ * ladder, or a drag, has a coloured state is `--item-rest`, which the legend's
+ * dimming is taken of. A selected ↻ n stands on paper, in the brand's ink.
  */
 
 import { defineSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { conflictRing } from "../conflict-ring.js";
 import { coarseHitArea } from "../../style/hit-area.js";
 import { oneLineBox } from "../one-line-box.js";
+import { ITEM_LIGHT_FILL, ITEM_STEP_FILL } from "../item-color.js";
 import { refusedEdit } from "../refused-mark.js";
 import { schedulePaneBase } from "./schedule-pane.js";
 
@@ -310,6 +318,8 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             borderRadius: "6px",
             padding: "4px 10px",
             cursor: "pointer",
+            /* A coloured state's strength at rest, which the legend's dimming is taken of; any other's the canvas sets itself. */
+            opacity: "var(--item-rest, 1)",
             "&[data-selected]": {
                 borderWidth: "1.5px",
                 borderColor: "brand.solid",
@@ -350,6 +360,9 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             justifyContent: "center",
             gap: "4px",
             minWidth: 0,
+            /* Its state's colour (east-workspace#2172): the head's alone, at a card's strength. */
+            "[data-item-color=value] > &": ITEM_LIGHT_FILL["&[data-item-color=value]"],
+            "[data-item-color=step] > &": ITEM_STEP_FILL["&[data-item-color=step]"],
         },
         cardTitle: {
             display: "flex",
@@ -574,6 +587,8 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             display: "flex",
             alignItems: "center",
             gap: "6px",
+            /* Its state's colour: 8 before the key. */
+            "& > [data-item-swatch]": { marginInlineEnd: "2px" },
         },
         /* A state's key: one line whatever its length, ending in an ellipsis where its ×n, its ↻ n and its tag leave it no more. */
         nodeKey: {
@@ -625,6 +640,8 @@ export const flowchartSlotRecipe = defineSlotRecipe({
                 borderColor: "brand.solid",
                 borderWidth: "1.5px",
             },
+            /* Selected on a coloured state: on paper of its own, where the brand's ink holds whatever the colour. */
+            "&[data-item-ground]": { background: "bg.surface" },
             /* Its transition's Delete refused (east-workspace#2079). */
             ...refusedEdit,
         },
@@ -810,7 +827,8 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             width: "116px",
             height: "40px",
             background: "bg.surface",
-            opacity: 0.85,
+            "--item-rest": "0.85",
+            opacity: "var(--item-rest)",
             borderWidth: "1.5px",
             borderColor: "brand.solid",
             borderRadius: "6px",

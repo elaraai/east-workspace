@@ -126,6 +126,9 @@ import { actionBarSlotRecipe } from "./slot-recipes/actionBar.js";
 import { segmentedMeterSlotRecipe } from "./slot-recipes/segmentedMeter.js";
 import { barStripSlotRecipe } from "./slot-recipes/barStrip.js";
 import { stackedBarsSlotRecipe } from "./slot-recipes/stackedBars.js";
+import { itemColorSlotRecipe } from "./slot-recipes/itemColor.js";
+import { colorBySlotRecipe } from "./slot-recipes/colorBy.js";
+import { colorSwatchesSlotRecipe } from "./slot-recipes/colorSwatches.js";
 import { chartLegendSlotRecipe } from "./slot-recipes/chartLegend.js";
 import { chartPieSlotRecipe } from "./slot-recipes/chartPie.js";
 import { meterSlotRecipe } from "./slot-recipes/meter.js";
@@ -295,6 +298,9 @@ const config = defineConfig({
             segmentedMeter: segmentedMeterSlotRecipe,
             barStrip:        barStripSlotRecipe,
             stackedBars:     stackedBarsSlotRecipe,
+            itemColor:       itemColorSlotRecipe,
+            colorBy:         colorBySlotRecipe,
+            colorSwatches:   colorSwatchesSlotRecipe,
             chartLegend:     chartLegendSlotRecipe,
             chartPie:        chartPieSlotRecipe,
             meter:           meterSlotRecipe,

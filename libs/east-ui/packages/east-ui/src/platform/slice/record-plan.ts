@@ -4,7 +4,7 @@
  */
 
 /** Query planning shared by authoring validation and the record Slice runtime. */
-import { none, some, variant, type ValueTypeOf, type option } from "@elaraai/east";
+import { none, some, variant, type EastType, type StructType, type ValueTypeOf, type option } from "@elaraai/east";
 import type { SeekQueryType } from "../../contracts/source.js";
 import type { RecordSliceAreaType, RecordSliceChoiceType, RecordSliceIndexType } from "./record-types.js";
 import { intervalQueries } from "./record-interval.js";
@@ -62,6 +62,76 @@ export function recordScopeSearchIndex(indexes: readonly Index[], scoped: readon
     if (scoped.length === 0) return undefined;
     return indexes.find(index => !recordIndexGenerated(index) && !index.entries && index.fields.length === scoped.length
         && scoped.every(field => index.fields.includes(field)));
+}
+
+/**
+ * The fields a record Slice's page is scoped by (#1621), read from its
+ * handle's type, which names them. A scoped field's values and ends are the
+ * scope's own, whatever indexes are listed.
+ * @param type - The handle's type, as `Slice.bindRecord` gives it.
+ * @returns The scoped fields: none on a page with no scope.
+ */
+export function recordScopedFields(type: StructType): readonly string[] {
+    const scoped = (type.fields as Record<string, EastType>).scoped;
+    return scoped?.type === "Struct" ? Object.keys(scoped.fields) : [];
+}
+
+/**
+ * The index that answers a row field's values and ends, read from a record
+ * Slice's own handle type: a plain index on the rows' fields (`index.on`), no
+ * Set among them, whose first fields are the page's scoped fields, in any
+ * order, and then this one. Under each of the scope's values the field's rows
+ * then run in its own order, so its lowest is the first entry, its highest the
+ * last, and its values follow one another.
+ *
+ * No other index does: an interval, area, series, summary or entries index
+ * files its rows by parts of its own, and one keyed by a function
+ * (`index.key`), which only the type tells from a plain one, by what the
+ * function gives. A field the page is scoped by has none, and needs none
+ * ({@link recordScopedFields}).
+ * @param type - The handle's type, as `Slice.bindRecord` gives it.
+ * @param field - A field of the record's rows, whether or not the filters offer it.
+ * @returns The first listed index that answers; `undefined` where none does.
+ */
+export function recordFieldIndex(type: StructType, field: string): string | undefined {
+    const { indexes, pageBase } = type.fields as Record<string, EastType>;
+    const window = pageBase?.type === "Function" && pageBase.output.type === "Variant" ? pageBase.output.cases.some : undefined;
+    const joined = window?.type === "Array" && window.value.type === "Struct" ? (window.value.fields as Record<string, EastType>).row : undefined;
+    const row = joined?.type === "Variant" ? joined.cases.some : undefined;
+    return row?.type === "Struct" && indexes?.type === "Struct" ? recordRowFieldIndex(row, indexes, recordScopedFields(type), field) : undefined;
+}
+
+/**
+ * {@link recordFieldIndex}, of the parts a handle's type is made of: what the
+ * Slice's own reads ask, which hold the parts and not the handle.
+ * @param row - The record's row type.
+ * @param indexes - Each listed index's metadata, by its name.
+ * @param scoped - The fields the page is scoped by.
+ * @param field - A field of the record's rows.
+ * @returns The first listed index that answers; `undefined` where none does.
+ * @internal
+ */
+export function recordRowFieldIndex(row: StructType, indexes: StructType, scoped: readonly string[], field: string): string | undefined {
+    const rows = row.fields as Record<string, EastType>;
+    return Object.entries(indexes.fields as Record<string, EastType>).find(([, index]) => {
+        const { fields, kind } = (index.type === "Struct" ? index.fields : {}) as Record<string, EastType | undefined>;
+        if (fields?.type !== "Struct" || kind?.type !== "Variant" || !Object.hasOwn(kind.cases, "plain")) return false;
+        // A field of the rows is marked Null, a part of a key a function makes by its type (#1432).
+        const led = Object.entries(fields.fields as Record<string, EastType>);
+        if (led.some(([name, marker]) => marker.type !== "Null" || rows[name] === undefined || rows[name].type === "Set")) return false;
+        const path = led.map(([name]) => name);
+        const before = path.slice(0, scoped.length);
+        return path[scoped.length] === field && scoped.every(name => before.includes(name));
+    })?.[0];
+}
+
+/**
+ * A plain index to declare, and where to list it, as a refusal names it.
+ * @param path - Its fields, in order.
+ * @returns The words: `by_press_due: index.on(["press", "due"]) among the record's indexes, listed in …`.
+ */
+export function recordIndexDeclaration(path: readonly string[]): string {
+    return `by_${path.join("_")}: index.on([${path.map(name => JSON.stringify(name)).join(", ")}]) among the record's indexes, listed in Data.bindPaged's indexes`;
 }
 
 /**

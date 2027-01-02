@@ -6,8 +6,9 @@
  *
  * The tag that says which source a row came from (`source-tag.tsx`,
  * east-workspace#2079): what each kind of locked row draws, and which tag a
- * source has as the bindings on a page come and go. Its look, and the room it
- * leaves a row's own words, are the showcase's responsive suite's to measure.
+ * source has as the bindings on a page come and go; and that it keeps its own
+ * ink on an item Colour by fills. Its look, and the room it leaves a row's own
+ * words, are the showcase's responsive suite's to measure.
  */
 
 import { StrictMode, useCallback, useEffect, useState } from "react";
@@ -128,6 +129,19 @@ describe("the tag a row draws", () => {
         const tag = view(externalLockMessage("warehouse_management"), "item")!;
         expect([tag.textContent, tag.getAttribute("role"), tag.getAttribute("aria-label")]).toEqual(["", "img", "warehouse_management"]);
         expect(tag.querySelector("svg")?.getAttribute("data-icon")).toBe("warehouse");
+    });
+
+    test.each(["row", "item", "bare"] as const)("keeps its own ink on a coloured item, in the %s size, its words or its icon: it has a fill of its own", (size) => {
+        bind(defaultRecordRuntime, tags({ warehouse_management: WAREHOUSE }));
+        // The recipe's own rule: what of an item on a number's step is set in the step's ink.
+        const recipe = system.getSlotRecipe("itemColor") as unknown as { base: { card: Readonly<{ [selector: string]: object }> } };
+        const inked = Object.keys(recipe.base.card["&[data-item-color=step]"]!).find((rule) => rule.startsWith("& *"))!.replace("&", "[data-item-color=step]");
+        const { container } = render(<ChakraProvider value={system}><div data-item-color="step"><b>Job 4</b>
+            {["erp", "warehouse_management"].map((source) => <SourceTag key={source} origin={lockOrigin("orders", externalLockMessage(source))} says={undefined} size={size} />)}</div></ChakraProvider>);
+        const drawn = [...container.querySelectorAll<HTMLElement>('[data-slot="sourceTag"]')];
+        expect([container.querySelector("b")!.matches(inked), ...drawn.flatMap((tag) => [tag, ...tag.querySelectorAll("*")]).map((el) => el.matches(inked))]).toEqual([true, false, false, false, false]);
+        const look = system.getSlotRecipe("sourceTag") as unknown as { base: { root: { background?: string } }; variants: { size: Readonly<{ [size: string]: { root: object } }> } };
+        expect([look.base.root.background, "background" in look.variants.size[size]!.root]).toEqual(["bg.subtle", false]);
     });
 
     test.each([undefined, LOCK_TEXT.rule, LOCK_TEXT.check, LOCK_TEXT.unread, "Booked centrally"])("is none for a row no load writes: %s", (reason) => {

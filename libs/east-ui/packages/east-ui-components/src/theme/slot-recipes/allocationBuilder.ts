@@ -81,16 +81,23 @@
  *   its title at the head of the row labels or of the times (`data-beside`), `summaryHead`, the button that folds it, `summaryTitle`,
  *   its caret, `summaryCaret`, and its words, `summaryText`, `summaryName`, `summaryNote`; and `summaryPlot`, whose bars are the
  *   shared stacked bars (`stackedBars`). In the Table, one line, `summaryLine`.
+ * - Colour by (east-workspace#2172), over a booking's `card`, `rowCard` and `tableChip`, whose fill is the `itemColor` recipe's: its
+ *   swatch 4px before its code, its bins' ticks over the fill; what a gesture marks it with keeps its own ground, and its words an ink that holds there.
+ *   Its amount gives way before its code: on a lane to the end of its second line, where that has room (`cardFlow`), and across its bins altogether. A
+ *   booking's `railBox` has its swatch alone, before its code, or over it where the rail has no room for both. Outside the selection's
+ *   focus a card on a number's step says its code and its amount in the regular weight, its fill and its ink as they were.
  * - A run of the optimiser landing on the panels (#2098), under `panel` and `links`: what it added is unseen while each panel
  *   scrolls to its changes (`data-optimise-coming` on the root); then a booking drops into its place, one changed flares where it
  *   stands, and what a resource holds fills from its start — in the board's own order, by each one's `--optimise-delay`.
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
+import { wholeOrNone } from "../../style/whole-or-none.js";
 import { fontAwesomeSize } from "../icon-size.js";
 import { centredLine, oneLineBox } from "../one-line-box.js";
 import { CONFLICT_RING } from "../conflict-ring.js";
 import { ELARA_RING } from "../elara-ring.js";
+import { ITEM_SHARE } from "../item-color.js";
 import { INSPECTOR_STATUS } from "./inspector.js";
 import { heldToolbarSlot, retainedColumn, retainedRow, widestToolbarSlot } from "./loading.js";
 import { linkRibbons, linkSelectedInk } from "./links/ribbons.js";
@@ -189,6 +196,24 @@ const CHIP_LINE = centredLine(26, 16);
 /** A row's status word (A43): mono 10.5px 600 uppercase, tracked, ink-3. */
 const statusWord = { fontSize: "label.md", fontWeight: "semibold", letterSpacing: "caps", textTransform: "uppercase", color: "fg.muted" } as const;
 
+/** A booking's swatch on the line of its code: at the line's middle, whatever its words' baseline. */
+const leadingSwatch = { "& > [data-item-swatch]": { alignSelf: "center" } } as const;
+
+/** A line of a coloured booking's words, its amount beside it where it has room. */
+const flowLine = { float: "left", clear: "left", maxWidth: "100%", marginRight: "4px", textAlign: "left" } as const;
+
+/** An amount shown whole or not at all, on its line of 12px. */
+const WHOLE_AMOUNT = wholeOrNone("12px");
+
+/** A bin's tick on a number's step: a share of the step's ink, as the rule it is on paper is one of the steps itself. */
+const STEP_TICK = `color-mix(in oklch, currentColor ${ITEM_SHARE.cell}%, transparent)`;
+
+/**
+ * A card's word on a number's step, outside the focus: its fill is its number and its ink the only one that holds there, so it stands
+ * back by its weight, unless the pointer is on it. Its type is mono, so no word moves.
+ */
+const stepBack = { "[data-item-color=step][data-dim]:not(:hover) &": { fontWeight: "normal" } } as const;
+
 /** A booking's card, whichever way its panel runs: its edge and its fill, by what it is and what is done with it (A13–A37). */
 const cardFace = {
     boxSizing: "border-box", display: "flex", flexDirection: "column", justifyContent: "center",
@@ -202,8 +227,9 @@ const cardFace = {
     "&[data-selected][data-draft]": { borderStyle: "dashed" },
     // Of two bins or more (#2093), its lines stay at its top, where a card of one has them.
     "&[data-bins]": { justifyContent: "flex-start", paddingTop: "1px" },
-    // Outside the focus: the rule border and ink-4 words, unless the pointer is on it (A13).
-    "&[data-dim]:not(:hover)": { borderColor: "border.subtle", background: "bg.surface" },
+    // Outside the focus: the rule border and ink-4 words, unless the pointer is on it (A13); filled by its colour, it stays so.
+    "&[data-dim]:not(:hover)": { borderColor: "border.subtle" },
+    "&[data-dim]:not(:hover, [data-item-color=value], [data-item-color=step])": { background: "bg.surface" },
     ...linked,
     // A conflict not yet chosen, or a number outside its bounds: the warn ring at the booking's edge, over the bookings beside it.
     ...planElementConflict,
@@ -227,6 +253,11 @@ const cardFace = {
     // A resource card's drag: every booking that refuses it in warn on the warn wash (A32); the one under the pointer as a drop's.
     "&[data-refuses]": { borderStyle: "solid", borderColor: "status.warn", background: warnWash },
     "&[data-dim][data-refuses]": { borderColor: "status.warn", background: warnWash },
+    // Coloured, each ground a gesture gives it stands over the colour, its words in the ink that holds there: the drag layer marks
+    // it as the pointer moves, and draws nothing again.
+    "&[data-item-color][data-dragging]": { background: "transparent" },
+    "&[data-item-color][data-drop-target=refused]": { background: warnWash },
+    "&[data-item-color=step]:is([data-dragging], [data-drag-cell][data-drop-active], [data-drag-cell][data-drop-invalid], [data-drop-target=refused])": { color: "fg" },
     // Refused an edit, while its reason stands beside it (east-workspace#2079).
     ...refusedEdit,
     // Retained while a narrowing is read (#1398, CL5): its words in the third ink, its own edge kept.
@@ -274,7 +305,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
     slots: [
         "root", "main", "status", ...schedulePickerSlots, "controls", "legendSwatch", "error", "empty", "narrowedEmpty",
         "head", "headCaption", "lanePane", "laneContent", "laneHead", "laneHeadCell", "laneName", "laneOffset", "laneMeta",
-        "laneGrid", "laneBand", "laneHour", "laneCell", "card", "cardTop", "cardCode", "cardQty", "cardLine", "cardTo", "cardLeft", "cardMark", "cardSource",
+        "laneGrid", "laneBand", "laneHour", "laneCell", "card", "cardFlow", "cardTop", "cardCode", "cardQty", "cardLine", "cardTo", "cardLeft", "cardMark", "cardSource",
         "connector", "connectorMark", "channelHead", "resourcePane", "resourceHead", "ruler",
         "rulerRow", "rulerTick", "rulerLabel", "resourceRow", "resourceLabel", "resourceText", "resourceName", "resourceLine",
         "plot", "shade", "weekRule", "span", "bar", "barLabel", "overlap", "focusClear", "links", "linkLines", ...nowSlots,
@@ -402,27 +433,44 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             width: `calc(${LANE} - 8px)`, height: "calc(var(--card-bins, 1) * 36px - 8px)", ...cardFace,
             // Its words 8px in, and 4 on a phone's lanes, narrower than 96px, where a mark or its source stands beside its resource.
             paddingInline: `clamp(4px, calc(${LANE} - 88px), 8px)`,
+            // With a swatch, 4 from 104px down: its amount may stand beside its resource, which takes more of its line than a code.
+            "[data-allocation-narrow] &": { "&:has(> [data-allocation-flow])": { paddingInline: `clamp(4px, calc(${LANE} - 100px), 8px)` } },
         },
+        // A coloured booking's words on a lane (east-workspace#2172): its swatch takes of its first line, so its amount stands, whole, at the
+        // end of the first of its two lines with room for it, and is not there where neither has. Each line is a float, which the amount goes
+        // beside and never moves; below them both, it is past this box's end.
+        cardFlow: { height: "24px", overflow: "hidden", textAlign: "right", fontFamily: "mono", fontSize: "label.md", lineHeight: "12px" },
         // On a lane, its code whole, and its quantity after it whole or not there: short of room for both, the quantity wraps
         // under the line's 12px, a row's gap clear of it.
         cardTop: {
             display: "flex", alignItems: "baseline", gap: "4px", minWidth: 0, lineHeight: "12px",
             "[data-allocation-lanes] &": { flexWrap: "wrap", height: "12px", overflow: "hidden" },
+            "[data-allocation-flow] > &": flowLine,
+            ...leadingSwatch,
         },
         cardCode: {
             flex: 1, "[data-allocation-lanes] &": { flex: "1 0 auto", maxWidth: "100%" }, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
             fontFamily: "mono", fontSize: "label.md", fontWeight: "semibold", color: "fg",
+            // After a swatch, 9px and the gap, it starts from its own width, and gives way before it wraps out of sight.
+            "[data-item-swatch] + &": { flexBasis: "auto" },
+            "[data-allocation-lanes] [data-item-swatch] + &": { maxWidth: "calc(100% - 13px)" },
             "[data-reserved] &": { color: "fg.muted" },
             "[data-draft] &": { color: "brandPressed" },
             "[data-dim]:not(:hover) &": { color: "fg.subtle" },
+            ...stepBack,
         },
         cardQty: {
             flex: "none", whiteSpace: "nowrap", fontFamily: "mono", fontSize: "label.md", fontWeight: "medium", fontVariantNumeric: "tabular-nums",
-            color: "fg.strong", "[data-dim]:not(:hover) &": { color: "fg.subtle" },
+            color: "fg.strong", "[data-dim]:not(:hover) &": { color: "fg.subtle" }, ...stepBack,
+            // Across its bins, after a swatch, it shows whole or not at all, and gives way before its source or its code does: each bin says its own.
+            "[data-item-swatch] ~ &": { ...WHOLE_AMOUNT, flex: "0 1e12 auto", alignSelf: "flex-start", marginInlineStart: "-4px", "&::before": { ...WHOLE_AMOUNT["&::before"], width: "4px" } },
+            "[data-allocation-flow] > &": { display: "inline-block", verticalAlign: "top" },
         },
         // A loaded booking's ends in its source: where it is starts from its own width, so the tag gives way before it does.
         cardLine: { display: "flex", alignItems: "center", gap: "4px", minWidth: 0, lineHeight: "12px",
-            "&:has(> [data-allocation-source]) > [data-allocation-to]": { flexBasis: "auto" } },
+            "&:has(> [data-allocation-source]) > [data-allocation-to]": { flexBasis: "auto" },
+            // Its source takes a share of the card's width, not of its own words'.
+            "[data-allocation-flow] > &": { ...flowLine, "&:has(> [data-allocation-source])": { width: "100%" } } },
         // A card 88 wide has 26px left beside a five-letter resource. A `bare` tag has 4px less edge and padding than the
         // others, so its first letters and an ellipsis take 24px, not 28; and it stands 2px off the words, its own fill round it.
         cardSource: { ...sourceTagBox("11px", "4px", "50%"),
@@ -770,12 +818,20 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             // A resource card's drag over a row's resource (A32): dashed in the brand when it takes it, warn when it refuses it.
             "&[data-verdict=fits]": { borderStyle: "dashed", borderColor: "brand.solid" },
             "&[data-verdict=refused]": { borderColor: "status.warn", background: warnWash },
-            "[data-drop-active] > &": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
+            // Coloured, what a gesture makes of it stands over the colour, in the ink that holds there, as a card's does.
+            "[data-drop-active] > &": {
+                borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint",
+                "&[data-item-color]": { background: "brandTint" }, "&[data-item-color=step]": { color: "fg" },
+            },
+            "&[data-item-color][data-dragging]": { background: "transparent" },
+            "&[data-item-color=step][data-dragging]": { color: "fg" },
             // A loaded booking's ends in its source, in the place of its buttons: the words before it start from their own width.
             "& > :has(+ [data-allocation-source])": { flex: "1 1 auto", marginInlineEnd: "auto" },
             // In a panel's table a resource's chip holds its amount too, in the narrower column; under 860px a request's is as close.
             "&:is([data-allocation-chip=resource], [data-allocation-chip=part])": { "[data-panel-table] &": { gap: "4px" } },
-            "&[data-allocation-chip=request]": { containerType: "inline-size", containerName: "allocation-chip", "[data-panel-table] &": { gap: "4px", [PANEL_WIDE]: { gap: "8px" } } },
+            "&[data-allocation-chip=request]": { containerType: "inline-size", containerName: "allocation-chip", "[data-panel-table] &": { gap: "4px", [PANEL_WIDE]: { gap: "8px" } },
+                // Its swatch is 4px before its code at either gap.
+                "& > [data-item-swatch]": { [PANEL_WIDE]: { marginInlineEnd: "-4px" } } },
             ...linked,
             ...planElementFocus,
         },
@@ -806,6 +862,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "& svg": fontAwesomeSize("10px"),
             "&[data-allocation-chip-remove] svg": fontAwesomeSize("11px"),
             "&:hover": { background: "bg.canvas" },
+            // On a number's step it is in the step's ink, so what is under the pointer is a tint of that, never paper.
+            "[data-item-color=step] &": { "&:hover": { background: `color-mix(in oklch, currentColor ${ITEM_SHARE.light}%, transparent)` } },
             ...planElementFocus,
         },
         // A dashed placeholder (A45): `no request`, `no resource`, italic ink-4; during a body's drag a free row's says what a drop does.
@@ -888,7 +946,11 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-selected]": { background: "bg.subtle" },
             ...planRowFocus,
         },
-        railBoxCode: { fontSize: "label.lg", fontWeight: "semibold", lineHeight: "14px" },
+        railBoxCode: {
+            fontSize: "label.lg", fontWeight: "semibold", lineHeight: "14px",
+            // A booking's swatch before it, or, where the rail has no room for both, over it: neither is ever cut.
+            "&:has(> [data-item-swatch])": { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: "2px 4px" },
+        },
         // The amount, then its unit: one that does not fit wraps out of sight, whole, never cut.
         // On a resource it is in the brand, its bar's own colour.
         railBoxAmount: {
@@ -922,6 +984,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             position: "absolute", left: 0, top: "calc(var(--tick-bin) * 36px - 5px)", width: "6px", height: "1px", background: "border.strong", pointerEvents: "none",
             "&[data-edge=end]": { left: "auto", right: 0 },
             "[data-draft] > &": { background: "brand.solid" },
+            "[data-item-color=step] > &": { background: STEP_TICK },
         },
         // A card about to be cut (#2095) is still one card: its lane shows through at the cut, between two dashed brand edges.
         cut: {
@@ -960,7 +1023,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-before][data-after]": { width: "100%" },
             "[data-allocation-drag]:not([data-allocation-drag=resource]) &": { pointerEvents: "none" },
             // Stretched, it is drawn where it would be; it is still there to come back to.
-            "&[data-stretching]": { opacity: 0 },
+            "&[data-stretching]": { opacity: 0, "--item-rest": "0" },
             "&[data-allocation-landing-card]": { zIndex: 7, pointerEvents: "none" },
             "&[data-allocation-ghost]": { zIndex: 1, pointerEvents: "none" },
         },
@@ -974,6 +1037,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             // A tick at the bin's edge, in the card's lower half.
             "&:not(:first-of-type)::before": { content: "''", position: "absolute", left: 0, bottom: 0, width: "1px", height: "8px", background: "border.strong" },
             "[data-draft] > * > &": { color: "brandPressed", "&:not(:first-of-type)::before": { background: "brand.solid" } },
+            "[data-item-color=step] > * > &": { "&:not(:first-of-type)::before": { background: STEP_TICK } },
             "&[data-empty]": { color: "fg.subtle" },
             "&[data-over]": { color: "fg.danger", fontWeight: "semibold" },
             ...typedOver,
@@ -987,6 +1051,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         rowCutPart: {
             position: "absolute", top: "1px", left: "calc(-5px + (100% + 10px) * var(--part-from) / var(--card-bins))", width: "calc((100% + 10px) * var(--part-bins) / var(--card-bins))", boxSizing: "border-box", padding: "0 13px",
             display: "flex", alignItems: "baseline", gap: "4px", lineHeight: "12px", pointerEvents: "none",
+            ...leadingSwatch,
         },
         rowEdge: { ...timeResizeEdge("x", "data-edge"), padding: 0, background: "transparent", color: "fg.muted", touchAction: "none", "[data-allocation-drag] &": { pointerEvents: "none" } },
         // Over a card, the selected one's height above the rest included, as wide as its bins: the field an amount of it is typed in, and its bar.

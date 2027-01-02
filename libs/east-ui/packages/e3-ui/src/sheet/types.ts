@@ -46,7 +46,9 @@ import {
     StructType,
     VariantType,
 } from "@elaraai/east";
+import { LiteralValueType } from "@elaraai/east/internal";
 
+import { ColoringType } from "../color/types.js";
 import { SheetDraftTypeFor, type SheetDraftOf } from "./transactions.js";
 import { SheetDraftGroupTypeFor, type SheetDraftGroupOf } from "./drafts.js";
 import { SheetEditingType } from "./editing-types.js";
@@ -355,7 +357,9 @@ export type SheetRowsCollectionType = typeof SheetRowsCollectionType;
  * window at a time takes a gesture on a row it shows from the entry that
  * arrived with the row's window, never from a read of its own, which is on its
  * way while the windows are read again — after a Save, or another session's
- * write. A sheet that writes nothing, and one whose rows are held whole,
+ * write. So do the rows of one that lists ways to colour them
+ * (east-workspace#2172), each coloured by the entry it was made from. A sheet
+ * that writes nothing and colours nothing, and one whose rows are held whole,
  * carries none.
  */
 export const SheetRowsType = CarriedRowSourceType(SheetRowsCollectionType);
@@ -1484,12 +1488,14 @@ export type SheetNounType = typeof SheetNounType;
  * @property cells - The band's cells, the title first under {@link SHEET_TITLE_CELL}
  * @property noun - The host's word for a group (#844); `none` ⇒ the renderer's own (#861)
  * @property loose - `true` ⇒ the source's entries are `Sheet.Types.Entry(P, "lines")`: a group, or a LOOSE row of the line type between the groups (#846) — a wire row with no band
+ * @property colorings - The ways its groups' own rows may be coloured (east-workspace#2172), in the order `Sheet.group`'s `color` lists them: what the first answers of a group's {@link SheetRowColorsType} are to
  */
 export const SheetGroupType = StructType({
     lines: StringType,
     cells: ArrayType(SheetGroupCellType),
     noun:  OptionType(SheetNounType),
     loose: BooleanType,
+    colorings: ArrayType(ColoringType),
 });
 /** Type alias for {@link SheetGroupType}. */
 export type SheetGroupType = typeof SheetGroupType;
@@ -1666,6 +1672,25 @@ export const SheetReadFromType = VariantType({
 export type SheetReadFromType = typeof SheetReadFromType;
 
 /**
+ * What a row answers to each of its kind's colourings (east-workspace#2172),
+ * in their order: a flat or a loose row its own, a group its own and each of
+ * its lines'. An answer is as an item's is (`ItemColorsType`): Null for no
+ * value, no condition holding, or a function that threw; a category's value or
+ * a condition's words; a range's number. It is `none` for one the row's draft
+ * cannot answer yet, where the row keeps the answer it had: a function of a
+ * row not yet whole, and for a group one whose every line is not.
+ *
+ * @property row - The row's own: a flat or a loose row's to the root's `colorings`, a group's to its group's
+ * @property lines - A group's lines', each line by its place among the lines the row was read over, to the root's `colorings`; empty for any other row, and where the lines list none
+ */
+export const SheetRowColorsType = StructType({
+    row:   ArrayType(OptionType(LiteralValueType)),
+    lines: ArrayType(ArrayType(OptionType(LiteralValueType))),
+});
+/** Type alias for {@link SheetRowColorsType}. */
+export type SheetRowColorsType = typeof SheetRowColorsType;
+
+/**
  * The Sheet root IR — the whole planning spreadsheet, a CLOSED struct: the
  * grid, its rows and its session, which `<Sheet>`'s payload carries as its
  * `sheet`.
@@ -1697,11 +1722,15 @@ export type SheetReadFromType = typeof SheetReadFromType;
  * @property style - The gutter width
  * @property narrow - On a phone: any column it pins, and how many it shows at once ({@link SheetNarrowType})
  * @property cellsAt - A row's cells at a day — a Record's, the day its page sets, else the browser's local calendar date at UTC midnight — read over its draft or its entry: each column from data's, its member's value through the column's `read`, every column's marks ({@link SheetMarkCellsType}), and each meter's max and tone's name (east-workspace#1730); `none` where no column reads any. A row from the source holds none of them, so its projection stays pure, as an age cell's count does
+ * @property colorings - The ways its rows may be coloured (east-workspace#2172), in the order its `color` lists them — a grouped sheet's lines and loose rows, its groups' own `group.colorings`
+ * @property colorsOf - What a row answers to each of its colourings ({@link SheetRowColorsType}), read over its entry or its draft as `cellsAt` is, so a changed value changes colour as it is typed; `none` where nothing is listed. Its answers are no cells: nothing that reads a row's cells meets them, and no day changes them
  */
 export const SheetRootType = StructType({
     rows:          SheetRowsType,
     editing:       SheetEditingType,
     cellsAt:       OptionType(FunctionType([SheetReadFromType, DateTimeType], DictType(StringType, SheetCellType))),
+    colorings:     ArrayType(ColoringType),
+    colorsOf:      OptionType(FunctionType([SheetReadFromType], SheetRowColorsType)),
     columns:       ArrayType(SheetColumnType),
     registers:     DictType(StringType, SheetRegisterType),
     driver:        OptionType(SheetDriverType),

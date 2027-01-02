@@ -19,6 +19,7 @@ import {
 import { RecordCommitInfoType } from "@elaraai/e3-types";
 import { EventStateType, TimeStepType } from "@elaraai/east-ui";
 import { EditingReadinessType, EditingType, FieldSpecType } from "@elaraai/east-ui/internal";
+import { ColoringType, ItemColorsType } from "../color/types.js";
 import { PlanDrawType, PlanQuantityType } from "../plan/types.js";
 import { RowInspectorType } from "../utils/row-inspector.js";
 import { StatusLookType } from "../utils/status.js";
@@ -215,6 +216,8 @@ export type ScheduleFitType = typeof ScheduleFitType;
  * @property minutes - Its length in minutes on a time axis, or a backlog row's duration (a month counts 30 days); `0` on a number axis
  * @property length - Its length in axis units on a number axis, or a numeric backlog row's duration; `0` on a time axis or an instant
  * @property due - When it is due, for a backlog row
+ * @property locked - Why its kind's `locked` holds it where it is; `none` when it may be moved
+ * @property colors - Its answer to each of its kind's `colorings`, in their order (east-workspace#2172); empty for a kind that lists none
  */
 export const ScheduleItemType = StructType({
     kind: StringType,
@@ -228,6 +231,7 @@ export const ScheduleItemType = StructType({
     length: FloatType,
     due: OptionType(DateTimeType),
     locked: OptionType(StringType),
+    colors: ItemColorsType,
 });
 
 /** Type representing {@link ScheduleItemType}. */
@@ -441,6 +445,8 @@ export const ScheduleRolesType = StructType({
  * @property locked - The author's lock over entries (#1541, U9), one answer each: whether the kind's rule holds the
  *   event where it is, over the row a gesture finds — which every builder's recorder asks before it changes or removes
  *   one. None for a kind with no rule
+ * @property colorings - The ways it may be coloured, in the app's order (east-workspace#2172): what each of its events answers
+ *   in its `colors`. What one leaves out — a category's values, a range's ends — its source of the builder's slice is asked for
  * @property editing - The shared session over the record: its entry and key types, and its patch door — its base the record's snapshot, or for a kind read a window at a time (#1199) its revision
  * @property entries - The record read by key, for a kind read a window at a time (#1199); `none` for a kind read whole
  * @property newKey - The app's rule for a new event's key (`newKey`): given the keys taken, one that is not; `none`, its
@@ -478,6 +484,7 @@ export const ScheduleKindType = StructType({
     write: FunctionType([ArrayType(ScheduleWriteType)], ArrayType(OptionType(BlobType))),
     ready: OptionType(FunctionType([ArrayType(ScheduleReadyEntryType)], ArrayType(EditingReadinessType))),
     locked: OptionType(FunctionType([ArrayType(ScheduleReadyEntryType)], ArrayType(OptionType(StringType)))),
+    colorings: ArrayType(ColoringType),
     externalSources: ArrayType(StringType),
     solutionSource: OptionType(StringType),
     editing: EditingType,
@@ -684,11 +691,25 @@ export type ScheduleRosterNewDutyType = typeof ScheduleRosterNewDutyType;
  *
  * @property roles - Its roles
  * @property row - Its row, as bytes at the row type
+ * @property locked - Why its kind's `locked` holds it where it is; `none` when it may be moved
+ * @property colors - Its answer to each of its kind's `colorings`, in their order (east-workspace#2172)
  */
-export const ScheduleRosterEntryType = StructType({ roles: ScheduleRosterRolesType, row: BlobType, locked: OptionType(StringType) });
+export const ScheduleRosterEntryType = StructType({ roles: ScheduleRosterRolesType, row: BlobType, locked: OptionType(StringType), colors: ItemColorsType });
 
 /** Type representing {@link ScheduleRosterEntryType}. */
 export type ScheduleRosterEntryType = typeof ScheduleRosterEntryType;
+
+/**
+ * A drafted duty, as a Roster kind's `read` gives it from its bytes: what its
+ * `rows` gives a stored one in the pass that reads it.
+ *
+ * @property roles - Its roles
+ * @property colors - Its answer to each of its kind's `colorings`, in their order (east-workspace#2172)
+ */
+export const ScheduleRosterReadType = StructType({ roles: ScheduleRosterRolesType, colors: ItemColorsType });
+
+/** Type representing {@link ScheduleRosterReadType}. */
+export type ScheduleRosterReadType = typeof ScheduleRosterReadType;
 
 /**
  * One event kind as the Roster takes it (#1367): the Calendar's closed kind
@@ -697,7 +718,7 @@ export type ScheduleRosterEntryType = typeof ScheduleRosterEntryType;
  *
  * @property kind - The Calendar's closed kind: its `editing`, `entries`, `history`, `ready`, `fields` and `inspector`
  * @property rows - Its stored duties overlapping `[from, to)`, by key, each its roles and its row; `none` while a read is in flight
- * @property read - A drafted row's roles, from its bytes and its key: what `rows` gives a stored one
+ * @property read - A drafted row's roles and its colours, from its bytes and its key: what `rows` gives a stored one
  * @property write - The row with every mapped field written from the roles and every other field as it was; `none` for a resource of a kind it does not take, or a duty in no group of a kind whose `group` is a String field
  * @property create - A new row from a new duty: its roles written, every other field the kind's `values` of it (#1526), or its type's default; `none` as `write` refuses
  * @property roles - Which of the optional roles the kind maps, and whether a duty may stand in no group: its `group` an `Option<String>` field (#1548)
@@ -706,7 +727,7 @@ export type ScheduleRosterEntryType = typeof ScheduleRosterEntryType;
 export const ScheduleRosterKindType = StructType({
     kind: ScheduleKindType,
     rows: FunctionType([DateTimeType, DateTimeType], OptionType(DictType(StringType, ScheduleRosterEntryType))),
-    read: FunctionType([BlobType, StringType], ScheduleRosterRolesType),
+    read: FunctionType([BlobType, StringType], ScheduleRosterReadType),
     write: FunctionType([BlobType, ScheduleRosterRolesType], OptionType(BlobType)),
     create: FunctionType([ScheduleRosterNewDutyType], OptionType(BlobType)),
     roles: StructType({ position: BooleanType, activity: BooleanType, noGroup: BooleanType }),
@@ -808,11 +829,26 @@ export type ScheduleAllocationBookingType = typeof ScheduleAllocationBookingType
  * @property roles - Its roles, its end and its landings
  * @property row - Its row, as bytes at the row type
  * @property locked - Why its kind's `locked` holds it where it is; `none` when it may be moved
+ * @property colors - Its answer to each of its kind's `colorings`, in their order (east-workspace#2172)
  */
-export const ScheduleAllocationBookingEntryType = StructType({ roles: ScheduleAllocationBookingType, row: BlobType, locked: OptionType(StringType) });
+export const ScheduleAllocationBookingEntryType = StructType({
+    roles: ScheduleAllocationBookingType, row: BlobType, locked: OptionType(StringType), colors: ItemColorsType,
+});
 
 /** Type representing {@link ScheduleAllocationBookingEntryType}. */
 export type ScheduleAllocationBookingEntryType = typeof ScheduleAllocationBookingEntryType;
+
+/**
+ * A drafted booking, as an Allocation kind's `read` gives it from its bytes:
+ * what its `rows` gives a stored one in the pass that reads it.
+ *
+ * @property roles - Its roles, its end and its landings
+ * @property colors - Its answer to each of its kind's `colorings`, in their order (east-workspace#2172)
+ */
+export const ScheduleAllocationBookingReadType = StructType({ roles: ScheduleAllocationBookingType, colors: ItemColorsType });
+
+/** Type representing {@link ScheduleAllocationBookingReadType}. */
+export type ScheduleAllocationBookingReadType = typeof ScheduleAllocationBookingReadType;
 
 /**
  * How a quantity is shared over a booking's bins: from the quantity and each
@@ -829,7 +865,7 @@ export type ScheduleSplitType = typeof ScheduleSplitType;
  *
  * @property kind - The Calendar's closed kind: its `editing`, `entries`, `history`, `ready`, `fields` — its quantity's among them, as Plan's are, which the board draws in its Booking section (#1585) — and `inspector`
  * @property rows - Its stored bookings of `[from, to)`, by key, each its roles and its row; `none` while a read is in flight
- * @property read - A drafted row's roles, from its bytes: what `rows` gives a stored one
+ * @property read - A drafted row's roles and its colours, from its bytes: what `rows` gives a stored one
  * @property write - The row with every mapped field written from the roles and every other field as it was; its landings as given, so a booking read and written back is the same row
  * @property create - A new row from the roles, and a request's values — the fields no role maps, as bytes at `values` — or, with none, a reservation's the kind's `values` of it (#1526) and a new booking's every such field its type's default
  * @property lanes - The resource slot its lanes are: what its `resource.of` names
@@ -847,7 +883,7 @@ export type ScheduleSplitType = typeof ScheduleSplitType;
 export const ScheduleAllocationBookingKindType = StructType({
     kind: ScheduleKindType,
     rows: FunctionType([DateTimeType, DateTimeType], OptionType(DictType(StringType, ScheduleAllocationBookingEntryType))),
-    read: FunctionType([BlobType], ScheduleAllocationBookingType),
+    read: FunctionType([BlobType], ScheduleAllocationBookingReadType),
     write: FunctionType([BlobType, ScheduleAllocationBookingType], BlobType),
     create: FunctionType([ScheduleAllocationBookingType, OptionType(BlobType)], BlobType),
     lanes: StringType,

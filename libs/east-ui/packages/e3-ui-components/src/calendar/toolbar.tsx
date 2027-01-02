@@ -4,7 +4,7 @@
  */
 
 /**
- * One folding Toolbar: the rail, Calendar navigation, overlaps, Search Records and shared history. The count counts the
+ * One folding Toolbar: the rail, Colour by (east-workspace#2172), Calendar navigation, overlaps, Search Records and shared history. The count counts the
  * events drawn, and names the kinds past the cap it counts none of (#1424): `13 events, print jobs not counted`, never a
  * count that leaves them out unsaid.
  */
@@ -67,6 +67,8 @@ interface ToolbarArgs {
     chrome: ValueTypeOf<RecordSlicesChromeType> | undefined;
     /** The rail's affordances. */
     affordances: readonly string[];
+    /** Colour by's item, straight after the rail (east-workspace#2172); `undefined` for a Calendar whose app lists no colourings. */
+    colorBy?: ToolbarItem | undefined;
     /** What the rail counts each source in, and heads it with folded, where the source has no label of its own. */
     nouns: Readonly<Record<string, string>>;
     /** The event sources that hold the window: their ranges are the navigation's, never chips of the rail's. */
@@ -181,6 +183,7 @@ export function useCalendarToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarItem
     };
     return [
         ...rail,
+        args.colorBy,
         switches && { key: "calendar.layout", side: "start", rank: HOST_RANK + 1, bundle: "calendar.view", forms: [<Seg label="Layout" scope="calendar" name="layout" items={layouts} active={view.layout} onPick={layout => setView({ ...view, layout })} />, null] },
         picksPeriod && { key: "calendar.period", side: "start", rank: HOST_RANK + 1, bundle: "calendar.view", forms: [<Seg label="Period" scope="calendar" name="period" items={periods} active={period} onPick={period => setView({ ...view, period })} />, null] },
         // What the row folds into the View: with neither the switch nor the periods, nothing, so no View to fold to.

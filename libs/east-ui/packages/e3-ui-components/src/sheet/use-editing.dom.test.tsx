@@ -416,7 +416,7 @@ test.each([["exactly", false], ["beside another write", true]] as const)("a Save
         config: { fields: [], indexes: [], range: none, search: [], presets: [], scope: new Map() },
         read: () => ({ where: new Map(), preset: none, resolution: none }),
         write: () => null, choose: () => null, range: () => null, prefix: () => null, clear: () => null, clearAll: () => null,
-        count: () => none, countWhere: () => none, total: () => none, domain: () => none, values: () => [], suggest: () => none,
+        count: () => none, countWhere: () => none, total: () => none, domain: () => none, ends: () => none, firstValues: () => none, values: () => [], suggest: () => none,
         replaces: () => [], togglePreset: () => null, setResolution: () => null, retry: () => null,
         readEntry: (id) => {
             const row = domain.find((held) => stringEqual(held.id, id));

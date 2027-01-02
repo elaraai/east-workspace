@@ -27,5 +27,9 @@ export const scheduleCard = {
 export const scheduleCardHead = { "& > [data-slot=sourceTag]": { alignSelf: "flex-start", maxWidth: "100%" }, minWidth: 0, display: "flex", flexDirection: "column", gap: "4px", textAlign: "left", justifyContent: "center", "[data-phone] &": { _coarse: { minHeight: "44px" } } } as const;
 /** A card's title, the row's title, wrapping where it must. */
 export const scheduleCardTitle = { textStyle: "title.row", overflowWrap: "anywhere", minWidth: 0 } as const;
+/** A card's title led by its colour's swatch (east-workspace#2172), 8px before it: on the middle of the title's first line, wherever it wraps. */
+export const scheduleCardTitleRow = {
+    textStyle: "title.row", display: "flex", alignItems: "flex-start", gap: "8px", minWidth: 0, "& > [data-item-swatch]": { marginTop: "calc((1lh - 9px) / 2)" },
+} as const;
 /** A card's actions, 8px apart, wrapping onto a second row on a narrow card. */
 export const scheduleCardActions = { display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" } as const;

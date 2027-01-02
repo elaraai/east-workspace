@@ -29,9 +29,10 @@ import {
     AllocationBookingTypeFor, AllocationCandidateType, AllocationCheckContextTypeFor, AllocationContextType, AllocationDayTypeFor, AllocationFitAskType,
     AllocationFitContextType, AllocationFitRequestType, AllocationFitResultType, AllocationFitType, AllocationIssueType, AllocationLoadType, AllocationCourseType,
     AllocationHolderType, AllocationPayloadType, AllocationResourceLineType, AllocationResourceType, AllocationSlotType, AllocationStockCheckContextTypeFor,
-    ScheduleAllocationBookingType, allocationBookingOf, allocationCandidates, allocationCheck, allocationLoadText, allocationLoads, allocationMilliseconds,
+    ItemColorsType, ScheduleAllocationBookingType, allocationBookingOf, allocationCandidates, allocationCheck, allocationLoadText, allocationLoads, allocationMilliseconds,
     allocationQuantityText, allocationResourceLine, allocationSlots, type AllocationBookingType, type AllocationDayType,
 } from "@elaraai/e3-ui/internal";
+import type { ItemColors } from "../shared/color/look.js";
 import { DAY, weekStart } from "../shared/schedule/window.js";
 export { DAY, NARROW_WIDTH, dayStart } from "../shared/schedule/window.js";
 
@@ -49,7 +50,7 @@ type BoardParts = Pick<AllocationPayload, "periods" | "optimise" | "reference" |
  * The board as one of its booking kinds sees it ({@link kindValue}): the kind's own bookings, lanes, requests, fit, check
  * and columns; the resources its allocations are on; and the board's nouns, the kind's own in their place.
  */
-export interface AllocationValue extends BoardParts, Pick<KindPart, "booking" | "lanes" | "every" | "source" | "requests" | "durations" | "booked" | "initial" | "fit" | "check" | "columns"> {
+export interface AllocationValue extends BoardParts, Pick<KindPart, "booking" | "lanes" | "every" | "source" | "requests" | "requestColors" | "durations" | "booked" | "initial" | "fit" | "check" | "columns"> {
     readonly resources: Holder["resources"];
     /** What each resource was last counted at; `none` where they keep no stock. */
     readonly stocks: Holder["stocks"];
@@ -253,11 +254,11 @@ export function kindValue(payload: AllocationPayload, index = 0): AllocationValu
 
 function viewOf(payload: AllocationPayload, kind: KindPart): AllocationValue {
     const { periods, optimise, reference, rules, toolbarItems, library, inspector, slice, settings, id, table } = payload;
-    const { booking, lanes, every, source, requests, durations, booked, initial, fit, check, columns, labels, narrowed } = kind;
+    const { booking, lanes, every, source, requests, requestColors, durations, booked, initial, fit, check, columns, labels, narrowed } = kind;
     const holder = payload.holders.get(booking.allocations)!;
     return {
         periods, optimise, reference, rules, toolbarItems, library, inspector, slice, settings, id, table,
-        booking, lanes, every, source, requests, durations, booked, initial, fit, check, columns,
+        booking, lanes, every, source, requests, requestColors, durations, booked, initial, fit, check, columns,
         resources: holder.resources, stocks: holder.stocks,
         narrowed: { lanes: narrowed.lanes, requests: narrowed.requests, resources: holder.narrowed },
         labels: { ...payload.labels, ...labels, groups: { ...payload.labels.groups, ...labels.groups } },
@@ -341,10 +342,15 @@ export function configError(value: AllocationValue): string | undefined {
 // The day, assembled from the records' rows
 // ============================================================================
 
-/** One stored booking as the booking kind's `rows` gives it: its roles, its row's bytes, and its row, decoded once. */
-export interface StoredBooking { readonly roles: Roles; readonly bytes: Uint8Array; readonly row: unknown }
-/** A booking's row as a draft holds it: its bytes, its roles and its row. */
-export interface DraftedBooking { readonly bytes: Uint8Array; readonly roles: Roles; readonly row: unknown }
+/**
+ * One stored booking as the booking kind's `rows` gives it: its roles, its answers to the kind's colourings, its row's bytes, and
+ * its row, decoded once.
+ */
+export interface StoredBooking { readonly roles: Roles; readonly colors: ItemColors; readonly bytes: Uint8Array; readonly row: unknown }
+/** A booking's row as a draft holds it: its bytes, its roles and its answers to the kind's colourings, as the kind reads both from it, and its row. */
+export interface DraftedBooking { readonly bytes: Uint8Array; readonly roles: Roles; readonly colors: ItemColors; readonly row: unknown }
+/** Whether two bookings' answers to their kind's colourings are the same: a page evaluated again may list others, over the same rows. */
+export const sameColors: (a: ItemColors, b: ItemColors) => boolean = equalFor(ItemColorsType);
 
 /** A booking's roles, as the board reads them from it: what the kind writes into its row. */
 export function rolesOf(booking: Booking): Roles {

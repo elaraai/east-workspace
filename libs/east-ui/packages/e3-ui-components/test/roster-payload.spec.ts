@@ -224,8 +224,8 @@ describe("the Roster's payload over the warehouse's records", () => {
     test("a duty counts what the kind's `hours` makes of it: its length less its unpaid break", async () => {
         const value = await built();
         const s1 = (await h.read(rx.rosterDuties)).get("s1")!;
-        assert.equal(value.duty.read(encodeDuty(s1), "s1").hours, 8);
-        assert.equal(value.duty.read(encodeDuty({ ...s1, unpaidBreak: 30 }), "s1").hours, 7.5);
+        assert.equal(value.duty.read(encodeDuty(s1), "s1").roles.hours, 8);
+        assert.equal(value.duty.read(encodeDuty({ ...s1, unpaidBreak: 30 }), "s1").roles.hours, 7.5);
     });
 
     test("a move and back through the duty kind leaves the duty's row as it was (B10, B1)", async () => {
@@ -233,14 +233,14 @@ describe("the Roster's payload over the warehouse's records", () => {
         const context = contextOf(value);
         const s1 = (await h.read(rx.rosterDuties)).get("s1")!;
         const bytes = encodeDuty(s1);
-        const moved = move(value.duty.read(bytes, "s1"), rx.warehouseStart, { day: 2n, group: some("picking"), shift: "late" }, context);
+        const moved = move(value.duty.read(bytes, "s1").roles, rx.warehouseStart, { day: 2n, group: some("picking"), shift: "late" }, context);
         if (moved.type !== "some") assert.fail("expected the duty moved");
         const written = value.duty.write(bytes, moved.value);
         if (written.type !== "some") assert.fail("expected the duty written");
         const there = decodeDuty(written.value);
         assert.ok(dutyEqual(there, { ...s1, start: new Date("2028-03-07T14:00:00Z"), end: new Date("2028-03-07T22:00:00Z"), shift: "late", team: "picking" }),
             "its slot's fields and its times written; its role, task, break, agreement, cost centre and note its own");
-        const back = move(value.duty.read(written.value, "s1"), rx.warehouseStart, { day: 4n, group: some("inbound"), shift: "early" }, context);
+        const back = move(value.duty.read(written.value, "s1").roles, rx.warehouseStart, { day: 4n, group: some("inbound"), shift: "early" }, context);
         if (back.type !== "some") assert.fail("expected the duty moved back");
         const returned = value.duty.write(written.value, back.value);
         if (returned.type !== "some") assert.fail("expected the duty written back");

@@ -55,6 +55,7 @@ export function stateRow(key: string, label: string, options: StateOptions = {})
             order: options.order === undefined ? none : some(options.order),
             members: none,
             locked: none,
+            colors: [],
         },
     };
 }

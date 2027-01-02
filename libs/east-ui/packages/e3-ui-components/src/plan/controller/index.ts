@@ -221,6 +221,8 @@ export interface PlanTooltip {
     /** Which mark it belongs to — its row and the mark's own attribute. */
     key: string;
     text: string;
+    /** Its event's colour in words, its last line, while a colouring is on (east-workspace#2172). */
+    said?: string | undefined;
 }
 
 /** The canvas's open surfaces — at most one of each kind (#816: one overlay
@@ -3442,7 +3444,7 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                     if (overlay.tooltip !== null) overlay = { ...overlay, tooltip: null };
                     return;
                 }
-                if (overlay.tooltip?.key === tip.key && overlay.tooltip.text === tip.text) return;
+                if (overlay.tooltip?.key === tip.key && overlay.tooltip.text === tip.text && overlay.tooltip.said === tip.said) return;
                 overlay = { ...overlay, tooltip: tip };
             });
         },

@@ -5,23 +5,27 @@
 
 /** Record narrowing, shared by the platform handle and its controls. */
 import {
-    IntegerType, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isFor, none, parseFor, printFor, some, toEastTypeValue, variant,
+    IntegerType, SortedSet, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isFor, none, parseFor, printFor, some,
+    toEastTypeValue, variant,
     type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import { keyQueryRanges, seekKeyRuns, type DatasetKeyQuery } from "../collections/value-tree/key-search.js";
-import { recordSliceFieldSchema, recordSliceFieldTypes, type RecordSliceFieldSchema } from "../platform/slice/record.js";
 import {
-    RECORD_SLICE_RUNS_REFUSAL, planRecordSlice, recordChoiceWhere, recordChoicesOf, recordEntriesFields, recordIndexFields, recordIndexGenerated,
-    recordPlanIndex, recordPrefixesExtended, recordScopeEmpty, recordScopeSampled, recordScopeSearchIndex, recordScopedWhere,
-    type RecordSlicePlan,
+    recordSliceFieldSchema, recordSliceFieldTypes, recordSliceHeld, recordSliceValueLabel, type RecordSliceFieldSchema,
+} from "../platform/slice/record.js";
+import {
+    RECORD_SLICE_RUNS_REFUSAL, planRecordSlice, recordChoiceWhere, recordChoicesOf, recordEntriesFields, recordIndexDeclaration, recordIndexFields,
+    recordIndexGenerated, recordPlanIndex, recordPrefixesExtended, recordRowFieldIndex, recordScopeEmpty, recordScopeSampled, recordScopeSearchIndex,
+    recordScopedWhere, type RecordSlicePlan,
 } from "../platform/slice/record-plan.js";
 import { recordOnPrinters, recordOnTypeOf, recordRangeNormalizer, type RecordOnPrinters } from "../platform/slice/record-on.js";
 import {
     RecordSliceChoiceType, RecordSliceConfigType, RecordSliceStateType,
-    type RecordSliceAreaType, type RecordSliceWhereType, type RecordSliceCountType, type RecordSliceDomainType,
+    type RecordSliceAreaType, type RecordSliceWhereType, type RecordSliceCountType, type RecordSliceDomainType, type RecordSliceEndsType,
+    type RecordSliceValueType,
 } from "../platform/slice/record-types.js";
 import {
-    RecordSliceSource, type RecordSliceEntryKey, type RecordSlicePlacedSegment, type RecordSlicePlacement, type RecordSliceReader,
+    RecordSliceSource, type RecordSliceEntryKey, type RecordSlicePlacedSegment, type RecordSlicePlacement, type RecordSliceReader, type RecordSliceRuns,
 } from "./record-slice-source.js";
 import type { SeekQueryType } from "../contracts/source.js";
 
@@ -48,6 +52,14 @@ interface RowEntries {
     readonly entries: readonly RecordSliceEntryKey[];
     /** Each entry's row, by its place among the rows. */
     readonly owners: readonly number[];
+}
+
+/** How a field is read off the entries of an index that files its rows by it. */
+interface IndexedField {
+    /** The field's value in an entry's key. */
+    readonly valueOf: (entry: RecordSliceEntry) => unknown;
+    /** The search of every entry that holds an entry's value under the same values of the fields before it. */
+    readonly alike: (entry: RecordSliceEntry) => ValueTypeOf<SeekQueryType>;
 }
 
 const stringEqual = equalFor(StringType);
@@ -98,6 +110,21 @@ interface AskedRows {
     readonly absent: readonly string[];
     /** The present rows' maintained entries. */
     readonly entries: RowEntries;
+}
+
+/** The least and the greatest of some keys of a field. */
+interface Extent { readonly min: unknown; readonly max: unknown }
+
+/** The least and the greatest of some keys; none of none. */
+function extentOf(keys: readonly unknown[], compare: (a: unknown, b: unknown) => number): option<Extent> {
+    const sorted = [...keys].sort(compare);
+    return sorted.length === 0 ? none : some({ min: sorted[0], max: sorted[sorted.length - 1] });
+}
+
+/** Whether a key holds nothing a value or an end of its field is: unset, NaN or infinite. */
+function passesOver(schema: RecordSliceFieldSchema, key: unknown): boolean {
+    const held = recordSliceHeld(schema, key);
+    return held === undefined || (schema.kind === "float" && !Number.isFinite(held as number));
 }
 
 /** Indexed reads together with the binding's stable identity and default path. */
@@ -182,6 +209,8 @@ export class RecordSliceController {
     readonly printOn: RecordOnPrinters;
     /** The entries fields (#1522): each a Dict field whose picked keys weigh a reader's rows and narrow none. */
     private readonly weighing: ReadonlySet<string>;
+    /** Which listed index answers a row field's values and ends, as `recordFieldIndex` reads it from the handle's type. */
+    private readonly fieldIndex: (field: string) => string | undefined;
     /**
      * Author-derived field metadata and paths, and the page's scope as every read carries it (#1621): each scoped
      * field's values read at its type and printed again, each once. Frozen: the handle hands it to a page's East code,
@@ -213,12 +242,12 @@ export class RecordSliceController {
      *   source with no scope answers a page's East code as it is.
      * @param writeState - Shared store write, including persistence.
      * @param primaryKey - Original key type; String ids stay raw, other ids are East literals.
-     * @param indexes - Type metadata for computed fields, carried by the source.
+     * @param indexes - Each index's metadata type, carried by the source: a computed field's type, and which index answers a field's values and ends.
      * @param indexKeys - Each index's key type, by its name (`IndexedSourceType`'s `IK`): a generated index's `on` (#1432).
      * @throws {Error} When the scope names a field neither the record's rows nor its indexes' keys hold, or holds anything but a list of exact
      *   values, a value its field's type does not read, or other than one value of a field that fans out over a Set
      */
-    constructor(source: RecordSliceBinding, config: Config, row: StructType,
+    constructor(source: RecordSliceBinding, config: Config, private readonly row: StructType,
         readState: () => State, private readonly writeState: (state: State) => void, private readonly primaryKey: EastType = StringType, indexes?: StructType,
         private readonly indexKeys: Readonly<Record<string, EastType>> = {}) {
         this.source = withRangeFlattening(source, recordRangeNormalizer(indexKeys, primaryKey));
@@ -267,6 +296,8 @@ export class RecordSliceController {
             scope.set(field, variant("values", values));
         }
         this.config = frozenConfig(encodeConfig(scope.size === 0 ? config : { ...config, scope }));
+        const scoped = [...scope.keys()];
+        this.fieldIndex = (field) => indexes === undefined ? undefined : recordRowFieldIndex(row, indexes, scoped, field);
         this.unread = [...scope.values()].some(clause => clause.type === "values" && clause.value.length === 0);
         this.base = recordScopedWhere(scope, new Map());
         if (scope.size === 0) {
@@ -417,7 +448,7 @@ export class RecordSliceController {
     /**
      * Measure a numeric/date field using only boundary index entries. Leading
      * choices remain applied; this field's own range is ignored. Unset entries
-     * are skipped with one exact search, never by walking their rows.
+     * and NaN are each skipped with one exact search, never by walking their rows.
      */
     domain(field: string): option<ValueTypeOf<RecordSliceDomainType>> {
         const schema = this.schema(field);
@@ -433,58 +464,244 @@ export class RecordSliceController {
         const position = path.indexOf(field);
         // The choices on the index's path before the field: an entries field's picks, which weigh and narrow nothing, are on none.
         const leading = new Map([...proposal].filter(([name]) => { const at = path.indexOf(name); return at >= 0 && at < position; }));
-        const plan = planRecordSlice([index], leading, index.name, undefined, this.printOn)!;
-        const bounds = this.windows.resolve(plan);
+        const bounds = this.windows.resolve(planRecordSlice([index], leading, index.name, undefined, this.printOn)!);
         if (bounds.type === "none") return none;
-        const compare = compareFor(schema.key);
         const print = this.print.get(field)!;
-        let min: unknown;
-        let max: unknown;
-        let pending = false;
-        // A generated key nests its leading fields under `on`, an interval's start its `at` (#1432).
-        const generated = recordIndexGenerated(index);
-        const byStart = index.interval.type === "some" && field === index.interval.value.from;
+        const extent = this.extent(bounds.value, this.indexedField(index, field, print), compareFor(schema.key), (key) => {
+            const held = recordSliceHeld(schema, key);
+            return held === undefined || (schema.kind === "float" && Number.isNaN(held as number));
+        });
+        if (extent.type === "none" || extent.value.type === "none") return none;
+        return some({ from: print(extent.value.value.min), to: print(extent.value.value.max) });
+    }
+
+    /**
+     * The lowest and the highest number the rows the page holds have of a
+     * field: its scope's rows, whatever the viewer chooses. Two one-entry reads
+     * under each of the scope's values, off the index that answers the field
+     * (`recordFieldIndex`), however many rows it files; unset, NaN and infinite
+     * numbers are each passed over with one search. A field the page is scoped
+     * by has the scope's own values' ends, and reads nothing.
+     *
+     * @param field - A number field of the record's rows, whether or not the rail offers it
+     * @returns Its ends, the inner none where no row holds a number of it; none while pending
+     * @throws {Error} When the field holds no number, no listed index answers it, or a read fails
+     */
+    ends(field: string): option<option<ValueTypeOf<RecordSliceEndsType>>> {
+        const schema = this.rowSchema(field);
+        if (!["integer", "float"].includes(schema.kind)) throw new Error(`'${field}' holds no number, and so has no ends`);
+        const compare = compareFor(schema.key);
+        const own = this.scopeKeys(field);
+        let extent: option<option<Extent>>;
+        if (own !== undefined) {
+            extent = some(extentOf(own.filter(key => !passesOver(schema, key)), compare));
+        } else {
+            const { runs, indexed } = this.fieldRuns(field, schema);
+            extent = runs.type === "none" ? none : this.extent(runs.value, indexed, compare, key => passesOver(schema, key));
+        }
+        if (extent.type === "none") return none;
+        if (extent.value.type === "none") return some(none);
+        const numberOf = (key: unknown) => Number(recordSliceHeld(schema, key) as number | bigint);
+        return some(some({ min: numberOf(extent.value.value.min), max: numberOf(extent.value.value.max) }));
+    }
+
+    /**
+     * A field's first values in their own order, each once, over the rows the
+     * page holds: its scope's, whatever the viewer chooses. Read off the index
+     * that answers the field (`recordFieldIndex`), one entry a value and one
+     * search for where the next begins, however many rows hold it; under
+     * several of the scope's values every run is asked in the one request, and
+     * their values put in one order. Unset, NaN and infinite numbers are each
+     * passed over with one search. A field the page is scoped by has the
+     * scope's own values, and reads nothing.
+     *
+     * @param field - A field of the record's rows, whether or not the rail offers it
+     * @param count - The most values wanted
+     * @returns The values, an Option's what it holds, each as its `.east` literal and its own words; none while pending
+     * @throws {Error} When the field takes no exact choice, no listed index answers it, or a read fails
+     */
+    firstValues(field: string, count: bigint): option<ValueTypeOf<RecordSliceValueType>[]> {
+        const schema = this.rowSchema(field);
+        const most = Number(count);
+        const print = printFor(schema.inner);
+        const first = (keys: readonly unknown[]) => some([...new SortedSet(keys.filter(key => !passesOver(schema, key)), compareFor(schema.key))]
+            .slice(0, most).map(key => ({ value: print(recordSliceHeld(schema, key)), label: recordSliceValueLabel(schema, key) })));
+        const own = this.scopeKeys(field);
+        if (own !== undefined) return first(own);
+        const { runs, indexed } = this.fieldRuns(field, schema);
+        if (runs.type === "none") return none;
+        // Each run's own first values hold every one of the first across them.
+        const walked = this.walk(runs.value, indexed, most, key => passesOver(schema, key));
+        return walked.complete && this.stands(runs.value) ? first(walked.found.flat()) : none;
+    }
+
+    /** A field of the record's rows as an index keys it, whether or not the rail offers it. */
+    private rowSchema(field: string): RecordSliceFieldSchema {
+        const type = (this.row.fields as Record<string, EastType>)[field];
+        if (type === undefined) throw new Error(`'${field}' is no field of the record's rows`);
+        const schema = recordSliceFieldSchema(type, field);
+        if (schema.set) throw new Error(`'${field}' is a Set, several values a row, and has neither ends nor first values`);
+        return schema;
+    }
+
+    /**
+     * The values of a field the page's scope says without a read: a scoped field's own, read at its type, and none of any
+     * field where the scope holds no row. `undefined` for a field the record's index is read for.
+     */
+    private scopeKeys(field: string): unknown[] | undefined {
+        if (this.unread) return [];
+        const clause = this.config.scope.get(field);
+        if (clause?.type !== "values") return undefined;
+        const parse = this.parse.get(field)!;
+        return clause.value.map((text) => {
+            const read = parse(text);
+            if (!read.success) throw new Error(`The page's scope of '${field}' holds a value its type does not read: ${read.error}`);
+            return read.value;
+        });
+    }
+
+    /** The runs of the rows the page holds in the index that answers a field, one under each of the scope's values, and how the field is read off them. */
+    private fieldRuns(field: string, schema: RecordSliceFieldSchema): { runs: option<RecordSliceRuns>; indexed: IndexedField } {
+        const name = this.fieldIndex(field);
+        const index = this.config.indexes.find(candidate => candidate.name === name);
+        if (index === undefined) {
+            const scoped = [...this.config.scope.keys()];
+            throw new Error(`The values of '${field}' are read off an index led by ${scoped.length === 0 ? "it" : "the page's scope, then it"} — ${recordIndexDeclaration([...scoped, field])}`);
+        }
+        return { runs: this.windows.resolve(planRecordSlice([index], this.base, index.name)!), indexed: this.indexedField(index, field, printFor(schema.key)) };
+    }
+
+    /** How a field is read off an index's entries: one of its leading fields, or an interval index's start. */
+    private indexedField(index: Config["indexes"][number], field: string, print: (key: unknown) => string): IndexedField {
         const keyOf = (entry: RecordSliceEntry): unknown => {
             if (entry.ik.type !== index.name) throw new Error("The source returned a different ordering");
-            if (!index.structured) return entry.ik.value;
-            const key = entry.ik.value as Record<string, unknown>;
-            return !generated ? key[field] : byStart ? key.at : (key.on as Record<string, unknown>)[field];
+            return entry.ik.value;
         };
-        for (const run of bounds.value.runs) {
-            if (run.count === 0n) continue;
-            let start = run.row;
-            let first = this.source.page(index.name, start, 1n);
-            const last = this.source.page(index.name, run.row + run.count - 1n, 1n);
-            if (first.type === "none" || last.type === "none") { pending = true; continue; }
-            let entry = first.value[0];
-            const end = last.value[0];
-            if (entry === undefined || end === undefined) throw new Error("The results changed while reading the range; retry");
-            if (schema.optional && (keyOf(entry) as option<unknown>).type === "none") {
-                const key = entry.ik.value as Record<string, unknown>;
-                // An interval's unset starts sit at its tree's root with no instant: `[on, 0, none]` (#1432).
-                const fields = !index.structured ? []
-                    : byStart ? [printFor(recordOnTypeOf(this.indexKeys[index.name])!)(key.on as never), "0", print(none)]
-                        : index.fields.slice(0, position + 1).map(name => this.print.get(name)!(key[name]));
-                const query: ValueTypeOf<SeekQueryType> = !index.structured ? variant("key", print(none))
-                    : variant("fields", { values: fields, prefix: none });
-                const unset = this.source.seek(index.name, query);
-                if (unset.type === "none") { pending = true; continue; }
-                start = unset.value.row + unset.value.count;
-                if (start >= run.row + run.count) continue;
-                if (start <= run.row) throw new Error("Range search did not advance; retry");
-                first = this.source.page(index.name, start, 1n);
-                if (first.type === "none") { pending = true; continue; }
-                entry = first.value[0];
-                if (entry === undefined) throw new Error("The results changed while reading the range; retry");
-            }
-            const low = keyOf(entry);
-            const high = keyOf(end);
-            if (min === undefined || compare(low, min) < 0) min = low;
-            if (max === undefined || compare(high, max) > 0) max = high;
+        if (!index.structured) return { valueOf: keyOf, alike: entry => variant("key", print(keyOf(entry))) };
+        const position = index.fields.indexOf(field);
+        if (position < 0) {
+            // An interval's starts sit at its tree's root, `[on, 0, at]`, the unset ones with no instant (#1432).
+            const printOn = printFor(recordOnTypeOf(this.indexKeys[index.name])!) as (on: unknown) => string;
+            const partsOf = (entry: RecordSliceEntry) => keyOf(entry) as { readonly on: unknown; readonly at: unknown };
+            return {
+                valueOf: entry => partsOf(entry).at,
+                alike: (entry) => { const { on, at } = partsOf(entry); return variant("fields", { values: [printOn(on), "0", print(at)], prefix: none }); },
+            };
         }
+        const before = index.fields.slice(0, position).map(name => [name, this.print.get(name)!] as const);
+        const partsOf = (entry: RecordSliceEntry) => keyOf(entry) as Record<string, unknown>;
+        return {
+            valueOf: entry => partsOf(entry)[field],
+            alike: (entry) => {
+                const parts = partsOf(entry);
+                return variant("fields", { values: [...before.map(([name, printed]) => printed(parts[name])), print(parts[field])], prefix: none });
+            },
+        };
+    }
+
+    /** Whether the record is still at the revision some runs were found at. */
+    private stands(runs: RecordSliceRuns): boolean {
         const revision = this.source.revision();
-        if (pending || min === undefined || revision.type === "none" || revision.value !== bounds.value.revision) return none;
-        return some({ from: print(min), to: print(max) });
+        return revision.type === "some" && stringEqual(revision.value, runs.revision);
+    }
+
+    /**
+     * The entries at some rows of an index, by their rows. One run's are the
+     * one-entry pages they are, asked together; several runs' are asked in one
+     * request where the binding batches its reads.
+     */
+    private entriesAt(runs: RecordSliceRuns, rows: readonly bigint[]): option<ReadonlyMap<bigint, RecordSliceEntry>> {
+        const asked = [...new Set(rows)].sort(compareInteger);
+        if (runs.runs.length > 1) {
+            const read = this.windows.runEntries(runs.index, asked.map(row => ({ found: true, row, count: 1n })));
+            return read.type === "none" ? none : some(new Map(asked.map((row, i) => [row, read.value[i]!] as const)));
+        }
+        const entries = new Map<bigint, RecordSliceEntry>();
+        for (const row of asked) {
+            const page = this.source.page(runs.index, row, 1n);
+            if (page.type === "none") continue;
+            if (page.value[0] === undefined) throw new Error("The results changed while reading the index; retry");
+            entries.set(row, page.value[0]);
+        }
+        return entries.size === asked.length ? some(entries) : none;
+    }
+
+    /** Where the entries alike some entries, each at its row, run in an index: every search in one request. */
+    private alikeAt(runs: RecordSliceRuns, indexed: IndexedField, entries: readonly { readonly row: bigint; readonly entry: RecordSliceEntry }[]): option<Range[]> {
+        const found = this.windows.bounds(runs.index, entries.map(({ entry }) => indexed.alike(entry)));
+        if (found.type === "some" && !entries.every(({ row }, i) => found.value[i]!.row <= row && row < found.value[i]!.row + found.value[i]!.count)) {
+            throw new Error("The index's search did not find the entry it read; retry");
+        }
+        return found;
+    }
+
+    /**
+     * The least and the greatest value some runs of an index hold of a field:
+     * each run's first entry and its last, past the values passed over, each of
+     * those with one search of the entries alike. Every step asks every run
+     * together.
+     *
+     * @param runs - The runs, each in the field's order
+     * @param indexed - How the field is read off an entry
+     * @param compare - The field's key order
+     * @param passes - Whether a value is passed over
+     * @returns The two, the inner none where the runs hold none; none while pending
+     */
+    private extent(runs: RecordSliceRuns, indexed: IndexedField, compare: (a: unknown, b: unknown) => number, passes: (key: unknown) => boolean,
+    ): option<option<Extent>> {
+        // Each run's rows still to look among, from its first to the one past its last, and the ends found of it.
+        const spans = runs.runs.map(run => ({ from: run.row, to: run.row + run.count, ends: new Map<"first" | "last", unknown>() }));
+        for (;;) {
+            const asked = spans.filter(span => span.from < span.to).flatMap(span => (["first", "last"] as const).filter(end => !span.ends.has(end))
+                .map(end => ({ span, end, row: end === "first" ? span.from : span.to - 1n })));
+            if (asked.length === 0) break;
+            const read = this.entriesAt(runs, asked.map(({ row }) => row));
+            if (read.type === "none") return none;
+            const passed: { span: (typeof spans)[number]; end: "first" | "last"; row: bigint; entry: RecordSliceEntry }[] = [];
+            for (const { span, end, row } of asked) {
+                const entry = read.value.get(row)!;
+                const key = indexed.valueOf(entry);
+                if (passes(key)) passed.push({ span, end, row, entry });
+                else span.ends.set(end, key);
+            }
+            const alike = this.alikeAt(runs, indexed, passed);
+            if (alike.type === "none") return none;
+            for (const [i, { span, end }] of passed.entries()) {
+                if (end === "first") span.from = alike.value[i]!.row + alike.value[i]!.count;
+                else span.to = alike.value[i]!.row;
+            }
+        }
+        return this.stands(runs) ? some(extentOf(spans.flatMap(span => [...span.ends.values()]), compare)) : none;
+    }
+
+    /**
+     * The distinct values some runs of an index hold of a field, each run's in
+     * its order: an entry read a value, then one search for where the next
+     * begins. Every step asks every run together.
+     *
+     * @param runs - The runs, each in the field's order
+     * @param indexed - How the field is read off an entry
+     * @param most - The most values wanted of a run
+     * @param passes - Whether a value is passed over, counting for nothing
+     * @returns Each run's values, and whether they are all found: until then, those found so far
+     */
+    private walk(runs: RecordSliceRuns, indexed: IndexedField, most: number, passes: (key: unknown) => boolean): { found: unknown[][]; complete: boolean } {
+        const walks = runs.runs.map(run => ({ at: run.row, end: run.row + run.count, found: [] as unknown[] }));
+        const answer = (complete: boolean) => ({ found: walks.map(walk => walk.found), complete });
+        const open = () => walks.filter(walk => walk.at < walk.end && walk.found.length < most);
+        for (let asked = open(); asked.length > 0; asked = open()) {
+            const read = this.entriesAt(runs, asked.map(walk => walk.at));
+            if (read.type === "none") return answer(false);
+            for (const walk of asked) {
+                const key = indexed.valueOf(read.value.get(walk.at)!);
+                if (!passes(key)) walk.found.push(key);
+            }
+            const onward = open();
+            const alike = this.alikeAt(runs, indexed, onward.map(walk => ({ row: walk.at, entry: read.value.get(walk.at)! })));
+            if (alike.type === "none") return answer(false);
+            for (const [i, walk] of onward.entries()) walk.at = alike.value[i]!.row + alike.value[i]!.count;
+        }
+        return answer(true);
     }
 
     /** Confirm a saved entry without confusing a filtered-out row with a deletion. */
@@ -795,8 +1012,7 @@ export class RecordSliceController {
         if (scoped.length === 0) return undefined;
         const index = recordScopeSearchIndex(this.config.indexes, scoped);
         if (index === undefined) {
-            throw new Error(`Search Records finds a row among the page's scope by its key, through an index on exactly the scope's fields — ` +
-                `by_${scoped.join("_")}: index.on([${scoped.map(name => JSON.stringify(name)).join(", ")}]) among the record's indexes, listed in Data.bindPaged's indexes`);
+            throw new Error(`Search Records finds a row among the page's scope by its key, through an index on exactly the scope's fields — ${recordIndexDeclaration(scoped)}`);
         }
         return index;
     }
@@ -1139,9 +1355,7 @@ export class RecordSliceController {
         if (index === undefined) {
             const generated = recordPlanIndex(led, proposal);
             if (generated === undefined || !generated.fields.includes(field)) {
-                const path = [...scoped, field];
-                throw new Error(`Searching '${field}' reads an index led by ${scoped.length === 0 ? "it" : "the page's scope, then it"} — by_${path.join("_")}: ` +
-                    `index.on([${path.map(name => JSON.stringify(name)).join(", ")}]) among the record's indexes, listed in Data.bindPaged's indexes`);
+                throw new Error(`Searching '${field}' reads an index led by ${scoped.length === 0 ? "it" : "the page's scope, then it"} — ${recordIndexDeclaration([...scoped, field])}`);
             }
             return this.suggestOn(generated, field, text, proposal, schema.optional);
         }
@@ -1154,37 +1368,22 @@ export class RecordSliceController {
         const searchPlan = planRecordSlice([{ ...index, sets: new Set(), interval: none, area: none }], leading, this.source.defaultIndex)!;
         const ranges = this.windows.resolve(searchPlan);
         if (ranges.type === "none") return none;
+        const print = this.print.get(field)!;
+        const indexed = this.indexedField(index, field, print);
         const values: Count[] = [];
         const seen = new Set<string>();
         for (const run of ranges.value.runs) {
-            let offset = run.row;
-            while (offset < run.row + run.count && values.length < 8) {
-                const page = this.source.page(index.name, offset, 1n);
-                if (page.type === "none") return none;
-                const entry = page.value[0];
-                if (entry === undefined) throw new Error("The results changed while searching; retry");
-                if (entry.ik.type !== index.name) throw new Error("The source returned a different ordering");
-                const key = !index.structured ? entry.ik.value : (entry.ik.value as Record<string, unknown>)[field];
-                const literal = this.print.get(field)!(key);
-                if (!seen.has(literal)) {
-                    seen.add(literal);
-                    const optional = key as option<string>;
-                    const value = schema.optional ? optional.type === "some" ? optional.value : "Unset" : key as string;
-                    values.push(this.counted(field, literal, value));
-                }
-                const query: ValueTypeOf<SeekQueryType> = !index.structured ? variant("key", literal)
-                    : variant("fields", { values: index.fields.slice(0, position + 1).map(name => this.print.get(name)!((entry.ik.value as Record<string, unknown>)[name])), prefix: none });
-                const next = this.source.seek(index.name, query);
-                if (next.type === "none") return none;
-                const end = next.value.row + next.value.count;
-                if (end <= offset) throw new Error("Search did not advance; retry");
-                offset = end;
-            }
             if (values.length === 8) break;
+            const walked = this.walk({ ...ranges.value, runs: [run] }, indexed, 8 - values.length, key => seen.has(print(key)));
+            // Each value's count is asked as it is found, whatever is still to find.
+            for (const key of walked.found[0]!) {
+                const literal = print(key);
+                seen.add(literal);
+                values.push(this.counted(field, literal, recordSliceValueLabel(schema, key)));
+            }
+            if (!walked.complete) return none;
         }
-        const current = this.source.revision();
-        if (current.type === "none" || current.value !== ranges.value.revision) return none;
-        return some(values);
+        return this.stands(ranges.value) ? some(values) : none;
     }
 
     /**

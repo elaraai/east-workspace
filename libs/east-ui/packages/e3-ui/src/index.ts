@@ -37,6 +37,10 @@
  * - `Schedule` — the event and resource kinds the Calendar and Plan's builder
  *   share (`Schedule.events`, `Schedule.resources`), and what a builder
  *   publishes (`Schedule.periods`).
+ * - `Color` — the ways a builder's items may be coloured — its events, rows,
+ *   items or states — listed by name in their `color`: by a field's values
+ *   (`Color.category`), a number's scale (`Color.range`) or conditions
+ *   (`Color.when`).
  * - `<Ontology>` — graph editor over an `OntologyType`-bound dataset.
  * - `Data.bind` — workspace-scoped reactive dataset binding.
  * - `Func.bind` — workspace-scoped named-function (RPC) call binding.
@@ -298,6 +302,13 @@ export {
     Toolbar, ToolbarItemType, ToolbarItemsType, ToolbarOptionType, ToolbarSideType,
     type ToolbarButtonOptions, type ToolbarComponentOptions, type ToolbarItemDeclaration, type ToolbarItemPlace, type ToolbarSegmentOptions,
 } from './utils/toolbar-items.js';
+
+// Colour by (east-workspace#2172): the ways a builder's items may be coloured — its events, rows, items or states — which
+// their `color` lists by name — `Color.category`, `Color.range` and `Color.when` — and what each takes.
+export {
+    Color, type ColorAccessor, type ColorCategoryOptions, type ColorCondition, type ColorInput, type ColorNamespace, type ColorOptions, type ColorRangeOptions,
+    type Coloring,
+} from './color/helpers.js';
 
 // e3 `<Ontology>` tag + its types
 export { Ontology } from './runtime/ontology.js';

@@ -20,7 +20,7 @@
 // ends, its codecs and the readers of plain view state's shape; another store
 // cleared with it at a sign-out.
 export {
-    kept, useKept, useKeptValue, keptText, keptFlag, keptBytes, keptJson, keptRead, NOT_KEPT, onClearKept, keptName, resetKept,
+    kept, useKept, useKeptValue, keptText, keptFlag, keptBytes, keptJson, keptRead, NOT_KEPT, onClearKept, keptName, flushKept, resetKept,
     type Kept, type KeptCodec, type KeptOptions, type KeptReader,
 } from "./platform/kept.js";
 // A developer's debug flag, set by hand in the browser's console.
@@ -149,6 +149,8 @@ export { SliceFilterChips, type SliceFilterChip, type SliceFilterChipsProps } fr
 export { useSliceDensity } from "./slice/density.js";
 export { SliceRangeContent } from "./slice/range/index.js";
 export { type SliceRangeBounds } from "./slice/range/editor.js";
+// Where a slice's narrowing is kept, which Colour by keeps what a person chose by.
+export { type SlicePersistMode } from "./platform/slice/index.js";
 export { RecordSliceBrush } from "./slice/record/brush.js";
 // The rail's field chip, for a result a host shows as one: a Find fix's, which its × clears (#1342), and the Record's
 // hidden columns, its flag what they hold (east-workspace#1844); and its choice chips and quiet reset, for choices a host
@@ -224,6 +226,10 @@ export { schematicColorTokens } from "./theme/slot-recipes/schematic.js";
 // Trace's one track, and a value against its max as a Meter's bar.
 export { EastChakraTrace, type TraceValue } from "./display/trace/index.js";
 export { EastChakraMeter, type MeterValue } from "./display/meter/index.js";
+// Which of a scale's equal steps a number is in — a Trace's sum, and Colour by's — and what an item's colour sets on the
+// elements that draw it, which the `itemColor` recipe and a builder's own style it by.
+export { SCALE_STEPS, equalStep } from "./display/equal-step.js";
+export type { ItemColorProps, ItemSwatchProps } from "./contracts/item-color.js";
 
 // The Chooser: a searchable, sectioned single-choice list with reasons (#1322).
 export { Chooser, type ChooserOption, type ChooserOptionState, type ChooserProps, type ChooserSection } from "./pick/chooser/index.js";
@@ -254,7 +260,7 @@ export { DrawerContent, type DrawerContentProps, type DrawerOpenInputValue } fro
 // Paged builder palettes reuse the Library face, its search box — finding within the tab alone, through its
 // source's part of the rail (#1340, ruling 11) — and the shared bounded window plan; and a builder's own tab — the
 // Schematic's Index (#1389) — its search box and its empty state.
-export { LibraryCard, LibraryEmptyState, LibrarySearchBox } from "./collections/library/index.js";
+export { LibraryCard, LibraryEmptyState, LibrarySearchBox, type LibraryCardColor } from "./collections/library/index.js";
 // Its page — what a host whose figures swap with its rows waits on, the Calendar's Backlog count (#1424).
 export { PagedGallery, PagedLibrary, PAGED_LIBRARY_PAGE, type LibraryPageSource, type PagedLibraryGallery, type PagedLibrarySearch } from "./collections/library/paged.js";
 // What a search of a record through its source's part reads, the rail's choices kept: a paged tab's, and the

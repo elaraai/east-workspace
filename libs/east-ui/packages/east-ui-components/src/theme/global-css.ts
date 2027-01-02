@@ -248,9 +248,13 @@ export const globalCss = defineGlobalStyles({
      * Scoped `:not([data-scope])` so it dims only our own drag origins —
      * Ark/Zag widgets (Slider, etc.) set `data-dragging` on themselves for
      * their own drag state and carry a `data-scope`; without this exclusion
-     * a slider goes to 40% opacity while its thumb is dragged. */
+     * a slider goes to 40% opacity while its thumb is dragged.
+     *
+     * It is an item's strength at rest too (`item-color.ts`), so what is
+     * dragged is as faint while a colour's legend holds its colour up. */
     "[data-dragging]:not([data-scope])": {
         opacity: "0.4",
+        "--item-rest": "0.4",
     },
     "[data-drag-ghost]": {
         opacity: "0.8",

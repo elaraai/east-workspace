@@ -382,7 +382,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
     const created = (roles: Roles, values: option<Uint8Array>, minted: Set<string>): { id: string; booking: Booking } | undefined => {
         const bytes = madeFromValues("Allocation", `a new ${one(value.labels.booking)}`, () => value.booking.create(roles, values));
         if (bytes === undefined) return undefined;
-        const read = value.booking.read(bytes), row = domain.decodeRow(bytes);
+        const { roles: read } = value.booking.read(bytes), row = domain.decodeRow(bytes);
         // A board that shows more than its plan day (#2095) books on the day pressed; else only on the plan day.
         const booking = state.editableAt === undefined ? domain.bookingOf(read, row, day) : some(domain.booking(read, row));
         if (booking.type !== "some") return undefined;

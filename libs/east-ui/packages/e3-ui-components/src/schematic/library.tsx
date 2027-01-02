@@ -27,7 +27,11 @@
  *   (`PagedLibrary` over `backlog-pages.ts`): the rows in hand, then each such
  *   kind's, a page at a time through its area index's unplaced clause, a row
  *   its narrowing leaves out, or a draft placed or deleted, drawn as context;
- *   it counts `N of M` while an index the narrowing leads narrows it.
+ *   it counts `N of M` while an index the narrowing leads narrows it. While
+ *   Colour by is on a card wears its item's colour, as the item will once it
+ *   is placed (east-workspace#2172): its swatch before its label and its light
+ *   fill, or a number's step; the card chosen keeps its own fill, its swatch
+ *   alone showing the colour. A template has no colour yet.
  * - **Index** (`Schematic.library.index()`) — the zones nested by containment
  *   and the items inside them (`index-tab.tsx`); a kind read by area's read by
  *   the tab itself, an open zone's by its box and the search's through the
@@ -72,10 +76,11 @@ import { StringType, equalFor, none, some } from "@elaraai/east";
 import type { schematicKeys } from "@elaraai/e3-ui/internal";
 import {
     EastChakraLibrary, getSomeorUndefined, useCoarsePointer, useSlicesReactivity, useTrackedEvaluation,
-    type BuilderFrameDock, type LibraryEmpty, type LibraryItemValue, type LibraryNarrowing, type LibraryValue,
+    type BuilderFrameDock, type LibraryCardExtras, type LibraryEmpty, type LibraryItemValue, type LibraryNarrowing, type LibraryValue,
 } from "@elaraai/east-ui-components";
 import { PagedLibrary, narrowedCount } from "@elaraai/east-ui-components/internal";
-import { scheduleLibrary, scheduleLibraryCard } from "../shared/schedule/library.js";
+import type { ColorBy } from "../shared/color/use-color-by.js";
+import { scheduleCardColor, scheduleLibrary, scheduleLibraryCard } from "../shared/schedule/library.js";
 import type { FollowedSources } from "../shared/schedule/follow-sources.js";
 import { sourceTab, sourcesTab, type SourceShown, type SourceTab } from "../shared/schedule/source-tab.js";
 import type { BacklogEntry } from "./backlog.js";
@@ -203,6 +208,8 @@ export interface SchematicLibraryProps {
     readonly off?: ReadonlyMap<string, string> | undefined;
     /** Whether a backlog entity row is locked against writes, returning its lock reason when locked. */
     readonly locked?: ((ref: { readonly kind: string; readonly key: string }) => string | undefined) | undefined;
+    /** An item's look while Colour by is on (east-workspace#2172): what its Backlog card and its Index row wear; `undefined` with nothing on. */
+    readonly colorLook?: ColorBy["look"] | undefined;
 }
 
 /** No kind off. */
@@ -248,7 +255,7 @@ function templatesTab(value: SchematicValue, followed: FollowedSources, words: S
 export function useSchematicLibrary(props: SchematicLibraryProps): BuilderFrameDock | undefined {
     const {
         value, zones, items, backlog, backlogNarrowing, backlogPages, indexArea, layers, layerCounts, layerView, onLayerView, inView, selected, onReveal, keys,
-        words, followed, picked, onPick, enter, narrow = false, off = NO_OFF, locked,
+        words, followed, picked, onPick, enter, narrow = false, off = NO_OFF, locked, colorLook,
     } = props;
     const m = words.m;
     // The recipe's styles, resolved once a recipe: the frame renders it again as each window lands.
@@ -347,6 +354,15 @@ export function useSchematicLibrary(props: SchematicLibraryProps): BuilderFrameD
     // The paged Backlog's cards, and a click on one (#1393).
     const pagedCard = useCallback((row: BacklogPageRow) => backlogCard(row.entry, row.context), [backlogCard]);
     const onPagedCard = useCallback((key: string) => onCard("backlog", key), [onCard]);
+    // What a card wears of its item's colour: the same functions while the colours and the cards stand.
+    const cardColor = useCallback(({ id, ref, roles }: BacklogEntry): LibraryCardExtras | undefined =>
+        scheduleCardColor(colorLook?.(ref.kind, roles.colors, { filled: isPicked("backlog", id) })), [colorLook, isPicked]);
+    const pagedColor = useMemo(() => (colorLook === undefined ? undefined : (row: BacklogPageRow) => cardColor(row.entry)), [colorLook, cardColor]);
+    const backlogColor = useMemo(() => {
+        if (colorLook === undefined) return undefined;
+        const entries = new Map(backlog.map((entry) => [entry.id, entry] as const));
+        return (card: LibraryItemValue): LibraryCardExtras | undefined => { const entry = entries.get(card.key); return entry === undefined ? undefined : cardColor(entry); };
+    }, [colorLook, backlog, cardColor]);
     // The backlog is each kind's read: while the rail narrows one, an emptied tab says so, with Clear filters.
     const backlogNarrowed = useMemo((): LibraryNarrowing | undefined => (!backlogNarrowing.narrows || backlogNarrowing.clear === undefined ? undefined : {
         empty: { title: m.libraryNarrowed({ tab: "backlog", name: "" }), description: m.libraryNarrowedHint({ tab: "backlog", name: "" }) },
@@ -406,7 +422,7 @@ export function useSchematicLibrary(props: SchematicLibraryProps): BuilderFrameD
                             key: "backlog", label: m.libraryTab({ tab: "backlog" }),
                             count: count === undefined ? undefined : narrowedCount(words, count.shown, count.total, count.narrowing), shown: count?.shown ?? 0,
                             body: body("backlog", {}, (
-                                <PagedLibrary source={source} id={source.id} item={pagedCard} onOpen={onPagedCard} onEnter={enters.get("backlog")}
+                                <PagedLibrary source={source} id={source.id} item={pagedCard} extras={pagedColor} onOpen={onPagedCard} onEnter={enters.get("backlog")}
                                     empty={empty("backlog", "")} narrowing={backlogNarrowed} />
                             )),
                         };
@@ -415,7 +431,7 @@ export function useSchematicLibrary(props: SchematicLibraryProps): BuilderFrameD
                         key: "backlog", label: m.libraryTab({ tab: "backlog" }), count: backlogLibrary.items.length, shown: backlogLibrary.items.length,
                         body: body("backlog", {}, (
                             <EastChakraLibrary value={backlogLibrary} storageKey={`${keys.library}.backlog`} onCardEnter={enters.get("backlog")}
-                                empty={empty("backlog", "")} narrowing={backlogNarrowed} />
+                                extras={backlogColor} empty={empty("backlog", "")} narrowing={backlogNarrowed} />
                         )),
                     };
                 }
@@ -424,7 +440,7 @@ export function useSchematicLibrary(props: SchematicLibraryProps): BuilderFrameD
                         key: "index", label: m.libraryTab({ tab: "index" }), count: zones.length, shown: zones.length,
                         body: body("index", {}, (
                             <SchematicIndexTab zones={zones} items={items} kindName={kindName} inView={inView} selected={selected} onReveal={onReveal} words={words}
-                                area={indexArea} />
+                                area={indexArea} colorLook={colorLook} />
                         )),
                     };
                 case "layers":
@@ -457,7 +473,7 @@ export function useSchematicLibrary(props: SchematicLibraryProps): BuilderFrameD
             badge: listsBacklog ? backlogShown : tabs[0]!.shown,
             tabs: tabs.map(({ shown: _shown, ...pane }) => pane),
         };
-    }, [library, m, words, styles.libraryPane, templates, templatesFollow, backlogLibrary, backlogNarrowed, backlogPages, pagedCard, onPagedCard, zones, items,
+    }, [library, m, words, styles.libraryPane, templates, templatesFollow, backlogLibrary, backlogNarrowed, backlogPages, pagedCard, onPagedCard, pagedColor, backlogColor, colorLook, zones, items,
         indexArea, kindName, inView, selected, onReveal, layers, layerView, onLayerView, layerCounts, authorLibraries, authorFollows, keys, empty, listsBacklog,
         enters]);
 }

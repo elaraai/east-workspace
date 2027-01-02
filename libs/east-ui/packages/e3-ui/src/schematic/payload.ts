@@ -9,7 +9,8 @@
  * drawing's extent and scale, its kinds by slot, its layers, its narrowing and
  * how a narrowed-out row draws, its library's tabs, whether it has an
  * inspector, whether it is read only, whether its Autosave begins on, whether
- * its toolbar holds Search Records, the app's own items in that toolbar
+ * its toolbar holds Search Records, the colouring its Colour by control starts
+ * with (east-workspace#2172), the app's own items in that toolbar
  * (east-workspace#1844), its `id`, the canvas's options, the connect veto and
  * what the host hears — and every refusal of its props, made when the surface
  * is built.
@@ -51,6 +52,7 @@ import {
 } from "@elaraai/east";
 import { EastUI, RowSourceType } from "@elaraai/east-ui";
 import { RecordSlicesChromeType, isRecordSlices, type RecordSlicesChromeOptions } from "@elaraai/east-ui/internal";
+import { initialColorOf } from "../color/resolve.js";
 import { typeText } from "../schedule/window.js";
 import { recordSources, sliceSourceNames, templatesSource } from "../utils/record-sources.js";
 import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
@@ -107,6 +109,8 @@ export const SchematicVocabularyType = StructType({
  * @property readOnly - No gesture, drop or inspector edit; selection stays
  * @property autosave - Whether its Autosave begins on
  * @property searchRecords - Whether its toolbar holds Search Records, Find (#1885)
+ * @property initialColor - The colouring of its item kinds' `colorings` it starts with, by its name (east-workspace#2172); `none`, none of them
+ * @property colorReadOnly - Whether its colours are the app's alone: a person picks what to colour by, and changes none of them (east-workspace#2172)
  * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Schematic's own alone
  * @property id - Keeps the Schematic's state apart, when a surface holds two
  * @property grid - The metric grid; on by default
@@ -131,6 +135,8 @@ export const SchematicPayloadType = StructType({
     readOnly: BooleanType,
     autosave: BooleanType,
     searchRecords: BooleanType,
+    initialColor: OptionType(StringType),
+    colorReadOnly: BooleanType,
     toolbarItems: ToolbarItemsType,
     id: OptionType(StringType),
     grid: OptionType(BooleanType),
@@ -300,6 +306,16 @@ export interface SchematicProps {
      */
     searchRecords?: SubtypeExprOrValue<BooleanType> | boolean;
     /**
+     * The colouring its Colour by control starts with, by its name in an item kind's `color`. Left out, its items are drawn
+     * with none until a person picks one; a person's own pick, once made, stands over it.
+     */
+    initialColor?: string;
+    /**
+     * Whether its colours are the app's alone; off by default. On, a person still picks what to colour by, and changes no
+     * colour and no end: the menu lists the colourings and opens nothing under them, and what they changed before is not used.
+     */
+    colorReadOnly?: SubtypeExprOrValue<BooleanType>;
+    /**
      * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
      * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
      * leads the row, before the rail and the Schematic's own items; an end item stands after them, before the history,
@@ -401,7 +417,7 @@ const REMOVED: Readonly<Record<string, string>> = {
 
 /** Every prop `<Schematic>` takes. */
 const PROPS: ReadonlySet<string> = new Set([
-    "extent", "scaleUnit", "items", "zones", "links", "nets", "layers", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "toolbarItems", "id",
+    "extent", "scaleUnit", "items", "zones", "links", "nets", "layers", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "initialColor", "colorReadOnly", "toolbarItems", "id",
     "grid", "minimap", "canConnect", "onSelect",
 ]);
 
@@ -548,8 +564,9 @@ function inspectorOf(inspector: unknown): boolean {
  *   slot's (#1549), naming the role, the field, both kinds and both types; a `slice` that is not `{ slice }`, or
  *   not `Slice.bindRecords`, or holding a source nothing names, or the brush; a templates list naming no source of the
  *   slice; a `narrowed` of another form; `layers` other than `Schematic.layers`' declaration, a list written in the code
- *   among them; an `inspector` that is no Boolean; an `id` that is no string; each of the library's refusals
- *   (`library.ts`); and each kind's refusals of its binding (SC33)
+ *   among them; an `inspector` that is no Boolean; an `id` that is no string; two item kinds' colourings of one name that
+ *   cannot be one, or an `initialColor` naming none of them (east-workspace#2172); each of the library's refusals
+ *   (`library.ts`); and each kind's refusals of its binding (SC33) and of its colourings
  * @internal
  */
 export function createSchematicPayload(props: object): ExprType<SchematicPayloadType> {
@@ -582,6 +599,8 @@ export function createSchematicPayload(props: object): ExprType<SchematicPayload
         }
         slotted.set(one.slot, one);
     }
+    // The colouring it starts with is one its item kinds list, and a name two of them share is one line in the menu.
+    const initialColor = initialColorOf("Schematic", items.map(({ slot, kind }) => ({ slot, color: (kind as SchematicItems).color })), given.initialColor as string | undefined);
     // A link's ends and a net's sides hold keys of item slots, each of its slot's key type (#1549).
     const itemSlots = items.map((one) => one.slot);
     const keyOfSlot = new Map<string, EastType>(items.map((one) => [one.slot, one.kind.keyType]));
@@ -678,6 +697,7 @@ export function createSchematicPayload(props: object): ExprType<SchematicPayload
             readOnly: given.readOnly ?? false,
             autosave: given.autosave ?? false,
             searchRecords: given.searchRecords ?? true,
+            initialColor, colorReadOnly: given.colorReadOnly ?? false,
             toolbarItems: appItems,
             id: id === undefined ? none : some(id),
             grid: optional(given.grid),

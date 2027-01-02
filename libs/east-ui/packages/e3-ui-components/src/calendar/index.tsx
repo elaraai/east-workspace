@@ -79,6 +79,13 @@
  * event takes the resource it is dropped on or chosen; with none, it lands on
  * the first resource of the windows held that is free then, as on a kind read
  * whole — free only where that resource's events are read.
+ *
+ * Where its app lists ways to colour its events, its toolbar has Colour by
+ * (east-workspace#2172), straight after the filters, and its footer the
+ * colours' legend over its rail — none on a phone, whose menu lists them
+ * (`../shared/color/`). Each event and Backlog card wears the colour it
+ * answers, a template none. A kind past the cap is drawn as with none on, and
+ * once every kind the colouring is of is, the legend says to zoom in.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Button, useSlotRecipe } from "@chakra-ui/react";
@@ -86,11 +93,12 @@ import { DateTimeType, SortedMap, StringType, compareFor, equalFor, fromEastType
 import { CalendarComponent } from "@elaraai/e3-ui/internal";
 import type { RecordTile } from "@elaraai/east-ui/internal";
 import {
-    BannerView, BuilderFrame, SessionBanners, fieldBreachIssue, historyShortcut, implementUIComponent, optimiseMessages, takeKey, typedInto, useContainerBelow,
+    BannerView, BuilderFrame, NARROW_FRAME, SessionBanners, fieldBreachIssue, historyShortcut, implementUIComponent, optimiseMessages, takeKey, typedInto, useContainerBelow,
     useFormatters, usePersistedState, useLanding, useLandingStyles, useTrackedEvaluation, type BuilderFramePanes, type Formatters,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, PAGED_LIBRARY_PAGE } from "@elaraai/east-ui-components/internal";
 import { isBounded, rowBreaches } from "../shared/bounds.js";
+import { useColorBy } from "../shared/color/use-color-by.js";
 import { PLAIN_FUNC_BINDING } from "../shared/func/use-func-call.js";
 import { useOptimise } from "../shared/func/use-optimise.js";
 import { optimiseLandedCounts } from "../shared/func/optimise-diff.js";
@@ -137,7 +145,7 @@ import { useBacklogNarrowing } from "../shared/schedule/backlog.js";
 import { calendarNouns, calendarSaid, followedSources } from "./sources.js";
 import { useCalendarToolbar } from "./toolbar.js";
 import { useCalendarWindow, type CalendarWindow } from "./window.js";
-import { CalendarViews, calendarHour, readCalendarAnchor, type CalendarAnchor } from "./views.js";
+import { CalendarViews, calendarHour, readCalendarAnchor, type CalendarAnchor, type CalendarLook } from "./views.js";
 import {
     NOTHING_UNCOUNTED, calendarRange, chronological, dayStart, eventKey, inWindow, itemStart, NARROW_WIDTH, navigate, periodWords,
     type CalendarItem, type CalendarRange, type CalendarRef, type CalendarRow, type CalendarStyles, type CalendarUncounted, type CalendarValue,
@@ -432,6 +440,8 @@ function CalendarFrame(props: HostProps) {
     // The frame's panes, as the Calendar's own code opens them: the Inspector an event shown as asked reveals, Enter's Details.
     const panes = useRef<BuilderFramePanes>(null);
     const narrow = useContainerBelow(main, NARROW_WIDTH);
+    // The frame's own phone, which has no strip of colours over its footer: its toolbar's menu lists them.
+    const phone = useContainerBelow(root, NARROW_FRAME + 1);
     // The period, as the footer's line, the eye and the banner name it (#1398, CL3; #1409).
     const periodName = periodWords(view, range, value.settings, format);
     const [refs, setRefs] = useState<CalendarRef[]>([]);
@@ -459,6 +469,12 @@ function CalendarFrame(props: HostProps) {
     const pagedKind = pagedValue === undefined ? undefined : value.resources.find(kind => kind.key === pagedValue.kind);
     const [demand] = useState(createPagedDemand);
     const [pages, setPages] = useState<CalendarPages | undefined>(undefined);
+    // Colour by (east-workspace#2172): each event wears what it answers to the colouring that is on. A kind past the cap is
+    // drawn as with none on; with every kind the colouring is of past it, no event shows a colour, and the legend says so.
+    const color = useColorBy({ kinds: value.events, initialColor: value.initialColor, readOnly: value.colorReadOnly, chrome: dates.chrome, storageKey });
+    const { look: colorLook, on: coloring } = color;
+    const look = useCallback<CalendarLook>((item, filled) => (data.capped.has(item.kind) ? undefined : colorLook(item.kind, item.colors, { filled })), [data.capped, colorLook]);
+    const uncolored = coloring !== undefined && [...coloring.at.keys()].every(kind => data.capped.has(kind));
     // The period shown has landed when the held read is of the window read now (#1398): a step to a period not read yet
     // holds none of the old period's events, which never show under its labels (CL5); a newer read of the same period
     // keeps them meanwhile.
@@ -647,7 +663,7 @@ function CalendarFrame(props: HostProps) {
     const [pickedTemplate, setTemplate] = useState<string>();
     const activeTemplate = pickedTemplate !== undefined && templates.shown.has(pickedTemplate) ? pickedTemplate : templates.shown.keys().next().value;
     const start = useCalendarLibrary({ value, backlog, backlogRead, backlogRetained, backlogPages, backlogCount, selection: selectedItems, key: storageKey, narrow, now,
-        day: dayStart(view.date), styles, commands: gestures, activeTemplate, onTemplate: setTemplate, templates, backlogNarrowing, followed, shown, rows,
+        day: dayStart(view.date), styles, commands: gestures, activeTemplate, onTemplate: setTemplate, templates, backlogNarrowing, followed, shown, rows, look,
         backlogFlash: optimised?.backlogChanged === true && landing.lit, locked });
     const end = useCalendarInspector({ value, refs, range, commands: gestures, styles, storageKey, overlaps, select, selection, shown });
     const { acted } = parts;
@@ -727,7 +743,7 @@ function CalendarFrame(props: HostProps) {
     // The window's own count: "…" while the period is read, never a count of another period's (#1398, CL13).
     const toolbar = useCalendarToolbar({ view, setView, resourcesWord: value.vocabulary.resources.other, layouts: dates.layouts, periods: dates.periods, onNavigate, navigationDate, rangeLabel, sunday: value.settings.weekStart.type === "sunday", now,
         count: current ? items.filter(item => inWindow(item, displayRange.from, displayRange.to)).length : undefined, uncounted,
-        chrome: dates.chrome, affordances: dates.affordances, nouns, windowParts: dates.windowParts,
+        chrome: dates.chrome, affordances: dates.affordances, colorBy: color.item, nouns, windowParts: dates.windowParts,
         onToday, search, optimise: parts.toolbarItem, locked,
         styles, words, commands, onAction, overlaps, overlapsShown, select: refs => { select(refs); setReveal(refs[0]); }, paged: value.events.some(kind => kind.entries.type === "some"),
         warnings: breaches.warnings, askField });
@@ -862,7 +878,10 @@ function CalendarFrame(props: HostProps) {
                 {/* A gesture's error; a read's is said once, in the grid and on the footer's line (#1398, CL11). */}
                 {error !== undefined && <Box role="alert" css={styles.error}>{error}</Box>}
             </>}
-            footer={<CalendarFooter styles={styles} kinds={value.events} parts={dates.eventParts} locale={format.locale} line={parts.line ?? line} elara={parts.legend} />}>
+            footer={<>
+                {color.legend({ phone, zoomIn: uncolored })}
+                <CalendarFooter styles={styles} kinds={value.events} parts={dates.eventParts} locale={format.locale} line={parts.line ?? line} elara={parts.legend} />
+            </>}>
             {/* The period read now's grid, whatever the read: what it holds of the period is `items` and `read` (#1398, CL5). While
                 it stands in for another view — other choices of the period, a period not read yet — what it shows is retained
                 (CL8): readable, focusable and selectable, aria-disabled, every editing gesture off (`gestures`); read again as it
@@ -877,7 +896,7 @@ function CalendarFrame(props: HostProps) {
                     uncounted={uncounted} shading={data.cells?.shading} bucket={bucket} pages={pages} demand={demand} drawnRows={data.cells?.drawn}
                     selected={selected} select={pick} clear={clear} overlaps={overlaps} commands={gestures} drag={drag}
                     nowRevision={nowAsked} anchor={anchor} onAnchor={onAnchor} reveal={reveal === undefined ? undefined : eventKey(reveal)} onRevealed={revealed}
-                    onOpen={value.inspector ? openDetails : undefined} optimised={optimised} lit={landing.lit} editing={editing} bounded={breaches.bounded} grips={grips} />
+                    onOpen={value.inspector ? openDetails : undefined} optimised={optimised} lit={landing.lit} editing={editing} bounded={breaches.bounded} grips={grips} look={look} />
             </Box>
         </BuilderFrame>
         </CalendarChooserContext.Provider>

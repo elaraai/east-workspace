@@ -32,15 +32,24 @@
  * those drafts hold. A read that brings a block places that block; one that
  * lets a block go places nothing; a view going back to rows it left, whose
  * blocks the reader kept, places nothing; an edit places its own block again.
- * A block's rows are the reader's, and a kind's accessors read only an
- * event's row and its key, so its placing reads nothing a tracked read
- * follows, and is made outside one. The kinds read over the window, and the
- * drafts of events no block holds, are placed in the tracked read, as before
- * — each kind placed a block at a time given no rows there. The lists are put
- * together row by row: kind by kind in the kinds' order, a kind's blocks' by
- * their events' keys and its drafts no block holds after them — the order one
- * placing of them all gives — each the object it was wherever nothing feeding
- * it moved.
+ * What a block is placed from may be more than its rows, which are the
+ * reader's (#2172): an app's function of an event — a colouring — may read the
+ * page's state, or another record. So the blocks are placed in a tracked read
+ * of their own, and what it read moving places them again, with no gesture
+ * made. A block is kept only where the read that placed it read nothing beside
+ * the blocks' rows: one placed in a read that did is placed again by every
+ * read after, so what it read stays heard, and a block back in view is never
+ * as it stood before the page moved. It is the object it was while it holds
+ * the same events, so a move that changes none redraws nothing, and one that
+ * changes a few redraws their rows. What it reads in flight leaves the last
+ * events standing, as any read does, and what it reads failing names its kind.
+ *
+ * The kinds read over the window, and the drafts of events no block holds, are
+ * placed in the tracked read beside the blocks' — each kind placed a block at
+ * a time given no rows there. The lists are put together row by row: kind by
+ * kind in the kinds' order, a kind's blocks' by their events' keys and its
+ * drafts no block holds after them — the order one placing of them all gives —
+ * each the object it was wherever nothing feeding it moved.
  *
  * The read runs in a component of its own, {@link PlanEventsReader}, which
  * hands the canvas what it read only when it moves: a kind narrowed through an
@@ -129,7 +138,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import {
     FloatType, SortedMap, StringType, compareFor, equalFor, none, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
@@ -267,13 +276,17 @@ export function placedPeriodOf(row: Pick<PlanWireRow, "kind">): PlanResolution |
  * A read of the event kinds' events that failed (#1398): why, and the kinds
  * whose own events over the range it could not read — what the footer's
  * loading line names the failure by, and what its Retry asks again; none where
- * the failure was no kind's own events'.
+ * the failure was no kind's own events'. Beside those kinds' records, Retry
+ * reads the events again (`retry`): what failed may be another record an app's
+ * function of an event reads (#2172), which no kind names.
  */
 export interface PlanEventFailure {
     /** Why it failed, in the read's own words. */
     readonly reason: string;
     /** The slots of the kinds whose own events could not be read, in the kinds' order. */
     readonly kinds: readonly string[];
+    /** Reads the events again: whatever they read that failed longer ago than a read alone waits is asked again. */
+    readonly retry: () => void;
 }
 
 /** The resources' shading (#1039), decoded. */
@@ -387,6 +400,8 @@ const READ_NOTHING: ScheduleCellRead = variant("nothing", null);
 const readsEqual = equalFor(PlanEventReadsType);
 const draftsEqual = equalFor(PlanEventDraftsType);
 const kindDraftsEqual = equalFor(PlanEventDraftsType.value);
+/** Whether two placings of a block hold the same events, each where it was. */
+const placedEqual = equalFor(PlanEventPlacedType);
 
 /** A kind's rows block by block, as the reader holds them, and how its events are ordered by their keys' texts. */
 interface KindBlocks {
@@ -394,12 +409,19 @@ interface KindBlocks {
     readonly compare: ((a: string, b: string) => number) | undefined;
 }
 
-/** A block of a kind's events as last placed, and what it was placed over. */
+/** What the blocks are placed from, of what the kinds' reader hands on: nothing before it has. */
+type BlockCells = { readonly [K in "reads" | "blocks" | "held"]: ScheduleCellsRead[K] | undefined };
+
+/** One read of the blocks: whether it read nothing beside their rows, known once it has ended. */
+interface BlocksRead { alone: boolean }
+
+/** A block of a kind's events as last placed, what it was placed over, and in which read. */
 interface BlockPlaced {
     readonly seam: PlanEventSeamValue;
     readonly from: ScheduleInstantValue;
     readonly to: ScheduleInstantValue;
     readonly drafts: KindDrafts;
+    readonly during: BlocksRead;
     readonly placed: PlanEventPlacedValue;
 }
 
@@ -417,6 +439,8 @@ interface RowParts {
 
 /** What the kinds held a block at a time placed, and what the tracked read is to place beside them. */
 interface PlacedBlocks {
+    /** The read that placed them. */
+    readonly during: BlocksRead;
     /** Each block's events placed, the kinds in their order, a kind's blocks in its read's — of the kinds the viewer shows. */
     readonly pieces: readonly PlacedPiece[];
     /** How each kind's events are ordered by their keys' texts, by its place among the kinds: as its record orders its keys. */
@@ -425,6 +449,8 @@ interface PlacedBlocks {
     readonly reads: ValueTypeOf<typeof PlanEventReadsType>;
     /** The drafts the tracked read is given — a kind placed a block at a time, those of events no block holds: the same object while they hold. */
     readonly drafts: ValueTypeOf<typeof PlanEventDraftsType>;
+    /** Whether what a block reads beside its rows is in flight: its events are not placed yet. */
+    readonly waiting: boolean;
     /** What a block's placing threw, naming the kinds whose blocks threw; `undefined` for none. */
     readonly failure: EventRowsFailure | undefined;
 }
@@ -451,7 +477,7 @@ export function setBlockPlacedProbe(fn: ((kind: string, handle: string) => void)
  * @param slot - The kind's slot
  * @param handle - The handle the block's rows are held under
  * @param drafts - The drafts of the block's own events
- * @returns The events placed; `undefined` where the seam says a read is in flight, which a block's rows never are
+ * @returns The events placed; `undefined` where the seam says a read is in flight: one beside the block's rows, which are held
  */
 function placeBlock(seam: PlanEventSeamValue, from: ScheduleInstantValue, to: ScheduleInstantValue, kinds: PlanEventKinds, slot: string, handle: string,
     drafts: KindDrafts): PlanEventPlacedValue | undefined {
@@ -505,30 +531,32 @@ class BlockPlacer {
 
     /**
      * Places each block of the kinds the reader holds rows of that is not placed already over the same range and drafts,
-     * and works out what the tracked read places beside them.
+     * by a read that read nothing beside the blocks' rows, and works out what the tracked read places beside them. Called
+     * in a tracked read, which says once it has ended whether it read anything ({@link BlocksRead}).
      *
      * @param seam - The payload's seam
      * @param from - The range's start, in ms
      * @param to - Its end, exclusive
      * @param kinds - The event kinds
-     * @param cells - The kinds' cells and counts
+     * @param cells - What each kind is read from, and the rows the reader holds of it, by their blocks
      * @param drafts - Every kind's drafts, as the seams take them
      * @param hidden - The ids the viewer hides: a hidden kind's blocks are placed for none
      * @returns What the blocks placed, and what the tracked read is given
      */
     place(seam: PlanEventSeamValue | undefined, range: ScheduleRange | undefined, kinds: PlanEventKinds,
-        cells: ScheduleCellsRead | undefined, drafts: ValueTypeOf<typeof PlanEventDraftsType>, hidden: readonly string[]): PlacedBlocks {
-        const reads = cells?.reads ?? NO_READS;
+        cells: BlockCells, drafts: ValueTypeOf<typeof PlanEventDraftsType>, hidden: readonly string[]): PlacedBlocks {
+        const during: BlocksRead = { alone: false };
+        const reads = cells.reads ?? NO_READS;
         // A kind the reader holds rows of, by their blocks — one a read built by hand names none of is one block, its handle's.
         const held = kinds.map((kind): KindBlocks | undefined => {
-            const named = cells?.blocks?.get(kind.key);
+            const named = cells.blocks?.get(kind.key);
             if (named !== undefined) return named;
             const read = reads.get(kind.key);
-            const rows = cells?.held.get(kind.key);
+            const rows = cells.held?.get(kind.key);
             return read?.type === "rows" && rows !== undefined ? { blocks: [{ handle: read.value, held: rows }], compare: undefined } : undefined;
         });
         if (seam === undefined || range === undefined || held.every((one) => one === undefined)) {
-            return { pieces: [], compares: [], reads, drafts, failure: undefined };
+            return { during, pieces: [], compares: [], reads, drafts, waiting: false, failure: undefined };
         }
         const { from, to } = range;
         const pieces: PlacedPiece[] = [];
@@ -537,6 +565,7 @@ class BlockPlacer {
         const restDrafts: [string, KindDrafts][] = [];
         const failed: string[] = [];
         let thrown: unknown;
+        let waiting = false;
         kinds.forEach((kind, k) => {
             const own = held[k];
             const kindDrafts = drafts.get(kind.key);
@@ -564,15 +593,19 @@ class BlockPlacer {
             own.blocks.forEach((block, b) => {
                 const blockDrafts = byBlock[b]!.length === 0 ? NO_KIND_DRAFTS : new SortedMap(byBlock[b]!, compareString);
                 const was = done.get(block.handle);
-                if (was !== undefined && Object.is(was.seam, seam) && equalScheduleInstant(was.from, from) && equalScheduleInstant(was.to, to) && kindDraftsEqual(was.drafts, blockDrafts)) {
+                const holds = was !== undefined && Object.is(was.seam, seam) && equalScheduleInstant(was.from, from) && equalScheduleInstant(was.to, to)
+                    && kindDraftsEqual(was.drafts, blockDrafts);
+                if (holds && was.during.alone) {
                     pieces.push({ kind: k, placed: was.placed });
                     return;
                 }
                 try {
                     blockPlacedProbe?.(kind.key, block.handle);
-                    const placed = placeBlock(seam, from, to, kinds, kind.key, block.handle, blockDrafts);
-                    if (placed === undefined) throw new Error(`Plan: the seam held back the events of a block of ${kind.key}'s rows, which are read`);
-                    done.set(block.handle, { seam, from, to, drafts: blockDrafts, placed });
+                    const next = placeBlock(seam, from, to, kinds, kind.key, block.handle, blockDrafts);
+                    if (next === undefined) { waiting = true; return; }
+                    // Placed again over what it was: the object it was while it holds the same events, so nothing put together from it moves.
+                    const placed = holds && placedEqual(was.placed, next) ? was.placed : next;
+                    done.set(block.handle, { seam, from, to, drafts: blockDrafts, during, placed });
                     pieces.push({ kind: k, placed });
                 } catch (error) {
                     if (failed.length === 0) thrown = error;
@@ -586,7 +619,7 @@ class BlockPlacer {
         if (!readsEqual(nextReads, this.reads)) this.reads = nextReads;
         const nextDrafts = new SortedMap(restDrafts, compareString);
         if (!draftsEqual(nextDrafts, this.drafts)) this.drafts = nextDrafts;
-        return { pieces, compares, reads: this.reads, drafts: this.drafts, failure: failed.length === 0 ? undefined : new EventRowsFailure(thrown, failed) };
+        return { during, pieces, compares, reads: this.reads, drafts: this.drafts, waiting, failure: failed.length === 0 ? undefined : new EventRowsFailure(thrown, failed) };
     }
 
     /**
@@ -802,9 +835,21 @@ export function usePlanEventPlaced(
     const shading = cells?.shading ?? NO_SHADING;
     const seamDrafts = cells?.drafts ?? drafts;
     const period = scale?.resolution;
-    // The kinds the reader holds rows of, a block at a time (#1793): each block placed once, outside the tracked read.
+    // How many times a failed read's Retry has read the events again: both reads below are made anew with it.
+    const [asked, retry] = useReducer((times: number) => times + 1, 0);
+    // The kinds the reader holds rows of, a block at a time (#1793): each block placed once, in a tracked read of their own
+    // — one that read anything beside the blocks' rows places them again as it moves, and in every read after (#2172).
     const [placer] = useState(() => new BlockPlacer());
-    const blocks = useMemo(() => placer.place(seam, stableRange, kinds, cells, seamDrafts, hidden), [placer, seam, stableRange, kinds, cells, seamDrafts, hidden]);
+    const cellReads = cells?.reads, cellBlocks = cells?.blocks, cellRows = cells?.held;
+    const place = useCallback(
+        () => placer.place(seam, stableRange, kinds, { reads: cellReads, blocks: cellBlocks, held: cellRows }, seamDrafts, hidden),
+        // `asked` is what a Retry moves: it is read by nothing here.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [placer, seam, stableRange, kinds, cellReads, cellBlocks, cellRows, seamDrafts, hidden, asked]);
+    const { result: placedBlocks, deps: besideRows } = useTrackedEvaluation(place);
+    if (!placedBlocks.ok) throw placedBlocks.error;
+    const blocks = placedBlocks.value;
+    blocks.during.alone = [...besideRows.values()].every((keys) => keys.size === 0);
     const { reads, drafts: restDrafts } = blocks;
     // The tracked read: every other kind's events of the range, and the drafts no block holds, filed — `undefined` while a
     // kind is in flight. One that fails names the kinds whose own events it could not read, each read alone in it (#1398).
@@ -816,13 +861,17 @@ export function usePlanEventPlaced(
         } catch (thrown) {
             throw new EventRowsFailure(thrown, failedKinds(kinds, stableRange.from, stableRange.to, restDrafts, hidden, reads));
         }
-    }, [seam, stableRange, hidden, restDrafts, reads, kinds]);
+        // `asked` is what a Retry moves: it is read by nothing here.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [seam, stableRange, hidden, restDrafts, reads, kinds, asked]);
     const { result: tracked } = useTrackedEvaluation(read);
     // The events placed: the blocks' and the tracked read's put together. A block whose placing threw fails the read,
-    // naming its kind; the tracked read in flight or failed, so is this.
+    // naming its kind; while what a block reads beside its rows is in flight, or the tracked read is in flight or failed, so
+    // is this.
     const result = useMemo((): TrackedResult<PlanEventPlacedValue | undefined> => {
         if (blocks.failure !== undefined) return { ok: false, error: blocks.failure };
         if (!tracked.ok || tracked.value === undefined) return tracked;
+        if (blocks.waiting) return { ok: true, value: undefined };
         return { ok: true, value: placer.merge(tracked.value, blocks, kinds) };
     }, [tracked, blocks, placer, kinds]);
     // The last events read, held while a read is in flight or failed: kept by identity while a new read holds the same,
@@ -843,7 +892,7 @@ export function usePlanEventPlaced(
         if (result.ok && cellsFailure === undefined) return undefined;
         let next: PlanEventFailure;
         if (result.ok) {
-            next = { reason: cellsFailure!.reason, kinds: cellsFailure!.kinds };
+            next = { reason: cellsFailure!.reason, kinds: cellsFailure!.kinds, retry };
         } else {
             const failure = result.error instanceof EventRowsFailure ? result.error : undefined;
             const thrown = failure?.thrown ?? result.error;
@@ -851,6 +900,7 @@ export function usePlanEventPlaced(
             next = {
                 reason: thrown instanceof Error ? thrown.message : String(thrown),
                 kinds: failure?.kinds ?? NO_KINDS_FAILED,
+                retry,
             };
         }
         const was = failed.current;

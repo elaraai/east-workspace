@@ -16,7 +16,8 @@
  * and what the tab says of its people shows above them. The Patterns tab
  * (#1406, P20) lists the app's week patterns under the name and icon
  * `Roster.patterns` gives, each card its name, `5 shifts · 40 h` and a strip of
- * seven marks in the shifts' colours; a card drags onto a person's week; one
+ * seven marks in the shifts' colours — slate while Colour by is on
+ * (east-workspace#2172); a card drags onto a person's week; one
  * that cannot be applied is greyed with its reason (P23); the tab follows the
  * slice's `patterns` source where there is one.
  */
@@ -28,6 +29,7 @@ import { SliceFieldChip, narrowedCount } from "@elaraai/east-ui-components/inter
 import { scheduleLibrary, scheduleLibraryCard } from "../shared/schedule/library.js";
 import { sourceTab, type SourceShown } from "../shared/schedule/source-tab.js";
 import { readRosterSource, rosterSourceKey } from "./identity.js";
+import type { RosterColor } from "./color.js";
 import { PlaceAction } from "./controls.js";
 import type { RosterCommands, RosterSource } from "./actions.js";
 import type { FitResult, Need } from "./fit.js";
@@ -37,18 +39,19 @@ import {
 } from "./model.js";
 
 /**
- * A pattern's seven marks (#1406, §8): each day's shift in its colour token, its code on it; a day off faint.
+ * A pattern's seven marks (#1406, §8): each day's shift in its colour token, its code on it; a day off faint. While
+ * Colour by is on they are slate, their codes naming the shifts (east-workspace#2172).
  *
- * @param props - The payload's shifts, the pattern and the Roster's styles
+ * @param props - The payload's shifts, the pattern, the Roster's styles, and whether a colouring is on
  * @returns The strip
  */
-export function PatternStrip({ value, pattern, styles }: { value: Pick<RosterValue, "shifts">; pattern: Pattern; styles: RosterStyles }) {
+export function PatternStrip({ value, pattern, styles, slate }: { value: Pick<RosterValue, "shifts">; pattern: Pattern; styles: RosterStyles; slate: boolean }) {
     return <Box css={styles.patternStrip} data-roster-pattern-strip={pattern.key} aria-hidden="true">
         {Array.from({ length: 7 }, (_, i) => {
             const day = pattern.days[i];
             const shift = day?.type === "some" ? shiftOf(value, day.value) : undefined;
-            const color = shiftColor(shift);
-            return <Box key={i} as="span" css={styles.patternMark} data-off={day === undefined || day.type === "none" ? "" : undefined} data-shift={day?.type === "some" ? day.value : undefined}
+            const color = slate ? undefined : shiftColor(shift);
+            return <Box key={i} as="span" css={styles.patternMark} data-off={day === undefined || day.type === "none" ? "" : undefined} data-shift={day?.type === "some" ? day.value : undefined} data-slate={slate ? "" : undefined}
                 style={color === undefined ? undefined : { "--roster-fill": color.fill, "--roster-ink": color.ink } as CSSProperties}>{shift?.code ?? ""}</Box>;
         })}
     </Box>;
@@ -73,6 +76,8 @@ interface LibraryArgs {
     tab: string | undefined; onTab: (tab: string) => void;
     /** What the rail shows of each source a tab follows, and how that source alone clears. */
     shown: { people: SourceShown; activities: SourceShown; patterns: SourceShown };
+    /** Whether Colour by is on (east-workspace#2172): the patterns' marks are then slate. */
+    color: Pick<RosterColor, "on">;
 }
 /** A tab that names no source lists its rows whole. */
 const WHOLE: SourceShown = { keys: none, busy: false, ready: true, clear: undefined };
@@ -119,7 +124,7 @@ function reasonOf(answer: FitResult, item: LibraryItemValue): LibraryCardExtras 
 
 /** Optional library pane; every dataset stays the author's original bound data. */
 export function useRosterLibrary(args: LibraryArgs): BuilderFrameDock | undefined {
-    const { value, week, start, day, storageKey, narrow, styles, commands, selection, select, hours, coverage, find, shown } = args;
+    const { value, week, start, day, storageKey, narrow, styles, commands, selection, select, hours, coverage, find, shown, color } = args;
     const format = useFormatters();
     const [chosen, setChosen] = useState<Record<string, string>>({});
     const [error, setError] = useState<string>();
@@ -130,12 +135,13 @@ export function useRosterLibrary(args: LibraryArgs): BuilderFrameDock | undefine
     const draggable = !narrow && commands.editable;
     // The patterns, each with why it cannot be applied and what it works (#1406): the Patterns tab's cards, and each card's strip.
     const patternEntries = useMemo(() => value.patterns.map(pattern => ({ pattern, problem: patternProblem(value, pattern), summary: patternSummary(value, pattern) })), [value]);
+    const slate = color.on;
     const patternExtras = useMemo(() => (item: LibraryItemValue): LibraryCardExtras | undefined => {
         const entry = patternEntries.find(e => e.pattern.key === item.key);
         if (entry === undefined) return undefined;
-        return { strip: <PatternStrip value={value} pattern={entry.pattern} styles={styles} />, title: entry.problem ?? `${entry.pattern.label} · drag onto a person's week`,
+        return { strip: <PatternStrip value={value} pattern={entry.pattern} styles={styles} slate={slate} />, title: entry.problem ?? `${entry.pattern.label} · drag onto a person's week`,
             note: entry.problem === undefined ? undefined : { text: entry.problem, tone: "warning" } };
-    }, [patternEntries, value, styles]);
+    }, [patternEntries, value, styles, slate]);
     const words = value.vocabulary;
     // Each person's duties on the day, the week's duties read once (#1398, CL9).
     const today = useMemo(() => {

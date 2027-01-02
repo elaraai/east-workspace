@@ -40,7 +40,7 @@ function fixture() {
     const write = (state: ValueTypeOf<RecordSliceStateType>) => { getStore().write(key, encode(state)); return null; };
     const slice: Bind = { key, config, sourceId: "record", read, write,
         choose: () => null, range: () => null, prefix: () => null, clear: () => null, clearAll: () => null,
-        count, countWhere: count, total: () => some(20n), domain: () => none, suggest: () => none, values: () => [],
+        count, countWhere: count, total: () => some(20n), domain: () => none, ends: () => none, firstValues: () => none, suggest: () => none, values: () => [],
         replaces: () => [], togglePreset: () => null, setResolution: () => null, retry: () => null,
         readEntry: () => some(none), contains: () => some(false), containsRow: () => some(false),
     };

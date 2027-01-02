@@ -10,7 +10,8 @@
  * them — in the `flowchart` recipe's slots, which own every colour, size and
  * type: these set data attributes and geometry alone.
  *
- * - **The card**: its head — its label, its ×n and ↻ n, over its key — then
+ * - **The card**: its head — its colour's swatch, where it draws one, its
+ *   label, its ×n and ↻ n, over its key — then
  *   each read the details show on the canvas, in their order, each in the
  *   block its model gives it: a figure's line, its value in the app's locale
  *   with its unit; a tag list beside its label, its lines, the last ending in
@@ -163,21 +164,26 @@ export interface FlowchartCardContentProps {
     readonly code: string | undefined;
     /** Its ×n, its ↻ n and its source's tag, beside its name. */
     readonly badges: ReactNode;
+    /** Its colour's swatch, before its name, while Colour by is on; `null` where it draws none. */
+    readonly swatch: ReactNode;
+    /** Its colour in words, the last line of what resting the pointer on its name says; `undefined` with none to say. */
+    readonly said: string | undefined;
 }
 
 /**
  * A state's card where its details draw (R22; see the module docs): its head,
  * then its reads.
  *
- * @param props - The recipe's slots, the details, the card, the words, its name and key, and its badges
+ * @param props - The recipe's slots, the details, the card, the words, its name and key, its badges, and its colour's swatch and words
  * @returns The card's contents
  */
-export function FlowchartCardContent({ styles, kind, card, words, name, code, badges }: FlowchartCardContentProps) {
+export function FlowchartCardContent({ styles, kind, card, words, name, code, badges, swatch, said }: FlowchartCardContentProps) {
     return (
         <>
             <Box css={styles.cardHead} data-card-head="">
                 <Box css={styles.cardTitle}>
-                    <Box as="span" css={styles.cardName} data-card-name="" title={name}>{name}</Box>
+                    {swatch}
+                    <Box as="span" css={styles.cardName} data-card-name="" title={said === undefined ? name : `${name}\n${said}`}>{name}</Box>
                     {badges}
                 </Box>
                 {code !== undefined && <Box as="span" css={styles.cardKey} data-card-key="">{code}</Box>}

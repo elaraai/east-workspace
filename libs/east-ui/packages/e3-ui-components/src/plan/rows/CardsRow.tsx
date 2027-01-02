@@ -17,7 +17,9 @@
  * event (#1196), and wears the drafted look while its drafts change it. A
  * locked chip (#1541, U9) takes no move, and a drag of it is refused at it. A
  * chip a load wrote names its source at its end (`element-source.tsx`,
- * east-workspace#2079).
+ * east-workspace#2079). While a colouring is on, an event's chip takes its
+ * event's colour, its look still saying how sure its job is
+ * (`element-color.tsx`, east-workspace#2172).
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a chip mounting works no style out.
@@ -34,10 +36,12 @@ import { usePlanScale, type PlanElementRefValue } from "../context.js";
 import { runStateKey, type PlanRowMove } from "./SpanRow.js";
 import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
+import { PlanItemSwatch, usePlanElementColor } from "./element-color.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
 import { PlanSourceTag, usePlanElementOrigin } from "./element-source.js";
 import { chipName, lockedTipFor } from "../a11y.js";
+import { useItemDescription } from "../../shared/color/describe.js";
 import { statusAttributes } from "../../shared/status.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
@@ -95,6 +99,10 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
     // What a run of the optimiser did to its event (#1409, R17), while it is still the run's draft.
     const op = usePlanElementOp(chip.key);
     const optimised = drafted ? op : undefined;
+    const stateKey = runStateKey(chip.state);
+    // Its event's colour while a colouring is on (east-workspace#2172): a draft, a removal and a rejection keep their fill.
+    const color = usePlanElementColor(chip.key, chip.colors, drafted || stateKey === "propRemoved" || stateKey === "rejected");
+    const described = useItemDescription(color.marks["data-item-said"], handle, optimised?.provenance);
     return (
         <div className={slot(styles.cardChip)}
             data-ctx={ctx === true ? "" : undefined}
@@ -116,19 +124,22 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
             role="button"
             aria-label={chipName(chip, scale, words)}
             data-plan-frac={left.toFixed(4)}
-            data-state={runStateKey(chip.state)}
+            data-state={stateKey}
             // Its status (#1541): its tone's ring, and the open ring a tentative one draws as.
             {...statusAttributes(getSomeorUndefined(chip.status))}
+            {...color.marks}
             // In from its ends — the inset a link meets it by (#1258).
-            style={{ left: `calc(${left * 100}% + ${PLAN_CELL_INSET}px)`, width: `calc(${width * 100}% - ${2 * PLAN_CELL_INSET}px)` }}
+            style={{ left: `calc(${left * 100}% + ${PLAN_CELL_INSET}px)`, width: `calc(${width * 100}% - ${2 * PLAN_CELL_INSET}px)`, ...color.style }}
             {...handle}
             {...refused}
+            aria-describedby={described.describedBy}
             // Carried by the keyboard (#825) — dimmed as a dragged origin is.
             data-dragging={carried ? "" : undefined}
             data-selected={select.selected ? "" : undefined}
             aria-pressed={select.selectable ? select.selected : undefined}
             onClick={select.onClick}
         >
+            <PlanItemSwatch color={color} />
             {/* Its icon and its label, each drawn whole or not at all; a hidden or
                 ellipsized label is said by its hover (#1264). */}
             {icon !== undefined && (
@@ -139,6 +150,7 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
             <span className={slot(styles.cardChipLabel)} data-plan-label="">{chip.label}</span>
             <PlanSourceTag origin={origin} styles={styles} />
             {ends !== undefined && <PlanMoveEdges ends={ends} className={edgeClass} />}
+            {described.words}
         </div>
     );
 }

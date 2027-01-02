@@ -13,7 +13,15 @@
  *
  * Beside them their legend, a strip on the builder's footer: a caption, then a
  * swatch and a name a part. Under the pointer a name stands out, and dims
- * every other part's slices.
+ * every other part's slices; a click holds it so (`data-held`). Colour by's
+ * legend is the same strip, first where a builder has both, the bars' after a
+ * rule (`legendNext`): a number's steps' swatches, and the bars' own while
+ * they are drawn in one hue, edged 1px in `border.strong` (`data-edged`), so
+ * the palest shows, and Unset's a hollow one (`data-hollow`). It is three
+ * lines high at most, and scrolls past them, so a long list never takes its
+ * builder's room. Where it has no entry to name it says why in an entry's
+ * voice (`legendSaid`), and where its values could not be read, in the danger
+ * ink, with a Retry that stands in the strip's own height.
  *
  * @packageDocumentation
  */
@@ -23,9 +31,15 @@ import { centredCapitals } from "../face-capitals.js";
 import { planElementFocus } from "./plan/focus.js";
 import { wholeOrNone } from "./plan/whole-or-none.js";
 
+/** A name's line in the legend: its words' capitals at the middle of the strip. */
+const LEGEND_NAME = centredCapitals("mono", "label.md", 27);
+const nameHeight = [LEGEND_NAME.paddingTop, LEGEND_NAME.lineHeight, LEGEND_NAME.paddingBottom].reduce((sum, px) => sum + Number.parseFloat(px), 0);
+/** The most the legend's strip takes: three lines of names, 6px apart, in its 7px of padding under its rule. */
+const LEGEND_MAX_HEIGHT = `${1 + 7 + 3 * nameHeight + 2 * 6 + 7}px`;
+
 export const stackedBarsSlotRecipe = defineSlotRecipe({
     className: "elara-stacked-bars",
-    slots: ["cell", "stack", "slice", "labelBox", "label", "legend", "legendTitle", "legendItems", "legendItem", "legendSwatch"],
+    slots: ["cell", "stack", "slice", "labelBox", "label", "legend", "legendPart", "legendTitle", "legendItems", "legendItem", "legendSwatch", "legendNext", "legendSaid", "legendRetry"],
     base: {
         // A bar in its column: its whole height is what it is held to, its slices up from its foot.
         cell: {
@@ -128,9 +142,11 @@ export const stackedBarsSlotRecipe = defineSlotRecipe({
             display: "flex",
             flexWrap: "wrap",
             alignItems: "center",
-            columnGap: "14px",
+            columnGap: "43px",
             rowGap: "6px",
             minHeight: "28px",
+            maxHeight: LEGEND_MAX_HEIGHT,
+            overflowY: "auto",
             paddingInline: "12px",
             paddingBlock: "7px",
             boxSizing: "border-box",
@@ -139,8 +155,18 @@ export const stackedBarsSlotRecipe = defineSlotRecipe({
             borderTopStyle: "solid",
             borderTopColor: "border.subtle",
         },
+        // One legend of the strip, its caption and its entries: it goes to the next line whole, and entries of more than a line
+        // stand beside their caption, which stays on their first.
+        legendPart: {
+            display: "flex",
+            alignItems: "center",
+            columnGap: "14px",
+            minWidth: 0,
+        },
         legendTitle: {
             ...centredCapitals("mono", "label.sm", 27),
+            flex: "none",
+            alignSelf: "flex-start",
             fontWeight: "semibold",
             letterSpacing: "caps",
             textTransform: "uppercase",
@@ -164,15 +190,16 @@ export const stackedBarsSlotRecipe = defineSlotRecipe({
             border: "none",
             borderRadius: "2px",
             background: "transparent",
-            ...centredCapitals("mono", "label.md", 27),
+            ...LEGEND_NAME,
             fontWeight: "medium",
             color: "fg.muted",
             whiteSpace: "nowrap",
-            cursor: "default",
+            cursor: "pointer",
             transition: "opacity {durations.fast} {easings.out}, color {durations.fast} {easings.out}",
             "@media (prefers-reduced-motion: reduce)": { transition: "none" },
-            "&:hover, &:focus-visible": { color: "fg" },
-            "&[data-active]": { color: "fg", fontWeight: "semibold" },
+            "&:not(button)": { cursor: "default" },
+            "&:is(button:hover), &:focus-visible": { color: "fg" },
+            "&:is([data-active], [data-held])": { color: "fg", fontWeight: "semibold" },
             "&[data-dim]": { opacity: 0.4 },
             ...planElementFocus,
         },
@@ -182,6 +209,31 @@ export const stackedBarsSlotRecipe = defineSlotRecipe({
             borderRadius: "2px",
             flex: "none",
             background: "var(--bar-swatch-bg)",
+            printColorAdjust: "exact",
+            "&[data-edged]": { boxShadow: "inset 0 0 0 1px {colors.border.strong}" },
+            "&[data-hollow]": { background: "transparent", boxShadow: "inset 0 0 0 1px {colors.border.strong}" },
         },
+        // The first thing of the strip's second legend: a rule before it, in the gap between the two, 28px after the first
+        // legend's last entry and 14 before its caption. On a line of its own the rule falls outside the strip, unseen.
+        legendNext: {
+            position: "relative",
+            _before: {
+                content: '""',
+                position: "absolute",
+                insetBlock: 0,
+                insetInlineStart: "-15px",
+                width: "1px",
+                background: "border.strong",
+            },
+        },
+        legendSaid: {
+            ...LEGEND_NAME,
+            fontWeight: "medium",
+            color: "fg.muted",
+            whiteSpace: "nowrap",
+            "&[data-failed]": { color: "fg.danger" },
+        },
+        // A 26px button in a strip of 28: it takes none of the strip's padding for its own.
+        legendRetry: { marginBlock: "-7px" },
     },
 });

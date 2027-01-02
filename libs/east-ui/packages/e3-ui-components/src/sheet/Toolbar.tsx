@@ -9,7 +9,9 @@
  * rows (`shared/schedule/search-records.ts`), the rail — one over the sheet's `Slice.bindRecords`,
  * each source's fields in source order, the presets, and one summary counting
  * each source (#1345) — the paged scope badge *loaded rows only* while nothing
- * narrows the rows, and the history controls. The count line is the lens's
+ * narrows the rows, and the history controls. Straight after the rail stands
+ * Colour by (`../shared/color/`, east-workspace#2172), where the app lists ways
+ * to colour its rows. The count line is the lens's
  * (#1349): it shows while the `rows` source's narrowing narrows the rows.
  *
  * ONE row, always — nothing wraps and nothing scrolls. They are the frame's
@@ -114,6 +116,8 @@ export interface SheetToolbarProps {
      * folding into Filters as one line each by the rail's ranks. Kept the same array while they hold.
      */
     extras?: readonly SliceRailExtra[] | undefined;
+    /** Colour by (east-workspace#2172); `undefined` for a sheet that lists no ways to colour its rows. */
+    color?: ToolbarItem | undefined;
 }
 
 /** The toolbar's items as parts (#1533), each with its forms and its fold ranks: `undefined` for one the sheet has no use for. */
@@ -128,6 +132,8 @@ export interface SheetToolbarParts {
     rail: readonly ToolbarItem[];
     /** Whether the rail is over a slice: `false` with none, the rail then empty or a host's chips alone. */
     sliced: boolean;
+    /** Colour by, straight after the rail, where the app lists ways to colour the rows. */
+    color: ToolbarItem | undefined;
     /** The paged scope badge, while rows are still to load and nothing narrows them. */
     badge: ToolbarItem | undefined;
     /** The Elara eye, immediately before the history item. */
@@ -143,7 +149,7 @@ export interface SheetToolbarParts {
  * @param props - What the items show and drive.
  * @returns The parts
  */
-export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial, tabs, search, history, optimise, flash, extras }: SheetToolbarProps): SheetToolbarParts {
+export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial, tabs, search, history, optimise, flash, extras, color }: SheetToolbarProps): SheetToolbarParts {
     // The toolbar's own words (#861).
     const { m } = useSheetWords();
 
@@ -218,21 +224,22 @@ export function useSheetToolbarPartsFor({ styles, chrome, nouns, count, partial,
         seek,
         rail,
         sliced,
+        color,
         badge: badgeItem,
         optimise,
         history,
-    }), [tabsItem, countItem, seek, rail, sliced, badgeItem, optimise, history]);
+    }), [tabsItem, countItem, seek, rail, sliced, color, badgeItem, optimise, history]);
 }
 
 /**
  * The Sheet's row of its toolbar's parts, in order: the view tabs, the count
- * line, the key search, the rail, the badge, the eye and the history.
+ * line, the key search, the rail, Colour by, the badge, the eye and the history.
  *
  * @param parts - The parts
  * @returns The items, an `undefined` entry for each the sheet has no use for
  */
 export function sheetToolbarRow(parts: SheetToolbarParts): ReadonlyArray<ToolbarItem | false | undefined> {
-    return [parts.tabs, parts.count, parts.seek, ...parts.rail, parts.badge, parts.optimise, parts.history];
+    return [parts.tabs, parts.count, parts.seek, ...parts.rail, parts.color, parts.badge, parts.optimise, parts.history];
 }
 
 /**

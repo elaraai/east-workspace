@@ -83,6 +83,7 @@ interface EntryBreaches {
  * declaration build cannot name (TS4058).
  */
 interface SheetSessionValues {
+    readonly entryOf: ((id: string, position: number) => Uint8Array | undefined) | undefined;
     readonly readiness: BatchReadiness;
     readonly rows: SheetRowValue[];
     readonly sourceRows: readonly SheetRowValue[];
@@ -250,7 +251,7 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
     // Where the host picks the day the sheet reads its cells at, and says where a draft stands at a day it does not show
     // (east-workspace#1844): each gesture's entries noted at the day it was made at.
     const notesDays = host.draftDays === true;
-    const editingState = useSheetEditing(value.editing, pagedSource, sourceRows, sourcePositions, storageKey, loose ? mintLineId : undefined, rowsPart, standingIn, keyHeld, declaredNoun?.singular, day, rowsRead, keys, bounds, windowedSourceOf(value.rows)?.id, host.autosave, entryOf, notesDays);
+    const editingState = useSheetEditing(value.editing, pagedSource, sourceRows, sourcePositions, storageKey, loose ? mintLineId : undefined, rowsPart, standingIn, keyHeld, declaredNoun?.singular, day, rowsRead, keys, bounds, windowedSourceOf(value.rows)?.id, host.autosave, entryOf, notesDays, value.colorsOf.type === "some");
     const session = editingState.session;
     // The changes drafted at days other than the one shown that it does not show: what the host's picker marks, and its
     // footer says.
@@ -524,13 +525,13 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
         if (lensDrawn) return layoutLensRun(rows, (id) => at.get(id));
         return layoutRun(rows, rowsOffset, decodedRows !== undefined ? [] : paging.failures, (id) => at.get(id));
     }, [rows, rowsOffset, sourceRows, sourcePositions, decodedRows, paging.failures, lensDrawn]);
-    const named: SheetSessionValues = { readiness, rows, sourceRows, storedBreaches };
+    const named: SheetSessionValues = { entryOf, readiness, rows, sourceRows, storedBreaches };
     return {
         barClosedAt, canEdit, changesOf, childField, conflictPlaceOf, day, dispatchStore, draftOf, draftType, draftVersion, drafts, draftsElsewhere,
         drawnOf, editingState, exhausted, foldedOf, folds, geometry, gestureCount, keyHeld, landRef, landing, landingRoot,
         landingStyles, layer, layerRef, lens, lensDrawn, locked, mintAmong, mintLineId, optimiseTypes, optimiseWhole, optimised, pagesReady,
         pagesStandIn, paging, persist, persistedRef, recordGesture, restored, rowsOffset, rowsQuery, run, runLayout,
-        session, setBarClosedAt, setLayer, keepOptimised, clearOptimised, standingIn, store, subRowsOpenOf, takenKeys, total, totalRevision, ui,
+        session, setBarClosedAt, setLayer, keepOptimised, clearOptimised, standingIn, store, subRowsOpenOf, sourcePositions, takenKeys, total, totalRevision, ui,
         ...named,
     };
 }

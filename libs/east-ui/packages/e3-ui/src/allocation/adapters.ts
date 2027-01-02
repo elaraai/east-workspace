@@ -26,8 +26,12 @@ import {
     type EastType, type ExprType, type StructType, type SubtypeExprOrValue,
 } from "@elaraai/east";
 import { TimeStepType } from "@elaraai/east-ui";
+import type { Coloring } from "../color/helpers.js";
+import { coloringsOf, type ColoringList } from "../color/resolve.js";
+import { ColoringType, ItemColorsType } from "../color/types.js";
 import { scheduleAccessor } from "../schedule/accessor.js";
 import type { ScheduleResourceKind } from "../schedule/resources.js";
+import { colorsEvalOf } from "../utils/record-kind.js";
 import { AllocationRequestType, AllocationDetailType, AllocationIntervalType, AllocationLaneType, AllocationResourceType, AllocationStockType } from "./types.js";
 
 /** Brands a requests declaration, so the tag knows one from any other value. @internal */
@@ -80,6 +84,12 @@ export interface AllocationRequestsConfig<R extends EastType> {
      * with (`(l) => ({ specBooked: l.spec, … })`). Omitted, each takes its type's default, as a reservation's always do.
      */
     values?: (row: ExprType<R>, key: ExprType<StringType>) => unknown;
+    /**
+     * The ways the board's Colour by control may colour its requests, by name (`Color.category`, `Color.range`,
+     * `Color.when`), in this order, after its booking kinds'. A name a booking kind lists too is one line in the menu, both
+     * made by the one helper over the one type; the booking kind's words and colours stand.
+     */
+    color?: { readonly [name: string]: Coloring<NoInfer<R>> };
 }
 
 /**
@@ -104,6 +114,8 @@ export interface AllocationRequests {
     readonly booked: ExprType<FunctionType<[EastType, StringType], BooleanType>> | undefined;
     /** The author's `values`, reified by the tag at the booking kind's own fields; `undefined` without one. */
     readonly values: ((row: ExprType<EastType>, key: ExprType<StringType>) => unknown) | undefined;
+    /** The ways a request may be coloured, by name; `undefined` for none. */
+    readonly color: ColoringList;
 }
 
 /** A kind's accessor's value for a row, or `otherwise` when the kind has no such accessor. */
@@ -191,6 +203,7 @@ export function allocationRequests<R extends EastType>(rows: ExprType<DictType<S
         duration: duration as unknown as ExprType<FunctionType<[EastType, StringType], TimeStepType>> | undefined,
         booked: booked as unknown as ExprType<FunctionType<[EastType, StringType], BooleanType>> | undefined,
         values: given.values,
+        color: given.color,
     };
 }
 
@@ -251,6 +264,37 @@ export function allocationDurationsOf(requests: AllocationRequests): ExprType<Di
         const durationOf = $.const(given);
         return durationOf(row as never, key);
     }) as unknown as ExprType<DictType<StringType, TimeStepType>>;
+}
+
+/**
+ * The ways a board's requests may be coloured, and each request's answer to them, read from the app's rows: every
+ * request is read whole, so a category has the values they hold, and a range their lowest and highest.
+ *
+ * @param requests - The declaration
+ * @returns The colourings, and each request's answers by its key, in the colourings' order; no answers for a declaration that lists none
+ * @throws {Error} For rows that are no struct, and naming the colouring as `coloringsOf` does
+ * @internal
+ */
+export function allocationRequestColorsOf(requests: AllocationRequests): {
+    readonly colorings: ExprType<ArrayType<ColoringType>>; readonly colors: ExprType<DictType<StringType, ItemColorsType>>;
+} {
+    const { rows, rowType, color } = requests;
+    if (color === undefined) {
+        return { colorings: East.value([], ArrayType(ColoringType)), colors: East.value(new Map(), DictType(StringType, ItemColorsType)) };
+    }
+    if (rowType.type !== "Struct") {
+        throw new Error(`Allocation.requests: \`color\` colours each request by its row's fields, and the rows are ${printType(rowType)} — give rows of a struct`);
+    }
+    const colored = coloringsOf(color, { builder: "Allocation", rowType, whole: () => rows as unknown as ExprType<DictType<EastType, EastType>> });
+    const answers = colorsEvalOf(rowType, colored.of);
+    return {
+        colorings: colored.colorings,
+        colors: answers === undefined ? East.value(new Map(), DictType(StringType, ItemColorsType))
+            : rows.map(($, row) => {
+                const colorsOf = $.const(answers);
+                return colorsOf(row as never);
+            }) as unknown as ExprType<DictType<StringType, ItemColorsType>>,
+    };
 }
 
 /**

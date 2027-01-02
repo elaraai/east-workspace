@@ -46,6 +46,13 @@
  *     none of the band's lines. The words keep their width until the tag is at
  *     its least, 36, and end in their own ellipsis only then, never under 48;
  *     where the two have no room the tag goes.
+ *   - Colour by (east-workspace#2172): a row's colour shows in one cell, or as
+ *     a swatch before its number, and nowhere else of it — no tint of the row,
+ *     no edge. The swatch is the `itemColor` recipe's, 8 before the words or
+ *     the number it stands beside (`colorSwatch`), at its cell's end with a
+ *     number that stands there; a cell the colour fills wears that recipe's
+ *     `cell`, which the cell's own hover leaves as it is. A band's cell is
+ *     mixed on the band's paper, `bg.panel`.
  *   - Rows: density height including the 1 px bottom rule. Cells leave room
  *     for that rule, with padding 6/10 and a 1 px `border.subtle` right edge;
  *     text 13 `fg`; mono values 12; ghosts `fg.subtle`; unit mono 9.5.
@@ -375,6 +382,8 @@ export const CALCULATED_CELL_SLOTS = {
         display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", minWidth: "0", gap: "{spacing.2}",
         position: "relative", zIndex: "1",
         ...GIVES_TO_TAG,
+        // A number beside its row's swatch stands at the cell's end with it (east-workspace#2172).
+        "[data-item-swatch] + &": { "&:has(> [data-numeric])": { flex: "0 1 auto", width: "auto" } },
     },
     calculatedValue: {
         flex: "1 1 auto", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
@@ -409,7 +418,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
         "headerHost", "header", "headerGutter", "headerNumber", "headerCell", "headerLabel", "headerSub",
         "row", "rowBlank", "gutter", "rail", "connector", "checkbox", "gutterNumber", "numberMeasure", "gutterButton", "gutterBar", "rowGrip", "rowActions", "dragGhost",
         "cell", "cellIssue", "cellText", "cellMono", "cellWord", "cellNum", "cellUnit", "cellRes", "cellGhost", "cellDot",
-        "ring", "rangeWash", "hatch", "nextTarget", "takeButton", "tagRoom",
+        "ring", "rangeWash", "hatch", "nextTarget", "takeButton", "tagRoom", "colorSwatch", "stickyCopy",
         "editor", "editorField", "editorMirror", "editorGhost", "editorInput", "editorMeta", "editorResolve", "editorBadge", "editorError",
         "editorNumber", "editorNumberInput", "editorStepper", "editorDate",
         "editorCombobox", "editorMenu", "editorOption", "editorOptionMeta",
@@ -759,6 +768,8 @@ export const sheetSlotRecipe = defineSlotRecipe({
         // What holds the header — the Sheet's or a host's — and, on a grouped sheet, the sticky copies of a band and an
         // open line laid under it: they are placed against it.
         headerHost: { position: "relative" },
+        // Under such a copy while the legend dims it (east-workspace#2172): paper, so the rows it lies over don't show through.
+        stickyCopy: { "[data-color-lit] &": { background: "bg.surface" } },
         // the header band: 48 px `bg.panel`, `border.strong` below. The box of the grid's selection layer it lays over
         // itself, which draws on that rule (east-workspace#1915).
         header: {
@@ -1117,13 +1128,17 @@ export const sheetSlotRecipe = defineSlotRecipe({
             // A phone's pinned column (SH4): at the left on its row's own surface — whatever wash the row wears — above a
             // ring a cell scrolled under it draws (z 4), padded 0 8 0 16, behind a strong rule.
             "[data-sheet-card][data-phone][data-pin] [data-slot=gutter] + &": {
-                position: "sticky", left: "0", zIndex: "5", backgroundColor: "inherit",
+                position: "sticky", left: "0", zIndex: "5",
                 paddingRight: "8px", borderRightColor: "border.strong",
+                // …and on its row's colour where that fills it (east-workspace#2172): at no more weight than without one, so
+                // the wash of a field still missing stands over it.
+                "&:where(:not([data-item-color]))": { backgroundColor: "inherit" },
             },
             // Under the Row column, the pinned column keeps the first track (SH2).
             "[data-sheet-card][data-phone][data-row-numbers][data-pin] [data-slot=gutter] + &": { gridColumn: "1", gridRow: "1" },
-            // A cell's hover, but not on the row a drag rests on: the row's wash shows through (#1187).
-            "&:is(:hover, [data-hover]):not([data-drop-active] > *, [data-drop-invalid] > *)": { background: "bg.panel" },
+            // A cell's hover, but not on the row a drag rests on: the row's wash shows through (#1187). One its row's colour
+            // fills keeps it (east-workspace#2172).
+            "&:is(:hover, [data-hover]):not([data-drop-active] > *, [data-drop-invalid] > *, [data-item-color])": { background: "bg.panel" },
             // A conflict not yet chosen: the warn ring inside the cell, as the optimiser's highlight draws its own; selected,
             // just inside the selection's 2px of brand.
             ...conflictRingInset,
@@ -1142,6 +1157,11 @@ export const sheetSlotRecipe = defineSlotRecipe({
                 flexShrink: "0", maxWidth: "max-content", marginBlock: "0", marginInlineStart: "-8px", paddingInlineStart: "0",
                 "[data-sheet-card][data-phone] &": { marginInlineStart: "-4px" },
             },
+        },
+        // A row's swatch (east-workspace#2172), before its number or a cell's words; before a number at its cell's end it goes there with it.
+        colorSwatch: {
+            position: "relative", zIndex: "1", marginInlineEnd: "8px",
+            "&:has(+ [data-num], + [data-slot=calculatedCell] > [data-numeric])": { marginInlineStart: "auto" },
         },
         cellIssue: {
             position: "absolute",
@@ -1187,6 +1207,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             // A phone's (SH5): mono 13/500 in ink.
             "[data-sheet-card][data-phone] &": { fontSize: "13px", fontWeight: "500", color: "fg" },
             marginLeft: "auto",
+            "[data-item-swatch] + &": { marginLeft: "0" },
             fontFamily: "mono",
             fontSize: "12px",
             color: "fg.muted",
@@ -1231,6 +1252,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             zIndex: "1",
             "&[data-mono]": { fontFamily: "mono", fontSize: "12px" },
             "&[data-num]": { fontFamily: "mono", fontSize: "12px", marginLeft: "auto" },
+            "[data-item-swatch] + &": { "&[data-num]": { marginLeft: "0" } },
             ...GIVES_TO_TAG,
         },
         cellDot: {
@@ -1926,6 +1948,8 @@ export const sheetSlotRecipe = defineSlotRecipe({
         groupCell: {
             position: "relative", display: "flex", alignItems: "center", minWidth: "0", minHeight: "28px", paddingX: "10px",
             cursor: "default", overflow: "visible",
+            // What its group's colour is mixed on, where it fills the cell (east-workspace#2172).
+            "--item-paper": "{colors.bg.panel}",
             // A conflict not yet chosen: the warn ring inside the cell; selected, just inside the selection's 2px of brand.
             ...conflictRingInset,
             "&[data-conflict][data-selected]": { boxShadow: CONFLICT_RING_INSIDE_FOCUS },

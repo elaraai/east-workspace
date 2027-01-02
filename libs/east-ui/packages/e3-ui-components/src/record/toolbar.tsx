@@ -6,7 +6,8 @@
 /**
  * The Record's toolbar (`Record - DX Proposal.md` FR2–FR7): left to right the
  * title and the count of the record's rows, the day picker where the Record
- * shows a day (east-workspace#1844), the rail over its slice, the status
+ * shows a day (east-workspace#1844), the rail over its slice, Colour by where
+ * the page lists ways to colour the rows (east-workspace#2172), the status
  * line, the cases on the ticked rows (east-workspace#1915, B5), Add and
  * Delete, and the history bar — the Sheet's items taken as parts, beside the
  * Record's own. The app's own items (`toolbarItems`) are placed among them by
@@ -115,7 +116,7 @@ export interface RecordCases {
 export interface RecordToolbarProps {
     /** The record recipe's slot styles. */
     styles: SlotStyles;
-    /** The Sheet's toolbar items, as parts: the rail, the Elara eye and the history are the Record's. */
+    /** The Sheet's toolbar items, as parts: the rail, Colour by, the Elara eye and the history are the Record's. */
     parts: SheetToolbarParts;
     /** The title; `undefined` for a Record with none, which leads its row with the rail. */
     title: string | undefined;
@@ -374,5 +375,5 @@ export function useRecordToolbarItems(props: RecordToolbarProps): RecordToolbar 
         },
     };
 
-    return { items: [titleItem, dayItem, ...parts.rail, statusItem, casesItem, actionsItem, parts.optimise, parts.history], statusCut: statusLine.cut };
+    return { items: [titleItem, dayItem, ...parts.rail, parts.color, statusItem, casesItem, actionsItem, parts.optimise, parts.history], statusCut: statusLine.cut };
 }

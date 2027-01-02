@@ -112,7 +112,7 @@
  * (`use-jumps.ts`); the view tabs (`use-view-tabs.tsx`); what is said of the
  * ring's cell (`use-ring.ts`); the rows' scroll (`use-scroll.tsx`); what each
  * row is handed (`use-row-parts.ts`); the action buttons (`use-actions.tsx`);
- * drawing the rows (`use-rows.tsx`); the side panel (`use-inspector.tsx`);
+ * each row's colour (`use-colors.ts`); drawing the rows (`use-rows.tsx`); the side panel (`use-inspector.tsx`);
  * drag and drop (`use-drops.ts`); and the parts as the frame places them
  * (`use-assembled.tsx`). What they build is declared in `parts.ts`.
  *
@@ -150,6 +150,7 @@ import { useSheetRing } from "./use-ring.js";
 import { useSheetScroll } from "./use-scroll.js";
 import { useSheetRowParts } from "./use-row-parts.js";
 import { useSheetActions } from "./use-actions.js";
+import { useSheetRowColors } from "./use-colors.js";
 import { useSheetRows } from "./use-rows.js";
 import { useSheetInspector } from "./use-inspector.js";
 import { useSheetDrops } from "./use-drops.js";
@@ -172,7 +173,7 @@ export type { SheetRootValue, SheetRowValue, SheetCellValue } from "./values.js"
  * whole body, its hooks in the order they always ran.
  */
 function useSheet(value: SheetRootValue, storageKey: string, host: SheetHost, mainCovered: boolean): SheetParts {
-    const sheetDecode = useSheetDecode(value, host);
+    const sheetDecode = useSheetDecode(value, storageKey, host);
     const sheetSession = useSheetSession(value, storageKey, host, sheetDecode);
     const sheetBody = useSheetBody(sheetDecode, sheetSession);
     const sheetMachine = useSheetMachine(value, sheetDecode, sheetSession, sheetBody);
@@ -193,15 +194,16 @@ function useSheet(value: SheetRootValue, storageKey: string, host: SheetHost, ma
         sheetGestures, sheetReading, sheetRing, sheetScroll);
     const sheetActions = useSheetActions(host, sheetDecode, sheetSession, sheetBody, sheetMachine, sheetWrites,
         sheetEffects, sheetInput);
+    const sheetColors = useSheetRowColors(value, sheetDecode, sheetSession);
     const sheetRows = useSheetRows(sheetDecode, sheetSession, sheetBody, sheetEffects, sheetGestures, sheetInput,
-        sheetOpenEditor, sheetViewTabs, sheetRing, sheetScroll, sheetRowParts, sheetActions);
+        sheetOpenEditor, sheetViewTabs, sheetRing, sheetScroll, sheetRowParts, sheetActions, sheetColors);
     const sheetInspector = useSheetInspector(value, sheetDecode, sheetSession, sheetBody, sheetMachine, sheetWrites,
         sheetCopilot, sheetEffects, sheetGestures, sheetOpenEditor, sheetJumps, sheetViewTabs, sheetActions);
     const sheetDrops = useSheetDrops(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetWrites, sheetCopilot,
         sheetEffects, sheetGestures, sheetRowParts, sheetInspector);
     return useSheetAssembled(value, sheetDecode, sheetSession, sheetBody, sheetMachine, sheetEffects, sheetGestures,
         sheetInput, sheetOpenEditor, sheetReading, sheetJumps, sheetViewTabs, sheetRing, sheetScroll, sheetRowParts,
-        sheetActions, sheetRows, sheetInspector, sheetDrops);
+        sheetActions, sheetColors, sheetRows, sheetInspector, sheetDrops);
 }
 
 const SheetContext = createContext<SheetParts | undefined>(undefined);
@@ -323,6 +325,16 @@ export function useSheetToolbarRef(): RefObject<HTMLDivElement | null> {
  */
 export function useSheetFooter(): SheetFooterProps {
     return useSheetParts().footer;
+}
+
+/**
+ * Reads the legend of the colours the rows are drawn in (east-workspace#2172),
+ * for the frame to place over its footer.
+ *
+ * @returns The strip; `null` with no colouring on, and on a phone, whose menu says the same
+ */
+export function useSheetLegend(): ReactNode {
+    return useSheetParts().legend;
 }
 
 /**

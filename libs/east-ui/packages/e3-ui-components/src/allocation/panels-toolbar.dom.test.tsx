@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { none, some, variant } from "@elaraai/east";
-import type { ToolbarItem } from "@elaraai/east-ui-components";
+import { OPTIMISE_RANK, type ToolbarItem } from "@elaraai/east-ui-components";
 import { HOST_RANK } from "@elaraai/east-ui-components/internal";
 import type { Issue } from "./model.js";
 import { PanelsHost, layOut, payloadOf, testBoard, themed, type BoardOptions } from "./panels-chrome.test-utils.js";
@@ -91,6 +91,12 @@ describe("the navigator", () => {
         cleanup();
         expect(words({ period: "month" })).toContain("May 2027");
     });
+    test("short of room it says its date short, its steps beside it, and drops them last, before the View takes it", () => {
+        const { item, form } = mount({ period: "day" });
+        const said = (i: number) => { const at = form("allocation.navigation", i)!; return [at.querySelector("[data-time-label]")!.textContent, at.querySelectorAll('[aria-label="Previous day"], [aria-label="Next day"]').length]; };
+        expect([0, 1, 2].map(said)).toEqual([["Tue, May 11, 2027", 2], ["May 11", 2], ["May 11", 0]]);
+        expect(item("allocation.navigation")!.rank).toEqual([HOST_RANK + 4, HOST_RANK + 5, HOST_RANK + 6, OPTIMISE_RANK]);
+    });
     test("steps a whole period", () => {
         for (const [period, to] of [["day", "2027-05-12"], ["week", "2027-05-18"], ["month", "2027-06-11"]] as const) {
             const { form, made } = mount({ period });
@@ -132,12 +138,12 @@ describe("a run of the app's optimiser (#1409)", () => {
     const issue = { kind: variant("short", null), tone: variant("danger", null), title: "Rack B", detail: "2 short at 07:00", booking: some("o1"), resource: some("t2"), flag: none, fix: none } as unknown as Issue;
     test("its eye is on the row, and its entry in the View the row's floor folds it into; a board with no optimiser has neither", async () => {
         const { item, form } = mount({}, { optimise: eye, optimiseEntry: <span data-entry="">Optimise Tue 11</span> });
-        expect([item("optimise") !== undefined, item("allocation.navigation")!.forms.length]).toEqual([true, 4]);
-        await userEvent.setup().click(form("allocation.navigation", 3)!.querySelector('button[aria-label="View"]')!);
+        expect([item("optimise") !== undefined, item("allocation.navigation")!.forms.length]).toEqual([true, 5]);
+        await userEvent.setup().click(form("allocation.navigation", 4)!.querySelector('button[aria-label="View"]')!);
         await waitFor(() => expect(document.querySelector("[data-entry]")?.textContent).toBe("Optimise Tue 11"));
         cleanup();
         const plain = mount();
-        expect([plain.item("optimise"), plain.item("allocation.navigation")!.forms.length]).toEqual([undefined, 3]);
+        expect([plain.item("optimise"), plain.item("allocation.navigation")!.forms.length]).toEqual([undefined, 4]);
     });
     test("the issues chip flashes while its highlight is on", () => {
         const flashes = (issuesFlash: boolean) => { const { form } = mount({ issues: [issue] }, { issuesFlash }), on = form("allocation.issues")!.querySelector("[data-allocation-issues]")!.hasAttribute("data-opn"); cleanup(); return on; };

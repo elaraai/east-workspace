@@ -249,10 +249,14 @@ const TABLE: ReadonlyArray<readonly [ds: string, theme: string, aliases?: readon
     ["--purple-500", "colors.accent.purple", ["colors.series.3"]],
     ["--blue-500", "colors.accent.blue", ["colors.series.4"]],
     ["--orange-500", "colors.accent.orange", ["colors.series.5"]],
+    // The item colours the charts do not use: a builder's fourth and fifth value, under Colour by.
+    ["--yellow-500", "colors.accent.yellow"],
+    ["--pink-500", "colors.accent.pink"],
     // The raw scales the semantic tokens are drawn from.
     ...[50, 100, 200, 300, 400, 500, 600, 700, 800, 900].flatMap((step) => [
         [`--brand-${step}`, `colors.brand.${step}`] as const,
-        [`--gray-${step}`, `colors.gray.${step}`] as const,
+        // The grey the values past the item colours share is the scale's 500.
+        [`--gray-${step}`, `colors.gray.${step}`, step === 500 ? ["colors.accent.slate"] : []] as const,
     ]),
     // Type.
     ["--font-brand", "fonts.heading"],
@@ -303,15 +307,16 @@ const TABLE: ReadonlyArray<readonly [ds: string, theme: string, aliases?: readon
 /**
  * What the design system declares and the theme has no token for, by the
  * design system's own word: the deprecated set it keeps "only so older mocks
- * resolve; never use" (its README, Tokens), and the raw hues it never names
- * for a chart (its chart order is teal, purple, blue, orange).
+ * resolve; never use" (its README, Tokens), and the raw hues it names for
+ * neither a chart nor an item (its chart order is teal, purple, blue, orange;
+ * its item order purple, orange, teal, yellow, pink, blue).
  */
 const NOT_THEMED = new Set([
     "--bg-primary", "--bg-secondary", "--bg-tertiary", "--fg-primary", "--fg-secondary", "--fg-muted",
     "--border-subtle", "--border-strong", "--border-focus", "--card-bg", "--card-border",
     "--link", "--link-hover", "--brand-l",
     "--shadow-xs", "--shadow-sm", "--shadow-md", "--shadow-lg", "--shadow-xl",
-    "--green-500", "--red-500", "--yellow-500",
+    "--green-500", "--red-500",
 ]);
 
 /** Each mapped name, and each alias, as a row of its own. */

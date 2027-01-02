@@ -25,6 +25,7 @@ import type { PlanWords } from "../words.js";
 import type { PlanEntryRef } from "../use-plan-editing.js";
 import type { PlanDiagnostics } from "../shell/Diagnostics.js";
 import type { PlanTransport } from "../shell/transport.js";
+import type { BarLegendData } from "../../shared/bars/stages.js";
 import type { PlanToolsChrome } from "../links/connect.js";
 import type { PlanLinksOver } from "../links/kinds.js";
 import type { ScheduleCellsRead } from "../../shared/schedule/cells.js";
@@ -185,6 +186,8 @@ export interface PlanChrome {
      * themselves (`fallback.ts`), and this names none of them.
      */
     over: PlanOver;
+    /** The stacked bars' legend (#1983), which the colours' strip lists while a colouring is on (east-workspace#2172); `undefined` with no row that asks for one. */
+    barLegend: BarLegendData | undefined;
     /** The tools the viewer picks among (#1541, U10): Select and Connect, shown while a link kind is editable; `undefined` while none is. */
     tools: PlanToolsChrome | undefined;
     /** Where one of the session's issues is: its entry's first row on the canvas, by name. */

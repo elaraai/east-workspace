@@ -14,7 +14,7 @@
 
 import type { ComponentType, MouseEvent, ReactNode, RefObject } from "react";
 import type { SystemStyleObject } from "@chakra-ui/react";
-import type { SortedSet } from "@elaraai/east";
+import type { SortedSet, option } from "@elaraai/east";
 import type { EditIssue, HistoryAction, LandingAttributes, ToolbarItem } from "@elaraai/east-ui-components";
 import type { PlaceholderKind, SliceRailExtra, SlotStyles } from "@elaraai/east-ui-components/internal";
 import type { SheetColumnIndex, SheetColumnMeta, SheetFold, SheetRegisterIndex } from "./model.js";
@@ -31,6 +31,7 @@ import type { ActionCase } from "./actions/model.js";
 import type { StripAction, StripModel } from "./Strip.js";
 import type { SheetFooterProps } from "./Footer.js";
 import type { DraftPresentation } from "./draft-state.js";
+import type { SheetRowColor } from "./colors.js";
 import type { SheetToolbarParts } from "./Toolbar.js";
 import type { SheetCellValue, SheetContextValue, SheetRowValue, SheetSubRowValue } from "./values.js";
 import type { SheetForms } from "./bounds.js";
@@ -86,6 +87,8 @@ export interface SheetParts {
     grid: ReactNode;
     /** The footer's props: today's footer, fed from the shared state. */
     footer: SheetFooterProps;
+    /** The legend of the colours the rows are drawn in, which the frame places over its footer (east-workspace#2172); `null` with none. */
+    legend: ReactNode;
     /** How the frame shows a paged source being read (#1398): its cold load, a read in flight after it, and the rows' pitch. */
     loading: SheetLoadingFacts;
     /** The editing session and its history actions: what the frame's banners report, and what their Retry and Discard run. */
@@ -415,6 +418,10 @@ export interface SheetHost {
      * read or asked of e3; Go to issue still asks where its key is. Absent, on.
      */
     searchRecords?: boolean | undefined;
+    /** The colouring the rows start in, as the payload of the builder the sheet is laid in names it (east-workspace#2172). Absent, none. */
+    initialColor?: option<string> | undefined;
+    /** Whether the colours are the app's alone, as that payload says (east-workspace#2172): a person picks what to colour by, and changes none. Absent, off. */
+    colorReadOnly?: boolean | undefined;
     /**
      * The root of the frame a host lays the sheet in itself, its inspector with it — a Record's: a field of that
      * inspector's form with the keyboard is an edit open on the sheet, which holds the day it reads and writes at
@@ -541,6 +548,8 @@ export interface SheetHostRowProps {
     wireCtxFor?: ((r: number) => SheetContextValue) | undefined;
     /** What its action cells ask of the sheet; absent with no action column. Stable. */
     actions: SheetActionHost | undefined;
+    /** Its colour while Colour by is on (east-workspace#2172): what the host's row draws it by (`colors.ts`). One object while it holds. */
+    color: SheetRowColor | undefined;
     /**
      * Its share of the grid's selection and of the fill handle's drag (east-workspace#1915): the outline of a range over
      * it, the handle on the corner it ends at, the dashed extent of a drag, the coming value of each cell it fills, and

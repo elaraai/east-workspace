@@ -89,6 +89,8 @@ import type { OptimiseHandle } from "../utils/optimise.js";
 import { SheetOptimiseBindingType, sheetOptimiseBinding, type SheetSaves } from "./optimise.js";
 import { VocabularyNounType, vocabularyNoun, vocabularyWord, type VocabularyNoun } from "../utils/vocabulary.js";
 import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
+import type { Coloring } from "../color/helpers.js";
+import { initialColorOf, type ColoringList } from "../color/resolve.js";
 
 // ============================================================================
 // The sheet's shared keys
@@ -193,6 +195,8 @@ export const SheetVocabularyType = StructType({
  * @property autosave - Whether its Autosave begins on
  * @property searchRecords - Whether its toolbar holds Search Records (#1889): off, no key search, over its `rows` source or over rows paged from `record` or `data`
  * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the sheet's own alone
+ * @property initialColor - The colouring it starts with, by its name among its groups' `colorings` and its rows' (east-workspace#2172); `none`, none of them
+ * @property colorReadOnly - Whether its colours are the app's alone: a person picks what to colour by, and changes none of them (east-workspace#2172)
  * @property name - Names the sheet, when a surface holds two
  */
 export const SheetPayloadType = StructType({
@@ -208,6 +212,8 @@ export const SheetPayloadType = StructType({
     autosave: BooleanType,
     searchRecords: BooleanType,
     toolbarItems: ToolbarItemsType,
+    initialColor: OptionType(StringType),
+    colorReadOnly: BooleanType,
     name: OptionType(StringType),
 });
 
@@ -316,8 +322,10 @@ export function sheetVocabulary(given: SheetVocabularyProp | undefined): ValueTy
  *
  * @typeParam L - The row type (a grouped sheet's line type)
  * @typeParam G - The group type, on a grouped sheet
+ * @typeParam C - The names of its colourings
+ * @typeParam GC - The names of its groups' colourings, on a grouped sheet
  */
-export interface SheetCommon<L extends StructType, G extends StructType = never> {
+export interface SheetCommon<L extends StructType, G extends StructType = never, C extends string = never, GC extends string = never> {
     /**
      * The narrowing (#1345): `slice={{ slice: Slice.bindRecords(key, { rows, … }) }}`,
      * one rail on the toolbar, with its `affordances` and `persist`. Its
@@ -408,6 +416,29 @@ export interface SheetCommon<L extends StructType, G extends StructType = never>
      * them. Left out, the toolbar is the sheet's own.
      */
     toolbarItems?: readonly ToolbarItemDeclaration[];
+    /**
+     * The ways its Colour by control may colour its rows, by name (`Color.category`, `Color.range`, `Color.when`): what a
+     * person picks from, in this order — one column shows the colour of the one that is on. Each is over the row's type,
+     * as a column is: a grouped sheet's over its lines', which its loose rows take too, its groups' own on `Sheet.group`.
+     *
+     * The column of the field it colours by takes the colour, or the one `column` names. Where that column is hidden,
+     * folded away or of a kind that draws colours of its own, and for a function or conditions naming none, a swatch
+     * stands beside the row's number. A field an index of the page's slice starts with needs no values and no ends: they
+     * are the index's. Rows read whole have their own, and a column drawn from a register its members, with their words
+     * and their tones. A grouped sheet's lines are in no index: read a page at a time, they take `values` or `colors`, or
+     * `min` and `max`.
+     */
+    color?: { readonly [N in C]: Coloring<L> };
+    /**
+     * The colouring it starts with, by its name in `color` or in its group's. Left out, its rows are drawn with none until
+     * a person picks one; a person's own pick, once made, stands over it.
+     */
+    initialColor?: NoInfer<C | GC>;
+    /**
+     * Whether its colours are the app's alone; off by default. On, a person still picks what to colour by, and changes no
+     * colour and no end: the menu lists the colourings and opens nothing under them, and what they changed before is not used.
+     */
+    colorReadOnly?: SubtypeExprOrValue<BooleanType>;
     /** Names the sheet — needed only when one surface holds two. */
     name?: string;
 }
@@ -438,6 +469,9 @@ type SheetAnyProps = {
     autosave?: SubtypeExprOrValue<BooleanType>;
     searchRecords?: SubtypeExprOrValue<BooleanType>;
     toolbarItems?: unknown;
+    color?: ColoringList;
+    initialColor?: string;
+    colorReadOnly?: SubtypeExprOrValue<BooleanType>;
     name?: string;
     readOnly?: SubtypeExprOrValue<BooleanType> | boolean;
     newRow?: unknown;
@@ -461,21 +495,25 @@ const NarrowedType = DictType(StringType, RowSourceType(ArrayType(StringType)));
  * whole: the sheet over its rows, its templates, its library's tabs, each
  * source's narrowed keys, its inspector pane, the record's history, the
  * missing entry's key, whether its Autosave begins on, whether its toolbar
- * holds Search Records, the app's own items in its toolbar and the sheet's
- * name.
+ * holds Search Records, the app's own items in its toolbar, the colouring it
+ * starts with and the sheet's name.
  *
  * @param props - The sheet's props, as `<Sheet>` takes them
  * @param internal - What only e3-ui's own builders pass: `recordKinds`, for `<Record>`'s columns, and `onTick`, its app's function over the ticked rows' keys
  * @returns An East expression of {@link SheetPayloadType}
- * @throws Error naming the prop and the remedy: rows from both `record` and `data`, or from neither; `entry` or `window` without a record; `id`, `onApply` or `onUpdate` over a record; a `keyField` on a sheet handed no record, beside `entry`, that is no field of the record's entries of its key's type, or that a column writes; a `rowKey` on a sheet handed no record, beside `entry` or `newKey`, that builds no key of the record's key type, or that reads the field `keyField` names; `onViewsChange`, which `views` replaces; `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); `fields` or `groupFields` without an inspector; an `optimise` on a sheet handed no record, or that is not `Func.bind` of a function from `OptimiseRequest()` (`OptimiseRequest({ entry: K })` over one entry's rows) to `OptimiseResult(D)` over the rows the Save reaches (#1409, east-workspace#1622); a `slice` that is not `{ slice: Slice.bindRecords(…) }`, one holding a source nothing names, the rows of its `rows` source beside `data`, `entry` or `window`, `onApply` or `onUpdate` beside them, which `record` replaces, and a `record` whose entries the `rows` source does not page; `affordances` and `persist`, which moved into `slice`; a templates list written in the code or naming no source of the slice, and two naming the same; and everything `Sheet Spec.md` §3.12 and `Sheet Builder Spec.md` §4.3 refuse
+ * @throws Error naming the prop and the remedy: rows from both `record` and `data`, or from neither; `entry` or `window` without a record; `id`, `onApply` or `onUpdate` over a record; a `keyField` on a sheet handed no record, beside `entry`, that is no field of the record's entries of its key's type, or that a column writes; a `rowKey` on a sheet handed no record, beside `entry` or `newKey`, that builds no key of the record's key type, or that reads the field `keyField` names; `onViewsChange`, which `views` replaces; `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); `fields` or `groupFields` without an inspector; an `optimise` on a sheet handed no record, or that is not `Func.bind` of a function from `OptimiseRequest()` (`OptimiseRequest({ entry: K })` over one entry's rows) to `OptimiseResult(D)` over the rows the Save reaches (#1409, east-workspace#1622); a `slice` that is not `{ slice: Slice.bindRecords(…) }`, one holding a source nothing names, the rows of its `rows` source beside `data`, `entry` or `window`, `onApply` or `onUpdate` beside them, which `record` replaces, and a `record` whose entries the `rows` source does not page; `affordances` and `persist`, which moved into `slice`; a templates list written in the code or naming no source of the slice, and two naming the same; a `color` made by no `Color` helper, over another row type, with no conditions, or whose values or ends nothing it is given can say, a name a grouped sheet gives two kinds of colouring, and an `initialColor` that is none of them (east-workspace#2172); and everything `Sheet Spec.md` §3.12 and `Sheet Builder Spec.md` §4.3 refuse
  * @internal
  */
 export function createSheetPayload(props: { columns: unknown } & { [prop: string]: unknown }, internal: { recordKinds?: boolean; onTick?: unknown } = {}): ExprType<SheetPayloadType> {
     const recordKinds = internal.recordKinds === true ? { recordKinds: true, ...(internal.onTick !== undefined ? { onTick: internal.onTick } : {}) } : {};
-    const { record, entry, window, data, columns, slice, templates, library, fields, groupFields, inspector, optimise, views, vocabulary, autosave, searchRecords, toolbarItems, name, keyField, rowKey, ...sheet } = props as SheetAnyProps;
+    const { record, entry, window, data, columns, slice, templates, library, fields, groupFields, inspector, optimise, views, vocabulary, autosave, searchRecords, toolbarItems, name, keyField, rowKey, color, initialColor, colorReadOnly, ...sheet } = props as SheetAnyProps;
     const words = sheetVocabulary(vocabulary);
     // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
     const appItems = toolbarItemsOf("Sheet", toolbarItems);
+    // Its groups' colourings and its rows' are held together by their names, the groups' first, as the menu lists them.
+    const startsWith = initialColorOf("Sheet", [
+        { slot: "Sheet.group", color: (sheet["group"] as SheetGroupValue<StructType, string> | undefined)?.config.color }, { slot: "Sheet", color },
+    ], initialColor);
     // The narrowing's props #1345 retired, refused by name for an app that still passes them.
     if (slice instanceof Expr || (slice !== undefined && (typeof slice !== "object" || slice === null || !("slice" in slice)))) {
         throw new Error("Sheet: `slice` takes { slice } — slice={{ slice: Slice.bindRecords(key, { rows }) }}: the bare handle and data={Slice.rows(slice)} are gone, and the sheet reads its rows from the slice's `rows` source");
@@ -581,7 +619,7 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
         const own = "onApply" in sheet ? "onApply" as const : "onUpdate" in sheet ? "onUpdate" as const : undefined;
         const parts = {
             templates: checked, library, sources: sources.names, narrowed, fields, groupFields, inspector, optimise, vocabulary: words, autosave, searchRecords,
-            toolbarItems: appItems, name,
+            toolbarItems: appItems, initialColor: startsWith, colorReadOnly, name,
             newRow: sheet.newRow, newGroup: sheet.newGroup, saves: undefined as SheetSaves | undefined, own,
         };
         if (pagesRows) {
@@ -601,7 +639,7 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
                 });
             }
             const built = createSheetBuild(rows, columns, { ...sheet, ...viewOptions },
-                { sourceId, slice: sources.chrome, hold, ...recordKinds, ...forms, ...(saved === undefined ? {} : { applyKeyed: saved.applyKeyed, keyField, rowKey, recordSources: saved.recordSources }) });
+                { sourceId, slice: sources.chrome, color, part: part as unknown as ExprType<StructType>, hold, ...recordKinds, ...forms, ...(saved === undefined ? {} : { applyKeyed: saved.applyKeyed, keyField, rowKey, recordSources: saved.recordSources }) });
             return payloadOf(built, {
                 ...parts, id: sheet.id as string | undefined, saves: saved?.saves, own: undefined,
                 // The footer's last save and the inspector's record are the `record` form's alone, as before the record was
@@ -611,7 +649,7 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
             });
         }
         if (rowsRecord === undefined) {
-            const built = createSheetBuild(rowsData, columns, { ...sheet, ...viewOptions }, { slice: sources.chrome, hold, ...recordKinds, ...forms });
+            const built = createSheetBuild(rowsData, columns, { ...sheet, ...viewOptions }, { slice: sources.chrome, color, hold, ...recordKinds, ...forms });
             return payloadOf(built, {
                 ...parts, id: sheet.id as string | undefined,
                 history: East.value(none, OptionType(SheetHistoryType)),
@@ -629,7 +667,7 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
             ...rows.options,
             ...viewOptions,
             ...(readOnly === undefined ? {} : { readOnly }),
-        }, { ...rows.internal, rowKey, slice: sources.chrome, hold, ...recordKinds, ...forms });
+        }, { ...rows.internal, rowKey, slice: sources.chrome, color, hold, ...recordKinds, ...forms });
         const history = (rowsRecord as { history: ExprType<SheetHistoryType> }).history;
         return payloadOf(built, {
             ...parts, id: rows.options.id, saves: rows.saves, own: undefined,
@@ -642,7 +680,7 @@ export function createSheetPayload(props: { columns: unknown } & { [prop: string
 /** A `rows` source's part of the slice, as the sheet names the session over the rows its page holds by it: its record's identity. */
 type RecordRowsPart = ExprType<StructType<{ sourceId: StringType }>>;
 
-/** The payload around a built sheet: its templates, its library, each source's narrowed keys, its inspector pane, its history, whether its Autosave begins on, whether its toolbar holds Search Records, the app's own items in its toolbar and its name. */
+/** The payload around a built sheet: its templates, its library, each source's narrowed keys, its inspector pane, its history, whether its Autosave begins on, whether its toolbar holds Search Records, the app's own items in its toolbar, the colouring it starts with and its name. */
 function payloadOf(built: SheetBuild, parts: {
     templates: readonly SheetTemplatesList[];
     library: SheetAnyProps["library"];
@@ -656,6 +694,8 @@ function payloadOf(built: SheetBuild, parts: {
     autosave: SubtypeExprOrValue<BooleanType> | undefined;
     searchRecords: SubtypeExprOrValue<BooleanType> | undefined;
     toolbarItems: ExprType<typeof ToolbarItemsType>;
+    initialColor: ExprType<OptionType<StringType>>;
+    colorReadOnly: SubtypeExprOrValue<BooleanType> | undefined;
     name: string | undefined;
     newRow: unknown;
     newGroup: unknown;
@@ -679,6 +719,8 @@ function payloadOf(built: SheetBuild, parts: {
         autosave: parts.autosave ?? false,
         searchRecords: parts.searchRecords ?? true,
         toolbarItems: parts.toolbarItems,
+        initialColor: parts.initialColor,
+        colorReadOnly: parts.colorReadOnly ?? false,
         name: parts.name === undefined ? none : some(parts.name),
     }, SheetPayloadType);
 }
@@ -743,13 +785,13 @@ export function buildInspector(fn: unknown, rowType: StructType): ExprType<Sheet
  * a row of the line type; `columns` are declared over the line type, and
  * `entry.id` names a String field both types carry.
  */
-export function SheetTag<K extends EastType, V extends StructType, P extends StructType, F extends SheetLinesField<P>>(
+export function SheetTag<K extends EastType, V extends StructType, P extends StructType, F extends SheetLinesField<P>, C extends string = never, GC extends string = never>(
     props: {
         record: SheetRecordHandle<K, V>;
         entry: SheetLooseEntryRows<K, V, P, F>;
-        group: SheetGroupValue<P, F>;
+        group: SheetGroupValue<P, F, GC>;
         columns: SheetColumnSpec<SheetLineOf<P, F>>;
-    } & SheetCommon<SheetLineOf<P, F>, P>
+    } & SheetCommon<SheetLineOf<P, F>, P, C, GC>
       & Omit<SheetEntriesOptions<P, F>, SheetRecordOwned | "group">,
 ): UIElement;
 /**
@@ -757,25 +799,25 @@ export function SheetTag<K extends EastType, V extends StructType, P extends Str
  * — one entry's rows, grouped: the entry's Array field holds the groups, and
  * `columns` are declared over their lines.
  */
-export function SheetTag<K extends EastType, V extends StructType, A extends SheetArrayField<V>, F extends SheetLinesField<Extract<SheetElementOf<V, A>, StructType>>>(
+export function SheetTag<K extends EastType, V extends StructType, A extends SheetArrayField<V>, F extends SheetLinesField<Extract<SheetElementOf<V, A>, StructType>>, C extends string = never, GC extends string = never>(
     props: {
         record: SheetRecordHandle<K, V>;
         entry: SheetEntryRows<K, V, A>;
-        group: SheetGroupValue<Extract<SheetElementOf<V, A>, StructType>, F>;
+        group: SheetGroupValue<Extract<SheetElementOf<V, A>, StructType>, F, GC>;
         columns: SheetColumnSpec<SheetLineOf<Extract<SheetElementOf<V, A>, StructType>, F>>;
-    } & SheetCommon<SheetLineOf<Extract<SheetElementOf<V, A>, StructType>, F>, Extract<SheetElementOf<V, A>, StructType>>
+    } & SheetCommon<SheetLineOf<Extract<SheetElementOf<V, A>, StructType>, F>, Extract<SheetElementOf<V, A>, StructType>, C, GC>
       & Omit<SheetGroupedOptions<Extract<SheetElementOf<V, A>, StructType>, F>, SheetRecordOwned | "group">,
 ): UIElement;
 /**
  * `<Sheet record={plans} entry={{ key: week, rows: "rows", id: "id" }} columns={{ … }} />`
  * — one entry's rows: its Array field, in their own order, identified by `id`.
  */
-export function SheetTag<K extends EastType, V extends StructType, A extends SheetArrayField<V>>(
+export function SheetTag<K extends EastType, V extends StructType, A extends SheetArrayField<V>, C extends string = never>(
     props: {
         record: SheetRecordHandle<K, V>;
         entry: SheetEntryRows<K, V, A>;
         columns: SheetColumnSpec<Extract<SheetElementOf<V, A>, StructType>>;
-    } & SheetCommon<Extract<SheetElementOf<V, A>, StructType>>
+    } & SheetCommon<Extract<SheetElementOf<V, A>, StructType>, never, C>
       & Omit<SheetOptions<Extract<SheetElementOf<V, A>, StructType>>, SheetRecordOwned>,
 ): UIElement;
 /**
@@ -786,7 +828,7 @@ export function SheetTag<K extends EastType, V extends StructType, A extends She
  * them as the lens (#1345, #1349), and Save commits through `record` by key
  * (east-workspace#1622).
  */
-export function SheetTag<K extends EastType, P extends StructType, F extends SheetLinesField<P>>(
+export function SheetTag<K extends EastType, P extends StructType, F extends SheetLinesField<P>, C extends string = never, GC extends string = never>(
     props: {
         record: SheetRecordHandle<K, P>;
         window?: unknown;
@@ -807,9 +849,9 @@ export function SheetTag<K extends EastType, P extends StructType, F extends She
          * the record's key type, and never reads the field `keyField` names. Never beside `newKey`.
          */
         rowKey?: KindKeyBuilder<P, K>;
-        group: SheetGroupValue<P, F>;
+        group: SheetGroupValue<P, F, GC>;
         columns: SheetColumnSpec<SheetLineOf<P, F>>;
-    } & SheetCommon<SheetLineOf<P, F>, P> & Omit<SheetGroupedOptions<P, F, K>, SheetRecordOwned | "group">,
+    } & SheetCommon<SheetLineOf<P, F>, P, C, GC> & Omit<SheetGroupedOptions<P, F, K>, SheetRecordOwned | "group">,
 ): UIElement;
 /**
  * `<Sheet record={jobs} columns={{ … }} />` — the record's entries are the
@@ -824,7 +866,7 @@ export function SheetTag<K extends EastType, P extends StructType, F extends She
  * the app builds a row's key from the row, `rowKey` does, and a row stands under
  * the key it builds.
  */
-export function SheetTag<K extends EastType, R extends StructType>(
+export function SheetTag<K extends EastType, R extends StructType, C extends string = never>(
     props: {
         record: SheetRecordHandle<K, R>;
         window?: unknown;
@@ -846,7 +888,7 @@ export function SheetTag<K extends EastType, R extends StructType>(
          */
         rowKey?: KindKeyBuilder<R, K>;
         columns: SheetColumnSpec<R>;
-    } & SheetCommon<R> & Omit<SheetOptions<R, K>, SheetRecordOwned>,
+    } & SheetCommon<R, never, C> & Omit<SheetOptions<R, K>, SheetRecordOwned>,
 ): UIElement;
 /**
  * `<Sheet data={entries} id="id" group={Sheet.group(P, "lines", …)} columns={{ … }} />`
@@ -854,30 +896,30 @@ export function SheetTag<K extends EastType, R extends StructType>(
  * `Sheet.Types.Entry(P, "lines")` entries, each a group or a row of the
  * line type; `columns` are declared over the line type.
  */
-export function SheetTag<P extends StructType, F extends SheetLinesField<P>>(
+export function SheetTag<P extends StructType, F extends SheetLinesField<P>, C extends string = never, GC extends string = never>(
     props: {
         data: NoInfer<SubtypeExprOrValue<ArrayType<SheetEntryOf<P, F>>> | SheetBindHandle<SheetEntryOf<P, F>> | PagedSource<ArrayType<SheetEntryOf<P, F>>> | PagedSource<DictType<StringType, SheetEntryOf<P, F>>>>;
         columns: SheetColumnSpec<SheetLineOf<P, F>>;
-    } & SheetCommon<SheetLineOf<P, F>, P> & SheetEntriesOptions<P, F>,
+    } & SheetCommon<SheetLineOf<P, F>, P, C, GC> & SheetEntriesOptions<P, F, GC>,
 ): UIElement;
 /**
  * `<Sheet data={plans} id="id" group={Sheet.group(P, "lines", …)} columns={{ … }} />`
  * — GROUPED rows (#740): the rows are groups, `columns` are declared over
  * the line type the group's lines field holds.
  */
-export function SheetTag<T extends SubtypeExprOrValue<ArrayType<StructType>>, F extends SheetLinesField<DataRowType<T>>>(
+export function SheetTag<T extends SubtypeExprOrValue<ArrayType<StructType>>, F extends SheetLinesField<DataRowType<T>>, C extends string = never, GC extends string = never>(
     props: { data: T; columns: SheetColumnSpec<SheetLineOf<DataRowType<T>, F>> }
-        & SheetCommon<SheetLineOf<DataRowType<T>, F>, DataRowType<T>> & SheetGroupedOptions<DataRowType<T>, F>,
+        & SheetCommon<SheetLineOf<DataRowType<T>, F>, DataRowType<T>, C, GC> & SheetGroupedOptions<DataRowType<T>, F, StringType, GC>,
 ): UIElement;
 /** GROUPED rows over a whole-value bind handle of groups. */
-export function SheetTag<P extends StructType, F extends SheetLinesField<P>>(
+export function SheetTag<P extends StructType, F extends SheetLinesField<P>, C extends string = never, GC extends string = never>(
     props: { data: SheetBindHandle<P>; columns: SheetColumnSpec<SheetLineOf<P, F>> }
-        & SheetCommon<SheetLineOf<P, F>, P> & SheetGroupedOptions<P, F>,
+        & SheetCommon<SheetLineOf<P, F>, P, C, GC> & SheetGroupedOptions<P, F, StringType, GC>,
 ): UIElement;
 /** GROUPED rows over a paged source of groups. */
-export function SheetTag<P extends StructType, F extends SheetLinesField<P>>(
+export function SheetTag<P extends StructType, F extends SheetLinesField<P>, C extends string = never, GC extends string = never>(
     props: { data: PagedSource<ArrayType<P>> | PagedSource<DictType<StringType, P>>; columns: SheetColumnSpec<SheetLineOf<P, F>> }
-        & SheetCommon<SheetLineOf<P, F>, P> & SheetGroupedOptions<P, F>,
+        & SheetCommon<SheetLineOf<P, F>, P, C, GC> & SheetGroupedOptions<P, F, StringType, GC>,
 ): UIElement;
 /**
  * `<Sheet data={rows} id="id" columns={{ … }} />` — the host's rows, an
@@ -885,20 +927,20 @@ export function SheetTag<P extends StructType, F extends SheetLinesField<P>>(
  * (a mapped type over the row's fields), so a key that is not a data field,
  * or a column whose kind cannot sit on the field, is a type error.
  */
-export function SheetTag<T extends SubtypeExprOrValue<ArrayType<StructType>>>(
-    props: { data: T; columns: SheetColumnSpec<DataRowType<T>> } & SheetCommon<DataRowType<T>> & SheetOptions<DataRowType<T>>,
+export function SheetTag<T extends SubtypeExprOrValue<ArrayType<StructType>>, C extends string = never>(
+    props: { data: T; columns: SheetColumnSpec<DataRowType<T>> } & SheetCommon<DataRowType<T>, never, C> & SheetOptions<DataRowType<T>>,
 ): UIElement;
 /** A whole-value bind handle — `data={jobs}` builds the same rows as `data={jobs.read()}`, and keeps the live reader `onUpdate` writes back through. */
-export function SheetTag<R extends StructType>(
-    props: { data: SheetBindHandle<R>; columns: SheetColumnSpec<R> } & SheetCommon<R> & SheetOptions<R>,
+export function SheetTag<R extends StructType, C extends string = never>(
+    props: { data: SheetBindHandle<R>; columns: SheetColumnSpec<R> } & SheetCommon<R, never, C> & SheetOptions<R>,
 ): UIElement;
 /** The PAGED arm — a windowed source of the same rows, positional or keyed; the row type rides structurally in its `page` signature. */
-export function SheetTag<R extends StructType>(
-    props: { data: PagedSource<ArrayType<R>> | PagedSource<DictType<StringType, R>>; columns: SheetColumnSpec<R> } & SheetCommon<R> & SheetOptions<R>,
+export function SheetTag<R extends StructType, C extends string = never>(
+    props: { data: PagedSource<ArrayType<R>> | PagedSource<DictType<StringType, R>>; columns: SheetColumnSpec<R> } & SheetCommon<R, never, C> & SheetOptions<R>,
 ): UIElement;
 /** Indexed record rows, in index order, with primary-key editing. */
-export function SheetTag<K extends EastType, R extends StructType, P extends EastType, IK extends EastType>(
-    props: { data: OrderedRowSource<K, R, P, IK>; columns: SheetColumnSpec<R> } & SheetCommon<R> & SheetIndexedOptions<K, R>,
+export function SheetTag<K extends EastType, R extends StructType, P extends EastType, IK extends EastType, C extends string = never>(
+    props: { data: OrderedRowSource<K, R, P, IK>; columns: SheetColumnSpec<R> } & SheetCommon<R, never, C> & SheetIndexedOptions<K, R>,
 ): UIElement;
 /**
  * `<Sheet slice={{ slice }} group={Sheet.group(P, "lines", …)} columns={{ … }} />`
@@ -908,12 +950,12 @@ export function SheetTag<K extends EastType, R extends StructType, P extends Eas
  * declared over their lines. Handed no record, the sheet is read only: with
  * `record`, the record the source reads, it saves (the form above).
  */
-export function SheetTag<K extends EastType, P extends StructType, F extends SheetLinesField<P>>(
+export function SheetTag<K extends EastType, P extends StructType, F extends SheetLinesField<P>, C extends string = never, GC extends string = never>(
     props: {
         slice: RecordSlicesChromeOptions;
-        group: SheetGroupValue<P, F>;
+        group: SheetGroupValue<P, F, GC>;
         columns: SheetColumnSpec<SheetLineOf<P, F>>;
-    } & SheetCommon<SheetLineOf<P, F>, P> & Omit<SheetGroupedOptions<P, F, K>, "group" | "onApply" | "onUpdate">,
+    } & SheetCommon<SheetLineOf<P, F>, P, C, GC> & Omit<SheetGroupedOptions<P, F, K>, "group" | "onApply" | "onUpdate">,
 ): UIElement;
 /**
  * `<Sheet slice={{ slice }} columns={{ … }} />`
@@ -923,8 +965,8 @@ export function SheetTag<K extends EastType, P extends StructType, F extends She
  * sheet is read only: with `record`, the record the source reads, it saves
  * (the form above).
  */
-export function SheetTag<K extends EastType, R extends StructType>(
-    props: { slice: RecordSlicesChromeOptions; columns: SheetColumnSpec<R> } & SheetCommon<R> & Omit<SheetOptions<R, K>, "onApply" | "onUpdate">,
+export function SheetTag<K extends EastType, R extends StructType, C extends string = never>(
+    props: { slice: RecordSlicesChromeOptions; columns: SheetColumnSpec<R> } & SheetCommon<R, never, C> & Omit<SheetOptions<R, K>, "onApply" | "onUpdate">,
 ): UIElement;
 export function SheetTag(props: { columns: unknown }): UIElement {
     return SheetComponent.Root(createSheetPayload(props as { columns: unknown } & { [prop: string]: unknown }));

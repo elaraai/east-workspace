@@ -65,6 +65,12 @@
  * third ink, its items' edges and marks as they were — and retained:
  * `aria-disabled`, panning and selecting, and taking no gesture that edits.
  *
+ * While Colour by is on (east-workspace#2172) its items take the colours the
+ * frame gives them: a marker and a footprint as the painter draws them
+ * (`dots.ts`, `item-paints.ts`), a card as its element wears them. What its
+ * legend holds up dims the rest with no render. Its minimap, its zones, its
+ * links and its nets take none.
+ *
  * Its gestures, its selection funnels, its camera and its paint path are the
  * ones `CLAUDE.md` holds to its invariants: no render-phase ref write, one
  * commit-phase snapshot, the paint's identity short-circuit, the fly before
@@ -94,7 +100,8 @@ import { LoadingFailedBox, LoadingWash, useSurfaceGestures } from "@elaraai/east
 import { placedVertices, type SchematicPaintEffect } from "./paint";
 import { parallelLanes as paintParallelLanes } from "./routes";
 import { EMPTY_STRING_SET, NO_LOADED_ROWS, NO_LOCKED_ROWS, type ItemBox, linkIndex } from "./selection";
-import { type LodTier, type WorldBox, buildCenterTree, declutterTiers, matchesExtent, taggedCards, tierSize } from "./model";
+import { itemLooks, type ItemLooks } from "./item-paints";
+import { CARD_SWATCH_PX, type LodTier, type WorldBox, buildCenterTree, declutterTiers, matchesExtent, taggedCards, tierSize } from "./model";
 import { refOfId, type SchematicDrawn, type SchematicRef } from "./drawn";
 import { boxCss } from "./camera";
 import { SchematicCardLayer } from "./card-layer";
@@ -114,6 +121,7 @@ import type { NetLeg, SchematicEdit, SchematicKeyRefusal } from "../edits.js";
 import type { SchematicWords } from "../messages.js";
 import type { SchematicNarrowedLook } from "../narrowing.js";
 import type { SchematicTool } from "../tools.js";
+import type { ColorBy } from "../../shared/color/use-color-by.js";
 import { lockText, type RowOrigin } from "../../shared/lock.js";
 import type { ZoomRange } from "../../shared/schedule/zoom.js";
 
@@ -129,6 +137,18 @@ export interface SchematicCanvasNarrowing {
     readonly matches: ReadonlySet<string>;
     /** How context draws, and what the matches take. */
     readonly look: SchematicNarrowedLook;
+}
+
+/** What Colour by does on the canvas (east-workspace#2172): the same object until what it draws by moves. */
+export interface SchematicCanvasColors {
+    /** An item's look, by its kind's slot and its answers; `undefined` of every item with nothing on. */
+    readonly look: ColorBy["look"];
+    /** Whether the items are drawn by a colouring. */
+    readonly colored: boolean;
+    /** Whether it gives a card a swatch before its label: a category's does, a number's step fills the card. */
+    readonly swatched: boolean;
+    /** Which of the legend's entries is held up. */
+    readonly highlight: ColorBy["highlight"];
 }
 
 /** A dot's half-extent the frame wraps, in screen px: its marker and its touch slop. */
@@ -177,6 +197,8 @@ const MINIMAP_AUTO = 25;
 const NO_DENSITY: ReadonlyMap<string, SchematicDensity> = new Map();
 /** No item's centre: what the declutter is given at the dots' zoom, where it reads none. */
 const NO_CENTERS = buildCenterTree([]);
+/** No colour of the items' to resolve. */
+const NO_PAINTS: ItemLooks["specs"] = new Map();
 /** Nothing unread. */
 const NO_UNREAD: readonly WorldBox[] = [];
 /** How far inside the area it failed reading a failure's message box sits, from its top-left in view (CL11), in px — and its least room from the canvas's right. */
@@ -224,6 +246,8 @@ export interface SchematicCanvasProps {
     readonly value: SchematicValue;
     /** What the canvas draws: its reader's stored rows, the editing session's drafts in place (#1388). */
     readonly data: SchematicDrawn;
+    /** What Colour by gives the items; `undefined` for a Schematic whose app lists no colourings. */
+    readonly colors?: SchematicCanvasColors | undefined;
     /** What the layers hide, lock and dim. */
     readonly layers: SchematicLayerState;
     /** What the rail's narrowing does (#1392): what draws as context, what never selects, and the matches. */
@@ -357,7 +381,7 @@ const NO_FIT: SchematicCanvasFit = { key: undefined, reading: false, box: undefi
  * the editing's history.
  */
 export const SchematicCanvas = memo(function SchematicCanvas({
-    value, data, layers, narrowing, conflicted = EMPTY_STRING_SET, bounded = EMPTY_STRING_SET, lockedRows = NO_LOCKED_ROWS, loadedRows = NO_LOADED_ROWS, tool, linkKind, words, editing, onRefused, onAction, onSelection, onOpen,
+    value, data, colors, layers, narrowing, conflicted = EMPTY_STRING_SET, bounded = EMPTY_STRING_SET, lockedRows = NO_LOCKED_ROWS, loadedRows = NO_LOADED_ROWS, tool, linkKind, words, editing, onRefused, onAction, onSelection, onOpen,
     onZoneInView, drop, connectValues,
     viewport, density = NO_DENSITY, overview = NO_DENSITY, reading = false, standing = NO_STANDING, fit = NO_FIT, unread = NO_UNREAD, failure, stale = false,
     retained = false, onZoomRange, narrow = false, onElement, ref,
@@ -440,7 +464,8 @@ export const SchematicCanvas = memo(function SchematicCanvas({
     const canvasRef = useRef<HTMLDivElement | null>(null);
     // The camera: its live ref and its snapshot, the canvas's size and its pixel ratio, Fit's camera and the zoom's limit
     // (`use-camera.ts`).
-    const camera = useCamera({ canvasRef, W, H, items });
+    const swatch = colors?.swatched === true ? CARD_SWATCH_PX : 0;
+    const camera = useCamera({ canvasRef, W, H, items, swatch });
     const { size, cameraRef, cameraSnapshot, ppu } = camera;
 
     // The minimap's size: the drawing at its aspect, 150px wide at most, and no more than a quarter of the canvas's width
@@ -555,15 +580,15 @@ export const SchematicCanvas = memo(function SchematicCanvas({
     const dotZoom = lod === "dot";
     const centerTree = useMemo(() => (dotZoom ? NO_CENTERS : buildCenterTree(items)), [items, dotZoom]);
     const tiers = useMemo(() => {
-        const base = declutterTiers(visibleItems, centerTree, lod, ppu, selected);
+        const base = declutterTiers(visibleItems, centerTree, lod, ppu, selected, swatch);
         // `dot` (§10.3): what draws as context is a bare marker, so the matches stand out.
         if (look.dot) for (const key of context) if (base.has(key)) base.set(key, "dot");
         return base;
-    }, [visibleItems, centerTree, lod, ppu, selected, look.dot, context]);
+    }, [visibleItems, centerTree, lod, ppu, selected, swatch, look.dot, context]);
     // The cards that draw their source's tag, each with the line it stands on (east-workspace#2079): where the tag fits, by
     // the declutter's rule. And why each locked row is locked, in the Schematic's words: what its card and its tag say.
-    const tagged = useMemo(() => (loadedRows.size === 0 ? undefined : taggedCards(visibleItems, centerTree, tiers, ppu, selected, (id) => loadedRows.has(id))),
-        [loadedRows, visibleItems, centerTree, tiers, ppu, selected]);
+    const tagged = useMemo(() => (loadedRows.size === 0 ? undefined : taggedCards(visibleItems, centerTree, tiers, ppu, selected, (id) => loadedRows.has(id), swatch)),
+        [loadedRows, visibleItems, centerTree, tiers, ppu, selected, swatch]);
     const lockedWords = useMemo(() => new Map([...lockedRows].map(([key, reason]) => [key, lockText(reason, words.m)] as const)), [lockedRows, words]);
 
     // --- The narrowing (#1392, §10.3): context faded, the matches ringed, framed and flown to. ---
@@ -572,11 +597,11 @@ export const SchematicCanvas = memo(function SchematicCanvas({
     const frameRect = useMemo(() => {
         if (!look.frame || ppu === 0) return undefined;
         const spanned = matchesExtent({ ...paintValue, items }, matches, layerHiddenKeys, centers, (item) => {
-            const px = lod === "dot" ? { w: DOT_FRAME_PX, h: DOT_FRAME_PX } : { w: tierSize(item, lod, ppu).w / 2 + 2, h: tierSize(item, lod, ppu).h / 2 + 2 };
+            const px = lod === "dot" ? { w: DOT_FRAME_PX, h: DOT_FRAME_PX } : { w: tierSize(item, lod, ppu, swatch).w / 2 + 2, h: tierSize(item, lod, ppu, swatch).h / 2 + 2 };
             return { w: px.w / ppu, h: px.h / ppu };
         });
         return spanned !== undefined && spanned.count >= 2 ? spanned.box : undefined;
-    }, [look.frame, paintValue, items, matches, layerHiddenKeys, centers, lod, ppu]);
+    }, [look.frame, paintValue, items, matches, layerHiddenKeys, centers, lod, ppu, swatch]);
     // What fit flies to: the matches' world box, each item by its own box — a lone item's at least the 8 × 6 a fly to
     // an item frames — of the kinds read whole or complete, and each kind read by area's narrowing's box as its area index
     // answers it, grown so: never what a window draws, which holds only what is near the view (#1393).
@@ -608,14 +633,18 @@ export const SchematicCanvas = memo(function SchematicCanvas({
     // set kept while both are, as its short-circuit compares it.
     const warned = useMemo(() => (bounded.size === 0 ? conflicted : conflicted.size === 0 ? bounded : new Set([...conflicted, ...bounded])),
         [conflicted, bounded]);
+    // Each item's look while Colour by is on, and the colours they name, which the probe resolves (`item-paints.ts`): read of
+    // what is drawn, which keeps its identity while nothing it shows moves.
+    const colorLook = colors?.colored === true ? colors.look : undefined;
+    const looks = useMemo(() => (colorLook === undefined ? undefined : itemLooks(data.items, colorLook)), [data.items, colorLook]);
     // The commit-phase snapshot, the paint's identity short-circuit and the painter's call (`use-paint.ts`).
     const paint = usePaint({
         value, data, paintValue, visibleItems, tiers, centers, layerHiddenKeys, layerAlpha, connectDraftWorld, litShown, wasLink, dropMark, paintEffect, fitBox,
-        density, stale, retained, showMinimap, minimapBox, shownZones, minimapDensities, minimapItems, look, matches, conflicted: warned, camera, canvasSelection,
+        density, stale, retained, showMinimap, minimapBox, shownZones, minimapDensities, minimapItems, look, matches, conflicted: warned, swatch, looks, highlight: colors?.highlight, camera, canvasSelection,
         gestureState,
     });
     const {
-        drawRef, cardSizesRef, applyCardSizes, cardLayerRef, gridRef, washLayerRef, tintIndex, probeRef, renderSelected, renderSnapRef, onReveal,
+        drawRef, cardSizesRef, applyCardSizes, cardLayerRef, gridRef, washLayerRef, tintIndex, signature, probeRef, renderSelected, renderSnapRef, onReveal,
         minimapPaintRef,
     } = paint;
     // What moves the camera, and what the camera tells as it moves (`use-camera.ts`).
@@ -680,7 +709,7 @@ export const SchematicCanvas = memo(function SchematicCanvas({
             const item = items.find(it => stringEqual(it.key, id));
             if (item !== undefined) {
                 const size = renderSnapRef.current.size;
-                if (inertKeys.has(item.key)) flyTo(size === null ? pointFrame(item) : itemFrame(item, size), clear);
+                if (inertKeys.has(item.key)) flyTo(size === null ? pointFrame(item) : itemFrame(item, size, renderSnapRef.current.swatch), clear);
                 else flyToItem(item, clear);
                 return;
             }
@@ -755,7 +784,7 @@ export const SchematicCanvas = memo(function SchematicCanvas({
             onDoubleClick={onCanvasDoubleClick}
         >
             {/* The theme bridge's probe: what the canvas reads its colours and fonts from (#1387). */}
-            <SchematicProbe tints={tintIndex.specs} signature={tintIndex.signature} probeRef={probeRef} />
+            <SchematicProbe tints={tintIndex.specs} paints={looks?.specs ?? NO_PAINTS} signature={signature} probeRef={probeRef} />
             {/* The builder's reveal, which the painted placeholders show by (#1398, CL4). */}
             <RevealTell onReveal={onReveal} />
             {/* The area the reads in flight have not drawn yet (#1398, CL2): the shared wash, under the grid, each box placed
@@ -777,7 +806,7 @@ export const SchematicCanvas = memo(function SchematicCanvas({
                         per-card React re-layout (issue #57, invariant 6). It
                         holds the widest card too, which the recipe reads. */}
                     <SchematicCardLayer cardLayerRef={cardLayerRef} styles={styles} visibleItems={visibleItems} tiers={tiers} lod={lod} context={context}
-                        look={look} matches={matches} conflicted={conflicted} bounded={bounded} renderSelected={renderSelected} lockedKeys={lockedKeys} lockedRows={lockedWords} tagged={tagged} loadedRows={loadedRows} layerAlpha={layerAlpha}
+                        look={look} colorLook={colorLook} matches={matches} conflicted={conflicted} bounded={bounded} renderSelected={renderSelected} lockedKeys={lockedKeys} lockedRows={lockedWords} tagged={tagged} loadedRows={loadedRows} layerAlpha={layerAlpha}
                         connectDraft={connectDraft} dropMark={dropMark} centers={centers} cardSizesRef={cardSizesRef} applyCamera={applyCardSizes} />
                     {/* Drag box overlay — zoom (#153) or marquee (#159). The marquee
                         carries a live hit-count badge. Screen-space, host-relative. */}

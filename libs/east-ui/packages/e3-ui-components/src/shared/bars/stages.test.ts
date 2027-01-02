@@ -11,7 +11,7 @@
 
 import { describe, expect, test, vi } from "vitest";
 import { none, some } from "@elaraai/east";
-import { BAR_STAGE_PALETTE, createBarStageStore, legendOf, resolveStages, stackCeiling, stackTotal, stageAmount, type BarStageValue } from "./stages.js";
+import { BAR_STAGE_PALETTE, createBarStageStore, legendOf, oneHue, resolveStages, stackCeiling, stackTotal, stageAmount, type BarStageValue } from "./stages.js";
 
 const stage = (key: string, label?: string, color?: string): BarStageValue => ({ key, label: label === undefined ? none : some(label), color: color === undefined ? none : some(color) });
 const amounts = (given: Record<string, number>) => new Map(Object.entries(given));
@@ -70,4 +70,36 @@ test("the store tells its listeners of a change alone, and not one that has left
     expect([store.get(), heard.mock.calls.length]).toEqual([undefined, 2]);
     leave(); store.set("b");
     expect(heard.mock.calls.length).toBe(2);
+});
+
+test("a click holds an entry while nothing is pointed at, and the pointer's stands over it", () => {
+    const store = createBarStageStore(), heard = vi.fn();
+    store.subscribe(heard);
+    store.hold("a"); store.hold("a");
+    expect([store.get(), store.held(), heard.mock.calls.length]).toEqual(["a", "a", 1]);
+    store.set("b");
+    expect([store.get(), store.held()]).toEqual(["b", "a"]);
+    store.set(undefined);
+    expect(store.get()).toBe("a");
+    store.hold(undefined);
+    expect([store.get(), store.held(), heard.mock.calls.length]).toEqual([undefined, undefined, 4]);
+});
+
+describe("one hue, while Colour by is on", () => {
+    const run = (n: number) => resolveStages(Array.from({ length: n }, (_, i) => stage(`s${i}`, undefined, "accent.pink")), []);
+    const hues = (n: number) => oneHue(run(n)).map(({ color }) => color);
+    test("a run's stages step down the heat ramp, never to its palest: that reads as the room a bar has left", () => {
+        expect([1, 2, 3, 4, 5, 7].map(hues)).toEqual([
+            ["heat.4"], ["heat.4", "heat.3"], ["heat.4", "heat.3", "heat.2"], ["heat.5", "heat.4", "heat.3", "heat.2"],
+            ["heat.5", "heat.4", "heat.3", "heat.2", "heat.2"], ["heat.5", "heat.4", "heat.3", "heat.2", "heat.2", "heat.2", "heat.2"],
+        ]);
+    });
+    test("each says it is a step, so its legend's swatch is edged; an app's own colour is none", () => {
+        expect(oneHue(run(2)).map(({ step }) => step)).toEqual([true, true]);
+        expect(run(2).map(({ step }) => step)).toEqual([undefined, undefined]);
+    });
+    test("a stage is one colour in every run of the surface, its place the legend's", () => {
+        const all = run(4);
+        expect(oneHue([all[3]!, all[1]!], all).map(({ key, color }) => [key, color])).toEqual([["s3", "heat.2"], ["s1", "heat.4"]]);
+    });
 });

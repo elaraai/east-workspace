@@ -23,6 +23,13 @@
  * after the title on its band — the band's copy under the header among them —
  * and its lines draw none.
  *
+ * While Colour by is on (east-workspace#2172) each row and band shows its
+ * colour where `colors.ts` says: in the cell of the colouring's own column, or
+ * as a swatch beside its number, or on a phone before its first words. Nothing
+ * else of it is coloured. The row carries its look's marks, which step it back
+ * while the legend holds another colour up, and the cell or the number the
+ * colour shows at says it in words.
+ *
  * Each row and band lays its share of the grid's selection over its cells as
  * its last child (east-workspace#1915, the shared `SelectionLayer`): a range's
  * edge, the fill handle, a drag's dashed extent and, from
@@ -45,7 +52,9 @@ import { none } from "@elaraai/east";
 import {
     getSomeorUndefined, optimiseMessages, useDragEventChip, useDropCell, type CellCoord, type DragHandle, type DragPayload, type DropCellOptions,
 } from "@elaraai/east-ui-components";
-import { EastErrorBoundary, FrameMenuLayer, UnloadedRun, loadingLineText, useSlotClass, type PlaceholderKind, type RunCell, type SlotStyles } from "@elaraai/east-ui-components/internal";
+import {
+    EastErrorBoundary, FrameMenuLayer, UnloadedRun, loadingLineText, useSlotClass, useSlotStyles, type PlaceholderKind, type RunCell, type SlotStyles,
+} from "@elaraai/east-ui-components/internal";
 import {
     BAND_MIN_PX, TITLE_KEY, cellIsBlank, cellText, cellWritable, driverKeyOf, resolveMember, unitOf,
     type LineGroup, type SheetBand, type SheetColumnIndex, type SheetColumnMeta, type SheetGroupIndex, type SheetKind, type SheetRegisterIndex, type SheetWindowFailure,
@@ -60,9 +69,12 @@ import type { DraftPresentation } from "./draft-state.js";
 import type { RefusedTurn } from "./refusal.js";
 import type { SheetMembership } from "./membership.js";
 import type { SheetCellOp, SheetRowMarks } from "./optimise.js";
+import { useItemDescription } from "../shared/color/describe.js";
 import { lockText } from "../shared/lock.js";
 import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import { rowLockReason } from "./lock.js";
+import { ColorSwatch } from "./ColorSwatch.js";
+import { cellColorOf, withColorWords, type SheetRowColor } from "./colors.js";
 import { SheetInsertPoint } from "./Insertion.js";
 import { RowSource, tagColumnOf } from "./RowSource.js";
 import type { SheetRowDrop } from "./drop.js";
@@ -87,6 +99,10 @@ export function namesMember(meta: SheetColumnMeta): boolean {
  * optional invocation. The Plan's `setBodyRowRenderProbe` (#815).
  */
 let sheetRowRenderProbe: ((r: number, copy: boolean) => void) | undefined;
+/** Reports a row's render to the probe a test installs: a Record's row, drawn by a grid of its own, says it as the rows here do. */
+export function probeSheetRowRender(r: number): void {
+    sheetRowRenderProbe?.(r, false);
+}
 /** Install (or clear) the test render probe. Test use only. */
 export function setSheetRowRenderProbe(fn: ((r: number, copy: boolean) => void) | undefined): void {
     sheetRowRenderProbe = fn;
@@ -403,6 +419,8 @@ export interface SheetRowProps {
     marks?: SheetRowMarks | undefined;
     /** What the row's action cells ask of the sheet (#1475): absent on a sheet with no action column. Stable. */
     actions?: SheetActionHost | undefined;
+    /** Its colour while Colour by is on (east-workspace#2172): one object while it holds. */
+    color?: SheetRowColor | undefined;
     /**
      * Its share of the grid's selection and of the fill handle's drag (east-workspace#1915), drawn over its cells as its
      * last child: the range's edge, the handle, a drag's dashed extent and the coming values; the foot of the handle on
@@ -457,11 +475,34 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
     // The cell its source's tag stands in, for a row a load wrote (east-workspace#2079). What a load wrote is a line's
     // group, whose band, always drawn over its lines, names the source for them all.
     const tagC = lockReason === undefined || group !== undefined ? -1 : tagColumnOf(columns);
+    // An issue of a cell's: text its type could not read, or what its draft raised.
+    const invalidOf = (meta: SheetColumnMeta): string | undefined => {
+        const cell = row?.cells.get(meta.key);
+        return cell?.type === "Invalid" ? cell.value : variantInvalidText(cell);
+    };
+    const issueOf = (meta: SheetColumnMeta): string | undefined => {
+        const text = invalidOf(meta);
+        return text !== undefined ? m.issueInvalid({ value: text }) : props.draft?.issues.get(meta.key);
+    };
+    // Its colour (east-workspace#2172): the cell it shows in, which a state of the row's or its own may fill, and the words
+    // that say it there — after the issue that describes the cell, where it has one.
+    const wornColor = useSlotStyles("itemColor");
+    const { color } = props;
+    const colorC = color?.look === undefined ? undefined : color.place.c;
+    const colorMeta = colorC === undefined ? undefined : columns.list[colorC];
+    const colored = cellColorOf(color, colorMeta !== undefined && (
+        picked || invalid || props.draft?.pending === true || props.draft?.bounds?.has(colorMeta.key) === true || marks?.cells.has(colorMeta.key) === true
+        || (range !== undefined && colorC! >= range.c0 && colorC! <= range.c1) || editor?.c === colorC || fills?.has(colorMeta.key) === true));
+    const colorMark = colored?.look.props ?? color?.mark;
+    const colorSaid = colored?.look.said;
+    const described = useItemDescription(colorMeta === undefined ? undefined : colorSaid,
+        colorMeta !== undefined && issueOf(colorMeta) !== undefined ? { "aria-describedby": `${issuePrefix}-${colorC}` } : undefined, colorSaid);
     return (
         <div
             ref={rowRef}
-            className={classOf(styles.row)}
-            style={{ gridTemplateColumns: gridTemplate, minHeight: `${rowPx}px` }}
+            {...colorMark}
+            className={color === undefined ? classOf(styles.row) : classOf(styles.row, wornColor.dim)}
+            style={{ gridTemplateColumns: gridTemplate, minHeight: `${rowPx}px`, ...colorMark?.style }}
             data-slot={props.sticky === true ? "stickyLine" : "row"}
             data-insert-preview={props.insertPreview}
             data-insert-side={props.insertPreview !== undefined ? props.insertSide : undefined}
@@ -493,7 +534,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                 aria-colindex={1}
                 aria-label={groupName !== undefined ? m.lineName({ number: String(number), group: groupName }) : m.rowName({ number: String(number) })}
                 onMouseDown={(e) => props.onRowPick(r, e)}
-                title={m.rowTitle({ fills: hasFills })}
+                title={colorMeta === undefined ? withColorWords(m.rowTitle({ fills: hasFills }), colorSaid) : m.rowTitle({ fills: hasFills })}
             >
                 {seam !== undefined && props.onSeamEnter !== undefined && props.onSeamLeave !== undefined && (
                     <SheetInsertPoint styles={styles} side={seam} onEnter={(hit) => props.onSeamEnter?.(r, seam, hit)} onLeave={props.onSeamLeave} />
@@ -515,6 +556,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                         </button>
                     )}
                     {subRowsOpen && <span className={classOf(styles.subRowStem)} data-slot="subRowStem" aria-hidden="true" />}
+                    {colorMeta === undefined && <ColorSwatch swatch={colored?.swatch} place={styles.colorSwatch} />}
                     {number}
                 </span>
                 {props.foldedGutter === true ? (
@@ -550,8 +592,8 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
             </div>
             {columns.list.map((meta, c) => {
                 const cell: SheetCellValue | undefined = row?.cells.get(meta.key);
-                const invalidText = cell?.type === "Invalid" ? cell.value : variantInvalidText(cell);
-                const issue = invalidText !== undefined ? m.issueInvalid({ value: invalidText }) : props.draft?.issues.get(meta.key);
+                const invalidText = invalidOf(meta);
+                const issue = issueOf(meta);
                 const issueId = `${issuePrefix}-${c}`;
                 const editing = editor?.c === c;
                 const selected = selC === c && !editing;
@@ -568,15 +610,19 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                 const detail = row !== undefined ? cellDetail(meta, row.cells, words) : undefined;
                 const op = marks?.cells.get(meta.key);
                 const provenance = op === undefined || marks === undefined ? undefined : cellProvenance(op, marks.previous.get(meta.key), meta, marks.run, words);
-                const title = issue ?? (provenance === undefined ? detail?.title : detail?.title === undefined ? provenance : `${provenance} · ${detail.title}`);
+                // The colour the row shows here, where this is the cell it shows in, and its words on the title's last line.
+                const shows = c === colorC ? colored : undefined;
+                const ownTitle = issue ?? (provenance === undefined ? detail?.title : detail?.title === undefined ? provenance : `${provenance} · ${detail.title}`);
+                const title = shows?.look.said === undefined ? ownTitle : withColorWords(ownTitle ?? lockSays, shows.look.said);
                 // An action cell (#1475): its state, its summary and the controls of what it offers, over its sheet's host.
                 const action = meta.kind === "action" && props.actions !== undefined && row !== undefined ? actionColumnOf(meta) : undefined;
                 const summaryCell = action !== undefined ? row?.cells.get(action.summary) : undefined;
                 return (
                     <div
                         key={meta.key}
-                        className={cellClass}
+                        className={shows?.fills === true ? classOf(styles.cell, wornColor.cell) : cellClass}
                         data-slot="cell"
+                        data-item-color={shows?.fills === true ? shows.look.props["data-item-color"] : undefined}
                         data-key={meta.key}
                         data-kind={meta.kind}
                         data-editable={meta.editable ? "" : undefined}
@@ -588,7 +634,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                         data-op={op}
                         data-fill={op !== undefined ? "cell" : undefined}
                         aria-invalid={issue !== undefined ? true : undefined}
-                        aria-describedby={issue !== undefined ? issueId : undefined}
+                        aria-describedby={shows !== undefined ? described.describedBy : issue !== undefined ? issueId : undefined}
                         title={title}
                         data-selected={selected ? "" : undefined}
                         data-blank={cellIsBlank(cell) ? "" : undefined}
@@ -605,6 +651,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                         {issue !== undefined && <span className={classOf(styles.cellIssue)} id={issueId}>{issue}</span>}
                         {inRange && <div className={classOf(styles.rangeWash)} data-slot="rangeWash" />}
                         {fill !== undefined && <div className={classOf(styles.hatch)} data-slot="hatch" aria-hidden="true" />}
+                        {shows !== undefined && <ColorSwatch swatch={shows.swatch} place={styles.colorSwatch} />}
                         {action !== undefined && props.actions !== undefined ? (
                             <ActionCellSlot host={props.actions} r={r} columnKey={meta.key} column={action} row={group?.row ?? row} cell={cell}
                                 summary={summaryCell?.type === "String" ? summaryCell.value : ""} selected={selC === c} />
@@ -637,7 +684,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                             marked={op !== undefined}
                             editable={cellWritable(meta, row?.cells)}
                         />}
-                        {c === tagC && <RowSource room={styles.tagRoom} sourceId={props.sourceId} reason={lockReason} says={lockSays} />}
+                        {c === tagC && <RowSource room={styles.tagRoom} sourceId={props.sourceId} reason={lockReason} says={lockSays} onColor={shows?.fills} />}
                         {isTarget && <div className={classOf(styles.nextTarget)} data-slot="nextTarget" aria-hidden="true" />}
                         {fill !== undefined && hoverC === c && (
                             <span
@@ -653,6 +700,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                         )}
                         {selected && <div className={classOf(styles.ring)} data-slot="ring" />}
                         {editing && editor.node}
+                        {shows !== undefined && described.words}
                     </div>
                 );
             })}
@@ -719,6 +767,8 @@ export interface SheetSubRowProps {
     layer?: ReactNode;
     /** A proposal stands under it (B§5.2): its rule is the proposal's dashed top (see {@link SheetRowProps.aboveProposal}). */
     aboveProposal?: boolean | undefined;
+    /** While Colour by is on (east-workspace#2172): it takes no colour, and steps back with its line. One object while it holds. */
+    color?: SheetRowColor | undefined;
 }
 
 /**
@@ -733,8 +783,9 @@ export interface SheetSubRowProps {
  * at the view's left edge as the columns scroll sideways. Read-only, and
  * outside the row space: the ring never lands on it.
  */
-export const SheetSubRow = memo(function SheetSubRow({ styles, subRowPx, subRow, parent, index, count, gutterPx, viewPx, membership, entering, ariaRowIndex, colCount, layer, aboveProposal }: SheetSubRowProps) {
+export const SheetSubRow = memo(function SheetSubRow({ styles, subRowPx, subRow, parent, index, count, gutterPx, viewPx, membership, entering, ariaRowIndex, colCount, layer, aboveProposal, color }: SheetSubRowProps) {
     const classOf = useSlotClass();
+    const wornColor = useSlotStyles("itemColor");
     const last = index === count - 1;
     const detail = subRow.chips.length > 0 || subRow.facets.length > 0;
     const self = useRef<HTMLDivElement | null>(null);
@@ -742,8 +793,9 @@ export const SheetSubRow = memo(function SheetSubRow({ styles, subRowPx, subRow,
     return (
         <div
             ref={self}
-            className={classOf(styles.subRow)}
-            style={{ minHeight: `${subRowPx}px` }}
+            {...color?.mark}
+            className={color === undefined ? classOf(styles.subRow) : classOf(styles.subRow, wornColor.dim)}
+            style={{ minHeight: `${subRowPx}px`, ...color?.mark.style }}
             data-slot="subRow"
             data-sub-row=""
             data-detail={detail ? "" : undefined}
@@ -1169,6 +1221,8 @@ export interface SheetGroupRowProps {
     inserts?: ((r: number) => readonly SheetRowAction[]) | undefined;
     /** What a run of the optimiser left on the band's cells (#1409, R25), while the group is still the run's draft. */
     marks?: SheetRowMarks | undefined;
+    /** Its colour while Colour by is on (east-workspace#2172): one object while it holds. */
+    color?: SheetRowColor | undefined;
     /**
      * Its share of the grid's selection (east-workspace#1915), drawn over its band as its last child: a range's edge
      * across it, the handle where the range ends on it, the foot of the handle on the row above, where it reaches past
@@ -1210,11 +1264,25 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
     const lockReason = rowLockReason(row);
     const lockSays = lockReason === undefined ? undefined : lockText(lockReason, m);
     const titleProvenance = titleOp === undefined || marks === undefined || titleMeta === undefined ? undefined : cellProvenance(titleOp, marks.previous.get(TITLE_KEY), titleMeta, marks.run, words);
+    // Its colour (east-workspace#2172): the band cell it shows in, which a state of the group's or its own may fill — or the
+    // title, on a phone, which has no number to stand beside.
+    const wornColor = useSlotStyles("itemColor");
+    const { color } = props;
+    const colorC = color?.look === undefined ? undefined : color.place.c;
+    const colorKey = color?.place.own !== true || colorC === undefined ? undefined : columns.list[colorC]?.key;
+    const colored = cellColorOf(color, colorKey !== undefined && (
+        picked || props.draft?.pending === true || props.draft?.invalid === true || props.draft?.bounds?.has(colorKey) === true || marks?.cells.has(colorKey) === true
+        || (range !== undefined && colorC! >= range.c0 && colorC! <= range.c1) || editor?.c === colorC));
+    const colorMark = colored?.look.props ?? color?.mark;
+    const colorSaid = colored?.look.said;
+    const titleSaid = colorC !== undefined && colorKey === undefined ? colorSaid : undefined;
+    const describedTitle = useItemDescription(titleSaid, sub !== "" ? { "aria-describedby": subId } : undefined, titleSaid);
     return (
         <div
             ref={bandRef}
-            className={classOf(styles.groupRow)}
-            style={{ gridTemplateColumns: gridTemplate, minHeight: `${bandPx}px` }}
+            {...colorMark}
+            className={color === undefined ? classOf(styles.groupRow) : classOf(styles.groupRow, wornColor.dim)}
+            style={{ gridTemplateColumns: gridTemplate, minHeight: `${bandPx}px`, ...colorMark?.style }}
             data-slot={sticky === true ? "stickyBand" : "row"}
             data-band-row=""
             data-draft={props.draft?.pending ? "" : undefined}
@@ -1238,13 +1306,16 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
         >
             <div className={classOf(styles.gutter)} data-slot="gutter" role="rowheader" aria-colindex={1}
                 aria-label={m.groupName({ noun: word, number: String(props.number), n: count, count: words.number(count) })}
-                onMouseDown={(e) => props.onRowPick(r, e)} title={m.groupTitle({ noun: word })}>
+                onMouseDown={(e) => props.onRowPick(r, e)} title={colorC === undefined ? withColorWords(m.groupTitle({ noun: word }), colorSaid) : m.groupTitle({ noun: word })}>
                 {seam !== undefined && props.onSeamEnter !== undefined && props.onSeamLeave !== undefined && (
                     <SheetInsertPoint styles={styles} side={seam} onEnter={(hit) => props.onSeamEnter?.(r, seam, hit)} onLeave={props.onSeamLeave} />
                 )}
                 <Rail styles={styles} membership={props.membership} picked={picked} mixed={props.mixed === true} selectable
                     label={m.groupSelect({ noun: word, title })} onPick={(event) => props.onRowPick(r, event)} />
-                <span className={classOf(styles.gutterNumber)} data-slot="gutterNumber">{props.number}</span>
+                <span className={classOf(styles.gutterNumber)} data-slot="gutterNumber">
+                    {colorC === undefined && <ColorSwatch swatch={colored?.swatch} place={styles.colorSwatch} />}
+                    {props.number}
+                </span>
                 {props.foldedGutter === true ? (
                     <RowActions styles={styles} r={r} grip={grip} what={what} inserts={props.inserts}
                         decisions={props.draft?.discardable ? [{ value: "discard", label: m.groupDiscard({ noun: word }), run: () => props.onDiscard?.(row.id) }] : NO_ACTIONS} />
@@ -1278,21 +1349,23 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
                     data-selected={titleSelected ? "" : undefined}
                     data-op={titleOp}
                     data-fill={titleOp !== undefined ? "cell" : undefined}
-                    title={titleProvenance}
+                    title={titleSaid === undefined ? titleProvenance : withColorWords(titleProvenance ?? lockSays, titleSaid)}
                     role="gridcell"
                     id={props.idPrefix !== undefined ? `${props.idPrefix}-${r}-0` : undefined}
                     aria-colindex={2}
                     aria-colspan={span}
                     aria-selected={(selC !== undefined && selC < span) || (range !== undefined && range.c0 < span)}
-                    aria-describedby={sub !== "" ? subId : undefined}
+                    aria-describedby={describedTitle.describedBy}
                     onMouseDown={(e) => props.onCellDown(r, 0, e)}
                     onDoubleClick={() => props.onCellDouble(r, 0)}
                     onMouseEnter={() => props.onCellEnter(r, 0)}
                 >
                     {range !== undefined && range.c0 < span && <div className={classOf(styles.rangeWash)} data-slot="rangeWash" />}
+                    {titleSaid !== undefined && <ColorSwatch swatch={colored?.swatch} place={styles.colorSwatch} />}
                     <span className={classOf(styles.groupTitleText)} data-slot="groupTitle" data-op-value={titleOp !== undefined ? "" : undefined}>{title === "" && titleMeta !== undefined ? m.untitled() : title}</span>
                     {titleSelected && <div className={classOf(styles.ring)} data-slot="ring" />}
                     {titleEditing && editor.node}
+                    {describedTitle.words}
                 </div>
                 <RowSource room={styles.tagRoom} sourceId={props.sourceId} reason={lockReason} says={lockSays} />
                 {sub !== "" && <span className={classOf(styles.groupSub)} data-slot="groupSub" id={subId} aria-hidden="true">{sub}</span>}
@@ -1312,11 +1385,13 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
                     const bound = props.draft?.bounds?.get(colMeta.key);
                     const cellTitle = m.bandCellTitle({ header: colMeta.header, value: member !== undefined && member.label !== "" ? member.label : cellText(cell, meta, words) });
                     const bandTitle = bound === undefined ? cellTitle : `${cellTitle} · ${bound}`;
+                    const shows = colorKey !== undefined && c === colorC ? colored : undefined;
                     return (
                         <div
                             key={colMeta.key}
-                            className={groupCellClass}
+                            className={shows?.fills === true ? classOf(styles.groupCell, wornColor.cell) : groupCellClass}
                             data-slot="cell"
+                            data-item-color={shows?.fills === true ? shows.look.props["data-item-color"] : undefined}
                             data-key={colMeta.key}
                             data-kind={meta?.kind}
                             data-conflict={props.draft?.conflicts?.fields.has(colMeta.key) === true ? "" : undefined}
@@ -1333,9 +1408,10 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
                             onMouseDown={(e) => props.onCellDown(r, c, e)}
                             onDoubleClick={() => props.onCellDouble(r, c)}
                             onMouseEnter={() => props.onCellEnter(r, c)}
-                            title={provenance === undefined ? bandTitle : `${provenance} · ${bandTitle}`}
+                            title={withColorWords(provenance === undefined ? bandTitle : `${provenance} · ${bandTitle}`, shows?.look.said)}
                         >
                             {inRange && <div className={classOf(styles.rangeWash)} data-slot="rangeWash" />}
+                            {shows !== undefined && <ColorSwatch swatch={shows.swatch} place={styles.colorSwatch} />}
                             <SheetCellContent styles={styles} meta={meta} cell={cell} rowBlank={false} unit={unitOf(meta, undefined)} member={member} ghost={undefined} link={undefined} marked={op !== undefined} />
                             {selected && <div className={classOf(styles.ring)} data-slot="ring" />}
                             {editing && editor.node}

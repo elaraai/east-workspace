@@ -7,7 +7,7 @@ import { describe, test as hostTest } from "node:test";
 import assert from "node:assert/strict";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
 import { Paged, UIComponentType } from "@elaraai/east-ui";
-import { Sheet } from "@elaraai/e3-ui/internal";
+import { Color, Sheet } from "@elaraai/e3-ui/internal";
 import {
     East, ArrayType, BlobType, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType,
     decodeBeast2For, equalFor, none, some, variant, walkIR, type ExprType, type ValueTypeOf,
@@ -986,7 +986,7 @@ describe("Sheet refusals", () => {
             /Sheet: editing paged rows needs a pinned source/);
         assert.doesNotThrow(() => Sheet.Root(East.value(PINNED_JOBS_SOURCE, Paged.Types.PinnedSource(Jobs)), { task: Sheet.column.text(JobType) }, { id: "id", onApply, edits: { insertRows: false } }));
     });
-    hostTest("a sheet that writes over a paged source carries each window's entries beside its rows — every row's id, and the source's own row whole (#1599); one that writes nothing carries none", () => {
+    hostTest("a sheet that writes over a paged source carries each window's entries beside its rows — every row's id, and the source's own row whole (#1599); so does one that only colours them (east-workspace#2172); one that does neither carries none", () => {
         const onApply = East.function([Sheet.Types.ChangeSet(JobType)], Sheet.Types.ApplyResult, () => variant("applied", { revision: none }));
         const windowOf = (root: ValueTypeOf<typeof Sheet.Types.Root>) => {
             assert.equal(root.rows.type, "pinned");
@@ -1008,7 +1008,13 @@ describe("Sheet refusals", () => {
         // The very bytes an entry read on its own answers, at hand with no read.
         const alone = written.editing.readEntry("b", 1n);
         assert.ok(alone.type === "some" && equalFor(BlobType)(alone.value, window.entries[1]!.entry));
-        // A sheet that writes nothing begins no gesture, and carries no entry.
+        // A row's colours are its entry's: a sheet that writes nothing and colours its rows carries them as well.
+        const colored = windowOf(East.compile(East.function([], Sheet.Types.Root, ($) => {
+            const source = $.let(PINNED_JOBS_SOURCE, Paged.Types.PinnedSource(Jobs));
+            return Sheet.Payload({ data: source, columns: { task: Sheet.column.text(JobType, { header: "Task" }) }, id: "id", color: { task: Color.category(JobType, "task", { values: ["Routing"] }) } }).sheet;
+        }), [])())!;
+        assert.ok(colored.entries.every((carried, i) => sameJob(decodeJob(carried.entry), JOBS[i]!)) && colored.entries.length === JOBS.length);
+        // One that writes nothing and colours nothing begins no gesture and asks for no colour, and carries no entry.
         const read = East.compile(East.function([], Sheet.Types.Root, ($) => {
             const source = $.let(PINNED_JOBS_SOURCE, Paged.Types.PinnedSource(Jobs));
             return Sheet.Root(source, { task: Sheet.column.text(JobType, { header: "Task" }) }, { id: "id" });

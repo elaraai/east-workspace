@@ -38,7 +38,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Box, chakra } from "@chakra-ui/react";
+import { Box } from "@chakra-ui/react";
 import {
     BooleanType, SortedSet, StringType, StructType, compareFor, equalFor, isValueOf, some, variant,
     type EastType, type ValueTypeOf,
@@ -59,10 +59,11 @@ import { optionPayload } from "../query/steps/shape.js";
 import { useVisualRoot } from "../query/visual/answers.js";
 import { fieldOf, fieldType, isCaseNames } from "../query/visual/print-jq.js";
 import { printSourceOf } from "../query/visual/source.js";
+import { SwatchStrip, type SwatchChoice } from "../shared/color/swatches.js";
 import { useStudioMessages, type StudioMessages } from "./messages.js";
 import { PickBox } from "./pick-box.js";
 import { ValueAggregates, ValueFields, type PillValue } from "./pill-menus.js";
-import { Fold, SegStrip, Tip, segControls, type SegOption } from "./seg.js";
+import { Fold, SegStrip, segControls, type SegOption } from "./seg.js";
 import { fieldLabel, type VisualSource } from "./visual/values.js";
 
 /** A combo chart's series, decoded. */
@@ -375,39 +376,22 @@ function StyleForm({ mark, style, inherited, onChange }: StyleFormProps) {
     );
 }
 
+/** What a custom colour's swatch is drawn in: a grey, its words naming the colour. */
+const CUSTOM_TOKEN = "fg.muted";
+
 /** Colour swatch strip: Auto / As the series, the five series tokens, and any seeded custom colour. */
 function ColorSwatches({ choice, inherited, onPick }: { choice: StudioColorChoice; inherited: boolean; onPick: (choice: StudioColorChoice) => void }) {
-    const styles = useSlotStyles("studioInspector");
     const m = useStudioMessages();
-    const autoOn = choice.type === "auto";
-    return (
-        <Box css={styles.swatches} role="group" aria-label={m.seriesColor()} data-series-swatches="">
-            <chakra.button type="button" css={styles.swatch} data-swatch="auto" data-state={autoOn ? "on" : "off"} aria-pressed={autoOn}
-                onClick={() => { if (!autoOn) onPick(variant("auto", null)); }}>
-                {m.seriesColorAuto({ inherited })}
-            </chakra.button>
-            {SERIES_COLOR_TOKENS.map((token, i) => {
-                const key = COLOR_CASES[i]!;
-                const on = stringEqual(choice.type, key);
-                const label = m.seriesColorSwatch({ index: i + 1 });
-                return (
-                    <Tip key={token} tip={label}>
-                        <chakra.button type="button" css={styles.swatch} data-swatch={token} data-state={on ? "on" : "off"}
-                            aria-pressed={on} aria-label={label}
-                            onClick={() => { if (!on) onPick(variant(key, null)); }}>
-                            <Box as="span" css={styles.swatchDot} data-token={token} />
-                        </chakra.button>
-                    </Tip>
-                );
-            })}
-            {choice.type === "custom" && (
-                <chakra.button type="button" css={styles.swatch} data-swatch="custom" data-state="on" aria-pressed={true}>
-                    <Box as="span" css={styles.swatchDot} data-token="custom" />
-                    {m.seriesColorCustom({ color: choice.value })}
-                </chakra.button>
-            )}
-        </Box>
-    );
+    const choices: SwatchChoice[] = [
+        { key: "auto", token: undefined, words: m.seriesColorAuto({ inherited }), on: choice.type === "auto" },
+        ...SERIES_COLOR_TOKENS.map((token, i): SwatchChoice => ({ key: token, token, label: m.seriesColorSwatch({ index: i + 1 }), on: stringEqual(choice.type, COLOR_CASES[i]!) })),
+        ...(choice.type === "custom" ? [{ key: "custom", token: CUSTOM_TOKEN, words: m.seriesColorCustom({ color: choice.value }), on: true }] : []),
+    ];
+    const pick = (key: string) => {
+        const at = SERIES_COLOR_TOKENS.findIndex((token) => stringEqual(token, key));
+        onPick(at < 0 ? variant("auto", null) : variant(COLOR_CASES[at]!, null));
+    };
+    return <SwatchStrip label={m.seriesColor()} shape="round" data-series-swatches="" choices={choices} onPick={pick} />;
 }
 
 /** How many values a split series lists unstyled before Find a value offers the rest (#1961). */

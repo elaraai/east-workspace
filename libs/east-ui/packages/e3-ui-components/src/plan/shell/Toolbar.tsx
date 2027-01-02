@@ -8,7 +8,8 @@
  * control the Plan draws outside its canvas, as items of its frame's one
  * toolbar (`BuilderFrame`'s), in this order: the rail of its one
  * `Slice.bindRecords` (#1344) — each source's field chips, the presets over
- * them — the key search, Expand/Collapse all, the shared date navigator or a
+ * them — Colour by, where the app lists ways to colour its events
+ * (east-workspace#2172) — the key search, Expand/Collapse all, the shared date navigator or a
  * number axis's range, the resolution, the diagnostics; then, at the row's
  * end, the rail's summary, counting each source, the overlaps chip and the
  * history item. The fold toggle acts on every parent, including nested rows,
@@ -163,9 +164,12 @@ function OverlapsChip({ n, short, onSelect }: OverlapsChipProps) {
  *
  * @param chrome - What the canvas's chrome is drawn from; `undefined` with no window
  * @param overlaps - The overlaps among the window's events (#1198): the chip shows while there is a pair; `undefined` for a Plan without event kinds
+ * @param colorBy - Colour by's item (east-workspace#2172), straight after the filters; `undefined` for a Plan whose app lists no colourings
  * @returns The items, a falsy entry for each the Plan has no use for — none with no window
  */
-export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: PlanOverlaps | undefined): ReadonlyArray<ToolbarItem | false | undefined> {
+export function usePlanToolbarItems(
+    chrome: PlanChrome | undefined, overlaps?: PlanOverlaps | undefined, colorBy?: ToolbarItem | undefined,
+): ReadonlyArray<ToolbarItem | false | undefined> {
     const dispatch = usePlanDispatch();
     const controller = usePlanController();
     const folded = usePlanSelector(() => {
@@ -407,6 +411,7 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     const historyItem = useMemo(() => (history === undefined ? undefined : historyToolbarItem(history)), [history]);
     return useMemo(() => (drawn ? [
         ...rail,
+        colorBy,
         seek,
         groupsItem,
         timeItem,
@@ -418,5 +423,5 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
         // The Elara eye (#1409): the app's optimiser's item, immediately before the history item.
         optimiseItem,
         historyItem,
-    ] : NO_ITEMS), [drawn, rail, seek, groupsItem, timeItem, resolutionItem, toolsItem, linkMenuItem, diagnosticsItem, overlapsItem, optimiseItem, historyItem]);
+    ] : NO_ITEMS), [drawn, rail, colorBy, seek, groupsItem, timeItem, resolutionItem, toolsItem, linkMenuItem, diagnosticsItem, overlapsItem, optimiseItem, historyItem]);
 }

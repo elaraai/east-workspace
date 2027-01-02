@@ -19,7 +19,7 @@
  */
 
 import { ArrayType, FloatType, OptionType, StringType, StructType, none, parseFor, printFor, some, type ValueTypeOf, type option } from "@elaraai/east";
-import { Schematic } from "@elaraai/e3-ui/internal";
+import { ItemColorsType, Schematic } from "@elaraai/e3-ui/internal";
 import { kindKeysOf, type KeyedKind } from "../../shared/schedule/kind-keys.js";
 
 const T = Schematic.Types;
@@ -30,6 +30,7 @@ const T = Schematic.Types;
  *
  * @property key - Its id on the canvas: its reference, printed
  * @property ref - Its kind's slot and its key
+ * @property colors - Its answers to its kind's colourings, in their order: what Colour by colours it by (east-workspace#2172)
  * @property pending - Which of its card's roles its details give, while its details row is read: each a placeholder in
  *   its place (#1398); `none` once it is read, and for a kind with no details
  */
@@ -52,6 +53,7 @@ export const SchematicDrawnItemType = StructType({
     fillOpacity: OptionType(FloatType),
     weight: OptionType(FloatType),
     layer: OptionType(StringType),
+    colors: ItemColorsType,
     pending: OptionType(T.CardRoles),
 });
 
@@ -232,6 +234,7 @@ export function drawnItem(ref: SchematicRef, roles: ItemRoles, details: DetailsR
         fillOpacity: roles.fillOpacity,
         weight: roles.weight,
         layer: roles.layer,
+        colors: roles.colors,
         pending: pending === undefined ? none : some(pending),
     };
 }

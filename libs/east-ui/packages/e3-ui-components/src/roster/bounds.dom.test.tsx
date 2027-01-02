@@ -22,7 +22,7 @@ const h = rosterHarness();
 const refusals = (c: HTMLElement) => [...slot(c, "end").querySelectorAll('[data-roster-issue="refusal"]')].map((el) => el.textContent);
 /** The breaches the Issues tab lists of a field's bounds: each one's title and its tone. */
 const outOfBounds = (c: HTMLElement) => [...slot(c, "end").querySelectorAll('[data-roster-issue="breach"]')]
-    .filter((el) => el.textContent?.includes("Unpaid break") === true).map((el) => [el.firstElementChild?.textContent, el.getAttribute("data-tone")]);
+    .filter((el) => el.textContent?.includes("Unpaid break") === true).map((el) => [el.querySelector("button")?.textContent, el.getAttribute("data-tone")]);
 
 test("a stored duty's break under its least wears the warn ring and is a warning in Issues, holding no Save; moved, Issues says it among what is not saved yet and Save waits (#1585)", async () => {
     const duties = await h.read(ex.rosterDuties);

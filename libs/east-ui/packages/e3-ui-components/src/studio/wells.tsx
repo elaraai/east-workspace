@@ -59,10 +59,10 @@ import {
 } from "@elaraai/east-ui-components";
 import { Chooser, type ChooserOption, type ChooserSection } from "@elaraai/east-ui-components/internal";
 
+import { Tip } from "../shared/tip.js";
 import { useStudioMessages, type StudioMessages } from "./messages.js";
 import { GroupMenu, ValueMenu, aggregateWords, groupWords, type PillGroup, type PillValue } from "./pill-menus.js";
 import { SeriesSettings, type PillSeries } from "./series-menu.js";
-import { Tip } from "./seg.js";
 import { studioEast } from "./studio-east.js";
 import { kindIcon } from "./fields-list.js";
 import { fieldLabel, valueName, type VisualSource } from "./visual/values.js";

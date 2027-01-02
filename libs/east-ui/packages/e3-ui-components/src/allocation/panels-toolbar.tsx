@@ -78,7 +78,7 @@ export function usePanelsToolbar(board: PanelsBoard, args: PanelsToolbarArgs): R
     const search = usePanelsFind(board), focused = board.focus;
     const hidden = useLeftOut(board, focused?.slot, focused?.keys.size === 1 ? [...focused.keys][0] : undefined);
     return useAllocationToolbar({
-        value, view, layouts, step, rail, search,
+        value, view, layouts, step, rail, search, colorBy: board.color.item,
         // The navigator moves the day alone: a gesture's other changes stand.
         setDate: date => change(was => ({ ...was, date })), setLayout: args.setLayout,
         period: { shown: view.period, offered: periods, pick: period => change(was => ({ ...was, period })) },

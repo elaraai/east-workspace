@@ -79,6 +79,10 @@
  *   the cards and labels draw, and beside them, one over another, a group for
  *   each tag list it lists (`details-draw.ts`), the layout keeping its height
  *   under the drawing.
+ * - **Colour by** (east-workspace#2172): each state wears its look
+ *   (`state-card.tsx`), and so does the clone a drag carries; an end no state is
+ *   keyed by, the ports, the lines, the diamonds, the lanes and the minimap
+ *   stay as they are.
  * - **A row a load wrote** (east-workspace#2079) says which source it came
  *   from, by its tag, at rest: a state in its card's top right corner, after its
  *   key or its name, a lane after its header, where one of its own has its × —
@@ -122,24 +126,25 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Ref } from "react";
-import { Box, Portal, Tooltip, chakra, useSlotRecipe } from "@chakra-ui/react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { Box, Portal, Tooltip, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faBan, faPlus, faRotateRight, faXmark } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import {
     getSomeorUndefined, takeKey, typedInto, useDragLayerOptional, useDropCell, type CellCoord, type DragPayload,
 } from "@elaraai/east-ui-components";
-import { LoadingFailedBox, clearRefusedEdit, followPointer, useRefusedDrag, type PointerFollow } from "@elaraai/east-ui-components/internal";
+import { LoadingFailedBox, clearRefusedEdit, followPointer, useSlotStyles, type PointerFollow } from "@elaraai/east-ui-components/internal";
 import { keyFromPage, keyInFrame } from "../shared/frame-keys.js";
-import type { RowOrigin } from "../shared/lock.js";
+import type { ItemLook } from "../shared/color/look.js";
+import type { ColorBy } from "../shared/color/use-color-by.js";
 import { SourceTag } from "../shared/source-tag.js";
 import type { FlowchartWords } from "./messages.js";
 import type { FlowchartCanvasValue, FlowchartModel, ModelBand, ModelLink, ModelNode } from "./model.js";
 import {
     DETAILS_CARD_W, DETAILS_HEAD_H, detailsCardOf, detailsLabelOf, type FlowchartCard, type FlowchartDetailsModel, type FlowchartLabelLine,
 } from "./details.js";
-import { FlowchartCardContent, FlowchartLegendMarkView, FlowchartTag, useFlowchartTextMeasure } from "./details-card.js";
+import { FlowchartLegendMarkView, FlowchartTag, useFlowchartTextMeasure } from "./details-card.js";
 import { legendHeight, legendOf, probeTextsOf } from "./details-draw.js";
 import { shareText } from "./details-words.js";
 import {
@@ -154,7 +159,8 @@ import {
     type FlowchartCanvasDrop, type FlowchartDropMark,
 } from "./drop.js";
 import { selectedStates, toggleState, type FlowchartSelection } from "./selection.js";
-import { laneTagRoom, tagLineOf, titleHoldsTag, type TaggedCard } from "./tag-fit.js";
+import { StateCard, StateClone, type FlowchartLockedRow, type StateCardActs } from "./state-card.js";
+import { laneTagRoom } from "./tag-fit.js";
 import type { FlowchartOrientation } from "./toolbar.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
 
@@ -254,16 +260,6 @@ export interface FlowchartCanvasHandle {
     fit(): void;
 }
 
-/** A locked state or lane, as the canvas draws it. */
-export interface FlowchartLockedRow {
-    /** Why it is locked, in the Flowchart's words: what resting the pointer on it says. */
-    readonly why: string;
-    /** Where it came from, if a load wrote it (`../shared/lock.ts`): what its tag says; none, for one only the app's own rule locks. */
-    readonly origin: RowOrigin | undefined;
-    /** Why it takes no drag, where only its lock stops one: what a drag of it says. */
-    readonly refuses: string | undefined;
-}
-
 /** Props of {@link FlowchartCanvasView}. */
 export interface FlowchartCanvasViewProps {
     /** What the canvas draws the records with. */
@@ -309,6 +305,8 @@ export interface FlowchartCanvasViewProps {
     readonly ref?: Ref<FlowchartCanvasHandle> | undefined;
     /** Told whether the zoom stands at Fit and at the cards' own size, as either changes (R42): the toolbar's Zoom out and Zoom in are off there. */
     readonly onZoomRange?: ((range: ZoomRange) => void) | undefined;
+    /** Each state's look by its colours (`useColorBy`): the same function until the colours move; none has one unless given. */
+    readonly look?: ColorBy["look"] | undefined;
 }
 
 /** All East callbacks route through one funnel: microtask + try/catch. */
@@ -346,6 +344,8 @@ type Selection = FlowchartSelection | null;
 
 /** Dim ladder per the spec — three steps only, opacity only. A row the narrowing leaves out stands at its last. */
 const FOCUS = 1.0, CONTEXT = 0.45, FADED = 0.15;
+/** A state while a drag carries it: what shows where it stood. */
+const MOVING = 0.3;
 
 interface DimSets {
     active: boolean;
@@ -549,22 +549,17 @@ interface MoveDrag {
     readonly row: number | null;
 }
 
-/** A state's card: a component of its own, as what refuses its drag is a hook of each card's. */
-function StateCard({ refuses, ...card }: ComponentProps<typeof Box> & { readonly refuses: string | undefined }) {
-    return <Box {...card} {...useRefusedDrag(refuses)} />;
-}
-
 /**
  * The canvas: the records, drawn with the canvas's options, filling its
  * frame's main — see the module docs.
  *
- * @param props - The canvas's options, the view model, the orientation, what to reveal, the gestures, the drop cell, the selection and what selects, the words, the storage key, the frame's handle and what hears the zoom
+ * @param props - The canvas's options, the view model, the orientation, what to reveal, the gestures, the drop cell, the selection and what selects, the words, the storage key, the frame's handle, what hears the zoom and the states' looks
  * @returns The canvas's box, which scrolls the records inside it
  */
 export function FlowchartCanvasView({
-    canvas, model, details, orientation, reveal, edit, drop, selection, onSelect, words, storageKey, onElement, failure, ref, conflicted, bounded, locked, onZoomRange,
+    canvas, model, details, orientation, reveal, edit, drop, selection, onSelect, words, storageKey, onElement, failure, ref, conflicted, bounded, locked, onZoomRange, look,
 }: FlowchartCanvasViewProps) {
-    const styles = useSlotRecipe({ key: "flowchart" })();
+    const styles = useSlotStyles("flowchart");
 
     // ── decode ────────────────────────────────────────────────────────────
     const legendOn = getSomeorUndefined(canvas.legend) ?? true;
@@ -664,17 +659,25 @@ export function FlowchartCanvasView({
     // Each state's key as its card prints it, read back once a model.
     const codes = useMemo(() => new Map(model.nodes.map(({ key }) => [key, model.keys.states.drawnOfText(key)] as const)), [model]);
     const codeOf = (key: string): string => codes.get(key) ?? key;
-    const cardsByKey = useMemo(() => {
-        const kind = details.states;
+    // Each card worked out once for the details it draws: a draft, or another person's change, hands a state's card the same.
+    const cardOf = useMemo(() => {
+        const kind = details.states, made = new Map<string, FlowchartCard | undefined>();
         if (kind === undefined || !kind.onCanvas) return undefined;
+        return (key: string): FlowchartCard | undefined => {
+            if (!made.has(key)) made.set(key, detailsCardOf(kind, key, measure));
+            return made.get(key);
+        };
+    }, [details.states, measure]);
+    const cardsByKey = useMemo(() => {
+        if (cardOf === undefined) return undefined;
         // A ghost stands for no row, so it has no reads: the card's width and 40.
         const out = new Map<string, FlowchartCard>();
         for (const node of model.nodes) {
-            const card = node.ghost ? undefined : detailsCardOf(kind, node.key, measure);
+            const card = node.ghost ? undefined : cardOf(node.key);
             if (card !== undefined) out.set(node.key, card);
         }
         return out;
-    }, [model, details.states, measure]);
+    }, [model, cardOf]);
     const cards = useMemo(() => (cardsByKey === undefined ? undefined : {
         width: DETAILS_CARD_W,
         heights: new Map([...cardsByKey].map(([key, card]) => [key, card.height] as const)),
@@ -803,6 +806,8 @@ export function FlowchartCanvasView({
         (link.dimmed ? FADED : !dim.active ? FOCUS : dim.links.has(link.key) ? FOCUS : dim.restLevel);
     const selectedLink = selection?.kind === "link" ? selection.key : null;
     const isSelectedLink = (key: string): boolean => selectedLink !== null && keyEqual(key, selectedLink);
+    /** A state's colour: none for a ghost; `filled` where its state fills the card, or its head. */
+    const lookOf = (node: ModelNode, filled = false): ItemLook | undefined => (node.colors === undefined ? undefined : look?.("states", node.colors, { filled }));
     const fade = (on: boolean): string | undefined => (on ? "opacity 150ms ease" : undefined);
 
     // ── interactions ──────────────────────────────────────────────────────
@@ -1133,6 +1138,33 @@ export function FlowchartCanvasView({
         movedRef.current = false;
     }, [moveEdit, svgPoint, moveLanding, model, followDrag]);
 
+    // What is done to a state's card, each by its key: one object however often the canvas is drawn, reading the latest
+    // move, model and selection, so no card is drawn again for them.
+    const beginMoveRef = useRef(beginMove);
+    beginMoveRef.current = beginMove;
+    const cardActs = useMemo((): StateCardActs => ({
+        enter: (key) => hoverOn({ kind: "state", key }),
+        leave: () => setHover(null),
+        press: (key, e) => beginMoveRef.current(key, e),
+        choose: (key, e) => {
+            if (movedRef.current) { movedRef.current = false; return; }
+            // Shift, ⌘ or Ctrl: into a selection of several, or out of it.
+            if (e.shiftKey || e.metaKey || e.ctrlKey) select(toggleState(selectionRef.current, key));
+            else select({ kind: "state", key });
+        },
+        rename: (key) => {
+            const label = modelRef.current.nodesByKey.get(key)?.label ?? "";
+            setStateEditor({ mode: "edit", key, label, was: label });
+        },
+        chooseInPlace: (key) => {
+            const loops = modelRef.current.nodesByKey.get(key)?.inPlaceKeys ?? [];
+            const sel = selectionRef.current;
+            // The next after the one selected, round again: -1, none of them, is before the first.
+            const next = loops[((sel?.kind === "link" ? loops.findIndex((k) => keyEqual(k, sel.key)) : -1) + 1) % loops.length];
+            if (next !== undefined) select({ kind: "link", key: next });
+        },
+    }), [hoverOn, select]);
+
     // ── render helpers ────────────────────────────────────────────────────
     const linksByKey = useMemo(() => new Map(model.links.map(l => [l.key, l])), [model]);
     const showMinimap = minimapOpt ?? model.nodes.length >= 25;
@@ -1400,97 +1432,29 @@ export function FlowchartCanvasView({
                                 const nm = model.nodesByKey.get(rect.key);
                                 if (!nm) return null;
                                 const isSel = pickedStates.some((key) => keyEqual(key, rect.key));
-                                const live = !nm.dimmed;
-                                // A ghost is an end no state is keyed by: selected, never moved or renamed.
-                                const lockedRow = locked?.states.get(rect.key);
-                                const stateLocked = lockedRow !== undefined;
-                                const drags = live && !nm.ghost && moveEdit !== undefined;
-                                const movable = drags && !stateLocked;
                                 // Where the details draw on the cards: its head over its reads (R22).
                                 const card = cardsByKey?.get(rect.key);
-                                // Its source's tag, if a load wrote it, on the line whose words leave it room (`tag-fit.ts`).
-                                const says: TaggedCard = {
-                                    key: codeOf(rect.key), label: nm.label, members: nm.members === undefined ? undefined : words.number(nm.members),
-                                    inPlace: live && nm.inPlaceKeys.length > 0 ? words.number(nm.inPlaceKeys.length) : undefined,
-                                };
-                                const tagLine = lockedRow?.origin === undefined ? undefined : card === undefined ? tagLineOf(says) : titleHoldsTag(says) ? "key" as const : undefined;
-                                const tag = tagLine === undefined ? null
-                                    : <SourceTag origin={lockedRow?.origin} says={lockedRow?.why} size={tagLine === "label" ? "bare" : "item"} />;
-                                const members = nm.members === undefined ? null : (
-                                    <Box as="span" css={card === undefined ? styles.nodeBadge : styles.cardChip} data-flowchart-members="">×{words.number(nm.members)}</Box>
-                                );
-                                const inPlace = live && nm.inPlaceKeys.length > 0 ? (() => {
-                                    // Folded self-loops have no route to click — the ↻
-                                    // badge is their selection surface. Click selects
-                                    // (cycling when several fold here) so Del deletes
-                                    // it as it deletes any transition, and the
-                                    // inspector shows its Details.
-                                    const selIdx = selection?.kind === "link" ? nm.inPlaceKeys.findIndex((k) => keyEqual(k, selection.key)) : -1;
-                                    return (
-                                        <Box as="span" css={styles.nodeBadge}
-                                            data-flowchart-inplace={rect.key}
-                                            data-selected={selIdx >= 0 || undefined}
-                                            onPointerDown={e => e.stopPropagation()}
-                                            onDoubleClick={e => e.stopPropagation()}
-                                            onClick={e => {
-                                                e.stopPropagation();
-                                                select({ kind: "link", key: nm.inPlaceKeys[(selIdx + 1) % nm.inPlaceKeys.length]! });
-                                            }}
-                                        >
-                                            <FontAwesomeIcon icon={faRotateRight} style={{ fontSize: "8px" }} /> {nm.inPlaceKeys.length}
-                                        </Box>
-                                    );
-                                })() : null;
+                                const dropTarget = dropMark?.kind === "state" && keyEqual(dropMark.key, rect.key);
                                 return (
                                     <StateCard
                                         key={rect.key}
-                                        refuses={drags ? lockedRow?.refuses : undefined}
-                                        data-flowchart-node={rect.key}
-                                        css={nm.ghost ? styles.ghostNode : styles.node}
-                                        data-details={card === undefined ? undefined : ""}
-                                        data-selected={isSel || undefined}
-                                        data-locked={stateLocked ? "" : undefined}
-                                        title={lockedRow?.why}
-                                        data-context={live ? undefined : ""}
-                                        data-conflict={conflicted?.has(rect.key) === true ? "" : undefined}
-                                        data-bounds={bounded?.has(rect.key) === true ? "" : undefined}
-                                        data-drop-target={dropMark?.kind === "state" && keyEqual(dropMark.key, rect.key) ? "" : undefined}
-                                        style={{
-                                            left: rect.x, top: rect.y, width: rect.w, height: rect.h,
-                                            opacity: moveDrag !== null && keyEqual(moveDrag.key, rect.key) ? 0.3 : nodeOpacity(nm),
-                                            transition: fade(dim.active),
-                                        }}
-                                        onPointerEnter={live ? () => hoverOn({ kind: "state", key: rect.key }) : undefined}
-                                        onPointerLeave={live ? () => setHover(null) : undefined}
-                                        onPointerDown={movable ? (e) => beginMove(rect.key, e) : undefined}
-                                        onClick={live ? (e) => {
-                                            if (movedRef.current) { movedRef.current = false; return; }
-                                            // Shift, ⌘ or Ctrl: into a selection of several, or out of it.
-                                            if (e.shiftKey || e.metaKey || e.ctrlKey) select(toggleState(selectionRef.current, rect.key));
-                                            else select({ kind: "state", key: rect.key });
-                                        } : undefined}
-                                        onDoubleClick={live && !nm.ghost && !stateLocked && edit?.renameState !== undefined ? () => {
-                                            setStateEditor({ mode: "edit", key: rect.key, label: nm.label ?? "", was: nm.label ?? "" });
-                                        } : undefined}
-                                    >
-                                        {card !== undefined && details.states !== undefined ? (
-                                            <FlowchartCardContent styles={styles} kind={details.states} card={card} words={words}
-                                                name={nm.label ?? codeOf(rect.key)} code={nm.label === undefined ? undefined : codeOf(rect.key)}
-                                                badges={<>{members}{inPlace}{tag}</>} />
-                                        ) : (
-                                            <>
-                                                <Box css={styles.nodeCode}>
-                                                    <Box as="span" css={styles.nodeKey} data-flowchart-code="">{codeOf(rect.key)}</Box>
-                                                    {members}
-                                                    {inPlace}
-                                                    {tagLine === "key" && tag}
-                                                </Box>
-                                                {nm.label !== undefined && (tagLine === "label"
-                                                    ? <Box css={styles.nodeLine}><Box css={styles.nodeLabel}>{nm.label}</Box>{tag}</Box>
-                                                    : <Box css={styles.nodeLabel}>{nm.label}</Box>)}
-                                            </>
-                                        )}
-                                    </StateCard>
+                                        styles={styles} words={words} node={nm} code={codeOf(rect.key)}
+                                        x={rect.x} y={rect.y} w={rect.w} h={rect.h}
+                                        strength={moveDrag !== null && keyEqual(moveDrag.key, rect.key) ? MOVING : nodeOpacity(nm)}
+                                        eased={dim.active}
+                                        selected={isSel}
+                                        inPlaceSelected={selectedLink !== null && nm.inPlaceKeys.some((k) => keyEqual(k, selectedLink))}
+                                        locked={locked?.states.get(rect.key)}
+                                        conflicted={conflicted?.has(rect.key) === true}
+                                        bounded={bounded?.has(rect.key) === true}
+                                        dropTarget={dropTarget}
+                                        drags={moveEdit !== undefined}
+                                        renames={edit?.renameState !== undefined}
+                                        kind={card === undefined ? undefined : details.states}
+                                        card={card}
+                                        look={lookOf(nm, dropTarget || (isSel && card !== undefined))}
+                                        acts={cardActs}
+                                    />
                                 );
                             })}
 
@@ -1839,12 +1803,7 @@ export function FlowchartCanvasView({
                             {moveDrag !== null && (() => {
                                 const nm = model.nodesByKey.get(moveDrag.key);
                                 if (!nm) return null;
-                                return (
-                                    <Box css={styles.moveClone} style={{ left: moveDrag.x + 10, top: moveDrag.y + 10 }}>
-                                        <Box css={styles.nodeCode}><Box as="span" css={styles.nodeKey}>{codeOf(moveDrag.key)}</Box></Box>
-                                        {nm.label !== undefined && <Box css={styles.nodeLabel}>{nm.label}</Box>}
-                                    </Box>
-                                );
+                                return <StateClone styles={styles} label={nm.label} code={codeOf(moveDrag.key)} look={lookOf(nm)} x={moveDrag.x + 10} y={moveDrag.y + 10} />;
                             })()}
 
                             {/* drag cursor cues — FA icons in the HTML layer (↻ = self-drop

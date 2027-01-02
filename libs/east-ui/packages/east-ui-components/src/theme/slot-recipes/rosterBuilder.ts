@@ -14,6 +14,10 @@
  * each day cell, its fill the shift's colour token (`--roster-fill`) and its words in the ink the shade takes
  * (`--roster-ink`), neutral without one; `+ Assign` on an off day; the month's columns a week each, a cell seven marks;
  * the Patterns tab's strip of marks on each card.
+ *
+ * While Colour by is on (east-workspace#2172) a chip, a tile, a mark and a phone's card are laid over by the `itemColor`
+ * recipe's own; what is here is the Roster's alone: the paper an agency person's chip is mixed into, its swatch in its
+ * grip's room, a tile's small words at full strength, a mark's edge, and the shifts' own colours standing back to slate.
  */
 import { defineSlotRecipe } from "@chakra-ui/react";
 import { coarseHitArea } from "../../style/hit-area.js";
@@ -26,7 +30,7 @@ import { TOOLBAR_TEXT } from "../toolbar-row.js";
 import { planElementConflict, planElementDrafted, planElementFocus, planElementSelected, planRowFocus } from "./plan/focus.js";
 import { INSPECTOR_SECTION, INSPECTOR_STATUS } from "./inspector.js";
 import { heldToolbarSlot, retainedColumn, retainedRow, widestToolbarSlot } from "./loading.js";
-import { scheduleAgenda, scheduleAgendaGroup, scheduleAgendaHead, scheduleCard, scheduleCardActions, scheduleCardHead, scheduleCardTitle } from "./schedule-agenda.js";
+import { scheduleAgenda, scheduleAgendaGroup, scheduleAgendaHead, scheduleCard, scheduleCardActions, scheduleCardHead, scheduleCardTitle, scheduleCardTitleRow } from "./schedule-agenda.js";
 import { scheduleGroupBase, scheduleGroupSlots } from "./schedule-group.js";
 import { schedulePaneBase, schedulePaneSlots } from "./schedule-pane.js";
 import { schedulePickerBase, schedulePickerSlots } from "./schedule-picker.js";
@@ -87,6 +91,13 @@ const ASSIGN_WORDS = { textStyle: "mono.sm", lineHeight: "19px", paddingTop: "1p
 const NEUTRAL_MARK = { background: "var(--roster-fill, {colors.neutral.solid})", color: "var(--roster-ink, {colors.neutral.contrast})" } as const;
 
 /**
+ * A shift's colour where it names the shift alone — a pattern's mark, a swatch of the Assign menu or of a lane — while
+ * Colour by is on (east-workspace#2172): slate for every shift, and the ink its shade takes, so a hue on the page means
+ * the colouring's value.
+ */
+const SLATE = { "&[data-slate]": { "--roster-fill": "{colors.accent.slate}", "--roster-ink": "{colors.white}" } } as const;
+
+/**
  * Where a loaded item's source's tag stands on its item's line, after its own words (east-workspace#2079): a duty's
  * chip and tile here, a booking's card and chip in the Allocation. The tag shows whole or not at all, and never at the
  * words' cost: its box takes what they leave, up to a share of the line, and gives way before any of them does — the
@@ -110,7 +121,7 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
     slots: [...moveGhostSlots, "root", "main", "scroll", "grid", "row", "gutter", "headerGutter", "head", "shiftHead", "shiftHeading", "shiftLabel", "shiftMeta", "time", ...scheduleGroupSlots,
         "rowHead", "eyebrow", "title", "detail", "requirement", "coverageHead", "metric", "coverageBar", "coverageSegment", "coverageTick", "coverageLine", "coverageName", "coverageFigures", "skillLine", "skillCode",
         "cell", "cellHead", "chips", "assignment", "assignmentName", "badge", "flag", "activity", "fit", "grip", "chipAction", "source", "dropStrip", "landing", "openPosition", "proposal", "proposalMark", "proposalName", "proposalReason", "proposalAction",
-        "weekCell", "weekValue", "weekFill", "weekFillValue", "issueDot", "delta", "peopleHead", "peopleCell", "agenda", "agendaGroup", "agendaHead", "card", "cardHead", "cardTitle", "actions", ...schedulePaneSlots, "section", "status",
+        "weekCell", "weekValue", "weekFill", "weekFillValue", "issueDot", "delta", "peopleHead", "peopleCell", "agenda", "agendaGroup", "agendaHead", "card", "cardHead", "cardTitle", "cardTitleRow", "actions", ...schedulePaneSlots, "section", "status",
         "legendSwatch", "toolbarRange", "rangeTitle", "toolbarText", "error", "empty", ...schedulePickerSlots, "summary", "stat", "statValue", "statLabel", "issue", "issueTitle", "issueDetail", "issueActions",
         "readLine", "heldSlot", "widestSlot", "unreadValue",
         "peopleRow", "peopleName", "nameLine", "personName", "agencyBadge", "hoursCell", "hoursText", "meter", "meterFill", "dayCell", "tile", "tileLabel", "tileMeta", "tileWarn", "tileMore",
@@ -173,11 +184,15 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         chips: { display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 },
         assignment: { display: "flex", alignItems: "center", gap: "5px", minHeight: "26px", lineHeight: CARD_WORDS_LINE, padding: "0 6px", minWidth: 0, border: "1px solid", borderColor: "border.subtle", borderRadius: "3px", background: "bg.surface", cursor: "pointer",
             "&[data-added], &[data-moved]": { borderStyle: "dashed" }, "&[data-layout=people]": { flexWrap: "wrap", gap: "3px", padding: "3px", "& [data-roster-assignment-name]": { flexBasis: "60%" }, "& [data-roster-grip], & [data-roster-grip-room]": { display: "none" } },
-            "&[data-density=compact]": { minHeight: "22px" }, "&[data-agency]": { background: "bg.panel" }, "&[data-request]": { borderStyle: "dashed", background: "transparent" },
+            "&[data-density=compact]": { minHeight: "22px" }, "&[data-agency]": { background: "bg.panel", "--item-paper": "{colors.bg.panel}" }, "&[data-request]": { borderStyle: "dashed", background: "transparent" },
             ...planElementDrafted, ...planElementSelected, ...planElementFocus, ...planElementConflict,
             "&[data-tone=warning]": { borderColor: "fg.warning" }, "&[data-tone=danger]": { borderColor: "fg.danger", background: "bg.danger.subtle" },
             "&[data-removed]": { textDecoration: "line-through", background: "bg.warning.subtle", color: "fg.subtle" }, "&[data-dragging]": { opacity: 0.4 },
             "&:hover [data-roster-grip], &:focus-within [data-roster-grip]": { opacity: 0.45 }, "&:hover [data-roster-chip-action], &:focus-within [data-roster-chip-action]": { opacity: 1 },
+            // Its colour's swatch (east-workspace#2172) stands in the 7px its grip keeps, and its name 1px on; as the grip
+            // shows the swatch gives its place back. Its odd pixel stands over it, so it is drawn on whole ones.
+            "& > [data-item-swatch]": { marginTop: "1px", "&:has(+ :is([data-roster-grip], [data-roster-grip-room]))": { marginInlineEnd: "-13px" } },
+            "&:is(:hover, :focus-within) > [data-item-swatch]:has(+ [data-roster-grip])": { opacity: 0 },
             // Refused an edit, while its reason stands beside it (east-workspace#2079).
             ...refusedEdit,
             // Beside its source's tag its name starts from its own width, so the tag gives way before the name does.
@@ -219,7 +234,7 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
             // Retained while a narrowing is read (#1398, CL5): the shared retained column, as a shifts cell is.
             "[data-roster-stale] &": retainedColumn },
         // The phone's cards: the shared part the Calendar and the Allocation take too, a day's heading the Calendar's.
-        agenda: scheduleAgenda, agendaGroup: scheduleAgendaGroup, agendaHead: scheduleAgendaHead, cardHead: scheduleCardHead, cardTitle: scheduleCardTitle, actions: scheduleCardActions,
+        agenda: scheduleAgenda, agendaGroup: scheduleAgendaGroup, agendaHead: scheduleAgendaHead, cardHead: scheduleCardHead, cardTitle: scheduleCardTitle, cardTitleRow: scheduleCardTitleRow, actions: scheduleCardActions,
         // Retained while a narrowing is read (#1398, CL5): a card's words in the third ink, its own edge kept.
         card: { ...scheduleCard, ...refusedEdit, "[data-roster-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
         section: { ...INSPECTOR_SECTION, gap: "12px" },
@@ -302,6 +317,8 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
             "[data-roster-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
         tileLabel: { textStyle: "body.sm", lineHeight: DAY_WORDS_LINE, fontWeight: "medium", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
         tileMeta: { textStyle: "mono.xs", lineHeight: DAY_WORDS_LINE, whiteSpace: "nowrap", flexShrink: 0, opacity: 0.85, "&[data-own]": { fontWeight: "semibold", opacity: 1 },
+            // On a colouring's fill (east-workspace#2172) its words need their full strength to hold.
+            "[data-item-color=value] > &, [data-item-color=step] > &": { opacity: 1 },
             "&[data-group]": { fontSize: "label.xs", fontWeight: "semibold", textTransform: "uppercase", letterSpacing: "0.06em" },
             // A duty in no group's badge (#1595): its words where they and the shift's whole name both fit, else its icon, each
             // form laid out always, unseen but the one shown, so the tile's fit reads both: the unseen one's box is nothing wide,
@@ -318,7 +335,7 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
             "[data-density=compact] &": { height: "20px" }, "&:hover, &:focus-visible, &[data-state=open], [data-selected] > &": { color: "fg.muted" }, "&:disabled": { cursor: "not-allowed" }, ...planElementFocus },
         assignMenuHead: { textStyle: "mono.xs", fontSize: "label.xs", fontWeight: "semibold", textTransform: "uppercase", letterSpacing: "0.08em", color: "fg.muted", padding: "4px 8px" },
         assignItem: { display: "flex", alignItems: "center", gap: "8px", minHeight: "28px", "& [data-roster-shift-times]": { textStyle: "mono.xs", color: "fg.subtle", marginLeft: "auto" } },
-        swatch: { width: "12px", height: "12px", borderRadius: "2px", flexShrink: 0, background: "var(--roster-fill, {colors.bg.panel})", borderWidth: "1px", borderColor: "border.subtle" },
+        swatch: { width: "12px", height: "12px", borderRadius: "2px", flexShrink: 0, background: "var(--roster-fill, {colors.bg.panel})", borderWidth: "1px", borderColor: "border.subtle", ...SLATE },
         // The month: the 168px name cell, then a column a week touching the month.
         monthRow: { display: "grid", gridTemplateColumns: "168px repeat(var(--roster-weeks, 5), minmax(0, 1fr))", minHeight: "36px", borderBottomWidth: "1px", borderColor: "border.subtle",
             "&[data-density=compact]": { minHeight: "32px" }, "&[data-roster-person-row]": { "[data-roster-stale] &": retainedRow } },
@@ -358,6 +375,10 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         mark: { display: "flex", alignItems: "center", justifyContent: "center", minWidth: 0, overflow: "hidden", borderRadius: "3px", textStyle: "mono.xs", lineHeight: centredLine(22, 14), fontWeight: "semibold",
             ...NEUTRAL_MARK, borderWidth: "1px", borderColor: "transparent",
             "&[data-off]": { background: "color-mix(in srgb, {colors.fg} 7%, transparent)", color: "transparent" },
+            // While Colour by is on (east-workspace#2172) a number's step is edged as the legend's swatch is, so its palest
+            // never reads as a day off, and a duty with no value is hollow, as the legend's Unset is: paper in that edge.
+            "&[data-item-color=step]": { borderColor: "border.strong" },
+            "&[data-item-color=unset]": { background: "bg.surface", color: "fg", borderColor: "border.strong" },
             "&[data-removed]": { textDecoration: "line-through", background: "bg.warning.subtle", color: "fg.subtle" },
             "&[data-drafted]": { borderColor: "brand.solid" },
             "&[data-preview]": { borderStyle: "dashed", borderColor: "brand.solid", background: "transparent", color: "brand.fg" },
@@ -366,7 +387,7 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         // The Patterns tab: each card's strip of marks, Sunday to Saturday as the card's name reads.
         patternStrip: { display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: "2px", height: "18px", marginTop: "4px", width: "100%" },
         patternMark: { display: "flex", alignItems: "center", justifyContent: "center", minWidth: 0, overflow: "hidden", borderRadius: "2px", textStyle: "mono.xs", lineHeight: centredLine(18, 14), fontWeight: "semibold",
-            ...NEUTRAL_MARK,
+            ...NEUTRAL_MARK, ...SLATE,
             "&[data-off]": { background: "color-mix(in srgb, {colors.fg} 7%, transparent)", color: "transparent" } },
 
         // ── The People layout's work requirement (#1568, `People Work Requirements` 2a) ──────────────────────────────
@@ -405,7 +426,7 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         laneToggle: { cursor: "pointer", ...planRowFocus,
             "& > svg": { flexShrink: 0, color: "fg.muted", transition: "transform {durations.fast} {easings.inOut}", ...fontAwesomeSize("12px") },
             "&[aria-expanded=true] > svg": { transform: "rotate(90deg)" } },
-        laneSwatch: { width: "8px", height: "8px", flexShrink: 0, borderRadius: "2px", background: "var(--roster-fill, {colors.bg.subtle})" },
+        laneSwatch: { width: "8px", height: "8px", flexShrink: 0, borderRadius: "2px", background: "var(--roster-fill, {colors.bg.subtle})", ...SLATE },
         laneLabel: { textStyle: "body.md", lineHeight: ROW_NAME_LINE, fontWeight: "semibold", color: "fg", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" },
         laneHours: { textStyle: "mono.xs", color: "fg.subtle", flexShrink: 0 },
         // Its two figures on whole lines (#1638): 11px each and 3px apart, 25px in all, centred in the row's 35px of room

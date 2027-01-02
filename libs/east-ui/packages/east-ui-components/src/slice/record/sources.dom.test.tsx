@@ -79,7 +79,7 @@ function part(key: string, fields: Field[], presets: { id: string; name: string;
         choose: (id, values) => choose(id, values.length === 0 ? undefined : variant("values", values)),
         range: (id, from, to) => choose(id, variant("range", { from, to })), prefix: (id, value) => choose(id, variant("prefix", value)),
         clear: id => choose(id, undefined), clearAll,
-        count, countWhere: count, total: () => some(rows.total), domain: () => none, suggest: () => none,
+        count, countWhere: count, total: () => some(rows.total), domain: () => none, ends: () => none, firstValues: () => none, suggest: () => none,
         values: id => { const chosen = read().where.get(id); return config.fields.find(f => f.fieldId === id)!.values.map(value =>
             ({ ...value, selected: chosen?.type === "values" && chosen.value.includes(value.value), count: some(3n), error: none })); },
         replaces: () => [],

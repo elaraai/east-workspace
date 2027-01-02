@@ -41,7 +41,11 @@ async function step(c: HTMLElement, key: "[" | "]") { await act(async () => { fi
 const issuesTab = (c: HTMLElement) => press(within(slot(c, "end")).getByRole("tab", { name: /^Issues/ }));
 /** The check's issues over the rota the Issues tab lists: each its title, its detail and its fix's button, if it offers one. */
 const rotaIssues = (c: HTMLElement) => [...slot(c, "end").querySelectorAll<HTMLElement>("[data-roster-issue]")]
-    .map(issue => [issue.children[0]?.textContent ?? null, issue.children[1]?.textContent ?? null, issue.children[2]?.querySelector("button")?.textContent ?? null])
+    .map(issue => {
+        // After the dot of its tone.
+        const [, title, detail, fix] = issue.children;
+        return [title?.textContent ?? null, detail?.textContent ?? null, fix?.querySelector("button")?.textContent ?? null];
+    })
     .filter(([title]) => title?.startsWith("Rota line") === true);
 /** What the check finds over the week of Mon 6 Mar 2028: Mia Hart's Wednesday moved to the late, her Friday taken off, and Ben Moss's Monday late, which no duty carries out. */
 const CHANGED = ["Rota line changed", "The rota has Mia Hart on Late now", "Move to Late"];
@@ -128,7 +132,7 @@ describe("the rota the check reads beside the duties (#1551)", () => {
     test("the check's fix moves the duty to its line's shift: its issue goes, and Save writes the duty's shift", async () => {
         const { container: c } = await open(ex.rosterRota);
         await issuesTab(c);
-        const changed = [...slot(c, "end").querySelectorAll<HTMLElement>("[data-roster-issue]")].find(issue => issue.children[0]?.textContent === "Rota line changed")!;
+        const changed = [...slot(c, "end").querySelectorAll<HTMLElement>("[data-roster-issue]")].find(issue => issue.querySelector("button")?.textContent === "Rota line changed")!;
         await press(within(changed).getByRole("button", { name: "Move to Late" }));
         expect(rotaIssues(c)).toHaveLength(2);
         expect(rotaIssues(c)).toEqual(expect.arrayContaining([GONE, MISSING]));

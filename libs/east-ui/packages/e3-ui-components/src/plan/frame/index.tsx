@@ -13,8 +13,8 @@
  * facts its chrome is drawn from, and the frame places them in its regions:
  *
  * - **the toolbar** — the Plan's items (`usePlanToolbarItems`) on the frame's
- *   one folding row, in §7.1's order: the slice's narrowing, the scope badge,
- *   the key search, the grain, the slice's range, the resolution and the
+ *   one folding row, in §7.1's order: the slice's narrowing, Colour by
+ *   (below), the scope badge, the key search, the grain, the slice's range, the resolution and the
  *   diagnostics; at the row's end the summary, the overlaps chip and the
  *   history item, which leaves its error to the banners. The app's own
  *   items (`toolbarItems`, east-workspace#1844) stand among them — a start
@@ -63,6 +63,17 @@
  *   collapsed state persist under the Plan's `id` (`planKeys(id).frame`,
  *   PB25).
  *
+ * **Colour by** (east-workspace#2172) is the frame's, where the app lists ways
+ * to colour its event kinds: the one hook every builder takes
+ * (`../../shared/color/`) gives the toolbar its control, the footer the
+ * colours' legend over its counts — none on a phone, whose menu lists them —
+ * and each event its look. The frame hands the canvas the looks by a context
+ * its elements read (`../rows/element-color.tsx`), so a choice renders this
+ * frame and those elements, never the canvas or a row, and places nothing
+ * again. The stacked bars' own legend shares the strip while a colouring is
+ * on, and both are in one hue. Past the cap on events drawn one by one, for
+ * every kind the colouring is of that shows, the legend says to zoom in.
+ *
  * What a viewer hides in the library's Series tab persists under the Plan's
  * `id` too (`planKeys(id).series`, PB29, `hidden.ts`), and only while the
  * library lists that tab, as nothing else could show it again: the event
@@ -97,14 +108,17 @@
  * @packageDocumentation
  */
 
-import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Box, Button, useSlotRecipe } from "@chakra-ui/react";
 import { StringType, equalFor, equivalentFor, none, some, type ValueTypeOf } from "@elaraai/east";
-import { FuncBindingType, Plan, PlanComponent, PlanEventSeamType, PlanPayloadType, planKeys } from "@elaraai/e3-ui/internal";
+import { FuncBindingType, Plan, PlanComponent, PlanEventSeamType, PlanPayloadType, planHideId, planKeys } from "@elaraai/e3-ui/internal";
 import {
-    BannerView, BuilderFrame, SessionBanners, getSomeorUndefined, historyShortcut, implementUIComponent, takeKey, typedInto, useDataStable, usePersistedState,
+    BannerView, BuilderFrame, NARROW_FRAME, SessionBanners, getSomeorUndefined, historyShortcut, implementUIComponent, takeKey, typedInto, useContainerBelow,
+    useDataStable, usePersistedState,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, changeCount, escapeTakenWithin, keptRead, layerOpen } from "@elaraai/east-ui-components/internal";
+import { useLetGo } from "../../shared/bars/bar-legend.js";
+import { useColorBy } from "../../shared/color/use-color-by.js";
 import { keyInFrame } from "../../shared/frame-keys.js";
 import { FollowSources, type FollowedSources } from "../../shared/schedule/follow-sources.js";
 import type { KeyVisibilityWords } from "../../shared/schedule/visibility.js";
@@ -125,6 +139,8 @@ import { usePlanToolbarItems } from "../shell/Toolbar.js";
 import { PlanFooter, type PlanSaveNotice } from "../shell/Footer.js";
 import { usePlanCountWithin } from "../shell/within.js";
 import type { PlanRootValue } from "../model.js";
+import { PlanBarStageContext } from "../rows/bar-stages.js";
+import { PlanBarHuesContext, PlanBarsOnStripContext, PlanItemLookContext, type PlanBarHues } from "../rows/element-color.js";
 import { PlanOverlapsContext } from "../rows/element-overlap.js";
 import { usePlanWords, useResolvedPlanWords } from "../words.js";
 import { PlanVocabularyProvider } from "../messages.js";
@@ -198,6 +214,15 @@ const optimiseEqual = equalFor(FuncBindingType);
 const NO_APP_ITEMS: AppToolbarValue = [];
 /** Whether two lists of the app's items are one: their data, and what each does by its IR and what it captures (#809). */
 const appItemsEquivalent = equivalentFor(PlanPayloadType.fields.toolbarItems);
+
+/** The colouring a Plan starts with, as its payload carries it. */
+type PlanInitialColor = PlanValue["initialColor"];
+/** Whether two Plans start with one colouring. */
+const initialColorEqual = equalFor(PlanPayloadType.fields.initialColor);
+/** No stage of a stacked bar's: a Plan whose bars ask for no legend. */
+const NO_STAGES: PlanBarHues = [];
+/** No event kind past the cap. */
+const NONE_CAPPED: ReadonlySet<string> = new Set();
 
 /** No event kind has an event on the canvas. */
 const NO_PATCH_KINDS: ReadonlySet<string> = new Set();
@@ -303,6 +328,10 @@ export interface EastChakraPlanProps {
     eventPicks?: HiddenPicks | undefined;
     /** The app's own items in the toolbar (east-workspace#1844) — the payload carries them; none, the Plan's own alone. */
     toolbarItems?: AppToolbarValue | undefined;
+    /** The colouring of its event kinds' it starts with, by name (east-workspace#2172) — the payload carries it; none, drawn as with none. */
+    initialColor?: PlanInitialColor | undefined;
+    /** Whether its colours are the app's alone (east-workspace#2172) — the payload carries it: a person picks what to colour by, and changes none; off by default. */
+    colorReadOnly?: boolean | undefined;
     // ── A React host's own ────────────────────────────────────────────────
     // What follows no payload carries: a Plan authored in East never sets them, and draws as it does without them.
     /**
@@ -321,12 +350,12 @@ export interface EastChakraPlanProps {
 /**
  * Renders the Plan in its frame — see the module docs.
  *
- * @param props - The root, its storage key, the event kinds and where they land, the series they land on, the library's tabs, whether it has its inspector, the event kinds' drop veto, what each source the frame follows shows, whether its Autosave begins on, whether its toolbar holds Search Records, and the app's own items in it
+ * @param props - The root, its storage key, the event kinds and where they land, the series they land on, the library's tabs, whether it has its inspector, the event kinds' drop veto, what each source the frame follows shows, whether its Autosave begins on, whether its toolbar holds Search Records, the app's own items in it, and the colouring it starts with
  * @returns The Plan, in its frame
  */
 export const EastChakraPlan = memo(function EastChakraPlan({
     value, storageKey, events, kinds, landings: givenLandings, library: given, inspector, followed = NONE_FOLLOWED, optimise, autosave, searchRecords,
-    linkKinds, canConnect, eventPicks, toolbarItems, links, columns, caption, tickText,
+    linkKinds, canConnect, eventPicks, toolbarItems, initialColor, colorReadOnly, links, columns, caption, tickText,
 }: EastChakraPlanProps) {
     const library = useDataStable(given ?? NO_LIBRARY, libraryEqual);
     const id = getSomeorUndefined(value.id);
@@ -355,7 +384,7 @@ export const EastChakraPlan = memo(function EastChakraPlan({
     return <>{canvas.provide(
         <PlanFrame canvas={canvas} root={value} kinds={kinds ?? NO_KINDS} landings={landings} library={library}
             inspector={inspector === true} hidden={hidden} onHidden={onHidden} followed={followed} linkKinds={linkKinds ?? NO_LINK_KINDS}
-            toolbarItems={toolbarItems ?? NO_APP_ITEMS} />,
+            toolbarItems={toolbarItems ?? NO_APP_ITEMS} initialColor={initialColor ?? none} colorReadOnly={colorReadOnly === true} storageKey={storageKey} />,
     )}</>;
 }, (prev, next) => planRootEqual(prev.value, next.value) && prev.storageKey === next.storageKey
     && (prev.links ?? "focused") === (next.links ?? "focused") && prev.columns === next.columns
@@ -372,6 +401,8 @@ export const EastChakraPlan = memo(function EastChakraPlan({
     && (prev.linkKinds === next.linkKinds || linkKindsEquivalent(prev.linkKinds ?? NO_LINK_KINDS, next.linkKinds ?? NO_LINK_KINDS))
     && (prev.canConnect === next.canConnect || canConnectEquivalent(optionOf(prev.canConnect), optionOf(next.canConnect)))
     && (prev.toolbarItems === next.toolbarItems || appItemsEquivalent(prev.toolbarItems ?? NO_APP_ITEMS, next.toolbarItems ?? NO_APP_ITEMS))
+    && initialColorEqual(prev.initialColor ?? none, next.initialColor ?? none)
+    && (prev.colorReadOnly === true) === (next.colorReadOnly === true)
     && (prev.library === next.library || libraryEqual(prev.library ?? NO_LIBRARY, next.library ?? NO_LIBRARY)));
 
 /** Props of {@link PlanFrame}. */
@@ -398,6 +429,12 @@ interface PlanFrameProps {
     linkKinds: PlanLinkKinds;
     /** The app's own items in the toolbar (east-workspace#1844); none, the Plan's own alone. */
     toolbarItems: AppToolbarValue;
+    /** The colouring it starts with (east-workspace#2172). */
+    initialColor: PlanInitialColor;
+    /** Whether its colours are the app's alone (east-workspace#2172). */
+    colorReadOnly: boolean;
+    /** The key the canvas keeps its view under, which the choice of colouring is kept under too. */
+    storageKey: string;
 }
 
 /**
@@ -447,7 +484,7 @@ function useKeptPick(pick: PlanPickValue | undefined, listed: boolean): PlanPick
 }
 
 /** The frame, its regions holding the canvas and its chrome — inside the canvas's contexts. */
-function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, onHidden, followed, linkKinds, toolbarItems }: PlanFrameProps) {
+function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, onHidden, followed, linkKinds, toolbarItems, initialColor, colorReadOnly, storageKey }: PlanFrameProps) {
     planFrameRenderProbe?.();
     const { chrome, main, bound, vars } = canvas;
     const recipe = useSlotRecipe({ key: "plan" });
@@ -466,16 +503,33 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
     // its own.
     const [kindsRead, setKindsRead] = useState<PlanKindsRead>(NOTHING_READ);
     const counts = kinds.length > 0 ? kindsRead.counts : undefined;
+    // Colour by (east-workspace#2172): each event wears what it answers to the colouring that is on.
+    const color = useColorBy({ kinds, initialColor, readOnly: colorReadOnly, chrome: chrome?.slices, storageKey });
+    const coloring = color.on, { colored } = color;
+    // A kind past the cap draws none of its events one by one: its backlog's cards are as with none on, and with every kind
+    // the colouring is of that shows past it, no event shows a colour, and the legend says so.
+    const capped = chrome?.cells?.capped ?? NONE_CAPPED;
+    const colorLook = colored ? color.look : undefined;
+    const coloredKinds = coloring === undefined ? [] : [...coloring.at.keys()].filter((kind) => !hides(hidden, planHideId.events(kind)));
+    const uncolored = coloredKinds.length > 0 && coloredKinds.every((kind) => capped.has(kind));
+    // A phone's frame has no strip: its menu lists the colours, and the stacked bars' legend stays at the canvas's foot.
+    const strip = useRef<HTMLDivElement>(null);
+    const phone = useContainerBelow(strip, NARROW_FRAME + 1);
+    const barLegend = chrome?.barLegend;
+    const barHues = colored ? barLegend?.stages ?? NO_STAGES : undefined, barsOnStrip = coloring !== undefined && !phone;
+    // A row of bars that asks for no legend is dimmed by one's name too: with none left to list it, the name is let go.
+    useLetGo(useContext(PlanBarStageContext), barLegend?.stages ?? NO_STAGES);
     const start = usePlanLibrary({
         library, kinds, tools: chrome?.tools, landings, inspect: chrome?.inspect, pick, keys, hidden, onHidden, now, words, takesCards: chrome?.takesCards === true,
         // A Plan with no event kinds reads no backlog: there is nothing to wait for.
         unscheduled: kinds.length === 0 ? NO_UNSCHEDULED : counts?.unscheduled,
         takesEvents: chrome?.takesEvents === true, patchKinds: chrome?.patchKinds ?? NO_PATCH_KINDS,
+        look: colorLook, capped,
         followed, backlogNarrowing: kindsRead.backlog, backlogRetained: kinds.length > 0 && kindsRead.retained, backlogFlash: chrome?.optimise?.backlogFlash,
     });
     // The overlaps (#1198): the toolbar's chip, the warn rings, the inspector's banner.
     const overlaps = counts?.overlaps;
-    const items = usePlanToolbarItems(chrome, overlaps);
+    const items = usePlanToolbarItems(chrome, overlaps, color.item);
     // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
     // end item stands before the eye and the history. The Plan's own items themselves while the app gives none.
     const withApp = useAppToolbar(items, toolbarItems, keys.frame);
@@ -601,11 +655,18 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
     const countWithin = usePlanCountWithin(chrome);
     // The changes waiting on Save as the history bar counts them: an event moved under another key is one (east-workspace#1709).
     const pending = session === undefined ? undefined : changeCount(session);
-    const footer = chrome !== undefined
+    const counted = chrome !== undefined
         ? <PlanFooter items={chrome.footer} transport={chrome.transport} noun={chrome.rowsNoun}
             counts={counts} within={countWithin} unread={kindsUnread} pending={pending} notices={notices}
             optimise={chrome.optimise === undefined ? undefined : { line: chrome.optimise.line, legend: chrome.optimise.legend, flash: chrome.optimise.flash }} />
         : undefined;
+    // The colours' legend over the footer, the stacked bars' after it (east-workspace#2172): the one strip.
+    const footer = coloring !== undefined && chrome !== undefined ? <>
+        <div ref={strip} data-plan-color-strip="">
+            {color.legend({ phone, bars: color.barLegend(barLegend), zoomIn: uncolored })}
+        </div>
+        {counted}
+    </> : counted;
     // The Plan's one reveal clock (#1398, CL4): the footer's line and the runs' placeholders show once a read the view
     // waits for has passed the delay, and are held once shown — a flip renders them, never the frame.
     const loading = chrome?.transport?.loading;
@@ -639,7 +700,9 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
                     liveFooter
                     onKeyDown={onKeyDown}
                 >
-                    <PlanOverlapsContext.Provider value={overlapKeys}>{main}</PlanOverlapsContext.Provider>
+                    <PlanItemLookContext.Provider value={colorLook}><PlanBarHuesContext.Provider value={barHues}><PlanBarsOnStripContext.Provider value={barsOnStrip}>
+                        <PlanOverlapsContext.Provider value={overlapKeys}>{main}</PlanOverlapsContext.Provider>
+                    </PlanBarsOnStripContext.Provider></PlanBarHuesContext.Provider></PlanItemLookContext.Provider>
                 </BuilderFrame>
             </LoadingReveal>
         </Box>
@@ -705,7 +768,7 @@ function PlanPayloadFrame({ value, storageKey }: EastChakraPlanPayloadProps) {
                             landings={value.landings} library={value.library} inspector={value.inspector}
                             followed={followed} eventPicks={eventPicks} optimise={getSomeorUndefined(value.optimise)}
                             autosave={value.settings.autosave} searchRecords={value.settings.searchRecords} linkKinds={value.linkKinds} canConnect={getSomeorUndefined(value.canConnect)}
-                            toolbarItems={value.toolbarItems} />
+                            toolbarItems={value.toolbarItems} initialColor={value.initialColor} colorReadOnly={value.colorReadOnly} />
                     )}
                 </HideSources>
             )}

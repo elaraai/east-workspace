@@ -15,20 +15,26 @@
  * confirmation, at the revision the Save committed; a row they do not hold is
  * read by its key.
  *
+ * A drafted duty's answers to its kind's colourings (east-workspace#2172) come
+ * from its own row, as a stored duty's do, and follow what they read beside the
+ * row (`use-draft-reads.ts`).
+ *
  * @packageDocumentation
  */
 
 import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
-import { DateTimeType, parseFor, printFor, type ValueTypeOf } from "@elaraai/east";
+import { DateTimeType, equalFor, parseFor, printFor, type ValueTypeOf } from "@elaraai/east";
 import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
+import { ScheduleRosterReadType } from "@elaraai/e3-ui/internal";
 import type { EditHistory, EditSession, EntryVersion } from "@elaraai/east-ui-components";
 import {
     useScheduleEditing, type ScheduleEditing, type ScheduleEditingRecord, type ScheduleEntryRef, type ScheduleRowRead, type ScheduleStandingRows,
 } from "../shared/schedule/editing.js";
 import { timeRange } from "../shared/schedule/instant.js";
 import { draftedRow, keptAtRevision, periodRowsRead, rowCodec, windowRead } from "../shared/schedule/records.js";
+import { useDraftReads } from "../shared/schedule/use-draft-reads.js";
 import type { RosterData } from "./data.js";
-import { rosterDomain, spanWindow, type DraftedDuty, type RosterSpan, type RosterValue, type StoredTarget } from "./model.js";
+import { spanWindow, type DraftedDuty, type RosterSpan, type RosterValue, type StoredTarget } from "./model.js";
 
 /** What a change names the weeks' record by in the history: no duty kind's slot. */
 export const PERIODS = "roster.periods";
@@ -43,7 +49,7 @@ export interface RosterEditing {
     readonly history: EditHistory<ScheduleEntryRef>;
     /** The duty kind's slot: what a change names the duties by. */
     readonly duty: string;
-    /** Every drafted duty of every week, by key: its bytes, its roles and its row, or `undefined` for one removed. */
+    /** Every drafted duty of every week, by key: its bytes, its roles, its row and its colourings' values, or `undefined` for one removed. */
     readonly duties: ReadonlyMap<string, DraftedDuty | undefined>;
     /** Every drafted target, by key: its bytes and its roles, or `undefined` for one removed. */
     readonly targets: ReadonlyMap<string, StoredTarget | undefined>;
@@ -59,6 +65,7 @@ export interface RosterEditing {
 const NO_JOINED: Parameters<typeof useScheduleEditing>[0]["joined"] = [];
 const parseInstant = parseFor(DateTimeType);
 const printInstant = printFor(DateTimeType);
+const sameRead = equalFor(ScheduleRosterReadType);
 
 /**
  * Says what the board draws of each record now ({@link RosterEditing.standing}): the span's duties and the week
@@ -102,7 +109,6 @@ export function useRosterStanding(editing: RosterEditing | undefined, drawn: Pic
  * @returns The editing
  */
 export function useRosterEditing(value: RosterValue, storageKey: string, span: RosterSpan, recordSlices: readonly ValueTypeOf<RecordSliceBindType>[]): RosterEditing {
-    const domain = rosterDomain(value.duty.rowType);
     const kinds = useMemo(() => [value.duty.kind], [value.duty.kind]);
     const records = useMemo((): ScheduleEditingRecord[] => [
         ...(value.periods.type === "some" ? [{ key: PERIODS, name: value.periods.value.every.type === "week" ? "Weeks" : "Days",
@@ -133,30 +139,12 @@ export function useRosterEditing(value: RosterValue, storageKey: string, span: R
     const schedule = useScheduleEditing({ kinds, records, reads, standing, storageKey, joined: NO_JOINED, range, recordSlices, autosave: value.settings.autosave });
     const duty = value.duty.kind.key;
     const sessionOf = (key: string): EditSession<ScheduleEntryRef> | undefined => schedule.sessions.find(held => held.kind === key)?.session;
-    // Each draft decoded once: a session keeps an entry's version the same object until a gesture replaces it.
-    const dutyCache = useRef(new WeakMap<EntryVersion<ScheduleEntryRef>, DraftedDuty>());
+    const dutyKinds = useMemo(() => [{ key: value.duty.kind.key, rowType: value.duty.rowType, read: value.duty.read, same: sameRead }], [value.duty]);
+    const duties = useDraftReads(schedule, dutyKinds).get(duty)!;
+    // Each other draft decoded once: a session keeps an entry's version the same object until a gesture replaces it.
     const targetCache = useRef(new WeakMap<EntryVersion<ScheduleEntryRef>, StoredTarget>());
     const periodCache = useRef(new WeakMap<EntryVersion<ScheduleEntryRef>, Uint8Array>());
     const drafts = schedule.drafts;
-    const duties = useMemo(() => {
-        const session = sessionOf(duty);
-        const out = new Map<string, DraftedDuty | undefined>();
-        for (const id of schedule.draftsOf(duty).keys()) {
-            const entry = session?.entries.get(id);
-            const drafted = draftedRow(entry);
-            if (entry === undefined || drafted === undefined) { out.set(id, undefined); continue; }
-            let held = dutyCache.current.get(entry);
-            if (held === undefined) {
-                const bytes = domain.encodeRow(drafted.row);
-                held = { bytes, roles: value.duty.read(bytes, id), row: drafted.row };
-                dutyCache.current.set(entry, held);
-            }
-            out.set(id, held);
-        }
-        return out;
-        // The drafts move with every gesture: their bytes say when.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [drafts, duty, domain, value.duty]);
     const targets = useMemo(() => {
         const out = new Map<string, StoredTarget | undefined>();
         if (value.targets.type !== "some") return out;

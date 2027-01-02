@@ -11,24 +11,27 @@
  * Schematic draws (`shared/schedule/zoom.tsx`) — and the freshness chip at the
  * row's start; the rail over the flowchart's `Slice.bindRecords` (#1346) at
  * its end — each source's fields in source order, the presets, and one summary
- * counting each source — and last the history item over the records' one
- * history, where the flowchart edits (#1503). The canvas draws no eyebrow of
- * its own. Every word the items say is the Flowchart's message table's.
+ * counting each source — straight after it Colour by (east-workspace#2172),
+ * where the app lists ways to colour the states — and last the history item
+ * over the records' one history, where the flowchart edits (#1503). The canvas
+ * draws no eyebrow of its own. Every word the items say is the Flowchart's
+ * message table's, but Colour by's, which are its own.
  *
  * They fold on one ladder: the rail first, in its own order (#952) — its
  * fields into their summary chips, then one chip, then its icon, and its
  * summary after every step of the rail (`SUMMARY_RANK`) — then the freshness
- * chip goes, LR · TD folds into one chip naming the orientation, whose menu
- * holds both, and find state's box folds to its icon, which opens the box in
- * the edit popover; then, one move, the zoom's strip folds into find state's
- * popover, the View — and with a rail LR · TD with it, so a phone's row keeps
- * the rail and Save. A flowchart with no state to find keeps its strip. The
- * history item's step (`DEFAULT_RANK`) comes after all of them. Nothing wraps,
- * scrolls or goes to a second row, and on a coarse pointer every control is a
- * 44px target by its box or by its halo, the row's height its own. On a
- * phone, where find state is Search Records, the View is a button of its own
- * beside it, holding the strip — and LR · TD with a rail — which leave the
- * row, as the Schematic's tools and zoom do.
+ * chip goes, and Colour by folds to its name and then to its key; LR · TD
+ * folds into one chip naming the orientation, whose menu holds both, and find
+ * state's box folds to its icon, which opens the box in the edit popover;
+ * then, one move, the zoom's strip folds into find state's popover, the
+ * View — and with a rail LR · TD with it, so a phone's row keeps the rail and
+ * Save. A flowchart with no state to find keeps its strip. The history item's
+ * step (`DEFAULT_RANK`) comes after all of them. Nothing wraps, scrolls or
+ * goes to a second row, and on a coarse pointer every control is a 44px target
+ * by its box or by its halo, the row's height its own. On a phone, where find
+ * state is Search Records, the View is a button of its own beside it, holding
+ * the strip — and LR · TD with a rail — which leave the row, as the
+ * Schematic's tools and zoom do.
  *
  * @packageDocumentation
  */
@@ -50,10 +53,10 @@ export type FlowchartOrientation = "LR" | "TD";
 
 /**
  * The Flowchart's own fold ranks, after every step of the slice rail's
- * (#952): the freshness chip goes, LR · TD folds into its chip, find state
- * into its icon, and last the zoom's strip — with a rail, LR · TD with it —
- * into find state's View. The history item's step (`DEFAULT_RANK`) comes
- * after them.
+ * (#952): the freshness chip goes — Colour by, at the same rank, folds after
+ * it — LR · TD folds into its chip, find state into its icon, and last the
+ * zoom's strip — with a rail, LR · TD with it — into find state's View. The
+ * history item's step (`DEFAULT_RANK`) comes after them.
  */
 export const FLOWCHART_RANK = {
     freshness: HOST_RANK,
@@ -95,6 +98,8 @@ export interface FlowchartToolbarProps {
     readonly words: FlowchartWords;
     /** The history item over the records' one history (`historyToolbarItem`) — where the flowchart edits; `undefined` where it does not. */
     readonly history?: ToolbarItem | undefined;
+    /** Colour by, straight after the rail (`useColorBy`); `undefined` where the app lists no way to colour the states. */
+    readonly colorBy?: ToolbarItem | undefined;
     /** The rail (#1346): one over the flowchart's `Slice.bindRecords`, its affordances and its persistence; `undefined` with no slice. */
     readonly chrome?: ValueTypeOf<RecordSlicesChromeType> | undefined;
     /** What the rail's summary counts each source in, by its name — `states`, `state cards`, `owners`. */
@@ -115,7 +120,7 @@ export interface FlowchartToolbarProps {
  * @returns The items, a falsy entry for each the flowchart has no use for
  */
 export function useFlowchartToolbarItems({
-    styles, find, orientation, onOrientation, freshness, words, history, chrome, nouns, zoom, onZoom, onFit,
+    styles, find, orientation, onOrientation, freshness, words, history, colorBy, chrome, nouns, zoom, onZoom, onFit,
 }: FlowchartToolbarProps): ReadonlyArray<ToolbarItem | false | undefined> {
     // Find state: its box, or its icon, which opens the box, on a row short of room — and last its popover, the View,
     // holding the zoom's strip over its box — and, beside a rail, LR · TD — the strip and the orientation's chip gone in
@@ -177,6 +182,7 @@ export function useFlowchartToolbarItems({
         },
         chip !== undefined && { key: "freshness", rank: FLOWCHART_RANK.freshness, forms: [chip, null] },
         ...rail,
+        colorBy,
         history,
     ];
 }

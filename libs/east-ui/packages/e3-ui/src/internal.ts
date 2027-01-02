@@ -19,6 +19,7 @@
  * @packageDocumentation
  */
 
+export { ColoringCategoryType, ColoringRangeType, ColoringType, ITEM_COLORS, ItemColorsType } from './color/types.js';
 export {
     Data,
     DataBindModeType,
@@ -129,6 +130,12 @@ export {
     Toolbar, ToolbarItemType, ToolbarItemsType, ToolbarOptionType, ToolbarSideType, toolbarItemsOf,
     type ToolbarButtonOptions, type ToolbarComponentOptions, type ToolbarItemDeclaration, type ToolbarItemPlace, type ToolbarSegmentOptions,
 } from './utils/toolbar-items.js';
+
+// Colour by (east-workspace#2172): what a builder's `color` lists by name, as the public entry has it.
+export {
+    Color, type ColorAccessor, type ColorCategoryOptions, type ColorCondition, type ColorInput, type ColorNamespace, type ColorOptions, type ColorRangeOptions,
+    type Coloring,
+} from './color/helpers.js';
 
 // The Studio (#787): its components' factories and carriers, the payloads the
 // renderers take, and the East the renderers call. `Studio` here is the

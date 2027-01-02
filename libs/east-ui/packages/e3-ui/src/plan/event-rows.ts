@@ -44,7 +44,7 @@
  */
 
 import {
-    ArrayType, BooleanType, DictType, East, FloatType, FunctionType, IntegerType, OptionType, SetType,
+    ArrayType, BooleanType, DictType, East, FloatType, FunctionType, IntegerType, NullType, OptionType, SetType,
     StringType, StructType, none, printFor, some, variant,
     type BlockBuilder, type EastType, type ExprType,
 } from "@elaraai/east";
@@ -322,6 +322,7 @@ const placedRuns = East.function([PlacedListType], ArrayType(PlanRunType), ($, l
         moved: none,
         icon: some(p.icon),
         locked: p.item.locked,
+        colors: p.item.colors,
     }, PlanRunType));
 });
 
@@ -344,6 +345,7 @@ const placedTiles = East.function([PlacedListType], ArrayType(PlanBucketEventTyp
         content: none,
         animation: none,
         locked: p.item.locked,
+        colors: p.item.colors,
     }, PlanBucketEventType));
 });
 
@@ -361,6 +363,7 @@ const placedChips = East.function([PlacedListType], ArrayType(PlanChipType), ($,
         status: ring(p.item.status),
         icon: some(p.icon),
         locked: p.item.locked,
+        colors: p.item.colors,
     }, PlanChipType));
 });
 
@@ -380,6 +383,7 @@ const placedMarks = East.function([PlacedListType], ArrayType(PlanEventMarkType)
             icon: some(p.icon),
             label: some(p.item.title),
             locked: p.item.locked,
+            colors: p.item.colors,
         }, PlanEventMarkType);
     });
 });
@@ -557,6 +561,14 @@ export function createEventSeam(
                 const on = $2.let(new Map(), PlanEventPlacedType.fields.on);
                 for (const landing of landings) $2(on.insert(landing.key, East.value(new Map(), ByDraw)));
                 const lost = $2.let(new Map(), PlanEventPlacedType.fields.lost);
+                // Files an event under a landing's key, a way of drawing and its row's key: bound once, called wherever a kind lands.
+                const file = $2.const(East.function([StringType, StringType, StringType, PlacedType], NullType, ($3, landing, draw, rowKey, one) => {
+                    const byDraw = $3.let(on.get(landing));
+                    $3.if(byDraw.has(draw).not(), ($4) => { $4(byDraw.insert(draw, East.value(new Map(), ByDraw.value))); });
+                    const byKey = $3.let(byDraw.get(draw));
+                    $3.if(byKey.has(rowKey).not(), ($4) => { $4(byKey.insert(rowKey, East.value([], PlacedListType))); });
+                    $3(byKey.get(rowKey).pushLast(one));
+                }));
                 events.forEach(([slot, kind], i) => {
                     const icon = $2.const({ prefix: "fas", name: kind.icon, label: none, style: none }, IconType);
                     const off = $2.let([], PlacedListType);
@@ -569,16 +581,9 @@ export function createEventSeam(
                                         $5.match(item.resource, {
                                             // On a series it lands on, by the resource's key: the row of that key draws it.
                                             some: ($6, ref) => {
-                                                const file = <B extends EastType>($7: BlockBuilder<B>, landing: string, rowKey: ExprType<StringType>) => {
-                                                    const byDraw = $7.let(on.get(landing));
-                                                    $7.if(byDraw.has(kind.draw).not(), ($8) => { $8(byDraw.insert(kind.draw, East.value(new Map(), ByDraw.value))); });
-                                                    const byKey = $7.let(byDraw.get(kind.draw));
-                                                    $7.if(byKey.has(rowKey).not(), ($8) => { $8(byKey.insert(rowKey, East.value([], PlacedListType))); });
-                                                    $7(byKey.get(rowKey).pushLast(one));
-                                                };
                                                 const child = kind.child;
                                                 if (child === undefined) {
-                                                    for (const key of kind.takes) $6.if(ref.kind.equal(key), ($7) => { file($7, key, ref.key); });
+                                                    for (const key of kind.takes) $6.if(ref.kind.equal(key), ($7) => { $7(file(key, kind.draw, ref.key, one)); });
                                                     return;
                                                 }
                                                 // A step down (#1541, U1): on the row beneath its resource its child's key names — and
@@ -587,7 +592,10 @@ export function createEventSeam(
                                                 const beneath = parent === undefined ? East.value(false, BooleanType) : ref.kind.equal(parent);
                                                 $6.match(item.child, {
                                                     some: ($7, segment) => {
-                                                        $7.if(beneath, ($8) => { file($8, child.of, $8.let(rowKeyOf(ref.key, segment))); });
+                                                        $7.if(beneath, ($8) => {
+                                                            const rowKey = $8.let(rowKeyOf(ref.key, segment));
+                                                            $8(file(child.of, kind.draw, rowKey, one));
+                                                        });
                                                         $7.if(beneath.not(), ($8) => { $8(off.pushLast(one)); });
                                                     },
                                                     none: ($7) => { $7(off.pushLast(one)); },

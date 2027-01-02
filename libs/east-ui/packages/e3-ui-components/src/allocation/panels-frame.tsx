@@ -26,12 +26,13 @@ import { Box, Button, useSlotRecipe } from "@chakra-ui/react";
 import { AllocationIssueType, AllocationOptimiseDecisionRequestType, SCHEDULE_REFERENCE } from "@elaraai/e3-ui/internal";
 import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
 import {
-    BannerView, BuilderFrame, SessionBanners, historyShortcut, optimiseMessages, takeKey, typedInto, useContainerBelow, useContainerWidth, useDataStable, useFormatters, useLanding,
+    BannerView, BuilderFrame, NARROW_FRAME, SessionBanners, historyShortcut, optimiseMessages, takeKey, typedInto, useContainerBelow, useContainerWidth, useDataStable, useFormatters, useLanding,
     useLandingStyles, usePersistedState, useSliceReactivity, useTrackedEvaluation, type BuilderFramePanes, type EditIssue, type HistoryAction,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, keptRead, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { BarStageContext, createBarStageStore, legendOf } from "../shared/bars/stages.js";
 import { rowBreaches } from "../shared/bounds.js";
+import { useColorBy } from "../shared/color/use-color-by.js";
 import { optimiseLandedCounts } from "../shared/func/optimise-diff.js";
 import { useOptimiseParts } from "../shared/func/optimise-parts.js";
 import { NO_OPTIMISE_ROWS } from "../shared/func/optimise-rows.js";
@@ -79,7 +80,7 @@ import { usePanelsInspector } from "./panel-inspector.js";
 import { usePanelsLibrary } from "./panel-library.js";
 import type { PanelLinkRef } from "./panel-links.js";
 import {
-    acrossIssues, aroundDay, bookingFocusId, holderScale, laneOverlapIssues, periodWords, startText, stockIssues, type BoardIssue, type CutPreview, type HolderBoard, type KindBoard, type PanelFollow, type PanelsBoard, type SlotShown,
+    NO_COLORS, acrossIssues, aroundDay, bookingFocusId, colorKinds, holderScale, laneOverlapIssues, periodWords, startText, stockIssues, type BoardIssue, type CutPreview, type HolderBoard, type KindBoard, type PanelFollow, type PanelsBoard, type SlotShown,
 } from "./panels-board.js";
 import { usePanelsDrag, type PanelCardGrip } from "./panels-drag.js";
 import { PanelsFooter } from "./panels-footer.js";
@@ -201,6 +202,7 @@ function useKindRead(value: AllocationValue, { data, current, day, range, across
     const breachesOf = useMemo(() => rowBreaches(fields, domain.rowType, bookingBounds(value.booking)), [fields, domain, value.booking]);
     const breaches = useMemo(() => bookingBreaches(plan.bookings, stored, drafted, breachesOf), [plan.bookings, stored, drafted, breachesOf]);
     const bounded = useCallback((id: string) => breaches.has(id), [breaches]);
+    const colorsOf = useCallback((id: string) => drafted?.get(id)?.colors ?? stored.get(id)?.colors ?? NO_COLORS, [drafted, stored]);
     const stocked = value.stocks.type === "some";
     const asked = useMemo(() => ({ sessions, drafts: editing?.schedule.drafts ?? NO_FIT_DRAFTS }), [sessions, editing?.schedule.drafts]);
     // Over stock the fit reads every booking there is; over a day's loads, the plan day's.
@@ -208,8 +210,8 @@ function useKindRead(value: AllocationValue, { data, current, day, range, across
     const lanesShown = shown.get(value.booking.lanes)!.shown, requestsShown = shown.get(value.source)!.shown;
     return useMemo((): KindRead => ({
         slot, value, domain, context, keyType, lanes: value.booking.lanes, holder: value.booking.allocations, flow: value.booking.flow.type, bin, across,
-        plan, held, today, stored, drafted, fit, lanesShown, requestsShown, bounded, breaches,
-    }), [slot, value, domain, context, keyType, bin, across, plan, held, today, stored, drafted, fit, lanesShown, requestsShown, bounded, breaches]);
+        plan, held, today, stored, drafted, colorsOf, fit, lanesShown, requestsShown, bounded, breaches,
+    }), [slot, value, domain, context, keyType, bin, across, plan, held, today, stored, drafted, colorsOf, fit, lanesShown, requestsShown, bounded, breaches]);
 }
 
 // ── The frame ──
@@ -317,6 +319,8 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     useClassesAhead(useSlotStyles("allocationInspector") as unknown as AllocationStyles, INSPECTOR_DRAG_SLOTS);
     const root = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null), panes = useRef<BuilderFramePanes>(null);
     const room = useContainerWidth(main), narrow = useContainerBelow(main, NARROW_WIDTH), gutter = useScrollGutter(main);
+    // The frame's own phone, which has no strip of colours over its footer: its toolbar's menu lists them.
+    const frameWidth = useContainerWidth(root), phone = frameWidth > 0 && frameWidth <= NARROW_FRAME;
     const bookings = useMemo((): BookingsByKind => new Map(read.map(kind => [kind.slot, { slot: kind.slot, lanes: kind.lanes, holder: kind.holder, flow: kind.flow, across: kind.across, bin: kind.bin, bookings: kind.plan.bookings }] as const)), [read]);
     const viewed = useRef(range); viewed.current = range;
 
@@ -394,6 +398,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     // ── The commands, a kind at a time, over the one session ──
     const { publishing, publish } = usePeriodPublish(editing, payload, periodSpan(payload, day).from, byWeek(payload) ? "week" : "day");
     const narrowing = [...shown.values()].map(slot => slot.shown);
+    const color = useColorBy({ kinds: colorKinds(payload), initialColor: payload.initialColor, readOnly: payload.colorReadOnly, chrome: payload.slice.type === "some" ? payload.slice.value : undefined, storageKey: key });
     const narrowingLoading = narrowing.some(n => n.loading), narrowingFailed = narrowing.some(n => n.error !== undefined);
     const stale = current && (data.filtering || narrowingLoading), retained = stale || narrowingLoading || narrowingFailed;
     const periodDrafts = editing?.periods ?? NO_PERIOD_DRAFTS;
@@ -608,6 +613,12 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
         return next;
     }), []);
 
+    // The legend of the summaries drawn: the open panels', on the Timeline.
+    const bars = useMemo(() => layout !== "timeline" ? undefined : legendOf(open.flatMap(slot => {
+        const summary = summaries.of(slot);
+        return summary?.made === undefined ? [] : [{ title: summary.legend, stages: summary.made.stages }];
+    })), [layout, open, summaries]);
+
     // ── The board ──
     const parts = useMemo(() => payload.kinds.map(({ booking }) => ({ entries: booking.kind.entries, part: sourcePart(payload.slice.type === "some" ? payload.slice.value : undefined, booking.kind.key) })), [payload]);
     const retry = useCallback(() => retryPeriod([...parts, ...(payload.periods.type === "some" ? [{ entries: payload.periods.value.entries }] : []),
@@ -619,7 +630,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     const base: Omit<PanelsBoard, "drag" | "drop"> = {
         payload, storageKey: key, styles, format: words, words, window, day, period: view.period, range, kinds, holders, bookings, editing, selection, select, inspect, follow, focus,
         kindOf: slot => kinds.find(kind => keyEqual(kind.slot, slot)), holderOf: slot => holders.find(holder => keyEqual(holder.slot, slot)),
-        linked: (kind, id) => linkedOf(kind, id, selection, bookings), editable, narrow, retained, read: state, current, notStarted, issues, summaries, refusals: refused, optimised, lit: landing.lit || landing.coming, runPlaces,
+        linked: (kind, id) => linkedOf(kind, id, selection, bookings), editable, narrow, retained, read: state, current, notStarted, issues, summaries, bars, color, refusals: refused, optimised, lit: landing.lit || landing.coming, runPlaces,
         isOpen: (slot, resource) => openRows.has(rowId(slot, resource)), toggleRow, cut, setCut, refuse: setError, toDay, reveal,
         refusal, dismissRefusal: () => setRefusal(undefined), pick, setPick: pickCard, chooser, choose, slots: shown, link, selectLink, focusBooking,
     };
@@ -673,11 +684,6 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
         if (kind.plan.bookings.has(id)) { inspect({ type: "booking", kind: kind.slot, id }); return; }
         toDay(booking.at); setGoing({ kind: kind.slot, id });
     };
-    // The legend of the summaries drawn: the open panels', on the Timeline.
-    const bars = useMemo(() => layout !== "timeline" ? undefined : legendOf(open.flatMap(slot => {
-        const summary = summaries.of(slot);
-        return summary?.made === undefined ? [] : [{ title: summary.legend, stages: summary.made.stages }];
-    })), [layout, open, summaries]);
     const start = usePanelsLibrary(board, { narrow });
     const end = usePanelsInspector(board, { tab: inspectorTab.tab, onTab: tab => setInspectorTab({ tab }), onRefusal: (refusal: ScheduleRefusal) => goTo(refusal.kind, refusal.issue.entry, refusal.issue.field) });
     const toolbar = usePanelsToolbar(board, {
@@ -745,7 +751,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
             {fitFailed !== undefined && <BannerView status="error" title="Fits couldn't be checked" description={fitFailed.error} actions={<Button size="xs" variant="outline" onClick={fitFailed.retry}>Retry</Button>} />}
             {rangeError !== undefined && <BannerView status="error" title="Period unavailable" description={rangeError} />}
             {error !== undefined && <Box css={styles.error} role="alert">{error}</Box>}
-        </>} footer={<PanelsFooter board={board} line={line} optimise={{ line: optimiseParts.line, legend: optimiseParts.legend }} bars={bars} />}>
+        </>} footer={<PanelsFooter board={board} line={line} optimise={{ line: optimiseParts.line, legend: optimiseParts.legend }} phone={phone} />}>
             <Box ref={main} css={styles.main} data-allocation-main="" tabIndex={-1} data-allocation-layout={layout} data-allocation-day={dayEpoch} data-allocation-period={view.period}
                 aria-disabled={retained && state.state !== "failed" ? true : undefined} data-allocation-stale={stale ? "" : undefined} data-allocation-narrow={narrow ? "" : undefined}>
                 <PanelsView board={board} room={panelsRoom} open={open} toggle={toggle} sessions={sessions} aim={aim} />

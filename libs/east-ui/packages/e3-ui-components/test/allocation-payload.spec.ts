@@ -116,7 +116,7 @@ describe("the Allocation's payload over the kiln yard's records", () => {
         const stored = await h.read(ax.kilnBookings);
         for (const [key, entry] of rows) {
             assert.ok(bookingEqual(decodeBooking(entry.row), stored.get(key)!), `${key}: its row as the record holds it`);
-            assert.ok(rolesEqual(yard.booking.read(entry.row), entry.roles), `${key}: its roles, as the kind reads them from its row`);
+            assert.ok(rolesEqual(yard.booking.read(entry.row).roles, entry.roles), `${key}: its roles, as the kind reads them from its row`);
         }
         assert.ok(rolesEqual(rows.get("3101")!.roles, {
             at: new Date("2027-05-11T01:55:00Z"), lane: "B-3", request: some("LD-2201"), quantity: 35,
@@ -132,10 +132,10 @@ describe("the Allocation's payload over the kiln yard's records", () => {
         const stored = (await h.read(ax.kilnBookings)).get("3113")!;
         const bytes = encodeBooking(stored);
         const at = new Date("2027-05-11T00:15:00Z");
-        const moved = decodeBooking(yard.booking.write(bytes, { ...yard.booking.read(bytes), lane: "B-1", at, allocations: new SortedMap([], byString) }));
+        const moved = decodeBooking(yard.booking.write(bytes, { ...yard.booking.read(bytes).roles, lane: "B-1", at, allocations: new SortedMap([], byString) }));
         assert.ok(bookingEqual(moved, { ...stored, bay: "B-1", at, kilns: new SortedMap([], byString) }),
             "its bay, its time and its kilns written; its spec, its grades and its instruction its own");
-        assert.ok(bookingEqual(decodeBooking(yard.booking.write(encodeBooking(moved), yard.booking.read(bytes))), stored), "and back");
+        assert.ok(bookingEqual(decodeBooking(yard.booking.write(encodeBooking(moved), yard.booking.read(bytes).roles)), stored), "and back");
     });
 
     test("a booking is made with its request's values, a reservation with their types' defaults (B13)", async () => {

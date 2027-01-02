@@ -355,7 +355,7 @@ function landAnswer(args: AnswerLanding): OptimiseLanded<PanelsOptimised> | Opti
  * as the day holds it, else as its own row reads; `undefined` where nothing refuses it.
  */
 function refusalOf({ slot, value, domain, plan, context }: AnswerKind, diff: OptimiseDiff<unknown>, { editing, standing, period, unit, m, decides }: AnswerLanding): string | undefined {
-    const bookingOf = (row: unknown): Booking => ({ ...value.booking.read(domain.encodeRow(row)), row }) as Booking;
+    const bookingOf = (row: unknown): Booking => domain.booking(value.booking.read(domain.encodeRow(row)).roles, row);
     for (const op of diff.ops.values()) {
         const was = "previous" in op ? bookingOf(op.previous) : undefined;
         const now = "row" in op ? bookingOf(op.row) : undefined;
@@ -408,7 +408,7 @@ function leftOn({ slot, value, domain, plan, context, joins }: AnswerKind, diff:
             continue;
         }
         // The row's roles, as the kind reads them: where the booking is now.
-        const roles = value.booking.read(domain.encodeRow(op.row));
+        const { roles } = value.booking.read(domain.encodeRow(op.row));
         lanes.add(roles.lane);
         if (op.op === "add" || was === undefined) {
             ops.set(id, { op: "add", run: runText, provenance: optimiseMessages.entryAdded({ run: runText }) });
