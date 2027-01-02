@@ -468,9 +468,10 @@ function irDecoderFor(typeCtx: Map<bigint, V5Decoder>): V5Decoder {
  * The codecs of what functions captured, each held for as long as its type is.
  *
  * A captured value's type is its function's own, read with its IR: a new
- * object at every decode. A codec is kept for its root type
- * ({@link cachedRootDecoder}), so held strongly these never went — a page
- * decoding a builder's payload again and again kept some 70 MB each time.
+ * object at every decode. A decoder is kept for its root type
+ * ({@link cachedRootDecoder}), and an encoder for as long as its caller keeps
+ * it, so held strongly these never went — a page decoding a Plan's payload
+ * again and again kept some 70 MB each time.
  */
 type CaptureCodecs<Codec> = WeakMap<EastTypeValue, Codec>;
 

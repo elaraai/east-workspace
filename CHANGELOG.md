@@ -81,11 +81,12 @@ requests; this file is the record of behaviour. Changes land under
 
 ### east
 
-- **A decoder keeps nothing of the functions it has read.** `decodeBeast2For`
+- **A decoder no longer grows with the functions it has read.** `decodeBeast2For`
   held on to a part of every function with captures that it decoded, for as long
   as its type was in use, so a page that read a Plan again and again grew by some
-  70 MB each time. An encoder did so with the functions it wrote. Both let go of
-  them now, in files of version 4 and 5. *Wire:* none.
+  70 MB each time. An encoder did so with the functions it wrote, and the paged
+  reader of a file with those in the segments it read, as long as each was kept.
+  All three let go of them now. *Wire:* none.
 
 ### east-c
 

@@ -204,8 +204,10 @@ function buildWeigher(type: EastTypeValue, typeCtx: Map<bigint, Weigher>): Weigh
       // containers they define, which a REF past the function may meet again
       // and which then count nowhere, as in east-c, where the function's
       // decode sets aside all it built. Its IR's containers are its own: no
-      // value outside the function holds one.
-      const captureWeighers = new Map<EastTypeValue, Weigher>();
+      // value outside the function holds one. Each capture's weigher is held
+      // for as long as its type is: the type is the function's own, a new
+      // object at every decode, and a pager weighs every segment it reads.
+      const captureWeighers = new WeakMap<EastTypeValue, Weigher>();
       return (value: { [EAST_IR_SYMBOL]?: FunctionIR | AsyncFunctionIR; [EAST_CAPTURES_SYMBOL]?: RuntimeContext }, seen) => {
         const ir = value[EAST_IR_SYMBOL];
         const captures = value[EAST_CAPTURES_SYMBOL];
