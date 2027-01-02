@@ -328,7 +328,7 @@ for (const theme of RECORD_THEMES) {
             await away();
             await expect(rowOf(entry, "R-03"), at).toHaveCSS("background-color", t.c["bg-subtle"]);
             await expect(cellOf(entry, "R-03", "name"), at).toHaveCSS("background-color", t.c["bg-subtle"]);
-            await expect(cellOf(entry, "R-03", "name"), at).toHaveCSS("box-shadow", t.focusInset);
+            expect(await cellOf(entry, "R-03", "name").evaluate((cell) => getComputedStyle(cell, "::after").boxShadow), at).toBe(t.focusInset);
         }
 
         // ST6: a stepped cell under the ring keeps the ring's paper; the ring gone, it wears the brand's tint.
@@ -389,7 +389,7 @@ for (const theme of RECORD_THEMES) {
                     k.bottom - parseFloat(c.borderBottomWidth) - b.bottom, b.left - k.left - parseFloat(c.borderLeftWidth)].map(half);
                 return { first: cell.firstElementChild === el, position: s.position, z: s.zIndex, bg: s.backgroundColor, opacity: s.opacity, events: s.pointerEvents, inset };
             };
-            return { isolation: c.isolation, bg: c.backgroundColor, ring: c.boxShadow, wash: wash === null ? null : of(wash) };
+            return { isolation: c.isolation, bg: c.backgroundColor, ring: getComputedStyle(cell, "::after").boxShadow, wash: wash === null ? null : of(wash) };
         });
         const wash = { first: true, position: "absolute", z: "-1", bg: t.c["brand-tint"], opacity: "0.55", events: "none", inset: [0, 0, 0, 0] };
         for (const id of ["R-02", "R-03"]) await expect(rowOf(entry, id), theme).toHaveCSS("background-color", t.c["bg-subtle"]);

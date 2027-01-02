@@ -153,7 +153,7 @@
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
-import { CONFLICT_RING_INSET, CONFLICT_RING_INSIDE_FOCUS, conflictRingInset } from "../conflict-ring.js";
+import { CONFLICT_RING_INSET, CONFLICT_RING_INSIDE_FOCUS } from "../conflict-ring.js";
 import { centredCapitals } from "../face-capitals.js";
 import { fieldHeights } from "../field-chrome.js";
 import { fontAwesomeSize } from "../icon-size.js";
@@ -297,6 +297,13 @@ const STUCK_HEADER = {
     "[data-scrolled-under~=start] &[data-held-edge=start]": STUCK_EDGE,
     "[data-scrolled-under~=end] &[data-held-edge=end]": STUCK_EDGE,
 } as const;
+
+/**
+ * What draws a cell's ring: a layer over the cell's content, under the fill handle on its corner and the parts that stick
+ * over it (z 4 and 5). Never the cell's own shadow, which lies under what the cell holds: a control with a fill of its
+ * own there, an action's held open, covered the ring's whole end.
+ */
+const CELL_RING = { content: '""', position: "absolute", inset: "0", pointerEvents: "none", zIndex: "3" } as const;
 
 /** A column group's inset at each end: its label's and its rule's. */
 const GROUP_INSET = "6px";
@@ -532,7 +539,7 @@ export const recordSlotRecipe = defineSlotRecipe({
             "&[data-steps]:not([data-still]) [data-step-value]": { cursor: "pointer" },
             "[data-phone] &": { "&[data-steps]:not([data-still])": { cursor: "pointer" } },
             "&[data-dirty]": { background: "brandTint", _hover: { background: "brandTint" } },
-            "&[data-active]": { background: "bg.subtle", boxShadow: "{shadows.focusInset}", _hover: { background: "bg.subtle" } },
+            "&[data-active]": { background: "bg.subtle", _hover: { background: "bg.subtle" } },
             /* …and a number its field's bounds don't hold, whatever row holds it (#1585). */
             "&[data-required], &[data-bounds]": { background: REQUIRED_WASH, _hover: { background: REQUIRED_WASH } },
             "&[data-still]": { cursor: "default" },
@@ -543,15 +550,19 @@ export const recordSlotRecipe = defineSlotRecipe({
             "&[data-held][data-still]:where(:not([data-item-color]))": { _hover: { background: "inherit" } },
             "&[data-still][data-dirty]": { _hover: { background: "brandTint" } },
             "&[data-still][data-active]": { _hover: { background: "bg.subtle" } },
-            /* A conflict not yet chosen: the warn ring inside the cell; active, the brand's 2px at its edge with the warn just inside,
-               as a Plan cell's focus draws them. */
-            ...conflictRingInset,
-            "&[data-conflict][data-active]": { boxShadow: `inset 0 0 0 2px {colors.brand.solid}, ${CONFLICT_RING_INSIDE_FOCUS}` },
+            /* A cell's ring, over what the cell holds — a control held open, one under the pointer, a fill of its own — as the
+               Sheet's is: the active cell's focus ring; a conflict's not yet chosen, the warn ring; and where it is both, the
+               brand's 2px at its edge with the warn just inside, as a Plan cell's focus draws them. Drawn only where there is
+               one. An edit refused on the cell draws its own edge in its place. */
+            "&:is([data-active], [data-conflict]):not([data-edit-refused])": { _after: CELL_RING },
+            "&[data-active]:not([data-edit-refused])": { _after: { boxShadow: "{shadows.focusInset}" } },
+            "&[data-conflict]:not([data-edit-refused])": { _after: { boxShadow: CONFLICT_RING_INSET } },
+            "&[data-conflict][data-active]:not([data-edit-refused])": { _after: { boxShadow: `inset 0 0 0 2px {colors.brand.solid}, ${CONFLICT_RING_INSIDE_FOCUS}` } },
             /* The ring's cell inside a range of more than one cell (east-workspace#1915): the grid's selection layer rings the
                range once, around the whole of it, so the cell's own ring gives way — its paper still the active cell's, and a
                conflict's warn ring inside it as on the range's other cells. */
-            "&[data-active][data-in-range]": { boxShadow: "none" },
-            "&[data-active][data-in-range][data-conflict]": { boxShadow: CONFLICT_RING_INSET },
+            "&[data-active][data-in-range]:not([data-edit-refused])": { _after: { boxShadow: "none" } },
+            "&[data-active][data-in-range][data-conflict]:not([data-edit-refused])": { _after: { boxShadow: CONFLICT_RING_INSET } },
             /* A cell of a range (east-workspace#1915): a stacking context of its own, so its wash stands over its paper and
                under its words. */
             "&[data-in-range]": { isolation: "isolate" },
