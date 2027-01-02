@@ -54,7 +54,7 @@ import {
 } from "@elaraai/e3-api-client";
 import {
     BEAST2_CONTENT_TYPE, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetRowsRequestType, DatasetRunsRequestType,
-    DatasetWithinRequestType, pathToString, type DatasetRun, type TreePath,
+    DatasetWithinRequestType, MutationsRequestType, pathToString, type DatasetRun, type TreePath,
 } from "@elaraai/e3-types";
 import { exampleModule, examplesPackageZip } from "@elaraai/e3-ui/examples-package";
 import { createWebE3, inProcessUnits, type HostMessage, type UnitWorker, type WebE3, type WorkerMessage } from "@elaraai/e3-web";
@@ -115,6 +115,8 @@ export type E3RequestKind =
     | "history"
     /** A record's mutation: a patch, a reduce, an edit. */
     | "mutate"
+    /** What became of a page's Saves of a record, or where the record is. */
+    | "asked"
     /** A record's history compacted. */
     | "compact"
     /** A named function called, or described. */
@@ -150,8 +152,6 @@ export interface E3Request {
     readonly query: URLSearchParams;
     /** Its path after `/api`, decoded. */
     readonly path: string;
-    /** The key a retry repeats so it cannot apply twice, while the record remembers the key (`Idempotency-Key`), when it sends one. */
-    readonly idempotencyKey: string | undefined;
     /** The tag of the answer a conditional request holds (`If-None-Match`), when it asks conditionally. */
     readonly ifNoneMatch: string | undefined;
     /** The credentials it carries (`Authorization`), when it carries any. */
@@ -241,7 +241,7 @@ export interface E3Alteration {
  * A fault that refuses a write in e3's place: the request never reaches e3,
  * so nothing is committed and the record stays as it was, and the fetch
  * answers `200` with the body given — beast2 of the route's answer — as e3
- * answers a mutation it refuses (`MutationResultType`'s `invalid`). An
+ * answers a mutation it refuses (`MutationsResultType`'s `invalid`). An
  * {@link E3Alteration} of a write's answer is no refusal: e3 has committed
  * the write by then, and a session that hears it refused sees the commit
  * once its record moves, and lets the refusal go.
@@ -371,7 +371,7 @@ export function e3RequestOf(
     const path = segmentsOf(url);
     const query = url.searchParams;
     const base = {
-        method, query, path: `/${path.join("/")}`, idempotencyKey: headers.get("Idempotency-Key") ?? undefined,
+        method, query, path: `/${path.join("/")}`,
         ifNoneMatch: headers.get("If-None-Match") ?? undefined, authorization: headers.get("Authorization") ?? undefined, body, signal,
         searches: [] as readonly DatasetKeySearch[],
     };
@@ -403,7 +403,11 @@ export function e3RequestOf(
         }
         case "records": {
             const record = rest[0];
-            if (rest[1] === "mutations") return { ...base, ...unnamed, record, name: rest[2], kind: "mutate" };
+            if (rest[1] === "mutations") {
+                // A page's Saves, named by the first of them; or, with none, a question of its.
+                const name = body === undefined ? undefined : decodeSavesRequest(body).saves[0]?.mutation;
+                return { ...base, ...unnamed, record, name, kind: name === undefined ? "asked" : "mutate" };
+            }
             if (rest[1] === "history") return { ...base, ...unnamed, record, kind: "history" };
             if (rest[1] === "compact") return { ...base, ...unnamed, record, kind: "compact" };
             return { ...base, ...unnamed, record, kind: "describe" };
@@ -462,12 +466,39 @@ export function rowKeysOf(request: E3Request): readonly string[] {
     return asked.type === "keys" ? asked.value : [];
 }
 
+/** A Save of a record, as the request that carries it has it. */
+export interface E3Save {
+    /** The page that numbers it; none for a caller that sends each of its Saves once. */
+    readonly page: string | undefined;
+    /** Its number among the page's Saves of the record. */
+    readonly number: bigint | undefined;
+    /** Its mutation. */
+    readonly mutation: string;
+    /** Its arguments, each as beast2 of its type. */
+    readonly args: readonly Uint8Array[];
+}
+
+/**
+ * The Saves that a request of a record's mutations carries, in the order e3 takes them.
+ *
+ * @param request - The request
+ * @returns Its Saves; none for any other request
+ */
+export function savesOf(request: E3Request): readonly E3Save[] {
+    if (request.kind !== "mutate" || request.body === undefined) return [];
+    const { from, saves } = decodeSavesRequest(request.body);
+    const by = from.type === "some" ? from.value : undefined;
+    return saves.map(({ mutation, args }, i) => ({ page: by?.page, number: by === undefined ? undefined : by.first + BigInt(i), mutation, args }));
+}
+
 /** A batch's body, as e3's client encodes it: beast2 of the batch's request type (e3-types' `dataset-batch`). */
 const decodeRowsRequest = decodeBeast2For(DatasetRowsRequestType);
 const decodeFindKeysRequest = decodeBeast2For(DatasetFindKeysRequestType);
 const decodeRunsRequest = decodeBeast2For(DatasetRunsRequestType);
 const decodePlaceRequest = decodeBeast2For(DatasetPlaceRequestType);
 const decodeWithinRequest = decodeBeast2For(DatasetWithinRequestType);
+/** The body of a page's Saves of a record. */
+const decodeSavesRequest = decodeBeast2For(MutationsRequestType);
 
 /**
  * What a batch read's body asks (#1351), decoded from the beast2 e3's client
@@ -1024,18 +1055,17 @@ export async function writeDataset<T extends EastType>(e3: TestE3, workspace: st
  * @param record - The record, which declares a patch mutation (`mutation.patch()`)
  * @param next - Its new state
  * @param mutation - The patch mutation's name; `patch` unless given
- * @param key - The request's key (`Idempotency-Key`), as a session's Save carries one; none unless given
  * @returns What e3 answered
  * @throws {Error} When e3 does not commit it, naming what it answered
  */
 export async function patchRecord<T extends EastType>(
-    e3: TestE3, workspace: string, record: E3Record<T>, next: ValueTypeOf<T>, mutation = "patch", key?: string,
+    e3: TestE3, workspace: string, record: E3Record<T>, next: ValueTypeOf<T>, mutation = "patch",
 ): Promise<MutationResult> {
     const before = await readDataset(e3, workspace, record);
     const patch: unknown = diffFor(record.type)(before, next);
     const args = [encodeBeast2For(PatchType(record.type))(patch as never)];
     const result = await workspaceRecordMutate(e3.apiUrl, e3.repo, workspace, record.name, mutation,
-        { args, actor: some("another session"), limits: none }, e3.direct, key);
+        { args, actor: some("another session"), limits: none }, e3.direct);
     if (result.outcome.type !== "committed") throw new Error(`e3 did not commit the patch to ${record.name}: ${result.outcome.type}`);
     return result;
 }

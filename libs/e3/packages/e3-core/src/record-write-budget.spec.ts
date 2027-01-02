@@ -25,8 +25,8 @@
  * round.
  *
  * A small write is held to what it reads and writes of the objects and the
- * record's ref. A key, and a sender's name beside it, add no call to any store
- * (#2143): the ref it reads and writes holds both.
+ * record's ref. That it is a page's Save, or a sender's request, adds no call
+ * to any store (#2143): the ref it reads and writes holds both.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -37,7 +37,7 @@ import {
   type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import { recordMutate, type RecordMutateOptions } from './records.js';
+import { recordAsked, recordMutate, type RecordMutateOptions } from './records.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
@@ -249,18 +249,22 @@ describe('the storage calls a record write makes', () => {
     assert.ok(rounds(calls) <= ROUND_BUDGET, `the write took ${rounds(calls)} rounds, over its budget of ${ROUND_BUDGET}`);
   });
 
-  it('makes the same calls for a small write with a key, and for one that names its sender too, as for one with neither', async () => {
+  it('makes the same calls for a small write that is a page\'s Save, and for one that names its sender, as for one with neither', async () => {
     const calls: Call[] = [];
     const on = counted(storage, calls, () => 0, () => true);
+    const { heard: since } = await recordAsked(storage, repo, 'main', 'total', [], false);
     let sent = 0;
     let after: string | null = null;
     /** Every call a write makes, by store and method. */
-    const asked = async (kind: 'neither' | 'a key' | 'a sender'): Promise<string[]> => {
+    const asked = async (kind: 'neither' | 'a page' | 'a sender'): Promise<string[]> => {
       calls.length = 0;
-      const idempotencyKey = `write ${++sent}`;
-      const options: Partial<RecordMutateOptions> = kind === 'neither' ? {} : { idempotencyKey, ...(kind === 'a sender' && { sender: { name: 'feed', after } }) };
-      const outcome = await recordMutate(on, runner, repo, 'main', 'total', 'add', [encodeBeast2For(IntegerType)(BigInt(sent))], { actor: 'cli:test', ...options });
-      assert.ok(outcome.kind === 'committed', JSON.stringify(outcome));
+      const n = BigInt(++sent);
+      const options: Partial<RecordMutateOptions> = {
+        ...(kind === 'a page' && { from: { page: 'p', first: n, last: n, since, mayBeCut: false } }),
+        ...(kind === 'a sender' && { sender: { name: 'feed', after, key: `write ${sent}` } }),
+      };
+      const outcome = await recordMutate(on, runner, repo, 'main', 'total', 'add', [encodeBeast2For(IntegerType)(n)], { actor: 'cli:test', ...options });
+      assert.ok(outcome.kind === 'committed', outcome.kind);
       if (kind === 'a sender') after = outcome.commitHash;
       return calls.map(({ name }) => name).sort();
     };
@@ -271,6 +275,6 @@ describe('the storage calls a record write makes', () => {
     const writes = plain.filter((name) => WRITES.has(name));
     assert.ok(reads.length <= SMALL_READS, `it read ${reads.join(', ')}, over its budget of ${SMALL_READS}`);
     assert.ok(writes.length <= SMALL_WRITES, `it wrote ${writes.join(', ')}, over its budget of ${SMALL_WRITES}`);
-    for (const kind of ['a key', 'a sender', 'a key', 'a sender'] as const) assert.deepEqual(await asked(kind), plain, kind);
+    for (const kind of ['a page', 'a sender', 'a page', 'a sender'] as const) assert.deepEqual(await asked(kind), plain, kind);
   });
 });

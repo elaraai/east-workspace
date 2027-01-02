@@ -421,7 +421,7 @@ export const EastChakraRecord = memo(function EastChakraRecord({ value, storageK
         if (step === undefined) return undefined;
         // The rows an Undo or a Redo puts under other keys: a new map where the step moves one (`EditSession.rekeyed`).
         const rekeyedBefore = session.rekeyed;
-        return () => {
+        return (took: boolean) => {
             if (step.id !== "applied") {
                 if (step.id === "discarded") ticks.clear();
                 // An Undo or a Redo that takes ticked rows away takes their ticks (east-workspace#1738's review): a row it
@@ -437,10 +437,12 @@ export const EastChakraRecord = memo(function EastChakraRecord({ value, storageK
                 status.say(step);
                 return;
             }
-            // Written, the session reads the batch back and leaves it idle; refused, or its outcome unknown, it is never told.
+            // One that was refused, isn't known, or met a conflict is never told. One that the record took is, once it is
+            // read back, whatever waits to be chosen by then in another row.
+            if (!took) return;
             const told = (): boolean => {
                 if (session.status === "reconciling") return false;
-                if (session.status === "idle" && session.error === undefined) status.say(step);
+                status.say(step);
                 return true;
             };
             if (told()) return;

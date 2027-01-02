@@ -208,8 +208,8 @@ const WAKE_MAX_ATTEMPTS = 3;
  * either observes the new ref in its final scan or hits `'wake_changed'` on its
  * conditional terminal write. Retries absorb brief L4 `${ws}~state` lock
  * contention or transient cloud store errors; persistent failures propagate
- * (for keyed `recordMutate`, retrying with the same idempotency key re-invokes
- * this helper on replay).
+ * (a request that `recordMutate` finds to have landed, sent again, calls this
+ * helper once more).
  */
 export async function wakeWorkspace(
   storage: StorageBackend,

@@ -29,7 +29,7 @@ import { Editing } from "@elaraai/east-ui";
 import { EditingToDraftResultTypeFor } from "@elaraai/east-ui/internal";
 import { FuncDraftType, Record, RecordBindHandleType, Sheet, createSheetRootWith, recordRows } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/sheet/sheet";
-import { MutationCallRequestType } from "@elaraai/e3-types";
+import { savesOf } from "../src/e3-web.test-utils.js";
 import type { RecordRuntime } from "../src/platform/record-runtime.js";
 import { e3Spec } from "./fixtures/e3.js";
 
@@ -51,12 +51,10 @@ const ids = (root: Root): string[] => {
     return root.rows.value.map((row) => row.id);
 };
 
-/** The patches a record's mutation requests sent, decoded by the record's patch type. */
+/** The patches the Saves of a record sent, decoded by the record's patch type. */
 function sentPatches<T extends typeof ex.sheetJobs.type | typeof ex.sheetWeekPlans.type>(record: { readonly name: string; readonly type: T }) {
     const decode = decodeBeast2For(PatchType(record.type));
-    return h.requests("mutate", record.name).map((request) => ({
-        request, patch: decode(decodeBeast2For(MutationCallRequestType)(request.body!).args[0]!),
-    }));
+    return h.requests("mutate", record.name).flatMap(savesOf).map((save) => ({ save, patch: decode(save.args[0]!) }));
 }
 
 type Drafted = ValueTypeOf<ReturnType<typeof EditingToDraftResultTypeFor<BlobType>>>;
@@ -121,18 +119,20 @@ describe("the record's entries are the rows", () => {
 
     test("an insert, an update and a delete by key in one batch are one commit (SB16)", async () => {
         const { held, runtime, handle } = await jobs();
-        const result = await applyThrough(sheetOver(runtime)(handle), edit(held));
+        const root = sheetOver(runtime)(handle);
+        const result = await applyThrough(root, edit(held));
         assert.equal(result.type, "applied");
+        assert.ok(equalFor(Editing.Types.ApplyResult)(await applyThrough(root, edit(held)), result), "made again under its request id, the batch is answered as it ended");
         const state = await h.read(ex.sheetJobs);
         assert.deepEqual([...state.keys()], ["J-0001", "J-0003", "J-0004", "J-0005"]);
         assert.deepEqual(state.get("J-0001")!.qty, some(50.0));
         assert.deepEqual(state.get("J-0005"), SANDING);
         const { commits } = await h.history(ex.sheetJobs);
         assert.deepEqual(commits.map((c) => c.mutation), ["patch", "$init"], "one commit");
-        const [sent] = sentPatches(ex.sheetJobs);
+        const [sent, ...again] = sentPatches(ex.sheetJobs);
+        assert.deepEqual(again, [], "and not sent again");
         if (sent?.patch.type !== "patch") assert.fail(`expected a patch by key, got ${sent?.patch.type}`);
         assert.deepEqual([...sent.patch.value].map(([id, op]) => [id, op.type]), [["J-0001", "update"], ["J-0002", "delete"], ["J-0005", "insert"]]);
-        assert.equal(sent.request.idempotencyKey, "jobs-1", "the batch's request id keys the write");
     });
 
     test("a row another write moved is a conflict naming it, and nothing is overwritten", async () => {

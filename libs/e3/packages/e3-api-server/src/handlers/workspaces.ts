@@ -212,6 +212,7 @@ export async function getWorkspaceStatus(
         isTaskOutput: d.isTaskOutput,
         producedBy: d.producedBy ? some(d.producedBy) : none,
       })),
+      records: new Map(status.records),
       tasks: status.tasks.map(t => ({
         name: t.name,
         hash: t.hash,

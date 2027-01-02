@@ -99,6 +99,7 @@ export const StudioSaveTemplate = memo(function StudioSaveTemplate(props: Studio
             nameTaken={(name) => m.nameTaken({ name })}
             confirm={m.saveTemplate()}
             cancel={m.cancel()}
+            noAnswer={m.writeNoAnswer()}
             onConfirm={async (name) => {
                 const refused = await onSave(name);
                 return refused.type === "some" ? refused.value : undefined;

@@ -15,7 +15,7 @@
  */
 
 import { East, type TypeOf, type ValueTypeOf } from "@elaraai/east";
-import { Query } from "@elaraai/e3-ui/internal";
+import { Query, changeRefused } from "@elaraai/e3-ui/internal";
 
 /** The JavaScript function an East function compiles to. */
 type Compiled<F> = ValueTypeOf<TypeOf<F>>;
@@ -32,6 +32,8 @@ export interface QueryEast {
     tags: Compiled<typeof Query.tags>;
     /** What refused a write under a new name, or `none` when it committed. */
     nameWriteRefusal: Compiled<typeof Query.nameWriteRefusal>;
+    /** Whether a write was refused for what it changes, as every record's Save tells it. */
+    changeRefused: Compiled<typeof changeRefused>;
     /** Whether a saved query's data sources are bound here, and if not, why not. */
     rootBound: Compiled<typeof Query.rootBound>;
     /** The new query on a data source: what `Query.open.on` gives, and a builder that holds its own begins with. */
@@ -46,6 +48,7 @@ function compileQuery(): QueryEast {
         sources: East.compile(Query.sources, []),
         tags: East.compile(Query.tags, []),
         nameWriteRefusal: East.compile(Query.nameWriteRefusal, []),
+        changeRefused: East.compile(changeRefused, []),
         rootBound: East.compile(Query.rootBound, []),
         openOn: East.compile(Query.openOn, []),
     };

@@ -46,6 +46,11 @@ interface Bound {
 }
 
 const bound = new WeakMap<object, Bound>();
+/** Those that a bar shows. */
+const shown = new Set<Autosave>();
+
+/** Every automatic Save that a bar shows sends what is due: for who ends the page as it is left, right before that. */
+export const flushAutosaves = (): void => { for (const autosave of shown) autosave.flush(); };
 
 /**
  * Binds an automatic Save to what the page hears of the person: keys,
@@ -119,6 +124,7 @@ function bind(target: AutosaveTarget & object, user: string): Bound {
         const autosave = createAutosave(target);
         entry = { autosave, users: new Set(), holders: new Map(), unbind: bindPage(autosave) };
         bound.set(target, entry);
+        shown.add(autosave);
     }
     entry.users.add(user);
     return entry;
@@ -135,6 +141,7 @@ function release(target: object, user: string): void {
     if (entry.users.size > 0) return;
     entry.unbind();
     entry.autosave.dispose();
+    shown.delete(entry.autosave);
     bound.delete(target);
 }
 

@@ -541,7 +541,7 @@ export async function workspaceFunctionCallCancel(
   id: string,
   options: RequestOptions,
 ): Promise<FunctionCallStatus> {
-  return post(url, `${callsBase(repo, ws, id)}/cancel`, null, NullType, FunctionCallStatusType, options, undefined, { keepalive: true });
+  return post(url, `${callsBase(repo, ws, id)}/cancel`, null, NullType, FunctionCallStatusType, options, { keepalive: true });
 }
 
 /** Which of a workspace's calls {@link workspaceCallList} answers. */

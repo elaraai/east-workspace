@@ -31,10 +31,11 @@ import {
   PackageObjectType, RecordMigrationAppliedType, RecordObjectType, WorkspaceRecordType, decodePackageObject,
   decodeRecordObject, type DeployProgress, type RecordIndexPlan, type RecordMigrationApplied, type RecordPlan, type Structure, type TreePath,
 } from '@elaraai/e3-types';
+import { pagesOf, type Heard } from './record-pages.js';
 import { readRecordState } from './record-state.js';
 import {
-  appliedMigrations, recordCompact, recordDescribe, recordHistory, recordMutate, recordReindex, recordSystemCommit, resolveRecord,
-  type RecordHistoryEntry, type RecordSystemCommitOptions, type RecordSystemCommitTarget,
+  appliedMigrations, recordAsked, recordCompact, recordDescribe, recordHistory, recordMutate, recordReindex, recordSystemCommit, resolveRecord,
+  type RecordHistoryEntry, type RecordMutateOptions, type RecordSystemCommitOptions, type RecordSystemCommitTarget,
 } from './records.js';
 import { storeDatasetBytes } from './store-collection.js';
 import { readDatasetWhole } from './dataset-open.js';
@@ -193,6 +194,15 @@ describe('a deploy\'s record migrations', () => {
     return (await recordHistory(storage, repo, workspace, 'plans')).map((entry) => entry.commit.mutation);
   }
 
+  /** What a page hears of the record before it first sends a Save. */
+  const heard = async (): Promise<Heard> => (await recordAsked(storage, repo, ws, 'plans', [], false)).heard;
+
+  /** A page's Save by its number, of a page that has had no answer yet. */
+  const from = (since: Heard, last: bigint): RecordMutateOptions => ({ actor: 'cli:test', from: { page: 'p', first: 1n, last, since, mayBeCut: false } });
+
+  /** A runner for a Save sent again that must be answered: it fails the test if a unit runs. */
+  const noRunner = { execute: () => { throw new Error('the Save sent again ran the mutation again'); } } as unknown as TaskRunner;
+
   /** How many executions the repository has recorded. */
   async function countExecutions(): Promise<number> {
     let total = 0;
@@ -307,9 +317,10 @@ describe('a deploy\'s record migrations', () => {
     await deploy(first!);
     await deployedBeforeSources();
     // It is written as it is, with no deploy of a package exported since
-    const added = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('a')], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.equal(added.kind, 'committed', JSON.stringify(added));
+    const added = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('a')], from(await heard(), 1n));
+    assert.equal(added.kind, 'committed');
     const before = { ref: await ref(), history: await history() };
+    assert.ok(pagesOf(before.ref.versions).pages.has('p'));
 
     const plans: RecordPlan[] = [];
     const indexes: RecordIndexPlan[] = [];
@@ -322,7 +333,7 @@ describe('a deploy\'s record migrations', () => {
     assert.equal(held.hash, before.ref.hash, 'the state, its index among it, as the workspace held it');
     assert.deepEqual(await history(), ['$deploy', ...before.history], 'its history, which says the package under it changed');
     assert.deepEqual(appliedMigrations(held.versions), ['add_owner']);
-    assert.equal(held.versions.get('$idem'), 'k1', 'the keyed write it remembers');
+    assert.equal(held.versions.get('$pages'), before.ref.versions.get('$pages'), 'the page it remembers, whose Save it took');
     assert.deepEqual([...(await workspaceGetDataset(storage, repo, ws, plansPath) as Map<string, unknown>).keys()], ['a']);
   });
 
@@ -435,25 +446,27 @@ describe('a deploy\'s record migrations', () => {
     await assert.rejects(deploy(v2(), { schema: 'fail' }),
       /record 'records\/plans' has migrations 'add_owner' to run, and this deploy runs none\. Deploy with --schema=migrate to run them\./);
 
-    // Two keyed writes, so the record remembers one beside its last, then a
-    // type change with no migration, reset.
-    for (const [key, rows] of [['k0', 2n], ['k1', 3n]] as const) {
-      const outcome = await recordMutate(storage, runner, repo, ws, 'plans', 'seed', [encodeInt(rows)], { actor: 'cli:test', idempotencyKey: key });
+    // Two Saves of a page, then a type change with no migration, reset.
+    const since = await heard();
+    for (const [n, rows] of [[1n, 2n], [2n, 3n]] as const) {
+      const outcome = await recordMutate(storage, runner, repo, ws, 'plans', 'seed', [encodeInt(rows)], from(since, n));
       assert.equal(outcome.kind, 'committed');
     }
-    assert.notEqual((await ref()).versions.get('$idem.log'), undefined, 'the first is remembered beside the last');
     const unmigrated = (() => {
-      const plans = e3.record('plans', PlansV2Type, { initial: new Map() });
+      const plans = e3.record('plans', PlansV2Type, { initial: new Map(), mutations: v2Mutations });
       return e3.package('planning', '2.0.1', plans);
     })();
     const plans: RecordPlan[] = [];
     await deploy(unmigrated, { schema: 'reset', onRecordPlan: (plan) => plans.push(plan) });
     assert.equal(plans[0]!.action.type, 'reset');
     assert.deepEqual(await history(), ['$reset'], 'a root commit: the reset is in the history, which starts over');
-    const held = await ref();
-    assert.equal(held.versions.get('$idem'), undefined, 'the keyed write went with the state');
-    assert.equal(held.versions.get('$idem.commit'), undefined);
-    assert.equal(held.versions.get('$idem.log'), undefined, 'and so did every keyed write the record remembered before it');
+    const anew = await heard();
+    assert.notEqual(anew.begun, since.begun, 'the record is begun anew');
+    assert.deepEqual([...pagesOf((await ref()).versions).pages.keys()], [], 'what it remembered of pages went with the state');
+    for (const n of [1n, 2n, 3n]) {
+      assert.deepEqual(await recordMutate(storage, noRunner, repo, ws, 'plans', 'add', [encodeStr('q')], from(since, n)), { kind: 'unknown', heard: anew },
+        `Save ${n}, made for the record before, is not taken, and it is not known what became of it`);
+    }
     assert.equal((await workspaceGetDataset(storage, repo, ws, plansPath) as Map<string, unknown>).size, 0);
   });
 
@@ -580,28 +593,26 @@ describe('a deploy\'s record migrations', () => {
     assert.deepEqual([...held], ['ann', 'bo']);
   });
 
-  it('keeps $schema through a mutation, a compaction and a reindex, and answers a keyed retry after a compaction or a migration', async () => {
+  it('keeps $schema through a mutation, a compaction and a reindex, and answers a page\'s Save sent again after a compaction or a migration', async () => {
     await deploy(v2());
-    const noRunner = { execute: () => { throw new Error('the retry ran the mutation again'); } } as unknown as TaskRunner;
-    const retry = (): Promise<unknown> => recordMutate(storage, noRunner,
-      repo, ws, 'plans', 'add', [encodeStr('q')], { actor: 'cli:test', idempotencyKey: 'k1' });
-    /** The keyed write before the last, which the record remembers beside it. */
-    const retryEarlier = (): Promise<unknown> => recordMutate(storage, noRunner,
-      repo, ws, 'plans', 'add', [encodeStr('p')], { actor: 'cli:test', idempotencyKey: 'k0' });
+    const since = await heard();
+    const retry = (): Promise<unknown> => recordMutate(storage, noRunner, repo, ws, 'plans', 'add', [encodeStr('q')], from(since, 2n));
+    /** The page's Save before its last, which the record remembers too. */
+    const retryEarlier = (): Promise<unknown> => recordMutate(storage, noRunner, repo, ws, 'plans', 'add', [encodeStr('p')], from(since, 1n));
+    const at: Heard = { begun: since.begun, count: 2n };
 
-    const earlier = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('p')], { actor: 'cli:test', idempotencyKey: 'k0' });
-    assert.equal(earlier.kind, 'committed', JSON.stringify(earlier));
-    const first = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('q')], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.equal(first.kind, 'committed', JSON.stringify(first));
+    const earlier = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('p')], from(since, 1n));
+    assert.equal(earlier.kind, 'committed');
+    const last = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('q')], from(since, 2n));
+    assert.equal(last.kind, 'committed');
     assert.deepEqual(appliedMigrations((await ref()).versions), ['add_owner']);
-    assert.deepEqual(await retryEarlier(), { kind: 'committed', commitHash: (earlier as { commitHash: string }).commitHash, stateHash: (await ref()).hash },
-      'the keyed write before the last is answered with its own commit, and the state the record holds now');
+    assert.deepEqual(await retryEarlier(), last, 'the Save before the last is answered with the newest commit, and the state the record holds now');
 
     const compacted = await recordCompact(storage, repo, ws, 'plans', { actor: 'cli:test' });
     assert.equal(compacted.kind, 'committed');
     assert.deepEqual(appliedMigrations((await ref()).versions), ['add_owner']);
-    assert.deepEqual(await retry(), compacted, 'the compaction, whose state holds the keyed write, answers the key');
-    assert.deepEqual(await retryEarlier(), compacted, 'and the key of the write before it, which its state holds too');
+    assert.deepEqual(await retry(), { ...compacted, heard: at }, 'the compaction, whose state holds the Save, answers it');
+    assert.deepEqual(await retryEarlier(), { ...compacted, heard: at }, 'and the Save before it, which its state holds too');
 
     const reindexed = await recordReindex(storage, runner, repo, ws, 'plans', { actor: 'cli:test' });
     assert.equal(reindexed.kind, 'committed', JSON.stringify(reindexed));
@@ -617,10 +628,10 @@ describe('a deploy\'s record migrations', () => {
     // migration left it at
     const now = (await ref()).hash;
     assert.equal(now, head!.commit.state);
-    assert.deepEqual(await retry(), { kind: 'committed', commitHash: migrated!.hash, stateHash: now },
-      'the migration, whose state holds the keyed write at the new type, answers the key');
-    assert.deepEqual(await retryEarlier(), { kind: 'committed', commitHash: migrated!.hash, stateHash: now },
-      'and the key of the write before it');
+    assert.deepEqual(await retry(), { kind: 'committed', commitHash: head!.hash, stateHash: now, heard: at },
+      'the record, whose state holds the Save at the new type, answers it');
+    assert.deepEqual(await retryEarlier(), { kind: 'committed', commitHash: head!.hash, stateHash: now, heard: at },
+      'and the Save before it');
   });
 
   it('keeps a migrated record\'s history through gc, each state read under the type it was written with', async () => {
@@ -636,16 +647,16 @@ describe('a deploy\'s record migrations', () => {
     assert.deepEqual(migrated.get('p-3'), { title: 'Plan 3', owner: 'unassigned' });
   });
 
-  it('rolls a record back to a commit, carrying every slot, and answers a keyed retry with the write it rolled back', async () => {
+  it('rolls a record back to a commit, carrying every slot, and applies no Save again that it rolled back', async () => {
     await deploy(v2());
     const added = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('a')], { actor: 'cli:test' });
     assert.equal(added.kind, 'committed', JSON.stringify(added));
     const target = (added as { commitHash: string }).commitHash;
-    const keyed = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('q')], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.equal(keyed.kind, 'committed', JSON.stringify(keyed));
-    // A second keyed write, so the record remembers the first beside its last
-    const last = await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr('r')], { actor: 'cli:test', idempotencyKey: 'k2' });
-    assert.equal(last.kind, 'committed', JSON.stringify(last));
+    // Two Saves of a page, which the rollback undoes
+    const since = await heard();
+    const saves = [['q', 1n], ['r', 2n]] as const;
+    for (const [id, n] of saves) assert.equal((await recordMutate(storage, runner, repo, ws, 'plans', 'add', [encodeStr(id)], from(since, n))).kind, 'committed');
+    const pages = (await ref()).versions.get('$pages');
 
     const rolled = await recordSystemCommit(storage, runner, repo, ws, 'plans',
       { name: '$rollback', target: { commit: target }, actor: 'ops:test', args: [encodeStr(target)] });
@@ -658,17 +669,14 @@ describe('a deploy\'s record migrations', () => {
     assert.equal(head!.commit.args.type, 'some', 'the commit carries its arguments');
     const held = await ref();
     assert.deepEqual(appliedMigrations(held.versions), ['add_owner']);
-    assert.equal(held.versions.get('$idem'), 'k2');
+    assert.equal(held.versions.get('$pages'), pages);
     assert.deepEqual([...(await readRecordState(storage, repo, held.hash)).indexes.keys()], ['by_owner']);
 
-    const noRunner = { execute: () => { throw new Error('the retry ran the mutation again'); } } as unknown as TaskRunner;
-    const retry = await recordMutate(storage, noRunner,
-      repo, ws, 'plans', 'add', [encodeStr('q')], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.deepEqual(retry, { kind: 'committed', commitHash: (keyed as { commitHash: string }).commitHash, stateHash: held.hash },
-      'the keyed write the rollback undid answers the retry, which is not applied again, with the state the record was rolled back to');
-    assert.deepEqual(await recordMutate(storage, noRunner, repo, ws, 'plans', 'add', [encodeStr('r')], { actor: 'cli:test', idempotencyKey: 'k2' }),
-      { kind: 'committed', commitHash: (last as { commitHash: string }).commitHash, stateHash: held.hash },
-      'and so does the last keyed write, which it undid too');
+    for (const [id, n] of saves) {
+      assert.deepEqual(await recordMutate(storage, noRunner, repo, ws, 'plans', 'add', [encodeStr(id)], from(since, n)),
+        { kind: 'committed', commitHash: head!.hash, stateHash: held.hash, heard: { begun: since.begun, count: 2n } },
+        `Save ${n}, which the record took, is answered by the rollback that undid it, and is not applied again`);
+    }
   });
 
   it("refuses a rollback past a migration, even one that keeps the record's type, and past a reset or a compaction", async () => {
@@ -1049,7 +1057,9 @@ describe('a deploy\'s record migrations', () => {
       const held = await ref();
       assert.equal(held.hash, state);
       assert.deepEqual(appliedMigrations(held.versions), []);
-      assert.equal(held.versions.get('$idem'), undefined);
+      const { begun, pages } = pagesOf(held.versions);
+      assert.deepEqual([...pages.keys()], [], 'it has taken no page\'s Save');
+      assert.notEqual(begun, '', 'and is begun here');
       assert.equal((await workspaceGetDataset(storage, repo, ws, plansPath) as Map<string, unknown>).size, 4);
 
       // Its dependents run once, on the first state, never on an empty one

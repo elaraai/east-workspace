@@ -22,6 +22,7 @@ import {
   VariantType,
   StructType,
   ArrayType,
+  DictType,
   OptionType,
   StringType,
   IntegerType,
@@ -717,12 +718,17 @@ export const WorkspaceStatusSummaryType = StructType({
   }),
 });
 
+/** Where a record is: this beginning of it, by its name, and how many Saves of pages it has settled since. */
+export const RecordHeardType = StructType({ begun: StringType, count: IntegerType });
+
 /**
  * Complete workspace status including all datasets, tasks, and summary.
  *
  * @property workspace - Workspace name
  * @property lock - Information about current lock holder (if locked)
  * @property datasets - Status of all datasets in the workspace
+ * @property records - Where each record is that the request names, by its path:
+ *   what a page that saves to it goes by; empty for a request that names none
  * @property tasks - Status of all tasks in the workspace
  * @property summary - Aggregated counts by status
  */
@@ -730,6 +736,7 @@ export const WorkspaceStatusResultType = StructType({
   workspace: StringType,
   lock: OptionType(LockHolderType),
   datasets: ArrayType(DatasetStatusInfoType),
+  records: DictType(StringType, RecordHeardType),
   tasks: ArrayType(TaskStatusInfoType),
   summary: WorkspaceStatusSummaryType,
 });
@@ -1865,10 +1872,28 @@ export const MutationCallRequestType = StructType({
   limits: OptionType(ExecuteLimitsType),
 });
 
+/** How long a page waits for the answer to a request with its Saves, and sends one again while others are first, in ms: the time of one Save, which may run for 60 s and may be written for 30. */
+export const RECORD_PAGE_WAIT_MS = 90_000;
+
+/** Saves of one record, in the order they were made, and in front of them the question what became of earlier ones. */
+export const MutationsRequestType = StructType({
+  /** What became of these? By their page, their numbers, and what it had heard before it first sent them. */
+  asks:   ArrayType(StructType({ page: StringType, since: RecordHeardType, first: IntegerType, last: IntegerType })),
+  /** Whether what is asked about and is not in yet never will be. */
+  close:  BooleanType,
+  /** The page these Saves are numbered by, and the first's number; none for a caller that sends each once and asks about none. */
+  from:   OptionType(StructType({ page: StringType, since: RecordHeardType, first: IntegerType })),
+  saves:  ArrayType(StructType({ mutation: StringType, args: ArrayType(BlobType) })),
+  actor:  OptionType(StringType),
+  limits: OptionType(ExecuteLimitsType),
+});
+
 /**
  * The terminal result of a mutation call. Only `committed` wrote anything.
  *
- * - `committed`: the new commit + state hashes
+ * - `committed`: it is in, and the hashes name a commit and a state that hold
+ *   it: its own, or, where the page had to ask what became of it, the newest
+ *   the record has, which may be somebody else's
  * - `invalid`: record/mutation lookup or arity error; nothing ran
  * - `failed`: the mutation's program failed (incl. a body's `$.error`; see stderr)
  * - `timed_out`: the program exceeded its time budget
@@ -1884,6 +1909,48 @@ export const MutationResultType = StructType({
     timed_out: StructType({ ms: IntegerType, stderr: StringType }),
     conflict:  StructType({ attempts: IntegerType, detail: OptionType(StringType) }),
   }),
+});
+
+/** What became of one Save, as the record says it. Only `committed` is in; of `unknown` the record has forgotten too much to say. */
+export const SaveOutcomeType = VariantType({
+  ...MutationResultType.fields.outcome.cases,
+  not_saved: NullType,
+  unknown:   NullType,
+});
+
+/**
+ * Why a Save is not in that nobody refused, as far as the page was told.
+ *
+ * - `no_connection`: the server was not reached, or did not answer
+ * - `no_reason`: the page before this one sent it, and the record says only that it is not in: it may have refused it
+ * - `others_first`: others wrote first at every try
+ * - `page_left`: the page was left before it could be sent
+ * - `server_failed`: an error stopped it
+ * - `signed_out`: nobody is signed in
+ */
+export const NotSavedType = VariantType({
+  no_connection: NullType,
+  no_reason:     NullType,
+  others_first:  NullType,
+  page_left:     NullType,
+  server_failed: NullType,
+  signed_out:    NullType,
+});
+
+/** What became of a Save, as its caller is told. `not_saved`: it is not in, and never will be. `unknown`: whether it is in can't be known any more. */
+export const SaveEndType = VariantType({
+  ...MutationResultType.fields.outcome.cases,
+  not_saved: NotSavedType,
+  unknown:   NullType,
+});
+
+/** What became of the first of each, in order. What is left out is not in yet, unless `error` ended it. `requestBytes`: the largest request this server takes. A request with neither asks for that, and for `heard`. */
+export const MutationsResultType = StructType({
+  heard: RecordHeardType,
+  requestBytes: IntegerType,
+  asks: ArrayType(ArrayType(SaveOutcomeType)),
+  saves: ArrayType(SaveOutcomeType),
+  error: OptionType(ErrorType),
 });
 
 /**
@@ -2149,6 +2216,12 @@ export type FunctionCallStatus = ValueTypeOf<typeof FunctionCallStatusType>;
 export type FunctionCallAnswer = ValueTypeOf<typeof FunctionCallAnswerType>;
 export type FunctionCallPage = ValueTypeOf<typeof FunctionCallPageType>;
 export type SplitCallReport = ValueTypeOf<typeof SplitCallReportType>;
+export type MutationsRequest = ValueTypeOf<typeof MutationsRequestType>;
+export type MutationsResult = ValueTypeOf<typeof MutationsResultType>;
+export type RecordHeard = ValueTypeOf<typeof RecordHeardType>;
+export type SaveOutcome = ValueTypeOf<typeof SaveOutcomeType>;
+export type NotSaved = ValueTypeOf<typeof NotSavedType>;
+export type SaveEnd = ValueTypeOf<typeof SaveEndType>;
 export type MutationCallRequest = ValueTypeOf<typeof MutationCallRequestType>;
 export type MutationResult = ValueTypeOf<typeof MutationResultType>;
 export type RecordMigrationApplied = ValueTypeOf<typeof RecordMigrationAppliedType>;

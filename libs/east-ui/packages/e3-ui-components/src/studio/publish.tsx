@@ -55,6 +55,7 @@ import {
 } from "@elaraai/east-ui-components/internal";
 
 import type { LibraryActions } from "../shared/library-frame.js";
+import { NoAnswerYet } from "../shared/no-answer.js";
 import { useStudioMessages, type StudioMessages } from "./messages.js";
 
 const stringEqual = equalFor(StringType);
@@ -396,6 +397,7 @@ export const StudioPublishPopover = memo(function StudioPublishPopover(props: St
                         })}
                     </Box>
                 )}
+                <NoAnswerYet waiting={busy} text={m.writeNoAnswer()} />
                 {phase.kind === "refused" && (
                     <Box as="span" role="alert" css={styles.refusal} data-publish-refused="">{phase.reason}</Box>
                 )}

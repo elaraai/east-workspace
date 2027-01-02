@@ -133,6 +133,7 @@ import { VisualAnswersProvider } from "../query/visual/answers.js";
 import { startingOf, type PageFilter, type StartingFilter } from "../query/visual/filters.js";
 import { useUnsavedChanges, type LibraryActions } from "../shared/library-frame.js";
 import { openCodec, useOpen } from "../shared/open.js";
+import { writeRefusal } from "../shared/write-words.js";
 import { StudioConfigure } from "./configure.js";
 import { useConfigureFolds } from "./configure-sections.js";
 import { sourcesRead, useStudioFilterItems } from "./filter-rail.js";
@@ -321,6 +322,7 @@ export interface EastChakraStudioBuilderProps {
  */
 export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ value, storageKey }: EastChakraStudioBuilderProps) {
     const east = studioEast();
+    const m = useStudioMessages();
     const { pages: handle, project } = value;
 
     // The record, read where the builder renders, and again when it moves.
@@ -366,7 +368,7 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
         publish: async () => {
             const now = handle.read();
             const outcome = await handle.commit.patch("", east.publish(now, open));
-            return east.publishRefusal(outcome);
+            return writeRefusal(outcome, m, east.publishRefusal, m.publishUnknown());
         },
         template: {
             taken,
@@ -374,11 +376,11 @@ export const EastChakraStudioBuilder = memo(function EastChakraStudioBuilder({ v
             save: async (name) => {
                 const now = handle.read();
                 const outcome = await handle.commit.patch("", east.saveTemplate(now, open, { project: open.project, page: name }, name));
-                return east.nameWriteRefusal(outcome, name);
+                return writeRefusal(outcome, m, (of) => east.nameWriteRefusal(of, name));
             },
         },
         error,
-    }), [open, entry, projectPages, openAnother, pages, east, handle, taken, error]);
+    }), [open, entry, projectPages, openAnother, pages, east, handle, taken, error, m]);
     return <StudioBuilderView value={value} source={source} storageKey={storageKey} />;
 });
 

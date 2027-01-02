@@ -14,7 +14,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import { statSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert';
 import { join, dirname } from 'node:path';
-import { DateTimeType, East, IntegerType, NullType, PatchType, SortedMap, StringType, compareFor, encodeBeast2For, decodeBeast2For, isTypeValueEqual, printFor, readBeast2Type, sha256Hex, toEastTypeValue, ArrayType, BlobType, DictType, StructType, none, variant, type EastTypeValue, type PatchTypeOf, type ValueTypeOf } from '@elaraai/east';
+import { DateTimeType, East, IntegerType, NullType, PatchType, SortedMap, StringType, compareFor, encodeBeast2For, decodeBeast2For, isTypeValueEqual, printFor, readBeast2Type, sha256Hex, toEastTypeValue, ArrayType, BlobType, DictType, StructType, variant, type EastTypeValue, type PatchTypeOf, type ValueTypeOf } from '@elaraai/east';
 import e3, { type MutationBuilder } from '@elaraai/e3';
 import {
   RecordCommitType, RecordIndexObjectType, RecordStateType, TaskObjectType, decodeCollectionManifest, decodePackageObject, decodeRecordIndexObject,
@@ -27,9 +27,10 @@ import { DatasetSegments, readDatasetWhole } from './dataset-open.js';
 import { DeployRefs } from './deploy-refs.js';
 import { PLAIN_SOURCE, readRecordState, type RecordStateRefs } from './record-state.js';
 import {
-  commitDeployIndexes, recordMutate, recordHistory, recordCompact, recordDescribe, recordIndexNames, recordReindex, recordSystemCommit,
-  resolveRecordIndex,
+  commitDeployIndexes, recordAsked, recordMutate, recordHistory, recordCompact, recordDescribe, recordIndexNames, recordReindex, recordSystemCommit,
+  resolveRecordIndex, type RecordMutateOptions,
 } from './records.js';
+import { PAGES_REMEMBERED, pagesOf, type Heard } from './record-pages.js';
 import { summarizeDelta } from './record-apply.js';
 import { buildRecordIndexes, indexBuildTaskHash } from './record-indexes.js';
 import { repoGc } from './gc.js';
@@ -497,46 +498,54 @@ describe('records', () => {
     assert.strictEqual((await recordHistory(storage, repo, ws, 'counter')).length, K + 1);
   });
 
-  // ---- OPS-3: idempotency key (issue #69) ----
+  // ---- OPS-3: a page's Save sent again (issue #69) ----
 
-  it('idempotent retry: same key returns the prior commit and does NOT re-run the reducer', async () => {
+  /** What a page hears of the record before it first sends a Save. */
+  const heard = async (): Promise<Heard> => (await recordAsked(storage, repo, ws, 'counter', [], false)).heard;
+
+  /** A page's Save by its number, `first` the first that the page has no answer of. */
+  const from = (since: Heard, last: bigint, page = 'p', first = 1n): RecordMutateOptions =>
+    ({ actor: 'cli:test', from: { page, first, last, since, mayBeCut: false } });
+
+  it('a page\'s Save sent again returns the prior commit and does NOT re-run the reducer', async () => {
     let calls = 0;
     const runner = runnerReturning(async () => {
       calls++;
       return succeeded(encodeInt(5n));
     });
 
-    const first = await recordMutate(storage, runner, repo, ws, 'counter', 'increment', [encodeInt(5n)], { actor: 'cli:test', idempotencyKey: 'k1' });
-    const second = await recordMutate(storage, runner, repo, ws, 'counter', 'increment', [encodeInt(5n)], { actor: 'cli:test', idempotencyKey: 'k1' });
+    const since = await heard();
+    const first = await recordMutate(storage, runner, repo, ws, 'counter', 'increment', [encodeInt(5n)], from(since, 1n));
+    const second = await recordMutate(storage, runner, repo, ws, 'counter', 'increment', [encodeInt(5n)], from(since, 1n));
 
     assert.strictEqual(first.kind, 'committed');
-    assert.strictEqual(second.kind, 'committed');
-    if (first.kind === 'committed' && second.kind === 'committed') {
-      assert.strictEqual(second.commitHash, first.commitHash, 'the retry returns the original commit');
-    }
+    assert.deepStrictEqual(second, first, 'the Save sent again returns the original commit');
     assert.strictEqual(calls, 1, 'the reducer ran exactly once');
     assert.strictEqual((await recordHistory(storage, repo, ws, 'counter')).length, 2, 'genesis + one commit, no duplicate');
     assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 5n);
   });
 
-  it('distinct idempotency keys each commit', async () => {
-    await recordMutate(storage, successRunner(encodeInt(5n)), repo, ws, 'counter', 'increment', [encodeInt(5n)], { actor: 'cli:test', idempotencyKey: 'k1' });
-    await recordMutate(storage, successRunner(encodeInt(8n)), repo, ws, 'counter', 'increment', [encodeInt(3n)], { actor: 'cli:test', idempotencyKey: 'k2' });
+  it('a page\'s Saves of distinct numbers each commit', async () => {
+    const since = await heard();
+    await recordMutate(storage, successRunner(encodeInt(5n)), repo, ws, 'counter', 'increment', [encodeInt(5n)], from(since, 1n));
+    await recordMutate(storage, successRunner(encodeInt(8n)), repo, ws, 'counter', 'increment', [encodeInt(3n)], from(since, 2n));
     assert.strictEqual((await recordHistory(storage, repo, ws, 'counter')).length, 3, 'genesis + two distinct commits');
     assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 8n);
   });
 
-  /** A runner for a retry that must be answered: it fails the test if a unit runs. */
-  const noRunner = runnerReturning(async () => { throw new Error('the retry ran the mutation again'); });
+  /** A runner for a Save sent again that must be answered: it fails the test if a unit runs. */
+  const noRunner = runnerReturning(async () => { throw new Error('the Save sent again ran the mutation again'); });
 
-  /** One keyed `increment`, by 1, committed. */
-  const keyed = async (key: string): Promise<MutationOutcome> => {
+  /** One Save of a page, an `increment` by 1, committed. */
+  const saved = async (...save: Parameters<typeof from>): Promise<MutationOutcome> => {
     const before = await workspaceGetDataset(storage, repo, ws, counterPath) as bigint;
-    const outcome = await recordMutate(storage, successRunner(encodeInt(before + 1n)), repo, ws, 'counter', 'increment',
-      [encodeInt(1n)], { actor: 'cli:test', idempotencyKey: key });
-    assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
+    const outcome = await recordMutate(storage, successRunner(encodeInt(before + 1n)), repo, ws, 'counter', 'increment', [encodeInt(1n)], from(...save));
+    assert.strictEqual(outcome.kind, 'committed');
     return outcome;
   };
+  /** The same Save, sent again. */
+  const again = (...save: Parameters<typeof from>): Promise<MutationOutcome> =>
+    recordMutate(storage, noRunner, repo, ws, 'counter', 'increment', [encodeInt(1n)], from(...save));
 
   /** The record's ref. */
   const counterRef = async (): Promise<{ hash: string; versions: Map<string, string> }> => {
@@ -545,11 +554,12 @@ describe('records', () => {
     return ref.value;
   };
 
-  it('a keyed request repeated after other writes is answered with its own commit and the state the record holds now, and runs nothing', async () => {
-    // A client whose answer was lost asks again under the same key, after
-    // other writes have landed: a keyed one, and one with no key.
-    const first = await keyed('k1');
-    const second = await keyed('k2');
+  it('a page\'s Save repeated after other writes is answered with the record\'s newest commit and the state it holds now, and runs nothing', async () => {
+    // A page whose answer was lost sends the Save again, after other writes
+    // have landed: one of its own, and one of no page.
+    const since = await heard();
+    const first = await saved(since, 1n);
+    await saved(since, 2n);
     const plain = await recordMutate(storage, successRunner(encodeInt(3n)), repo, ws, 'counter', 'increment', [encodeInt(1n)], { actor: 'cli:test' });
     assert.strictEqual(plain.kind, 'committed');
     const commits = (await recordHistory(storage, repo, ws, 'counter')).length;
@@ -559,107 +569,89 @@ describe('records', () => {
     assert.strictEqual(now, (plain as { stateHash: string }).stateHash);
     assert.notStrictEqual(now, (first as { stateHash: string }).stateHash);
 
-    const retry = await recordMutate(storage, noRunner, repo, ws, 'counter', 'increment', [encodeInt(1n)], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.deepStrictEqual(retry, { kind: 'committed', commitHash: (first as { commitHash: string }).commitHash, stateHash: now },
-      'the retry is answered with the first attempt\'s commit, and the state the record holds now');
-    assert.deepStrictEqual(await recordMutate(storage, noRunner, repo, ws, 'counter', 'increment', [encodeInt(1n)], { actor: 'cli:test', idempotencyKey: 'k2' }),
-      { kind: 'committed', commitHash: (second as { commitHash: string }).commitHash, stateHash: now },
-      'and so is the keyed write a write with no key followed');
+    // By the newest commit, whose state holds what the page saved
+    const newest = { kind: 'committed', commitHash: (plain as { commitHash: string }).commitHash, stateHash: now, heard: { begun: since.begun, count: 2n } };
+    assert.deepStrictEqual(await again(since, 1n), newest, 'the first is answered as in, at the state the record holds now');
+    assert.deepStrictEqual(await again(since, 2n), newest, 'and so is the one a write of no page followed');
     assert.strictEqual((await recordHistory(storage, repo, ws, 'counter')).length, commits, 'nothing was committed');
     assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 3n, 'nothing was applied twice');
   });
 
-  it('a record remembers its last sixteen keyed requests, and no more', async () => {
-    const outcomes: MutationOutcome[] = [];
-    for (let i = 1; i <= 17; i++) outcomes.push(await keyed(`k${i}`));
+  it(`a record remembers the last ${PAGES_REMEMBERED} pages that saved, and no more`, async () => {
+    const since = await heard();
+    for (let i = 1; i <= PAGES_REMEMBERED + 1; i++) await saved(since, 1n, `p${i}`);
+    const { hash: now, versions } = await counterRef();
+    assert.strictEqual(pagesOf(versions).pages.size, PAGES_REMEMBERED);
 
-    // The sixteen newest are each answered with their own commit, the oldest
-    // of them too
-    const now = (await counterRef()).hash;
-    for (const i of [17, 16, 9, 2]) {
-      assert.deepStrictEqual(
-        await recordMutate(storage, noRunner, repo, ws, 'counter', 'increment', [encodeInt(1n)], { actor: 'cli:test', idempotencyKey: `k${i}` }),
-        { kind: 'committed', commitHash: (outcomes[i - 1] as { commitHash: string }).commitHash, stateHash: now }, `k${i} is answered with its commit`);
+    // The Save of each of the newest is answered as in, the oldest of them too
+    const count = BigInt(PAGES_REMEMBERED) + 1n;
+    const at = { begun: since.begun, count };
+    for (const i of [PAGES_REMEMBERED + 1, PAGES_REMEMBERED, 9, 2]) {
+      assert.deepStrictEqual(await again(since, 1n, `p${i}`),
+        { kind: 'committed', commitHash: versions.get('.records.counter'), stateHash: now, heard: at }, `p${i}'s is answered as in`);
     }
-    assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 17n);
 
-    // The seventeenth is forgotten: asked again, it is a new request
-    const again = await recordMutate(storage, successRunner(encodeInt(18n)), repo, ws, 'counter', 'increment', [encodeInt(1n)], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.strictEqual(again.kind, 'committed');
-    assert.notStrictEqual((again as { commitHash: string }).commitHash, (outcomes[0] as { commitHash: string }).commitHash,
-      'a request the record has forgotten is applied');
-    assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 18n);
+    // The first page is forgotten: its Save sent again may be in, so it is not
+    // applied, and its page is told that this is not known
+    assert.deepStrictEqual(await again(since, 1n, 'p1'), { kind: 'unknown', heard: at });
+    assert.deepStrictEqual((await counterRef()).versions, versions, 'nothing was written');
+    assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), count);
   });
 
-  it('what a record remembers of its keyed requests is bounded, whatever the keys\' length', async () => {
-    const long = (i: number): string => `${i}:${'x'.repeat(4096)}`;
-    for (let i = 1; i <= 20; i++) await keyed(long(i));
-    const { versions } = await counterRef();
-    // The last key as it was given, as before; of those before it a digest
-    // each, with the commit that answers it
-    assert.strictEqual(versions.get('$idem'), long(20));
-    const remembered = versions.get('$idem.log');
-    assert.ok(remembered !== undefined, 'the requests before the last are remembered');
-    assert.ok(remembered.length <= 65 + 15 * 130, `fifteen digests and commits, not ${remembered.length} characters`);
-    assert.deepStrictEqual(
-      await recordMutate(storage, noRunner, repo, ws, 'counter', 'increment', [encodeInt(1n)], { actor: 'cli:test', idempotencyKey: long(5) }),
-      { kind: 'committed', commitHash: (await recordHistory(storage, repo, ws, 'counter'))[15]!.hash, stateHash: (await counterRef()).hash },
-      'a long key is answered as a short one is');
+  it('names each page by its last Save that is settled, and those that are not in: refused, or passed over', async () => {
+    const since = await heard();
+    const held = async () => pagesOf((await counterRef()).versions).pages.get('p');
+    await saved(since, 1n);
+    assert.deepStrictEqual(await held(), { first: 1n, last: 1n, count: 1n, missing: [] });
+
+    // Refused: it is written down before its page is told, and is no commit
+    const refusing = runnerReturning(async () => ({ state: 'failed', cached: false, exitCode: 1, error: 'reducer threw' }));
+    assert.deepStrictEqual(await recordMutate(storage, refusing, repo, ws, 'counter', 'increment', [encodeInt(1n)], from(since, 2n)),
+      { kind: 'failed', exitCode: 1, stderr: 'reducer threw', heard: { begun: since.begun, count: 2n } });
+    assert.deepStrictEqual(await held(), { first: 1n, last: 2n, count: 2n, missing: [{ first: 2n, last: 2n }] });
+
+    // A gap: what comes after a later one of its page is not taken
+    await saved(since, 5n);
+    assert.deepStrictEqual(await held(), { first: 1n, last: 5n, count: 3n, missing: [{ first: 2n, last: 4n }] });
+    for (const n of [2n, 3n, 4n]) assert.deepStrictEqual(await again(since, n), { kind: 'not_saved', heard: { begun: since.begun, count: 3n } }, `${n}`);
+
+    // Once the page has heard of them, nothing is kept of any
+    await saved(since, 6n, 'p', 6n);
+    assert.deepStrictEqual(await held(), { first: 6n, last: 6n, count: 4n, missing: [] });
+    assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 3n);
+    assert.strictEqual((await recordHistory(storage, repo, ws, 'counter')).length, 4, 'genesis + a commit for each that is in');
   });
 
-  it('names each remembered request by its key\'s digest and the commit that answers it, under the head it was written at', async () => {
-    const first = await keyed('k1');
-    const second = await keyed('k2');
-    const { versions } = await counterRef();
-    assert.strictEqual(versions.get('$idem'), 'k2');
-    assert.strictEqual(versions.get('$idem.commit'), (second as { commitHash: string }).commitHash);
-    assert.strictEqual(versions.get('$idem.log'),
-      `${(second as { commitHash: string }).commitHash};${sha256Hex(new TextEncoder().encode('k1'))}=${(first as { commitHash: string }).commitHash}`);
-  });
-
-  it('a compaction answers every request the record remembers, whose commits it cuts from the chain', async () => {
-    await keyed('k1');
-    await keyed('k2');
+  it('a compaction answers every Save the record remembers, whose commits it cuts from the chain', async () => {
+    const since = await heard();
+    await saved(since, 1n);
+    await saved(since, 2n);
     const compacted = await recordCompact(storage, repo, ws, 'counter', { actor: 'cli:test' });
     assert.strictEqual(compacted.kind, 'committed');
-    // The chain the keyed commits were in is swept
+    // The chain the Saves' commits were in is swept
     assert.ok((await repoGc(storage, repo, { minAge: 0 })).deletedObjects > 0);
-    for (const key of ['k1', 'k2']) {
-      assert.deepStrictEqual(
-        await recordMutate(storage, noRunner, repo, ws, 'counter', 'increment', [encodeInt(1n)], { actor: 'cli:test', idempotencyKey: key }),
-        compacted, `the compaction, whose state holds ${key}'s write, answers it`);
+    for (const n of [1n, 2n]) {
+      assert.deepStrictEqual(await again(since, n), { ...compacted, heard: { begun: since.begun, count: 2n } },
+        `the compaction, whose state holds Save ${n}, answers it`);
     }
     assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 2n);
   });
 
-  it('forgets what a release that keeps no such memory carried over a commit of its own', async () => {
-    // A release from before a record remembered more than its last request
-    // carries every reserved slot it does not know, as it stands. Where its
-    // own commit cut the remembered commits from the chain — a compaction —
-    // or dropped the writes they made — a reset — what it carried names
-    // commits that answer nothing: it is told by the head it was written at.
-    await keyed('k1');
-    await keyed('k2');
-    const before = await counterRef();
-    const elsewhere = await storage.objects.write(repo, encodeBeast2For(RecordCommitType)({
-      parent: none, state: before.hash, mutation: '$compact', args: none, actor: 'an earlier release', at: new Date(), delta: none,
+  it('a record from before pages were remembered begins them at a page\'s first Save, which drops what an earlier release kept of keys', async () => {
+    // A release from before kept the keys of a record's last requests, in
+    // slots of its own. Nothing asks for a request by its key any more.
+    const { hash, versions } = await counterRef();
+    const head = versions.get('.records.counter')!;
+    await storage.datasets.write(repo, ws, 'records/counter', variant('value', {
+      hash, versions: new Map([['.records.counter', head], ['$idem', 'k2'], ['$idem.commit', head], ['$idem.log', `${head};${'a'.repeat(64)}=${head}`]]),
     }));
-    const versions = new Map(before.versions);
-    versions.set('.records.counter', elsewhere);
-    versions.set('$idem.commit', elsewhere);
-    await storage.datasets.write(repo, ws, 'records/counter', variant('value', { hash: before.hash, versions }));
+    const since = await heard();
+    assert.deepStrictEqual(since, { begun: '', count: 0n }, 'it says of no page that it saved');
 
-    // The last key is answered as that release answers it; the one before is
-    // a new request
-    assert.deepStrictEqual(
-      await recordMutate(storage, noRunner, repo, ws, 'counter', 'increment', [encodeInt(1n)], { actor: 'cli:test', idempotencyKey: 'k2' }),
-      { kind: 'committed', commitHash: elsewhere, stateHash: before.hash });
-    const again = await recordMutate(storage, successRunner(encodeInt(3n)), repo, ws, 'counter', 'increment', [encodeInt(1n)], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.strictEqual(again.kind, 'committed');
-    assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 3n, 'applied: the record no longer remembers it');
-    // And the commit that follows keeps none of what was carried
-    assert.strictEqual((await counterRef()).versions.get('$idem.log'),
-      `${(again as { commitHash: string }).commitHash};${sha256Hex(new TextEncoder().encode('k2'))}=${elsewhere}`);
+    const first = await saved(since, 1n);
+    assert.deepStrictEqual(new Set((await counterRef()).versions.keys()), new Set(['.records.counter', '$pages']));
+    assert.deepStrictEqual(await again(since, 1n), first);
+    assert.strictEqual(await workspaceGetDataset(storage, repo, ws, counterPath), 1n);
   });
 
   // ---- OPS-1: wall-clock budget (issue #69) ----
@@ -1014,24 +1006,21 @@ describe('records', () => {
       variant('value', { hash: ref.value.hash, versions }));
 
     const mutated = await recordMutate(storage, successRunner(encodeInt(3n)), repo, ws, 'counter', 'increment',
-      [encodeInt(3n)], { actor: 'cli:test', idempotencyKey: 'k1' });
+      [encodeInt(3n)], from(await heard(), 1n));
     assert.strictEqual(mutated.kind, 'committed');
     const afterMutate = await storage.datasets.read(repo, ws, 'records/counter');
     assert.ok(afterMutate && afterMutate.type === 'value');
     assert.strictEqual(afterMutate.value.versions.get('$frontier'), 'frontier-hash');
-    assert.strictEqual(afterMutate.value.versions.get('$idem'), 'k1', 'the writer that owns $idem still writes it');
-    assert.strictEqual(afterMutate.value.versions.get('$idem.commit'), (mutated as { commitHash: string }).commitHash,
-      'and names the commit the key answers');
+    assert.deepStrictEqual(pagesOf(afterMutate.value.versions).pages.get('p'), { first: 1n, last: 1n, count: 1n, missing: [] },
+      'the writer that owns $pages still writes it');
 
     const compacted = await recordCompact(storage, repo, ws, 'counter', { actor: 'cli:test' });
     assert.strictEqual(compacted.kind, 'committed');
     const afterCompact = await storage.datasets.read(repo, ws, 'records/counter');
     assert.ok(afterCompact && afterCompact.type === 'value');
     assert.strictEqual(afterCompact.value.versions.get('$frontier'), 'frontier-hash');
-    assert.strictEqual(afterCompact.value.versions.get('$idem'), 'k1',
-      'a compaction cuts the keyed commit out of the chain, but its state holds the keyed write');
-    assert.strictEqual(afterCompact.value.versions.get('$idem.commit'), (compacted as { commitHash: string }).commitHash,
-      'so the compaction answers the key, and a retry is not applied again');
+    assert.strictEqual(afterCompact.value.versions.get('$pages'), afterMutate.value.versions.get('$pages'),
+      'a compaction cuts the Save\'s commit out of the chain, but its state holds the Save, so it is not applied again');
   });
 
   it('history pages with a from cursor and ends gracefully on an unknown cursor', async () => {
@@ -1503,11 +1492,11 @@ describe('record indexes', () => {
     // Both reindexes build their version vector fresh, as every commit path
     // does, so a `$` slot either one fails to carry is erased — and the
     // writer that set it reads the record afterwards as one that never had it.
-    // The key's slot, since a deploy reads `$schema` for itself.
+    // No writer's slot here, since a deploy reads `$schema` for itself.
     const ref = await storage.datasets.read(repo, ws, 'records/plans');
     assert.ok(ref && ref.type === 'value');
     const versions = new Map(ref.value.versions);
-    versions.set('$idem', 'k1');
+    versions.set('$frontier', 'frontier-hash');
     await storage.datasets.write(repo, ws, 'records/plans',
       variant('value', { hash: ref.value.hash, versions }));
 
@@ -1515,8 +1504,7 @@ describe('record indexes', () => {
     assert.strictEqual(rebuilt.kind, 'committed', JSON.stringify(rebuilt));
     const afterReindex = await storage.datasets.read(repo, ws, 'records/plans');
     assert.ok(afterReindex && afterReindex.type === 'value');
-    assert.strictEqual(afterReindex.value.versions.get('$idem'), 'k1',
-      'a reindex changes no row a retry could apply twice, so the key still answers');
+    assert.strictEqual(afterReindex.value.versions.get('$frontier'), 'frontier-hash');
 
     // A changed declaration: the deploy reindexes the record itself.
     const plans = e3.record('plans', PlansType, {
@@ -1535,47 +1523,32 @@ describe('record indexes', () => {
     assert.strictEqual(head!.commit.actor, 'system:deploy', 'the deploy wrote the last commit');
     const afterDeploy = await storage.datasets.read(repo, ws, 'records/plans');
     assert.ok(afterDeploy && afterDeploy.type === 'value');
-    assert.strictEqual(afterDeploy.value.versions.get('$idem'), 'k1');
+    assert.strictEqual(afterDeploy.value.versions.get('$frontier'), 'frontier-hash');
   });
 
-  it('a keyed retry after a reindex returns the commit it answers, and applies nothing twice', async () => {
-    // A client whose response was lost retries with the same key. A reindex
-    // committed in between changed no row, so the key still answers: the
-    // retry gets the first attempt's commit, with the state the record holds
-    // — which a reindex of an unchanged record leaves as it was, hash for
-    // hash — and nothing runs.
-    const first = await recordMutate(storage, realRunner, repo, ws, 'plans', 'seed', [], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.strictEqual(first.kind, 'committed', JSON.stringify(first));
-    assert.strictEqual((await recordReindex(storage, realRunner, repo, ws, 'plans', { actor: 'cli:test' })).kind, 'committed');
-    const commits = (await recordHistory(storage, repo, ws, 'plans')).length;
-
+  it('a reindex carries every page the record remembers, by hand or by a deploy: a Save sent again is answered by it, and applies nothing twice', async () => {
+    // Two pages that saved, and a reindex of each kind: neither changes a row,
+    // so both Saves are in still. Each is answered with the reindex's commit
+    // and the state the record holds, and nothing runs.
+    const { heard: since } = await recordAsked(storage, repo, ws, 'plans', [], false);
+    const from = (page: string): RecordMutateOptions => ({ actor: 'cli:test', from: { page, first: 1n, last: 1n, since, mayBeCut: false } });
+    const first = await recordMutate(storage, realRunner, repo, ws, 'plans', 'seed', [], from('p'));
+    assert.strictEqual(first.kind, 'committed');
+    const second = await recordMutate(storage, realRunner, repo, ws, 'plans', 'retitle', [encodeBeast2For(StringType)('p-1')], from('q'));
+    assert.strictEqual(second.kind, 'committed');
     const noRunner = {
-      execute: () => { throw new Error('the retry ran the mutation again'); },
-    } as unknown as TaskRunner;
-    const retry = await recordMutate(storage, noRunner, repo, ws, 'plans', 'seed', [], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.deepStrictEqual(retry, first, 'the retry answers with the first attempt\'s commit, and the state the record holds');
-    assert.strictEqual((await recordHistory(storage, repo, ws, 'plans')).length, commits, 'nothing was committed');
-  });
-
-  it('a reindex carries every request the record remembers, by hand or by a deploy, each still answered with its own commit', async () => {
-    // Two keyed writes, so the first is remembered beside the last, then a
-    // reindex of each kind: neither changes a row, so both keys still answer.
-    const first = await recordMutate(storage, realRunner, repo, ws, 'plans', 'seed', [], { actor: 'cli:test', idempotencyKey: 'k1' });
-    assert.strictEqual(first.kind, 'committed', JSON.stringify(first));
-    const second = await recordMutate(storage, realRunner, repo, ws, 'plans', 'retitle', [encodeBeast2For(StringType)('p-1')], { actor: 'cli:test', idempotencyKey: 'k2' });
-    assert.strictEqual(second.kind, 'committed', JSON.stringify(second));
-    const noRunner = {
-      execute: () => { throw new Error('the retry ran the mutation again'); },
+      execute: () => { throw new Error('the Save sent again ran the mutation again'); },
     } as unknown as TaskRunner;
     const answered = async (after: string): Promise<void> => {
       const ref = await storage.datasets.read(repo, ws, 'records/plans');
       assert.ok(ref && ref.type === 'value');
-      assert.deepStrictEqual(await recordMutate(storage, noRunner, repo, ws, 'plans', 'seed', [], { actor: 'cli:test', idempotencyKey: 'k1' }),
-        { kind: 'committed', commitHash: (first as { commitHash: string }).commitHash, stateHash: ref.value.hash },
-        `after ${after}, the first request is answered with its commit and the state the record holds`);
-      assert.deepStrictEqual(await recordMutate(storage, noRunner, repo, ws, 'plans', 'retitle', [encodeBeast2For(StringType)('p-1')], { actor: 'cli:test', idempotencyKey: 'k2' }),
-        { kind: 'committed', commitHash: (second as { commitHash: string }).commitHash, stateHash: ref.value.hash },
-        `after ${after}, so is the last`);
+      const newest = {
+        kind: 'committed', commitHash: ref.value.versions.get('.records.plans'), stateHash: ref.value.hash, heard: { begun: since.begun, count: 2n },
+      };
+      assert.deepStrictEqual(await recordMutate(storage, noRunner, repo, ws, 'plans', 'seed', [], from('p')), newest, `after ${after}, the first page's`);
+      assert.deepStrictEqual(await recordMutate(storage, noRunner, repo, ws, 'plans', 'retitle', [encodeBeast2For(StringType)('p-1')], from('q')), newest,
+        `after ${after}, the last page's`);
+      assert.deepStrictEqual(await storage.datasets.read(repo, ws, 'records/plans'), ref, 'nothing was written');
     };
 
     assert.strictEqual((await recordReindex(storage, realRunner, repo, ws, 'plans', { actor: 'cli:test' })).kind, 'committed');

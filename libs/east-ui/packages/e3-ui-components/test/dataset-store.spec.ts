@@ -1572,6 +1572,35 @@ describe("ReactiveDatasetCache — watchHash", () => {
         assert.deepEqual([cache.hashReadSince(ws(), policyPath, later), heard], [true, [first, await hashOf(policy)]]);
     });
 
+    test("throws the host's own no to a workspace's poll, in its words, at whoever asks whether one has read since a mark, where none has and until a poll gets through, and tells the readers of the paths polled as it comes and as it goes; a lost connection and a server that failed are none", async () => {
+        const { cache, clock } = newCache();
+        cache.setRefetchInterval(ws(), policyPath, 1000);
+        cache.watchHash(ws(), schedulePath, () => {});
+        await h.settle(); clock.tickAll(); await h.settle();
+        const told = [0, 0];
+        for (const [i, watched] of [policyPath, schedulePath].entries()) cache.subscribe(datasetCacheKey(ws(), watched), () => { told[i]!++; });
+        /** What is answered of the content held and of the hash followed, or thrown. */
+        const since = (mark: number): (boolean | string)[] =>
+            [() => cache.confirmedSince(ws(), policyPath, mark), () => cache.hashReadSince(ws(), schedulePath, mark)]
+                .map((read) => { try { return read(); } catch (error) { return (error as Error).message; } });
+        /** One poll, and what is answered since it was asked for. */
+        const poll = async (fault?: Parameters<typeof h.e3.fail>[1]): Promise<(boolean | string)[]> => {
+            const mended = fault === undefined ? () => {} : h.e3.fail(isStatus, fault), mark = cache.pollMark(ws());
+            clock.tickAll();
+            await h.settle();
+            mended();
+            return since(mark);
+        };
+        const no = "You do not have access to this repository", noAccess = { status: 403, type: "forbidden", message: no };
+        assert.deepEqual([await poll("network"), await poll(FAILED), told], [[false, false], [false, false], [0, 0]]);
+        assert.deepEqual([await poll(noAccess), told], [[no, no], [1, 1]]);
+        // What was read before it stands
+        assert.deepEqual(since(0), [true, true]);
+        // Said again, and then a poll that is lost: the host's last word stands, and nobody is told it twice
+        assert.deepEqual([await poll(noAccess), await poll("network"), told], [[no, no], [no, no], [1, 1]]);
+        assert.deepEqual([await poll(), told], [[true, true], [2, 2]]);
+    });
+
     test("a watcher that says it holds another hash is told the dataset's by the next poll started since — though that is the hash the watch last told it — and nothing by a poll in flight as it says so", async () => {
         // A page's Save is answered with the state it committed, and its source is put there. The dataset is by then
         // back at the state before — another session's write — whose hash is the one the watch last told. Compared with

@@ -129,6 +129,55 @@ test("an incomplete draft counts as an issue the bar goes to; the status is word
     expect(ui.getByRole("status").textContent).toBe("⟦Saving…");
 });
 
+test("a refusal of the changes as a whole flags nothing, so the bar counts no issue to go to, and says to look below, where the banner has the source's words; one that names an entry is an issue to go to, and a host that lists the issues itself counts both", async () => {
+    for (const [entry, lists, counted] of [["", false, false], ["a", false, true], ["", true, true]] as const) {
+        const session = new EditSession<string>({
+            sourceId: "runs", entryType: Run, draftType: Draft, idField: "id",
+            apply: () => variant("rejected", [{ entry, row: none, field: none, message: "A day holds ten hours" }]), patch: undefined, refresh: undefined,
+        });
+        session.observeBase(variant("snapshot", [{ id: "a", end: 1n }]));
+        session.record([{ id: "a", before: version(1n), after: version(14n) }], "typed", "Edit a");
+        await act(async () => { await session.apply(); });
+        const ui = render(<ChakraProvider value={system}>
+            <HistoryBar session={session} words={WORDS} editing={false} onAction={() => undefined} onIssue={() => undefined} {...(lists && { onOpenIssues: () => undefined })} />
+        </ChakraProvider>);
+        const at = JSON.stringify([entry, lists]);
+        expect(ui.queryByRole("button", { name: "⟦1 issue" }) !== null, at).toBe(counted);
+        expect(ui.getByRole("status").textContent, at).toBe("⟦Not saved — see why below, change it, then save again");
+        expect((ui.getByRole("button", { name: "⟦Save" }) as HTMLButtonElement).disabled, at).toBe(true);
+        cleanup();
+    }
+});
+
+test("somebody else changes what a refused Save changes: while that conflict waits the bar leaves the refusal's words out, since why is said below no more, and Save waits for the choice; chosen, it can be saved — in both forms", async () => {
+    for (const phone of [false, true]) {
+        const session = new EditSession<string>({
+            sourceId: "runs", entryType: Run, draftType: Draft, idField: "id",
+            apply: () => variant("rejected", [{ entry: "a", row: none, field: none, message: "A day holds ten hours" }]), patch: undefined, refresh: undefined,
+        });
+        session.observeBase(variant("snapshot", [{ id: "a", end: 1n }]));
+        session.record([{ id: "a", before: version(1n), after: version(14n) }], "typed", "Edit a");
+        await act(async () => { await session.apply(); });
+        const bar = () => <ChakraProvider value={system}>
+            <HistoryBar session={session} words={WORDS} editing={false} onAction={() => undefined} onIssue={() => undefined} phone={phone} />
+        </ChakraProvider>;
+        const ui = render(bar());
+        /** Whether the bar says the refusal's words, and Save's two ways of being off. */
+        const looks = () => {
+            const save = ui.getByRole("button", { name: "⟦Save" }) as HTMLButtonElement;
+            return [session.unsettled, ui.container.textContent!.includes("see why below"), save.disabled, save.getAttribute("aria-disabled")];
+        };
+        expect(looks(), `refused, phone ${phone}`).toEqual([0, true, true, null]);
+        act(() => { session.observeBase(variant("snapshot", [{ id: "a", end: 7n }])); });
+        ui.rerender(bar());
+        expect([session.status, ...looks()], `a conflict waits, phone ${phone}`).toEqual(["rejected", 1, false, false, "true"]);
+        act(() => { session.settleAll("draft"); });
+        ui.rerender(bar());
+        expect(looks(), `chosen, phone ${phone}`).toEqual([0, false, false, null]);
+        cleanup();
+    }
+});
+
 test("a Save out, and its saved state read back, shows on Save until the page holds it (#1573): busy, the live dot in its tick's place; a read back that failed, or stalled, is Retry refresh's — in both forms", () => {
     vi.useFakeTimers();
     for (const phone of [false, true]) {
@@ -231,7 +280,7 @@ test("an open editor turns Save on, to commit it and save — never while a Save
     const undo = () => ui.getByRole("button", { name: "⟦Undo" }) as HTMLButtonElement;
     // Nothing drafted, an editor open: Save and Undo are on, each committing it first.
     expect([save().disabled, undo().disabled]).toEqual([false, false]);
-    let saved!: Promise<void>;
+    let saved!: Promise<boolean>;
     await act(async () => {
         session.record([{ id: "a", before: version(1n), after: version(4n) }], "resize", "Resize a");
         saved = session.apply();

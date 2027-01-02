@@ -258,6 +258,7 @@ export { recordLoadPlanLine, type RecordLoadPlan } from './record-deploy.js';
 // Record mutations and history (the write half of the CQRS pair)
 export {
   recordMutate,
+  MUTATION_BUDGET_HEADROOM_MS,
   MAX_RECORD_ACTOR_BYTES,
   recordHistory,
   recordCommitArgs,
@@ -278,7 +279,7 @@ export {
   encodeMutationArgs,
   decodeMutationArgs,
   withSharedWorkspaceLock,
-  RECORD_KEYS_REMEMBERED,
+  recordAsked,
   type RecordRef,
   type RecordDraftLaid,
   type RecordSystemCommitOptions,
@@ -786,3 +787,7 @@ export {
 
 // Transfer backend
 export * from './transfer/index.js';
+
+// A dataset's ref as a host puts it back from a backup: a record's is begun
+// anew, so that no Save on its way from before is taken
+export { refBegunHere, type Asked, type Heard } from './record-pages.js';

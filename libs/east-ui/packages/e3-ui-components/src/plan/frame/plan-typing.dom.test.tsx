@@ -39,7 +39,8 @@ import { editingMessages } from "@elaraai/east-ui-components";
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Plan, Record } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/fixtures/plan/plan-nested";
-import { MutationCallRequestType, type TreePath } from "@elaraai/e3-types";
+import type { TreePath } from "@elaraai/e3-types";
+import { savesOf } from "../../e3-web.test-utils.js";
 import { instantKey, timeInstant } from "../instant.js";
 import { rowKeyOf } from "../model.js";
 import { planMessages } from "../messages.js";
@@ -245,7 +246,7 @@ describe("a number typed into a table cell (#1438)", () => {
         expect(commits).toHaveLength(1);
         // The patch names ledger 101 alone, and in it the top measure the leaf is under: a node of a recursive tree is a
         // whole value to East's patches.
-        const patch = decodeBeast2For(PatchType(DictType(StringType, ex.Ledger)))(decodeBeast2For(MutationCallRequestType)(commits[0]!.body!).args[0]!);
+        const patch = decodeBeast2For(PatchType(DictType(StringType, ex.Ledger)))(savesOf(commits[0]!)[0]!.args[0]!);
         expect(patch.type).toBe("patch");
         if (patch.type !== "patch") return;
         expect([...patch.value.keys()]).toEqual(["L-101"]);

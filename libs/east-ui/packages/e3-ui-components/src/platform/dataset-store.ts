@@ -61,10 +61,12 @@ import {
     datasetListAt,
     workspaceStatusSince,
     pollRequestOptions,
+    notSent,
     ApiError,
     type DatasetStatusInfo,
     type RequestOptions,
 } from "@elaraai/e3-api-client";
+import { linesAway, linesHear } from "./record-lines.js";
 import type { TreePath, DatasetStatus as PlatformDatasetStatus } from "@elaraai/e3-types";
 
 /**
@@ -204,11 +206,14 @@ export function createDefaultDatasetApi(
             return datasetListAt(apiUrl, repo, workspace, path, getOptions());
         },
         async workspaceStatus(workspace, paths, etag) {
-            // A poll: its next poll is its retry, so it makes one attempt.
-            const answer = await workspaceStatusSince(
-                apiUrl, repo, workspace, etag ?? null, pollRequestOptions(getOptions()), paths === undefined ? {} : { paths },
-            );
-            return answer === null ? null : { datasets: answer.status.datasets, etag: answer.etag };
+            // A poll: its next poll is its retry, so it makes one attempt. The page's Saves hear from it where their records are.
+            try {
+                const answer = await workspaceStatusSince(
+                    apiUrl, repo, workspace, etag ?? null, pollRequestOptions(getOptions()), paths === undefined ? {} : { paths },
+                );
+                linesHear(apiUrl, repo, workspace, paths, answer?.status.records);
+                return answer === null ? null : { datasets: answer.status.datasets, etag: answer.etag };
+            } catch (error) { linesAway(apiUrl, repo, workspace); throw error; }
         },
     };
 }
@@ -397,6 +402,10 @@ export interface ReactiveDatasetCacheInterface {
      * @param path - The dataset's path, one whose content the cache polls
      * @param mark - A mark {@link pollMark} gave
      * @returns Whether one has
+     * @throws While none has, the host's own no to the workspace's polls, in its
+     *   words — to somebody who may not open it any more, say — from then until
+     *   a poll gets through. A lost connection, or a server that failed, is none.
+     *   The readers of the paths polled are told as it comes and as it goes
      */
     confirmedSince(workspace: string, path: TreePath, mark: number): boolean;
     /**
@@ -426,6 +435,7 @@ export interface ReactiveDatasetCacheInterface {
      * @param path - The dataset's path
      * @param mark - A mark {@link pollMark} gave
      * @returns Whether one has
+     * @throws The host's own no, as {@link confirmedSince} does
      */
     hashReadSince(workspace: string, path: TreePath, mark: number): boolean;
     /**
@@ -592,6 +602,8 @@ export class ReactiveDatasetCache implements ReactiveDatasetCacheInterface {
     private hashReadAt: Map<string, number> = new Map();
     /** Who waits to hear a watched key's hash read by a poll started since a mark ({@link ReactiveDatasetCache.hashRead}). */
     private hashReadWaits: Map<string, { readonly mark: number; readonly settle: () => void }[]> = new Map();
+    /** The host's no to each workspace's polls, while it stands: what its readers are thrown ({@link ReactiveDatasetCache.confirmedSince}). */
+    private refusals: Map<string, string> = new Map();
 
     // Hash-only watches, by workspace and path: each callback with the hash it
     // holds — the last it was told, or the one its watcher last said it holds
@@ -1075,7 +1087,7 @@ export class ReactiveDatasetCache implements ReactiveDatasetCacheInterface {
     }
 
     confirmedSince(workspace: string, path: TreePath, mark: number): boolean {
-        return (this.confirmedAt.get(datasetCacheKey(workspace, path)) ?? 0) > mark;
+        return this.readSince(this.confirmedAt, workspace, path, mark);
     }
 
     confirmed(workspace: string, path: TreePath, mark: number): Promise<void> | undefined {
@@ -1102,7 +1114,7 @@ export class ReactiveDatasetCache implements ReactiveDatasetCacheInterface {
     }
 
     hashReadSince(workspace: string, path: TreePath, mark: number): boolean {
-        return (this.hashReadAt.get(datasetCacheKey(workspace, path)) ?? 0) > mark;
+        return this.readSince(this.hashReadAt, workspace, path, mark);
     }
 
     hashRead(workspace: string, path: TreePath, mark: number): Promise<void> | undefined {
@@ -1126,6 +1138,22 @@ export class ReactiveDatasetCache implements ReactiveDatasetCacheInterface {
     private readHash(key: string, poll: number): void {
         this.hashReadAt.set(key, poll);
         ReactiveDatasetCache.settleWaits(this.hashReadWaits, key, poll);
+    }
+
+    /** Whether the last poll that `reads` holds of a dataset started since a mark; where it didn't, the host's no is thrown while it stands. */
+    private readSince(reads: ReadonlyMap<string, number>, workspace: string, path: TreePath, mark: number): boolean {
+        if ((reads.get(datasetCacheKey(workspace, path)) ?? 0) > mark) return true;
+        const no = this.refusals.get(workspace);
+        if (no !== undefined) throw new Error(no);
+        return false;
+    }
+
+    /** Keeps the host's no to a workspace's poll, or, given none, forgets it; the readers of each path polled are told of a change. */
+    private heard(workspace: string, no: string | undefined, polled: Iterable<string>): void {
+        if (no === this.refusals.get(workspace)) return;
+        if (no === undefined) this.refusals.delete(workspace);
+        else this.refusals.set(workspace, no);
+        this.batch(() => { for (const pathStr of polled) this.notifyChange(pathStr ? `${workspace}.${pathStr}` : workspace); });
     }
 
     /** Tells those waiting on a key for a poll started since their mark, and keeps the rest. */
@@ -1189,9 +1217,12 @@ export class ReactiveDatasetCache implements ReactiveDatasetCacheInterface {
         } catch (error) {
             console.error(`Failed to poll workspace status for ${workspace}:`, error);
             this.backOff(workspace);
+            const end = notSent(error instanceof Error ? error : new Error(String(error)));
+            if (end.type === "invalid") this.heard(workspace, end.value.message, watched);
             return;
         }
         if (this.destroyed) return;
+        this.heard(workspace, undefined, watched);
         if (status === null) {
             // The status the last full answer gave is current: nothing it
             // shows changed, and what the cache holds of each path it
@@ -1517,6 +1548,7 @@ export class ReactiveDatasetCache implements ReactiveDatasetCacheInterface {
         this.confirmWaits.clear();
         this.hashReadAt.clear();
         this.hashReadWaits.clear();
+        this.refusals.clear();
         this.hashWatches.clear();
         this.keySubscribers.clear();
         this.globalSubscribers.clear();

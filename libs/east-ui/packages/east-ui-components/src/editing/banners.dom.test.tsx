@@ -88,13 +88,13 @@ test("a Save's conflict names each issue's place, the first three of them and a 
 });
 
 test("a refusal gives its reasons; an issue about the source as a whole names no place", async () => {
-    const session = drafted({ apply: () => variant("rejected", [issue("", "The write ran out of time after 30000 ms and wrote nothing")]) });
+    const session = drafted({ apply: () => variant("rejected", [issue("", "The write failed: a run may be ten hours at most")]) });
     await act(() => session.apply());
     const { container } = mount(session);
     expect(kinds(container)).toEqual(["rejected"]);
     expect(banner(container, "rejected")!.textContent).toContain(editingMessages.bannerRejected());
     expect([...banner(container, "rejected")!.querySelectorAll("li")].map((li) => li.textContent))
-        .toEqual(["The write ran out of time after 30000 ms and wrote nothing"]);
+        .toEqual(["The write failed: a run may be ten hours at most"]);
 });
 
 test("a Save that could not be prepared says why, and its Retry sends it again: the session's own reason in the collection's words, a host's as it wrote it", () => {
@@ -126,6 +126,67 @@ test("a write with no answer says so with its error, and its Retry sends the sam
     expect(banner(container, "unknown")!.textContent).toContain("The write got no answer");
     fireEvent.click(banner(container, "unknown")!.querySelector("[data-banner-action]")!);
     expect(actions).toEqual(["apply"]);
+});
+
+test("a Save that is not in says why, in words of its own or in its source's, and to press Save wherever no automatic Save sends it again: none is on, or it waits for its person after such a reason", async () => {
+    const reasons = {
+        no_connection: ["No connection.", true], no_reason: ["", true], signed_out: ["You are signed out.", true],
+        others_first: ["Others saved first at every try.", false], page_left: ["The page was left before this was sent.", false],
+        server_failed: ["The server could not save this.", false],
+    } as const;
+    const ends = [
+        ...(Object.keys(reasons) as (keyof typeof reasons)[]).map((why) => [variant(why, null), ...reasons[why]] as const),
+        // A source's words, closed as a sentence whether or not they are one
+        ...["You do not have access to this", "You do not have access to this."].map((words) => [variant("other", words), "You do not have access to this.", false] as const),
+    ];
+    for (const [why, reason, again] of ends) {
+        const session = drafted({ apply: () => variant("not_saved", why) });
+        await act(() => session.apply());
+        const { container, unmount } = mount(session);
+        const title = () => banner(container, "notSaved")!.querySelector("[data-banner-title]")!.textContent;
+        const press = `${reason} Your changes are still here: press Save.`.trim();
+        expect([kinds(container), title()], why.type).toEqual([["notSaved"], press]);
+        expect(session.canApply, why.type).toBe(true);
+        // Autosave turned on, and off again
+        act(() => session.autosaves(true));
+        expect(title(), why.type).toBe(again ? `${reason} Your changes are still here.`.trim() : press);
+        act(() => session.autosaves(false));
+        expect(title(), why.type).toBe(press);
+        unmount();
+    }
+});
+
+test("a change has one banner: where somebody has changed its row since a Save that is refused, not in, or not known, its conflict stands; chosen, a Save not known is said again, and one still out is said beside it", async () => {
+    // Another's change of the same field, read since the Save's answer
+    const theirs = variant("snapshot", [{ ...a, end: 9n }]);
+    const met = async (apply: EditSessionBinding<string>["apply"]) => {
+        const session = drafted({ apply });
+        await act(() => session.apply());
+        act(() => { session.reconcile(theirs, () => undefined); session.observeBase(theirs); });
+        return { session, container: mount(session).container };
+    };
+    const unknown = await met(() => variant("unknown", null));
+    expect(kinds(unknown.container)).toEqual(["conflicts"]);
+    act(() => { unknown.session.settleAll("draft"); });
+    expect(kinds(unknown.container)).toEqual(["unknown"]);
+    // Theirs taken instead, nothing is left to save, and nothing to say; that taken back, the conflict waits again
+    act(() => { unknown.session.undo(); unknown.session.settleAll("source"); });
+    expect(kinds(unknown.container)).toEqual([]);
+    act(() => { unknown.session.undo(); });
+    expect(kinds(unknown.container)).toEqual(["conflicts"]);
+    for (const answer of [variant("not_saved", variant("others_first", null)), variant("rejected", [issue("a", "At most 1")])]) {
+        const notIn = await met(() => answer);
+        expect(kinds(notIn.container), answer.type).toEqual(["conflicts"]);
+        act(() => { notIn.session.settleAll("draft"); });
+        expect(kinds(notIn.container), answer.type).toEqual([]);
+    }
+    // Chosen, sent with no answer, and the choice undone: the request is out still, and its Retry asks again
+    const out = drafted({ apply: () => { throw new Error("The write got no answer"); } });
+    out.observeBase(theirs);
+    out.settleAll("draft");
+    await act(() => out.apply());
+    out.undo();
+    expect(kinds(mount(out).container)).toEqual(["conflicts", "unknown"]);
 });
 
 test("a Save whose result could not be read back says why, and its Retry reads it again", async () => {

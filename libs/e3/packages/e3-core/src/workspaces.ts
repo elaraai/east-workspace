@@ -55,6 +55,7 @@ import {
 import type { BatchResult, StorageBackend, LockHandle } from './storage/interfaces.js';
 import type { TaskRunner } from './execution/interfaces.js';
 import { buildDeployIndexes, commitDeployIndexes, commitDeployRecords, recordLeafType } from './records.js';
+import { refBegunHere } from './record-pages.js';
 import {
   planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment, type RecordLoadPlan,
 } from './record-deploy.js';
@@ -520,7 +521,7 @@ export async function workspaceCopy(
         cursor = batch.cursor;
       }
     }
-    await eachAtMost([...refs], OBJECT_CONCURRENCY, ([path, ref]) => storage.datasets.write(repo, to, path, ref));
+    await eachAtMost([...refs], OBJECT_CONCURRENCY, ([path, ref]) => storage.datasets.write(repo, to, path, refBegunHere(path, ref)));
     // The record last, as a deploy writes it: a copy cut short leaves no
     // workspace that reads as whole. There is none of the name by now, unless
     // another writer has made one.

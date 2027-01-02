@@ -71,6 +71,7 @@ import type { EditIssue, EditSession } from "./session.js";
 import { autosaveChoiceOf, type AutosaveKept } from "./autosave-choice.js";
 import { changeCount } from "./change-count.js";
 import { ConflictsControl, type ConflictPlaceOf, type ConflictsSquare } from "./conflicts.js";
+import { useLate } from "./late.js";
 import type { EditingWords } from "./messages.js";
 import { useAutosave, type AutosaveChoice } from "./use-autosave.js";
 import { SliceEditPopover } from "../slice/edit/index.js";
@@ -79,32 +80,6 @@ import { layerOpen } from "../layout/builder-frame/view-escape.js";
 
 /** A history bar action. */
 export type HistoryAction = "undo" | "redo" | "discard" | "apply" | "refresh";
-
-/**
- * How long a read back may not move — nothing read back, and no error — before
- * Retry refresh takes the busy Save's place, to ask again (#1573): a source can
- * go on answering the revision before the Save.
- */
-const READ_BACK_STALLED_MS = 10_000;
-
-/**
- * Whether a read back has not moved for {@link READ_BACK_STALLED_MS}: its
- * session's change counter has stood since the read back began waiting, or
- * last moved.
- *
- * @param waiting - Whether a read back waits
- * @param moved - The session's change counter
- * @returns Whether it has stalled
- */
-function useStalled(waiting: boolean, moved: number): boolean {
-    const [stalledAt, setStalledAt] = useState<number | undefined>(undefined);
-    useEffect(() => {
-        if (!waiting) return;
-        const timer = setTimeout(() => setStalledAt(moved), READ_BACK_STALLED_MS);
-        return () => clearTimeout(timer);
-    }, [waiting, moved]);
-    return waiting && stalledAt === moved;
-}
 
 type Styles = Record<string, Record<string, unknown>>;
 
@@ -461,22 +436,28 @@ function Bar<W>({
     const { m } = words;
     const readiness = session.readiness;
     const status = session.status;
-    const issues = readiness.type === "ready" ? session.issues : readiness.value;
+    // What a source says of a change as a whole flags nothing that the button could go to: its banner says it, and a host
+    // that lists the issues itself counts it with them.
+    const issues = readiness.type !== "ready" ? readiness.value
+        : onOpenIssues !== undefined ? session.issues : session.issues.filter((issue) => issue.entry !== "");
     // The drafts' changes as a person counts them: a row moved under another key is one.
     const changes = changeCount(session);
     // An open editor is committed before Undo, Discard and Save: each is on for it while the session takes a gesture —
     // and Save only while a Save could be sent, so one unresolved shows on it, off, with an editor open as with none.
     const commitEditor = editing && session.writable;
     const commitToSave = editing && session.canSend;
+    const unsettled = session.unsettled;
+    // A refusal's words point to why, below. While a conflict waits that is its banner's place, and choosing comes first.
     const message = session.stale ? m.historyStatus({ status: "stale" })
         : session.carrying ? m.historyStatus({ status: "carrying" })
-        : status !== "idle" ? m.historyStatus({ status })
-        : undefined;
+        : status === "idle" || (status === "rejected" && unsettled > 0) ? undefined
+        : m.historyStatus({ status });
     // A Save out, or its saved state being read back, until the page holds it (#1573): Save shows it, the live dot in its
     // place. A read back that failed, or has not moved for a while, is Retry refresh's to ask again — read from the
     // sessions that read back, not from another's error.
     const readBack = session.readBack;
-    const stalled = useStalled(readBack === "waiting", session.getSnapshot());
+    // Nothing read back, and no error, for ten seconds (#1573): a source can go on answering the revision before the Save.
+    const stalled = useLate(readBack === "waiting", session.getSnapshot());
     const saving = status === "applying" || (status === "reconciling" && readBack === "waiting" && !stalled);
     // An automatic Save is shown on Save alone, as any Save is: its words in the row would come and go every few seconds.
     const statusLine = autosave?.on === true && saving ? undefined : message;
@@ -485,7 +466,6 @@ function Bar<W>({
     // What Undo or Redo left waits for one too (ruled 11 Nov 2026): no automatic Save sends a step back, and Save says so.
     const stepped = autosave?.on === true && session.autosaveStepped;
     const n = issues.length;
-    const unsettled = session.unsettled;
     // Save waits for the conflicts to be chosen aria-disabled, never disabled: it keeps the focus, and its Tooltip says why.
     // Only while nothing else can be saved: over several records a conflict holds back its own record's changes alone.
     const waiting = status !== "unknown" && unsettled > 0 && !session.canApply;

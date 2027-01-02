@@ -76,7 +76,7 @@ export function useSheetGestures(host: SheetHost, sheetDecode: SheetDecode, shee
         else if (action === "refresh") session.refresh();
         else {
             session[action]();
-            after?.();
+            after?.(true);
         }
     }, [session, dispatchStore]);
     const onHistoryAction = useCallback((action: HistoryAction) => {

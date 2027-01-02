@@ -20,7 +20,7 @@
 // ends, its codecs and the readers of plain view state's shape; another store
 // cleared with it at a sign-out.
 export {
-    kept, useKept, useKeptValue, keptText, keptFlag, keptBytes, keptJson, keptRead, NOT_KEPT, onClearKept, keptName, resetKept,
+    kept, useKept, useKeptValue, keptText, keptFlag, keptBytes, keptJson, keptRead, NOT_KEPT, onClearKept, endKept, keptName, resetKept,
     type Kept, type KeptCodec, type KeptOptions, type KeptReader,
 } from "./platform/kept.js";
 // A developer's debug flag, set by hand in the browser's console.
@@ -85,6 +85,8 @@ export { commitTypedText } from "./primitives/typed-text.js";
 export { dateToCalendarDate, dateValueToDate } from "./forms/input/index.js";
 // The editing session's parts: its bar, a draft's presentation and checks, its words, and the data set it belongs to.
 export { HistoryBar } from "./editing/HistoryBar.js";
+// What the automatic Saves of a page still have to send: for who ends the page as it is left.
+export { flushAutosaves } from "./editing/use-autosave.js";
 // How many changes a session holds as a person counts them, a row moved under another key one (east-workspace#1709): what
 // the bar's count says, and a builder's own count of its changes.
 export { changeCount } from "./editing/change-count.js";
@@ -109,6 +111,16 @@ export { keptBesideDrafts } from "./editing/keep.js";
 // How many times in a row a session sends a refused Save again itself: what a builder's run hands its draft over again by,
 // after a call the source refused for the same reason (east-workspace#1622, rule 12).
 export { RESENDS as SAVE_RESENDS } from "./editing/session.js";
+// Whether a page before this one sent a request that a session asks about again: a record's line then makes no new Save of it
+// (east-workspace#2168); and the requests of this page without an answer, by which whoever ends it tells the next page of those
+// that no source was handed. And whether something has been waited for for long, as every surface counts it.
+export { requestHandedInBefore, requestsWithoutAnswer } from "./editing/session.js";
+export { LATE_MS, useLate } from "./editing/late.js";
+// Why a Save is not in that nobody refused, and that one has no answer yet, in English: what a write made outside a session
+// says of itself too. And what a popover says that asked a session for such a Save. The session's own words are here as
+// well as on the public entry, which a module read without a page cannot load.
+export { NOT_SAVED, NO_ANSWER, editingMessages, sentenceWith, unsavedText } from "./editing/messages.js";
+export type { NotSaved, NotSavedWhy } from "./editing/session.js";
 export { type EditSource, type EditWindow } from "./editing/use-edit-session.js";
 export { entryLookup, editWindow, type CarriedEntry, type EntryLookup } from "./editing/carried.js";
 // A version 4 UUID that falls back to `crypto.getRandomValues` on pages served over plain HTTP (no `crypto.randomUUID`).

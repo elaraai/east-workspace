@@ -128,7 +128,6 @@ export {
     createInMemoryRecordApi,
     type InMemoryRecordDef,
     type RecordApi,
-    type RecordMutateArgs,
 } from "./record-runtime.js";
 
 // E3 server-identity context (apiUrl / repo / workspace / token / fetch).

@@ -43,7 +43,7 @@ import { packageImport } from '../package-files.js';
 import { splicePrimaryManifest } from '../record-composite.js';
 import { verifyRecord } from '../record-verify.js';
 import { readRecordState } from '../record-state.js';
-import { recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit } from '../records.js';
+import { recordAsked, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit } from '../records.js';
 import { workspaceCreate, workspaceGetPackage } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { datasetWrite, workspaceGetDataset, workspaceSetDataset } from '../trees.js';
@@ -115,9 +115,12 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
 
       const instances = [api1, api2, api3] as const;
       const totalOps = 18;
+      const { heard: since } = await recordAsked(api1.storage, cluster.repo, 'prod', 'counter', [], false);
 
+      // Six writers, each a page that numbers its own Saves, one of each to a wave
       const submitWithRetry = async (opId: number): Promise<void> => {
-        const idempotencyKey = `op-${seed}-${opId}`;
+        const n = BigInt(Math.floor(opId / 6)) + 1n;
+        const from = { page: `page-${opId % 6}`, first: n, last: n, since, mayBeCut: false };
         for (let attempt = 0; attempt < 12; attempt++) {
           const inst = instances[(opId + attempt) % instances.length]!;
           try {
@@ -129,9 +132,9 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
               'counter',
               'add',
               [encodeInt(1n)],
-              { actor: `user:${opId}`, idempotencyKey },
+              { actor: `user:${opId}`, from },
             );
-            assert.equal(outcome.kind, 'committed', `op ${opId} failed: ${JSON.stringify(outcome)}`);
+            assert.equal(outcome.kind, 'committed', `op ${opId} failed`);
             return;
           } catch (err) {
             if (err instanceof AmbiguousWriteError) continue;
@@ -730,13 +733,16 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
 
       const instances = [api1, api2, api3] as const;
       const totalOps = 12;
+      const { heard: since } = await recordAsked(api1.storage, cluster.repo, 'prod', 'orders', [], false);
 
       const submitOwnInsert = async (opId: number): Promise<void> => {
         const key = variant('own', `o-${opId}`);
         const row = makeOrder(opId % 2 === 0 ? 'open' : 'draft', BigInt(opId + 1), (opId % 2) as 0 | 1);
         const patch = variant('patch', new SortedMap([[key, variant('insert', row)]], keyCmp));
         const patchBytes = encodePatch(patch as never);
-        const idempotencyKey = `comp-op-${seed}-${opId}`;
+        // Four writers, each a page that numbers its own Saves, one of each to a wave
+        const n = BigInt(Math.floor(opId / 4)) + 1n;
+        const from = { page: `page-${opId % 4}`, first: n, last: n, since, mayBeCut: false };
         for (let attempt = 0; attempt < 15; attempt++) {
           const inst = instances[(opId + attempt) % instances.length]!;
           try {
@@ -748,9 +754,9 @@ describe('Layer 2: Deterministic Simulation Testing (SimulatedCluster)', () => {
               'orders',
               'patch',
               [patchBytes],
-              { actor: `user:${opId}`, idempotencyKey },
+              { actor: `user:${opId}`, from },
             );
-            assert.equal(outcome.kind, 'committed', `op ${opId} failed: ${JSON.stringify(outcome)}`);
+            assert.equal(outcome.kind, 'committed', `op ${opId} failed`);
             return;
           } catch (err) {
             if (err instanceof AmbiguousWriteError) continue;

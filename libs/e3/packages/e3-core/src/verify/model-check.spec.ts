@@ -305,7 +305,7 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       }
     });
 
-    it('proves record CAS + duplicate-key idempotency + $compact + 2-level $restore touchReachable + honest two-sweep GC', () => {
+    it('proves record CAS + a page\'s Save sent twice and asked about + $compact + 2-level $restore touchReachable + honest two-sweep GC', () => {
       const res = assertModelHolds(recordCommitGcModel({ touchOnRestore: true }));
       assert.ok(res.exploredStates > 500, `expected rich interleaved CAS+GC state space, got ${res.exploredStates}`);
     });
@@ -319,12 +319,24 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       }
     });
 
-    it('catches double-apply when $compact drops $idem slots under concurrent duplicate-key retries (negative control)', () => {
-      const res = modelCheck(recordCommitGcModel({ dropIdemOnCompact: true }));
+    it('catches double-apply when $compact drops the $pages slot under concurrent sendings of one Save (negative control)', () => {
+      const spec = recordCommitGcModel({ dropPagesOnCompact: true, begunBeforePages: true });
+      const res = modelCheck({ ...spec, invariants: spec.invariants.filter(({ name }) => name === 'idempotency-at-most-once') });
       assert.equal(res.ok, false);
       assert.equal(res.violation?.kind, 'invariant');
       if (res.violation?.kind === 'invariant') {
         assert.equal(res.violation.property, 'idempotency-at-most-once');
+      }
+    });
+
+    it('catches a page told what is not so when $compact drops the $pages slot, whether its record\'s beginning has a name or not (negative control)', () => {
+      for (const begunBeforePages of [false, true]) {
+        const res = modelCheck(recordCommitGcModel({ dropPagesOnCompact: true, begunBeforePages }));
+        assert.equal(res.ok, false);
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') {
+          assert.equal(res.violation.property, 'a-page-is-told-what-became-of-its-save');
+        }
       }
     });
 

@@ -761,11 +761,13 @@ component, nothing in east-ui.
   event kinds, a record each — puts them under one `EditHistory`: each step
   names the sessions a gesture drafted, so Undo and Redo walk the gestures
   in the order they were made whatever their source, Discard drops every
-  session's drafts, and Save applies each session that can, a Retry
-  resending only the ones whose answer never came. The history reads as one
-  session does, so the history item and the keys take it as they take a
-  session; each session keeps its own banners (`SessionBanners`' `name`
-  titles them by their source). `useEditHistory` keeps it in the UI store
+  session's drafts, and Save applies each session that can. While a session
+  doesn't know whether its Save is in, Save is Retry, for such sessions
+  alone: a request whose answer never came is sent again as it was, and one
+  the source can't tell of is looked for in the source first. The history
+  reads as one session does, so the history item and the keys take it as
+  they take a session; each session keeps its own banners (`SessionBanners`'
+  `name` titles them by their source). `useEditHistory` keeps it in the UI store
   per view, beside each source's kept session.
 - **A session's drafts, as a preview reads them** (`EditSession.drafts`,
   #1437). The revision of the source the drafts began from, and each entry
@@ -934,10 +936,12 @@ component, nothing in east-ui.
   left there would open the other write's entry. These leave the two a
   conflict — or no draft, where the source holds the entry whole: a key the
   session did not make (one a person typed, one an app built from the entry
-  itself, a draft's kept by a release that kept none); a key a request not
-  yet resolved held as the page reloaded, since the source may hold the entry
-  as that request left it, which nothing tells from another write's — made
-  another key, an entry whose Save landed would be saved twice; a row saved,
+  itself, a draft's kept by a release that kept none); a key of a request the
+  source can't tell of, or refused only as it was sent again after no answer,
+  since the source may hold the entry as that request left it, which nothing
+  tells from another write's — made another key, an entry whose Save landed
+  would be saved twice (over e3 the record mostly tells, after a reload too:
+  the key of a Save that is not in is the session's own again); a row saved,
   removed and put back by Undo under its key, which another write took once
   the removal was saved; and a rule that can make no other. `onceKeys` makes
   a key and never another: for entries other drafts name by key (a transition
@@ -1025,19 +1029,20 @@ component, nothing in east-ui.
   cannot — a collection of the page's own, held at another type than the session's, or one entry's rows of a record
   (the Sheet's `entry`) — leaves the Save to what the collection's entries show, as before.
 - **A Save with no answer** (`EditSession.unconfirmed`, `keptRequest`; hardened 12 Nov 2026). A write that throws, or
-  answers with no revision, leaves its request unresolved (`unknown`), and Retry sends the same bytes, so the same
-  request id. A source answers a request again while it remembers it — e3 remembers a record's last sixteen keyed
-  requests (`e3-core`'s `records.ts`, `RECORD_KEYS_REMEMBERED`) — with `applied` and the revision it is at as it
-  answers, nothing applied twice: Retry after other writes is then the source's own word that the Save landed, and
-  it is read back as any Save is. That revision is at or after the Save's commit, so an entry read there as its edit
+  answers with no revision, leaves its request unresolved (`unknown`): its source has said nothing of it yet, so Retry
+  sends the same bytes, under the same request id. Over e3 the page itself asks the record what became of the Save
+  (e3-api-client's `record-line.ts`), and the session hears of it only once that is known: `applied`, with the revision
+  the record is at as it answers, and nothing applied twice; `not_saved`, with why, where it isn't in and never will be;
+  `unknown` where the record can't tell any more. `applied` after other writes is then the source's own word that the
+  Save landed, and it is read back as any Save is. That revision is at or after the Save's commit, so an entry read there as its edit
   began was put back by another write, and is acknowledged so (`Submission.reached`) — at that very revision too, where
   a row the Save added may be gone again. And a revision names content, as an e3 record's state hash does: a record
   put back exactly is at the revision it was at before, so a source that answers with the very revision the Save was
   drafted at, or reads there once it has read at the one it answered with, holds that content again, and the Save is
   read there (`EditSession.putBack`) — waited on for the source to move, it stayed saving for good. A request the
-  source has forgotten — sixteen others since — or never took is checked afresh when sent again, and one that had
-  landed is refused over what its own first sending wrote. That refusal is never
-  taken at its word. Taken so, a new row the first sending saved read as another write's under the session's key, was
+  source can't tell of is not sent again: Retry reads the source first, and sends only what isn't in. A source that
+  takes a request it has forgotten checks it afresh, and refuses one that had landed over what its own first sending
+  wrote. Neither is taken at its word. Taken so, a new row the first sending saved read as another write's under the session's key, was
   made another key and saved twice, and a row it removed, put back by Undo since, was gone. Each entry of such a
   request is judged by what the source holds of it as the drafts are carried over (`merge`), a part at a time
   (`EntryMerger.eitherBegan`): held as the request left it, it began from what was sent, and a draft made since is a
@@ -1050,20 +1055,19 @@ component, nothing in east-ui.
   found it; its replays are `session-model.test.ts`'s). A whole new row or a
   removal is judged whole, never merged with another row a part at a time. A new entry of the request's is made no
   other key, and a key a request leaves a row under is known taken. The tab keeps the request beside the drafts, under
-  a key of its own (`keep.ts`, `<key>:request`): the page that loads puts the session back as it stood and sends the
-  request again — over a source read whole it judges the request at once, by the collection it has read afresh — so a
-  reload while a Save has no answer loses nothing drafted since and asks of nothing the Save had saved. A later Save
+  a key of its own (`keep.ts`, `<key>:request`): the page that loads puts the session back as it stood and asks the
+  source what became of the request, whichever way the source is read, so a
+  reload while a Save has no answer loses nothing drafted since and asks of nothing the Save had saved. What was in
+  counts as saved, also where another write has taken it out since (`keep.dom.test.ts`). A later Save
   that lands says nothing of an earlier request still to be judged — a source checks a row's change against that row
   alone — so the earlier one's rows stay as their person has them and are read once it has. Its tests: the harness's
   named replays (`model/`), `session.test.ts`, `merge.test.ts`, `keep.dom.test.ts`, and on e3 itself, e3's answers
   lost at the harness's fetch, e3-ui-components' `record/unanswered-save.dom.test.tsx` — a Save e3 remembers,
   answered: saved once, an Undo since still to save, another session's change of the same part no conflict; and one
-  it has forgotten, sixteen other Saves on, refused and judged by evidence: taken out, the Record there saves a new
-  crew member twice — and `record/remote-edits.dom.test.tsx`, a Save whose row another session put back exactly
-  before Retry. What stays, by design: a request the source refuses when sent again is one it never took, or has
-  forgotten, and nothing it holds tells which — so a row another write changed meanwhile may be asked of where its
-  person has nothing to save. Still to close: read whole, a page that reloads judges a kept request by the collection
-  at once, and never asks the source again.
+  of a page it has forgotten, sixty-four other pages on, `unknown` and judged by evidence: taken out, the Record there
+  saves a new crew member twice — and `record/remote-edits.dom.test.tsx`, a Save whose row another session put back
+  exactly before its answer. What stays, by design: of a request the source can't tell of, nothing it holds tells
+  whether it took it — so a row another write changed meanwhile may be asked of where its person has nothing to save.
 - **The editing core's proof harness** (`src/editing/model/`, in the unit suite). It runs the code itself through
   what can happen to it, never examples (`explore.test-utils.ts`):
   - **Every ordering to a depth** (`everyOrdering`): each from a fresh model, two operations whose order is no matter
@@ -1078,10 +1082,11 @@ component, nothing in east-ui.
     `EditHistory` is in the print unless it is named as no state (`SESSION_NO_STATE`): a cache, or a counter that
     only counts.
   - **One session** (`world.test-utils.ts`, run by `session-model.test.ts`). `record.test-utils.ts` is a small record
-    that checks a Save's batch as `Record.onApply` does — East's patch apply a row, a revision a commit, a request id
-    answered again while the record remembers it, at the revision it is at, as e3 answers one (`remembers`: as many as
-    e3 by default; 0 for a record that has forgotten every request, which the families of a Save with no answer are
-    run over too) — and the world is sessions over it, each with a screen of its own, driven as `useEditSession`
+    that checks a Save's batch as `Record.onApply` does — East's patch apply a row, a revision a commit, a Save its
+    page's name and a number, so one sent again is answered at the revision the record is at, as e3 answers one, and
+    never applied twice (`remembers`: how many pages it remembers, 64 by default, as e3 does; 1 for a record that
+    forgets a page as soon as another writes, and then can't tell of its Saves, which the families of a Save with no
+    answer are run over too) — and the world is sessions over it, each with a screen of its own, driven as `useEditSession`
     drives one, with every operation that can meet in one: gestures — a row changed, removed and added, a removed key
     added again and an added row changed and removed, by its person and by another session alike — an optimiser's
     result, Undo, Redo, Discard, a
@@ -1114,9 +1119,9 @@ component, nothing in east-ui.
     read no later than the newest revision its source has read at, or its own Save.
   - **What it only counts**, and holds nothing of yet: the orderings in which a session's steps went under its
     person as the source moved, those in which a person was asked
-    to choose, with nothing to save, over a row of a request that had no answer and was refused when sent again
-    (above: one the record never took, or has forgotten — never one it took and remembers, which it answers: held of
-    every world read a revision at a time), those in which a Save over a
+    to choose, with nothing to save, over a row of a request that had no answer and was refused when sent again, or
+    that the record can't tell of (above: one it never took, or one of a page it has forgotten — never one it took and
+    remembers, which it answers: held of every world read a revision at a time), those in which a Save over a
     source read whole whose host cannot say what it read (`says` false) waited for good, every part it wrote put back
     exactly, and those in which a Save's late answer put its source back at the revision the Save committed, its rows
     drawn there (`lateAnswer`, `readEarly`: counted only of a host that cannot say, `says` false). Each is a fault
@@ -1150,12 +1155,19 @@ component, nothing in east-ui.
   - **Using it.** A change to what the harness loads — `session.ts`, `history.ts`, `merge.ts`, `keys.ts`, `landed.ts`,
     `draft.ts`, the harness itself: `model/proof.json`'s `reads`, which `test/editing/proof-reads.spec.ts` holds to
     the harness's own imports — is proved before it lands. The proof is `make proof-editing` from `libs/east-ui`: the
-    harness past the budgets the unit suite runs it at, some hours of a core's time, in four parts (`PART=` runs one).
+    harness past the budgets the unit suite runs it at, some hours of a core's time, in the parts that
+    `PROOF_EDITING_PARTS` lists in `libs/east-ui/Makefile` (`PART=` runs one, `LIST=1` says which tests it runs).
     `orderings` is every ordering an operation deeper with twenty times the random runs, of one session, of one history
-    over two records and of the choices (`EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20`, some 25 minutes); `keys` that of
-    new rows' keys, with their every-state walks; `states-fields` and `states-whole` every state under each family's
-    larger budgets, a draft shape each (`EDITING_MODEL_STATES=1`). It runs with `--silent=false --reporter=verbose`,
-    which shows what each exploration covered. CI runs it, a part a job, for a pull request labelled `proof:editing`,
+    over two records and of the choices (`EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20`, some 40 minutes); `keys-1` … that
+    of new rows' keys, with their every-state walks; `states-fields-1` … and `states-whole-1` … every state under each
+    family's larger budgets, a draft shape each (`EDITING_MODEL_STATES=1`). A numbered part is a share of its group's
+    tests, dealt out by their places (`share.test-utils.ts`, `EDITING_MODEL_SHARE=2/6`), so how many parts there are is
+    that list's alone to say: a group runs whole in however many it has. A test of a file dealt out is registered by its
+    dealer, never by Vitest's own `it`, and `test/editing/proof-parts.spec.ts` fails where the parts together do not run
+    each test of the harness once. The longest walks come first in `states-model.test.ts`, which brings the shares
+    nearest to one length; no share is shorter than its longest walk. It runs with
+    `--silent=false --reporter=verbose`, which shows what each exploration covered, and the walks left to another share
+    as skipped. CI runs it, a part a job, for a pull request labelled `proof:editing`,
     nightly on main and by hand (`.github/workflows/proof-editing.yml`), never at every push: a proof that passed is
     recorded against the content it read — the git ids of the paths `proof.json` names, what the harness loads and
     what it is run on — so the same content is proved once, and the workflow's `editing proof` check, seconds on every
@@ -1178,7 +1190,11 @@ component, nothing in east-ui.
   (`HistoryBar.tsx`' `MoreControl`, the `editHistory` recipe's `whereRowIsShort`). On, the changes are sent a pause (two seconds) after
   the person's last act — a gesture, a key pressed, a pointer let go — one request at a time; never under a held
   pointer, a drag, an open editor (the bar's `editing`) or a run of the optimiser (`locked`); at once as the tab is
-  hidden; and what fails is tried again, each wait twice the last up to a minute. One timer a session or history, shared
+  hidden. What fails is tried again, each wait twice the last up to a minute: a Save that could not be sent, one that
+  is not in for want of a connection or of a person signed in, or for no reason its source gives, a write with no
+  answer, and a read back that failed. The rest waits for its person (`EditSession.canAutosave`): a Save the source
+  refused, or one that is not in for any other reason, for their next change or their Save, and one the source can't
+  tell of for their Retry. One timer a session or history, shared
   by every form of the bar its toolbar draws, there while a bar shows it. It sends through the session itself, never the
   bar's `onAction`, so it commits no open editor. An optimiser's result is never sent by itself
   (`EditSession.heldFrom`): what was changed before it goes, and the result and every change made after it — in any

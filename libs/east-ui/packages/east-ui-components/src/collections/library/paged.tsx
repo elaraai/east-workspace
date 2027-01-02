@@ -296,7 +296,8 @@ function PagedGalleryCard<T>({ row, gallery, id, styles }: { row: T; gallery: Pa
     const takes = gallery.clicks?.(row) ?? true;
     // A press tells its host the card's key and its row: what the host acts on, which it then holds none of.
     const onCardClick = useMemo(() => (takes ? (key: string) => gallery.onOpen(key, row) : undefined), [takes, gallery, row]);
-    return <LibraryGalleryCard libraryId={id} item={item} dimOrder={dims} activeDims={dims} filtered={item.filtered} styles={styles}
+    // Another row come to this place is another card: what its host's buttons opened is never the new one's.
+    return <LibraryGalleryCard key={item.key} libraryId={id} item={item} dimOrder={dims} activeDims={dims} filtered={item.filtered} styles={styles}
         onCardClick={onCardClick} onCardEnter={undefined} storageKey={id} renderMedia={renderMedia} extras={extras} />;
 }
 

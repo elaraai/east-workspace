@@ -21,7 +21,11 @@
  * it starts at the restored drafts, as after any carry-over. Whether an
  * optimiser's result among them waited for a person's Save is kept beside them,
  * and whether they stood where Undo or Redo had left them, so no automatic Save
- * sends restored drafts that waited for a person's (`autosave.ts`). So are the
+ * sends restored drafts that waited for a person's (`autosave.ts`). Those of a
+ * refused Save wait for nobody: an automatic Save tries them once, and so the
+ * page that loads says why they are not in, as the one before did. Why the last
+ * Save is not in, where nobody refused what it changes, is kept with them
+ * (`EditSession.keptWhy`), and said on by the page that loads. So are the
  * keys the session made for the new entries among them (`EditSession.ownKeys`,
  * keys.ts): a new entry whose key another write takes while the page is away
  * is given another, as it would have been before the reload. So are the moves
@@ -48,9 +52,9 @@ import {
     ArrayType, BlobType, BooleanType, DictType, EastTypeType, OptionType, SortedMap, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor,
     none, some, toEastTypeValue, type EastType, type ValueTypeOf, type option,
 } from "@elaraai/east";
-import { EditingPlacementType } from "@elaraai/east-ui/internal";
+import { EditingNotSavedType, EditingPlacementType } from "@elaraai/east-ui/internal";
 import { kept, keptBytes, keptFlag, type Kept, type KeptFailureReason } from "../platform/kept.js";
-import type { EditSession, EntryVersion, KeptEntry, KeptRequest } from "./session.js";
+import type { EditSession, EntryVersion, KeptEntry, KeptRequest, NotSaved } from "./session.js";
 
 /**
  * The type of a collection's projection of an entry that is only the entry's
@@ -130,6 +134,8 @@ const decodeOwnKeys = decodeBeast2For(KeptOwnKeysType);
 const sameOwnKeys = equalFor(KeptOwnKeysType);
 const encodeMoves = encodeBeast2For(KeptMovesType);
 const decodeMoves = decodeBeast2For(KeptMovesType);
+const encodeWhy = encodeBeast2For(EditingNotSavedType);
+const decodeWhy = decodeBeast2For(EditingNotSavedType);
 const compareText = compareFor(StringType);
 const sameType = equalFor(EastTypeType);
 const sameText = equalFor(StringType);
@@ -204,7 +210,7 @@ interface Beside {
 const besides = new WeakMap<object, Beside>();
 
 /** The names the drafts keep their own beside them under: a host's value takes none of them. */
-const DRAFTS_OWN = new Set(["held", "stepped", "made", "moved", "request"]);
+const DRAFTS_OWN = new Set(["held", "stepped", "made", "moved", "request", "why"]);
 
 /**
  * A value a host keeps beside a session's drafts through a reload, under a name
@@ -301,6 +307,12 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
     const moves = kept(`${key}:moved`, keptBytes, { where: "tab" });
     // And a request whose outcome the session does not know: the page that loads asks the source again.
     const asking = kept(`${key}:request`, keptBytes, { where: "tab" });
+    // And why the last Save of them is not in: bytes that do not read leave the drafts restored, with nothing said of it.
+    const reason = kept(`${key}:why`, keptBytes, { where: "tab" });
+    const reasonKept = (): NotSaved | undefined => {
+        const bytes = reason.read();
+        try { return bytes === undefined ? undefined : decodeWhy(bytes); } catch { reason.remove(); return undefined; }
+    };
     const ownKeysOf = (keys: ReadonlyMap<string, string | undefined>): ValueTypeOf<typeof KeptOwnKeysType> =>
         new SortedMap([...keys].map(([id, from]) => [id, from === undefined ? none : some(from)] as const), compareText);
     const types = { entryType: toEastTypeValue(session.entryType), draftType: toEastTypeValue(session.draftType), wireType: toEastTypeValue(wireType) };
@@ -362,7 +374,7 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
         try {
             const value = decodeDrafts(stored);
             if (!sameType(value.entryType, types.entryType) || !sameType(value.draftType, types.draftType) || !sameType(value.wireType, types.wireType)) lost = "schema";
-            else if (session.restore(value.entries.map(entryOf), waiting.read() === true, stepped.read() === true)) {
+            else if (session.restore(value.entries.map(entryOf), waiting.read() === true, stepped.read() === true, reasonKept())) {
                 beside.restored = true;
                 // The keys it made, where the tab kept any: bytes that do not read leave the drafts restored, their new
                 // entries under keys the session no longer knows as its own — a conflict to choose where one is taken.
@@ -391,6 +403,7 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
             made.remove();
             moves.remove();
             asking.remove();
+            reason.remove();
             request = undefined;
             setKeeping(session, { state: "lost", reason: lost });
         }
@@ -399,6 +412,7 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
         stepped.remove();
         made.remove();
         moves.remove();
+        reason.remove();
     }
     // With the drafts kept beside it, or with none: every draft made since may have been taken back.
     if (request !== undefined) session.restoreRequest(request);
@@ -408,6 +422,7 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
     let lastOwn: ValueTypeOf<typeof KeptOwnKeysType> | undefined;
     let lastMoved: ReadonlyMap<string, string> | undefined;
     let lastRequest: KeptRequest<W> | undefined;
+    let lastWhy: NotSaved | undefined;
     // Whether the tab holds a request: the one it kept as the page loaded, until the session has resolved it, or one written since.
     let asks = request !== undefined;
     // Why the request's last write was refused, while it was: a reload would lose it, whatever the drafts' own write did.
@@ -445,6 +460,11 @@ export function keepDrafts<W>(session: EditSession<W>, key: string, wireType: Ea
             moves.write(encodeMoves(new SortedMap([...moved], compareText)));
             lastMoved = moved;
         }
+        // Kept with the drafts, and gone with them or with the next Save: why the last one is not in.
+        const why = entries.length === 0 ? undefined : session.keptWhy;
+        if (why === undefined) reason.remove();
+        else if (!Object.is(why, lastWhy)) reason.write(encodeWhy(why));
+        lastWhy = why;
         // Kept with the drafts, and gone with them: what hosts keep beside them.
         if (entries.length === 0) for (const side of beside.sides.values()) side.remove();
         // Kept with the drafts, and gone with them: a person's Save, or an Undo of the result, ends the wait with no draft moving.

@@ -31,7 +31,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { equalFor, type EastType, type ValueTypeOf, type option } from "@elaraai/east";
 import { useDataStable } from "@elaraai/east-ui-components";
 import { keptBytes, useKeptValue } from "@elaraai/east-ui-components/internal";
@@ -135,4 +135,19 @@ export function useOpen<T>({ codec, storageKey, given, first, stands, onOpen }: 
         tellHost(onOpen, next);
     }, [hosted, keep, codec, onOpen]);
     return [shown, open] as const;
+}
+
+/**
+ * Whether a library still shows what a write was made from, as its answer comes: who has opened something else meanwhile
+ * stays there.
+ *
+ * @typeParam T - What it shows, decoded
+ * @param codec - How two are told apart
+ * @param shown - What it shows
+ * @returns `still(from)`, the same function throughout
+ */
+export function useStillShown<T>(codec: OpenCodec<T>, shown: T): (from: T) => boolean {
+    const now = useRef(shown);
+    useLayoutEffect(() => { now.current = shown; }, [shown]);
+    return useCallback((from: T) => codec.equal(now.current, from), [codec]);
 }

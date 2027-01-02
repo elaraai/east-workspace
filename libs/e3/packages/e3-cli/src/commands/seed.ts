@@ -51,6 +51,8 @@ function renderOutcome(record: string, file: string, outcome: MutationOutcome): 
   }
   if (outcome.kind === 'invalid') exitError(outcome.message);
   if (outcome.kind === 'conflict') exitError(`Seeding '${record}' conflicted after ${outcome.attempts} attempts: another write got there first; read its history`);
+  // Only a page's numbered Save is answered any other way, and this is none
+  if (outcome.kind !== 'failed' && outcome.kind !== 'timed_out') exitError(`Seeding '${record}' ended in '${outcome.kind}'`);
   // An index build failed, or timed out: the program's stderr says why, and
   // reaches the operator before the exit.
   const stderr = outcome.stderr;

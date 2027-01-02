@@ -201,7 +201,8 @@ export const layoutSummary = East.function(
 /**
  * What refused a write that makes an entry under a new name — a new page, a
  * template — or `none` when it committed. A name another write took first is
- * a conflict; a write that got no answer may have committed, and says so.
+ * a conflict. Of a write that nobody refused, and of one that isn't known to
+ * be in, a surface says more in its own words.
  */
 export const nameWriteRefusal = East.function(
     [RecordOutcomeType, StringType],
@@ -213,7 +214,8 @@ export const nameWriteRefusal = East.function(
             invalid: ($2, refusal) => { $2.assign(refused, some(refusal.message)); },
             failed: ($2, refusal) => { $2.assign(refused, some(East.str`The write failed: ${refusal.stderr}`)); },
             timed_out: ($2) => { $2.assign(refused, some("The write ran out of time and wrote nothing")); },
-            transport: ($2, lost) => { $2.assign(refused, some(East.str`The write got no answer, so it may have been made — ${lost.message}`)); },
+            not_saved: ($2) => { $2.assign(refused, some("Not saved")); },
+            unknown: ($2) => { $2.assign(refused, some("Not known whether this was saved")); },
         });
         return refused;
     },

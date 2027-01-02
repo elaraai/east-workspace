@@ -8,14 +8,14 @@ import assert from "node:assert/strict";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
 import {
     ArrayType, AsyncFunctionType, DictType, East, Expr, FunctionType, IntegerType, NullType, OptionType, PatchType, SortedMap, StringType, StructType, VariantType,
-    compareFor, constValueOf, decodeBeast2For, diffFor, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, some, variant, walkIR,
+    UNIT_LOST_EXIT_CODE, compareFor, constValueOf, decodeBeast2For, diffFor, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, printFor, some, unitExitCode, variant, walkIR,
     type BlockBuilder, type EastType, type ExprType, type IR, type ValueTypeOf,
 } from "@elaraai/east";
 import { Editing, Reactive, Stat, Button, UIComponentType } from "@elaraai/east-ui/internal";
 import {
     FuncDraftType, Record, RecordOutcomeType, RecordSaveTypeFor, RecordSourceTagsType, RecordToDraftResultType, Data, deriveManifest, deriveUiAccess, ui, type RecordSourceTags,
 } from "@elaraai/e3-ui";
-import { RecordCommitInfoType } from "@elaraai/e3-types";
+import { NotSavedType, RecordCommitInfoType } from "@elaraai/e3-types";
 import e3 from "@elaraai/e3";
 import { refusingPlatform } from "../../refusing-platform.js";
 import * as ex from "./record.examples.js";
@@ -506,6 +506,37 @@ describe("Record.onApply over one entry read by key", () => {
         const refused = await saveAt(lost, () => some(HOME), WIDER);
         if (refused.type !== "conflict") assert.fail(`expected a conflict, got ${refused.type}`);
         assert.deepEqual(refused.value.map((issue) => issue.message), ["The entry changed since this edit began"]);
+    });
+
+    type Outcome = ValueTypeOf<typeof RecordOutcomeType>;
+    type Result = ValueTypeOf<typeof Editing.Types.ApplyResult>;
+    /** What the Save answers of a write that ended so. */
+    const answerTo = (end: Outcome): Promise<Result> => saveAt({ ...recordOf().handle, commit: { patch: async (): Promise<Outcome> => end } }, () => some(HOME), WIDER);
+    const assertAnswer = async (end: Outcome, expected: Result, what: string): Promise<void> => {
+        const answer = await answerTo(end);
+        assert.ok(equalFor(Editing.Types.ApplyResult)(answer, expected), `${what}: ${printFor(Editing.Types.ApplyResult)(answer)}`);
+    };
+
+    hostTest("a write that nobody refused is handed on as it ended: not in, for each reason there is, and not known", async () => {
+        // East UI says for itself why a source did not take a Save: the reasons are e3's, each one, and one more in the source's own words
+        assert.ok(isTypeEqual(Editing.Types.ApplyResult.cases.not_saved, VariantType({ ...NotSavedType.cases, other: StringType })));
+        const ends: Outcome[] = [...Object.keys(NotSavedType.cases).map((why) => variant("not_saved", variant(why as "others_first", null))), variant("unknown", null)];
+        for (const end of ends) await assertAnswer(end, end as Result, end.type);
+    });
+
+    hostTest("a write is refused for what it changes only where its program ended of itself, and failed: then it has to be changed first. Whatever else kept it out — no access, its deadline, a limit of the machine — says nothing of the change, which may be saved as it is", async () => {
+        // The one exit that a runner gives a program that failed
+        const own = BigInt(unitExitCode(variant("failed", { message: "a cell spans twelve at most", locations: [] })));
+        await assertAnswer(variant("failed", { exitCode: own, stderr: "a cell spans twelve at most" }),
+            variant("rejected", [{ entry: "", row: none, field: none, message: "The write failed: a cell spans twelve at most" }]), "its program's own end");
+        // No exit code of its own, as a signal or e3's memory guard ends a runner, or none was there to start. 128 and the
+        // signal's number, where a shell or a container's first process ran it. A result that could not be recorded
+        for (const exitCode of [-1n, 137n, 134n, 143n, BigInt(UNIT_LOST_EXIT_CODE), 127n]) {
+            await assertAnswer(variant("failed", { exitCode, stderr: "e3: runner killed by SIGKILL" }),
+                variant("not_saved", variant("other", "The write failed: e3: runner killed by SIGKILL")), `exit code ${exitCode}`);
+        }
+        await assertAnswer(variant("invalid", { message: "You do not have access to this" }), variant("not_saved", variant("other", "You do not have access to this")), "no access");
+        await assertAnswer(variant("timed_out", { ms: 60_000n, stderr: "" }), variant("not_saved", variant("other", "The write ran out of time after 60000 ms and wrote nothing")), "out of time");
     });
 
     hostTest("a row's function is checked as its other fields are (#2165): another is a change, one another write changed is a conflict, and one the entry holds already is no change", () => {

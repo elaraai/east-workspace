@@ -18,7 +18,7 @@ import {
 } from "@elaraai/east";
 import { Editing } from "@elaraai/east-ui/internal";
 import { liftDraft } from "./draft.js";
-import { EditSession, type EditSessionBinding, type EntryVersion } from "./session.js";
+import { EditSession, requestsWithoutAnswer, type EditSessionBinding, type EntryVersion } from "./session.js";
 
 const Job = StructType({ task: StringType, qty: IntegerType });
 const JobDraft = Editing.Types.Draft(Job);
@@ -318,6 +318,76 @@ test("a write with no answer takes gestures: Retry sends the same request again,
     expect([session.status, session.pending]).toEqual(["idle", 1]);
     void session.apply();
     expect(idsOf(sent)[2]).toEqual(["J2"]);
+});
+
+test("a Save that the source can't tell of is said while it is still to be looked for, or something is left to save: a conflict settled for the other side ends it; that choice taken back and made the other way, the change is saved", async () => {
+    const { session, sent, answer } = saving();
+    setQty(session, "J1", cut, 5n);
+    void session.apply();
+    await answer(variant("unknown", null));
+    // Taken back before the source is read: the Save may be in, and is still to be looked for
+    session.undo();
+    expect([session.status, session.pending]).toEqual(["unknown", 0]);
+    session.redo();
+    // Another write set the same field, to 3, which the source's host has read since the answer
+    const r2 = variant("revision", "r2"), theirs = () => some({ ...cut, qty: 3n });
+    session.reconcile(r2, theirs, { value: "r2" });
+    session.observeBase(r2);
+    expect(session.merge(r2, theirs)).toBe("merged");
+    expect([session.status, session.unsettled, session.pending]).toEqual(["unknown", 1, 1]);
+    session.settleAll("source");
+    expect([session.status, session.unsettled, session.pending]).toEqual(["idle", 0, 0]);
+    session.undo();
+    expect([session.status, session.unsettled, session.canApply]).toEqual(["idle", 1, false]);
+    session.settleAll("draft");
+    expect(session.canApply).toBe(true);
+    void session.apply();
+    expect([idsOf(sent), sent[1]!.base]).toEqual([[["J1"], ["J1"]], r2]);
+});
+
+test("a look for a Save that the source can't tell of ends at its host's no, in the host's words, and Retry looks again; once the source is read the no is gone, and Retry sends what is not in", async () => {
+    const { session, sent, answer } = saving();
+    setQty(session, "J1", cut, 5n);
+    void session.apply();
+    await answer(variant("unknown", null));
+    const no = "You do not have access to this repository", r1 = variant("revision", "r1");
+    // Nobody looks yet: the no answers nothing
+    session.confirmFailed(no);
+    expect([session.status, session.error]).toEqual(["unknown", undefined]);
+    for (const press of ["first", "again"]) {
+        void session.apply();
+        expect([session.status, session.error], press).toEqual(["applying", undefined]);
+        session.confirmFailed(no);
+        expect([session.status, session.error, session.locked, session.pending], press).toEqual(["unknown", no, false, 1]);
+    }
+    session.confirmFailed(undefined);
+    session.reconcile(r1, () => some(cut), { value: "r1" });
+    await settled();
+    // Read since, and sent by nobody but its person
+    expect([session.status, session.error, session.awaitsRead, sent.length]).toEqual(["unknown", undefined, false, 1]);
+    void session.apply();
+    expect(session.merge(r1, () => some(cut))).toBe("merged");
+    await settled();
+    expect(idsOf(sent)).toEqual([["J1"], ["J1"]]);
+});
+
+test("a page's requests without an answer: each from the press on, while it is prepared too, until it is answered or can't be prepared; one that had none is one still", async () => {
+    const before = requestsWithoutAnswer().length, open = () => requestsWithoutAnswer().length - before;
+    let prepared: { ok: (confirmed: () => void) => void; fail: (error: Error) => void } | undefined;
+    const { session, sent, answer, fail } = saving({ prepare: () => new Promise((ok, no) => { prepared = { ok, fail: no }; }) });
+    setQty(session, "J1", cut, 5n);
+    expect(open()).toBe(0);
+    void session.apply();
+    expect([open(), sent.length]).toEqual([1, 0]);
+    prepared!.fail(new Error("The filter can't be read")); await settled();
+    expect(open()).toBe(0);
+    void session.apply(); prepared!.ok(() => undefined); await settled();
+    expect([open(), requestsWithoutAnswer().at(-1)]).toEqual([1, sent[0]!.requestId]);
+    await fail("The network dropped the answer");
+    expect(open()).toBe(1);
+    void session.apply();
+    await answer(variant("rejected", [{ entry: "J1", row: none, field: none, message: "At most 4" }]));
+    expect([open(), sent.length]).toEqual([0, 2]);
 });
 
 test("a Save the source refuses leaves every draft, those made since it was sent among them, and says why", async () => {

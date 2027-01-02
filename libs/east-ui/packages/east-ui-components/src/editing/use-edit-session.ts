@@ -90,7 +90,8 @@ export interface EditSource<W> {
      * reads at the revision the Save was drafted at: a source that has moved
      * since may read past it, and follows its state instead — the Save read
      * back wherever the source reads once this says it has read since
-     * (`EditSessionBinding.reads`, `EditSession.reconcile`'s `settled`).
+     * (`EditSessionBinding.reads`, `EditSession.reconcile`'s `settled`). It
+     * throws the host's own no, in the host's words, while that stands.
      */
     followed?: (() => boolean | undefined) | undefined;
 }
@@ -178,6 +179,17 @@ const stringEqual = equalFor(StringType);
 const printString = printFor(StringType);
 const ABSENT: EntryVersion<never> = { draft: undefined, wire: undefined, place: none };
 
+/** What a source's host says of it since a Save was answered. */
+export interface SettledRead {
+    /** What the source holds, or the revision it reads at; `undefined` until its host has read it since. */
+    readonly value: unknown;
+    /** Why its host can't read it: the host's own no, which the session is told ({@link EditSession.confirmFailed}) while all else that is read with it stands. */
+    readonly failed?: string;
+}
+
+/** The words of what a read threw. */
+export const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
 /**
  * What a source read whole holds now, where its host says (`platform/settled-source.ts`): the collection, once the
  * host has read it since the source answered the Save being read back — what the session takes that Save as read back
@@ -189,11 +201,12 @@ const ABSENT: EntryVersion<never> = { draft: undefined, wire: undefined, place: 
  * @returns The collection — its `value` `undefined` until its host has read it since; `undefined` where no host says it
  *   of the source, or holds it at another type than the session's snapshot
  */
-export function settledCollection(sourceId: string, reading: boolean, decode: (bytes: Uint8Array) => unknown): { readonly value: unknown } | undefined {
+export function settledCollection(sourceId: string, reading: boolean, decode: (bytes: Uint8Array) => unknown): SettledRead | undefined {
     const settled = settledSourceOf(sourceId);
     if (settled === undefined) return undefined;
     if (!reading) return { value: undefined };
-    const bytes = settled();
+    let bytes: Uint8Array | undefined;
+    try { bytes = settled(); } catch (error) { return { value: undefined, failed: reasonOf(error) }; }
     if (bytes === undefined) return { value: undefined };
     try {
         return { value: decode(bytes) };
@@ -213,10 +226,11 @@ export function settledCollection(sourceId: string, reading: boolean, decode: (b
  * @param revision - The revision the source reads at now
  * @returns The revision — its `value` `undefined` until its host has read since; `undefined` where no host says
  */
-export function settledRevision(followed: (() => boolean | undefined) | undefined, reading: boolean, revision: string): { readonly value: unknown } | undefined {
+export function settledRevision(followed: (() => boolean | undefined) | undefined, reading: boolean, revision: string): SettledRead | undefined {
     if (followed === undefined) return undefined;
     if (!reading) return { value: undefined };
-    const read = followed();
+    let read: boolean | undefined;
+    try { read = followed(); } catch (error) { return { value: undefined, failed: reasonOf(error) }; }
     return read === undefined ? undefined : { value: read ? revision : undefined };
 }
 
@@ -314,13 +328,13 @@ export function useEditSession<W>(editing: EditingValue, source: EditSource<W> |
         if (editing.snapshot.type === "some") {
             return {
                 base: variant("snapshot", codecs.decodeSnapshot(editing.snapshot.value)), reads,
-                settled: settledCollection(editing.sourceId, session.status === "reconciling", codecs.decodeSnapshot),
+                settled: settledCollection(editing.sourceId, session.awaitsRead, codecs.decodeSnapshot),
             };
         }
         const revision = source?.revision();
         if (revision?.type !== "some" || source === undefined) return undefined;
         // Where its host says it has read the source's state since the Save being read back was answered.
-        const settled = settledRevision(source.followed, session.status === "reconciling", revision.value);
+        const settled = settledRevision(source.followed, session.awaitsRead, revision.value);
         // Every entry still to judge in one read, where the source reads several at once (#1596): its rows as it decoded them.
         const all = source.readCurrentAll?.(session.unresolvedIdsAt(revision.value));
         if (all !== undefined) {
@@ -386,7 +400,8 @@ export function useEditSession<W>(editing: EditingValue, source: EditSource<W> |
         // after an Apply — keeps the session reconciling, and the history bar
         // says why (#853): editing is never turned off silently. Keyed on the
         // evaluation, so a read that fails again after a Retry says so again.
-        session.confirmFailed(result.ok ? undefined : result.error instanceof Error ? result.error.message : String(result.error));
+        // So does the host's own no to what it has read since the Save.
+        session.confirmFailed(result.ok ? observed?.settled?.failed : reasonOf(result.error));
         if (!observed) return;
         // An inline snapshot the session reads itself; at a revision, the entries read here —
         // a commit's, read back, and a conflict's, which they name (#1199).

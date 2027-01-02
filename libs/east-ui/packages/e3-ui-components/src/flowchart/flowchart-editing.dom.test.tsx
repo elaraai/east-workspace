@@ -36,9 +36,9 @@
  * - **Save** (R12): each record's changes through its own patch door, a
  *   request of its own — a refusal keeping that record's drafts beside the
  *   others' commits, the app's ready check holding Save off, a Save another
- *   session overtakes waiting on a choice, a write with no answer resending
- *   the same request on Retry, the record moving under the drafts carrying
- *   them over, and a remount drawing what e3 holds.
+ *   session overtakes waiting on a choice, a write with no answer asked about
+ *   by the page itself and never written twice, the record moving under the
+ *   drafts carrying them over, and a remount drawing what e3 holds.
  *
  * Each key the Flowchart acts on goes no further than it, and an Escape typed
  * elsewhere on the page acts on nothing of it (#1398).
@@ -60,6 +60,7 @@ import { StateRuntime, editingMessages, formatters } from "@elaraai/east-ui-comp
 import { Flowchart, Record } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/flowchart/flowchart";
 import { conflictCards, reloadPage, slot } from "../e3-web-mount.test-utils.js";
+import { savesOf } from "../e3-web.test-utils.js";
 import { offering } from "../shared/schedule/keys.test-utils.js";
 import { act, enabled, flowchartHarness, press, settle, toolbar } from "./flowchart.test-utils.js";
 import { flowchartMessages } from "./messages.js";
@@ -949,34 +950,23 @@ describe("Save (R12)", () => {
         expect(printLanes(await h.read(ex.depotLanes))).toBe(printLanes(changed(lanes, { sort: { ...lanes.get("sort")!, label: "Sortation" } })));
     });
 
-    test("a Save with no answer turns into Retry, which resends the same request — written once — and the next Save is a request of its own", async () => {
+    test("a Save with no answer is asked about by the page itself, with no Retry — written once — and the next Save has the next number", async () => {
         const lanes = await h.read(ex.depotLanes);
         const commits = await h.commits(ex.depotLanes);
         const { container: c } = await h.mountExample(ex.flowchartDepotEditing);
         await addLane(c);
-        // Every answer to the lanes' patch is lost on its way back: it reaches e3, and the client asks again under the
-        // same key until it gives up, which leaves the write unknown.
+        // The answer to the lanes' patch is lost on its way back: it reaches e3, and is never sent a second time.
         const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === ex.depotLanes.name, "lost");
         await act(async () => { fireEvent.click(toolbar().getByRole("button", { name: SAVE })); });
-        const unknown = () => slot(c, "banners").querySelector("[data-session-banner='unknown']");
-        await waitFor(() => expect(unknown()).not.toBeNull(), { timeout: 15_000 });
-        expect(unknown()!.textContent).toContain(editingMessages.bannerUnknown());
-        expect(toolbar().queryByRole("button", { name: SAVE })).toBeNull();
+        await waitFor(() => expect(pending(c)).toBe(pendingText(0)), { timeout: 15_000 });
+        expect([banners(c), toolbar().queryByRole("button", { name: editingMessages.retryRequest() })]).toEqual([[], null]);
         losing();
-        await press(editingMessages.retryRequest());
-        await waitFor(() => expect(pending(c)).toBe(pendingText(0)));
-        expect(banners(c)).toEqual([]);
-        const retried = h.requests("mutate", ex.depotLanes.name).map((request) => request.idempotencyKey);
-        expect(retried.length, "the client's asks and the Retry").toBeGreaterThan(1);
-        expect(retried[0]).toBeDefined();
-        expect(new Set(retried).size, "the Retry sends the same request").toBe(1);
         await addLane(c);
         await press(SAVE);
         await waitFor(() => expect(pending(c)).toBe(pendingText(0)));
-        const keys = h.requests("mutate", ex.depotLanes.name).map((request) => request.idempotencyKey);
-        expect(keys).toHaveLength(retried.length + 1);
-        expect(keys[retried.length], "the next Save is a new one").not.toBe(retried[0]);
-        // Written once each: the Retry's write and the next Save's.
+        const saves = h.requests("mutate", ex.depotLanes.name).flatMap(savesOf);
+        expect([saves.map((save) => save.number), new Set(saves.map((save) => save.page)).size]).toEqual([[1n, 2n], 1]);
+        // Written once each: the first Save's write and the next one's.
         expect(await h.commits(ex.depotLanes)).toEqual(["patch", "patch", ...commits]);
         expect(printLanes(await h.read(ex.depotLanes)))
             .toBe(printLanes(changed(lanes, { "lane-6": { label: laneLabel(6), seq: 6 }, "lane-7": { label: laneLabel(7), seq: 7 } })));

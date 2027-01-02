@@ -15,7 +15,7 @@ import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { act } from "react";
 import { render, screen, cleanup } from "@testing-library/react";
 import {
-    NOT_KEPT, clearKept, kept, keptBytes, keptFlag, keptJson, keptName, keptRead, keptReachable, keptText, onClearKept,
+    NOT_KEPT, clearKept, endKept, flushKept, kept, keptBytes, keptFlag, keptJson, keptName, keptRead, keptReachable, keptText, onClearKept,
     onKeptFailure, resetKept, setKeptScope, useKept, useKeptValue, type KeptFailure,
 } from "./kept.js";
 
@@ -243,6 +243,27 @@ describe("kept state", () => {
         expect(zoom.read()).toBe("month");
         resetKept();
         expect(kept("plan.zoom", keptText).read()).toBe("year");
+    });
+
+    test("a page that was left is over: what it wrote before stands, and nothing it writes or removes after lands over what the next page keeps", () => {
+        const tab = kept("draft", keptText, { where: "tab" }), zoom = kept("plan.zoom", keptText), open = kept("open", keptText, { where: "url" });
+        tab.write("its last word"); zoom.write("month");
+        endKept();
+        const held = (): unknown[] => [window.sessionStorage.getItem(keptName("draft", { where: "tab" })), window.localStorage.getItem(keptName("plan.zoom")), window.location.search];
+        expect(held()).toEqual(["its last word", "month", ""]);
+        window.sessionStorage.setItem(keptName("draft", { where: "tab" }), "the next page's");
+        tab.write("an answer that came late"); zoom.remove(); open.write("crew"); flushKept();
+        expect(held()).toEqual(["the next page's", "month", ""]);
+        tab.remove();
+        expect(held()).toEqual(["the next page's", "month", ""]);
+        // Nor does it remove what it can't read: the page loaded next may be a later release's
+        window.sessionStorage.setItem(keptName("view", { where: "tab" }), "{another shape");
+        expect(kept("view", keptJson(keptRead.string), { where: "tab" }).read()).toBeUndefined();
+        expect(window.sessionStorage.getItem(keptName("view", { where: "tab" }))).toBe("{another shape");
+        // The page loaded next keeps its own
+        resetKept();
+        kept("draft", keptText, { where: "tab" }).write("hers");
+        expect(held()[0]).toBe("hers");
     });
 });
 

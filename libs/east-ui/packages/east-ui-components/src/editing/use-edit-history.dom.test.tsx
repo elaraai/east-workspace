@@ -265,3 +265,64 @@ test("a source read whole has its Save read back at the collection its host says
         registerSettledSources(() => undefined);
     }
 });
+
+const NO_ACCESS = "You do not have access to this repository";
+
+/**
+ * A job of a source in a history, its quantity changed and saved, and the Save's answer that the source can't tell of
+ * it. `hostSays`: what the source's host says from then on — that it has read the source since, where the job is as it
+ * was, or its no.
+ */
+async function notKnown(way: string, view: string) {
+    const whole = encodeBeast2For(DictType(StringType, Job))(new SortedMap([["J00", { task: "J00", qty: 1n }]], compareFor(StringType)));
+    const [sourceId, hostKey] = [`jobs-${view}-${way}`, `jobs.host.${view}.${way}`];
+    let said: "nothing" | "read" | "no" = "nothing", sent = 0;
+    const read = (): boolean => {
+        trackKey(hostKey);
+        if (said === "no") throw new Error(NO_ACCESS);
+        return said === "read";
+    };
+    const editing: EditingValue = {
+        sourceId, entryType: toEastTypeValue(Job), draftType: toEastTypeValue(JobDraft),
+        idField: none, children: none, keyType: some(toEastTypeValue(StringType)), snapshot: way === "whole" ? some(whole) : none, onPatch: none,
+        readEntry: () => none, toDraft: none,
+        onApply: some(variant("sync", () => { sent++; return variant("unknown", null); })),
+    };
+    registerSettledSources((id) => (id === sourceId ? () => (read() ? whole : undefined) : undefined));
+    const paged: EditHistoryPaged = { revision: () => some("r1"), refresh: () => null, entry: () => some(some({ task: "J00", qty: 1n })), followed: read };
+    const sources: readonly EditHistorySource<null>[] = [way === "whole" ? { editing } : { editing, paged }];
+    const hook = renderHook(() => useEditHistory(sources, view));
+    const key = hook.result.current.keys[0]!, session = hook.result.current.history.session(key)!;
+    await waitFor(() => expect(hook.result.current.available(key)).toBe(true));
+    act(() => { session.record([{ id: "J00", before: job({ task: "J00", qty: 1n }), after: job({ task: "J00", qty: 5n }) }], "typed", "Set quantity"); });
+    const press = () => act(async () => { await session.apply(); });
+    await press();
+    return {
+        session, press, sent: () => sent, available: () => hook.result.current.available(key),
+        hostSays: (word: typeof said) => act(async () => { said = word; getStore().write(hostKey, encodeBeast2For(StringType)(word)); }),
+    };
+}
+
+test.each(["whole", "a window at a time"])("a Save that its source, read %s, can't tell of: once the source's host has read it since the answer, Retry finds there what is not in, and sends it", async (way) => {
+    const { session, press, sent, hostSays } = await notKnown(way, "looked-for");
+    expect([session.status, session.awaitsRead, sent()]).toEqual(["unknown", true, 1]);
+    await hostSays("read");
+    expect([session.status, session.awaitsRead]).toEqual(["unknown", false]);
+    await press();
+    await waitFor(() => expect(sent()).toBe(2));
+});
+
+test.each(["whole", "a window at a time"])("a Save that its source, read %s, can't tell of, and its host's no as Retry looks: the no ends the look, in the host's words, and the editing stays on; once its host has read it, Retry works", async (way) => {
+    const { session, press, sent, available, hostSays } = await notKnown(way, "refused");
+    await press();
+    expect([session.status, session.error]).toEqual(["applying", undefined]);
+    await hostSays("no");
+    expect([session.status, session.error, available()]).toEqual(["unknown", NO_ACCESS, true]);
+    // Pressed again while the no stands: said again at once
+    await press();
+    expect([session.status, session.error, sent()]).toEqual(["unknown", NO_ACCESS, 1]);
+    await hostSays("read");
+    expect([session.status, session.error, sent()]).toEqual(["unknown", undefined, 1]);
+    await press();
+    await waitFor(() => expect(sent()).toBe(2));
+});

@@ -17,11 +17,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    IntegerType, encodeBeast2For, decodeBeast2For, equalFor, toEastTypeValue, variant,
+    IntegerType, encodeBeast2For, decodeBeast2For, equalFor, none, toEastTypeValue, variant,
     type EastType, type ValueTypeOf,
 } from "@elaraai/east";
 import { FuncDraftType, RecordBindHandleType } from "@elaraai/e3-ui/internal";
-import type { MutationResult, RecordSignature } from "@elaraai/e3-api-client";
+import { recordLine, type RecordLine, type RecordSignature } from "@elaraai/e3-api-client";
 import { RecordRuntime, createScopedRecordPlatform, type RecordApi } from "../src/platform/record-runtime.js";
 import { datasetCacheKey, type ReactiveDatasetCacheInterface } from "../src/platform/dataset-store.js";
 import type { TreePath } from "@elaraai/e3-types";
@@ -36,10 +36,6 @@ function recordSig(name: string, mutations: { name: string; argTypes: EastType[]
         mutations: mutations.map(m => ({ name: m.name, argTypes: m.argTypes.map(t => toEastTypeValue(t)) })),
         sources: [],
     } as unknown as RecordSignature;
-}
-
-function committed(): MutationResult {
-    return { outcome: variant("committed", { commitHash: "c1", stateHash: "s1" }) } as unknown as MutationResult;
 }
 
 function fakeCache(seedValue?: bigint): ReactiveDatasetCacheInterface {
@@ -58,23 +54,31 @@ function fakeCache(seedValue?: bigint): ReactiveDatasetCacheInterface {
     } as unknown as ReactiveDatasetCacheInterface;
 }
 
-function recordingApi(mutateCalls: { record: string; mutation: string; args: Uint8Array[]; idempotencyKey?: string }[]): RecordApi {
+function recordingApi(mutateCalls: { record: string; mutation: string; args: Uint8Array[] }[]): RecordApi {
+    // The page's one line for the record: every Save of it is taken, and is in.
+    let line: RecordLine | undefined;
     return {
         async describe(_w: string, record: string) {
             return recordSig(record, [{ name: "increment", argTypes: [IntegerType] }]);
         },
-        async mutate(_w: string, record: string, mutation: string, req: { args: Uint8Array[]; idempotencyKey?: string }) {
-            mutateCalls.push({ record, mutation, ...req });
-            return committed();
-        },
-        async history() { return { commits: [] }; },
-    } as unknown as RecordApi;
+        line: (_w, record, changed) => line ??= recordLine({
+            async send({ saves }) {
+                mutateCalls.push(...saves.map((save) => ({ record, ...save })));
+                return {
+                    heard: { begun: "", count: 0n }, requestBytes: 1n << 20n, asks: [],
+                    saves: saves.map(() => variant("committed", { commitHash: "c1", stateHash: "s1" })), error: none,
+                };
+            },
+            changed, late: 10_000,
+        }),
+        async history() { return { commits: [], truncated: false }; },
+    };
 }
 
 const HandleType = RecordBindHandleType(IntegerType, { increment: [IntegerType] });
 const handleTypeValue = toEastTypeValue(HandleType);
 
-function newRuntime(opts: { seed?: bigint; mutateCalls?: { record: string; mutation: string; args: Uint8Array[]; idempotencyKey?: string }[] } = {}): RecordRuntime {
+function newRuntime(opts: { seed?: bigint; mutateCalls?: { record: string; mutation: string; args: Uint8Array[] }[] } = {}): RecordRuntime {
     const runtime = new RecordRuntime();
     runtime.initialize(recordingApi(opts.mutateCalls ?? []), fakeCache(opts.seed), ws);
     return runtime;
@@ -113,7 +117,7 @@ test("#106 — mutate.<name> round-trips and re-binds to the DECODER's api", asy
 
 test("#106 — commit.<name> round-trips and awaits the DECODER's api, request id and all", async () => {
     const bytes = encodeBeast2For(HandleType)(newRuntime({ seed: 0n }).buildHandle(handleTypeValue, "counter") as never);
-    const mutateCalls: { record: string; mutation: string; args: Uint8Array[]; idempotencyKey?: string }[] = [];
+    const mutateCalls: { record: string; mutation: string; args: Uint8Array[] }[] = [];
     const runtimeDec = newRuntime({ seed: 0n, mutateCalls });
     const decoded = decodeBeast2For(HandleType, { platform: runtimeDec.buildPrimitives() })(bytes) as unknown as {
         commit: { increment: (request: string, n: bigint) => Promise<{ type: string }> };
@@ -122,8 +126,12 @@ test("#106 — commit.<name> round-trips and awaits the DECODER's api, request i
     const outcome = await decoded.commit.increment("req-1", 3n);
     assert.equal(outcome.type, "committed");
     assert.equal(mutateCalls[0]!.mutation, "increment");
-    assert.equal(mutateCalls[0]!.idempotencyKey, "req-1");
     assert.equal(decodeBeast2For(IntegerType)(mutateCalls[0]!.args[0]!), 3n);
+    // Its request id came with it: made again under it, the write is answered as it ended, and not sent again.
+    assert.equal((await decoded.commit.increment("req-1", 3n)).type, "committed");
+    assert.equal(mutateCalls.length, 1);
+    await decoded.commit.increment("req-2", 3n);
+    assert.equal(mutateCalls.length, 2, "under another, it is a write of its own");
 });
 
 test("#106 — draft.<name> round-trips and is made on the DECODER's runtime, which sends nothing", () => {

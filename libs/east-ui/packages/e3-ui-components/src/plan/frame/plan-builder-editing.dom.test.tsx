@@ -15,9 +15,9 @@
  * and shift); one history across the kinds, Undo and Redo in gesture order
  * from the history item and the keys, never while typing; Discard of every
  * kind; Save per kind, each its own commit, one kind's conflict or refusal
- * leaving the others committed, a write with no answer retried under its own
- * request id, a kind out of date discarded from its banner alone; and the
- * drafts outliving a remount. Every word read from the history item
+ * leaving the others committed, a write with no answer asked about by the page
+ * itself, a kind out of date discarded from its banner alone; and the drafts
+ * outliving a remount. Every word read from the history item
  * and the banners is the shared messages', never written out. And `data`'s
  * rows over a record of their own (#1436, `planRowDrop`): a run moved along
  * its row, resized, carried to another row, a card dropped under the id the
@@ -723,7 +723,7 @@ describe("Save per kind (PB45–PB48)", () => {
         expect(pending(container)).toBe("1 pending");
     });
 
-    test("a write with no answer leaves its kind unknown: Save is Retry, which resends that kind's request, its id unchanged — the other kind's commit standing, never written twice (PB47)", async () => {
+    test("a write with no answer is asked about by the page itself, with no Retry: its kind is at rest again — the other kind's commit standing, never written twice (PB47)", async () => {
         const { container } = await h.mount(ex.planPrintWorks);
         await settle();
         const deployed = { jobs: await commits(ex.planPrintJobs.name), stops: await commits(ex.planPrintStops.name) };
@@ -732,29 +732,21 @@ describe("Save per kind (PB45–PB48)", () => {
         await select(stop(container, "S-01")!);
         await act(async () => { fireEvent.click(pane(container).querySelector<HTMLInputElement>("[data-inspector-fields='custom'] input[value='service']")!); });
         await settle();
-        // The jobs' write lands on e3, and every answer to it is lost on the way back: the client tries again under
-        // the same id until it gives up, which leaves the write unknown.
-        const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === ex.planPrintJobs.name, "lost");
+        // The jobs' write lands on e3, and its answer is lost on the way back: the page asks e3 what became of it.
+        h.e3.fail((request) => request.kind === "mutate" && request.record === ex.planPrintJobs.name, "lost");
         await act(async () => {
             fireEvent.mouseDown(historyButton(container, SAVE), { button: 0 });
             fireEvent.click(historyButton(container, SAVE));
         });
-        await waitFor(() => expect(banners(container).map((b) => b.kind)).toEqual(["unknown"]), { timeout: 15_000 });
-        expect(banners(container)[0]!.text).toContain(titled("Print job", editingMessages.bannerUnknown()));
-        expect(statusLine(container)).toBe(editingMessages.historyStatus({ status: "unknown" }));
-        expect(within(slot(container, "toolbar")!).queryByRole("button", { name: SAVE })).toBeNull();
+        await waitFor(() => expect([pending(container), statusLine(container)]).toEqual(["0 pending", undefined]), { timeout: 15_000 });
+        expect(banners(container)).toEqual([]);
+        expect(within(slot(container, "toolbar")!).queryByRole("button", { name: RETRY })).toBeNull();
+        // Sent once, and asked about after that.
+        expect(h.requests("mutate", ex.planPrintJobs.name)).toHaveLength(1);
+        expect(h.requests("asked", ex.planPrintJobs.name).length).toBeGreaterThan(0);
+        expect(await commits(ex.planPrintJobs.name)).toEqual(["patch", ...deployed.jobs]);
         // The stop's commit stands.
         expect(await commits(ex.planPrintStops.name)).toEqual(["patch", ...deployed.stops]);
-        losing();
-        await press(historyButton(container, RETRY));
-        const keys = h.requests("mutate", ex.planPrintJobs.name).map((request) => request.idempotencyKey);
-        expect(keys.length).toBeGreaterThan(1);
-        expect(keys[0]).toBeDefined();
-        expect(new Set(keys).size).toBe(1);
-        expect(await commits(ex.planPrintJobs.name)).toEqual(["patch", ...deployed.jobs]);
-        expect(await commits(ex.planPrintStops.name)).toEqual(["patch", ...deployed.stops]);
-        expect(banners(container)).toEqual([]);
-        expect(pending(container)).toBe("0 pending");
     });
 
     test("a kind's record moving under its pending drafts carries them over: another job's change stands beside them, and Save sends every kind's (PB48)", async () => {

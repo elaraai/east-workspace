@@ -39,7 +39,8 @@
  *   template — a record of its own, following its source of the rail —
  *   dropped; the inspector's event, its form, its Duplicate and Delete and the
  *   bulk edit; Undo and Redo; Save, read back by key; a conflict, named by the
- *   jobs read by their keys at the record's new revision; and a Retry.
+ *   jobs read by their keys at the record's new revision; and a write with no
+ *   answer, asked about by the page itself.
  * - A standing key search stands while a pan moves the jobs' window over the
  *   same presses, and a new snapshot of the presses asks it again there, its
  *   text kept and its matches the new snapshot's.
@@ -773,7 +774,6 @@ const sinkOf = (c: HTMLElement) => panel(c).querySelector<HTMLElement>("[data-dr
 const UNDO = editingMessages.undo();
 const REDO = editingMessages.redo();
 const SAVE = editingMessages.apply();
-const RETRY = editingMessages.retryRequest();
 const historyButton = (c: HTMLElement, name: string) => within(slot(c, "toolbar")!).getByRole("button", { name }) as HTMLButtonElement;
 /** The footer's count of the changes waiting on Save. */
 const pending = (c: HTMLElement) => slot(c, "footer")!.querySelector('[data-plan-count="pending"]')?.textContent ?? null;
@@ -1040,24 +1040,24 @@ describe("the jobs edited, their record never read whole (#1199)", () => {
         expect(h.requests("read", JOBS)).toEqual([]);
     });
 
-    test("a write with no answer: Retry resends it under its request id, and it is read back by its key", async () => {
+    test("a write with no answer: the page asks by itself what became of it, with no Retry, and it is read back by its key", async () => {
         const { container: c } = await h.mount(editedPlan, DRAG);
         await settle();
         await select(bar(c, "W-0001", "P-1001")!);
         await typeInto(c, "customer", "Alder & Finch Ltd");
-        // The write lands on e3, and every answer to it is lost: the client tries again under the same id until it gives up.
-        const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === ex.planWindowJobs.name, "lost");
+        // The write lands on e3, and its answer is lost: the page asks e3 what became of it.
+        h.e3.fail((request) => request.kind === "mutate" && request.record === ex.planWindowJobs.name, "lost");
+        const before = of("entries").length;
         await act(async () => {
             fireEvent.mouseDown(historyButton(c, SAVE), { button: 0 });
             fireEvent.click(historyButton(c, SAVE));
         });
-        await waitFor(() => expect(bannerTexts(c).map((b) => b.kind)).toEqual(["unknown"]), { timeout: 15_000 });
-        losing();
-        await press(historyButton(c, RETRY));
-        await waitFor(() => expect(pending(c)).toBe("0 pending"));
-        const keys = h.requests("mutate", ex.planWindowJobs.name).map((request) => request.idempotencyKey);
-        expect(keys.length).toBeGreaterThan(1);
-        expect(new Set(keys).size).toBe(1);
+        await waitFor(() => expect(pending(c)).toBe("0 pending"), { timeout: 15_000 });
+        await settle();
+        // Sent once, asked about after that, and read back by its key.
+        expect(h.requests("mutate", ex.planWindowJobs.name)).toHaveLength(1);
+        expect(h.requests("asked", ex.planWindowJobs.name).length).toBeGreaterThan(0);
+        expect(of("entries").slice(before)).toContain(`rows "W-0001"`);
         expect((await readJobs()).get("W-0001")!.customer).toBe("Alder & Finch Ltd");
         expect(bannerTexts(c)).toEqual([]);
         expect(h.requests("read", JOBS)).toEqual([]);

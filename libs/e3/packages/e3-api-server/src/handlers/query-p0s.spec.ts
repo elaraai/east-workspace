@@ -25,7 +25,7 @@ import {
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import {
   BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetFindKeysRequestType, DatasetKeyFoundType, DatasetPlaceAnswerType, DatasetPlaceRequestType,
-  DatasetRowsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType, FunctionCallRequestType, MutationCallRequestType, PackageObjectType,
+  DatasetRowsRequestType, DatasetWithinAnswerType, DatasetWithinRequestType, FunctionCallRequestType, MutationsRequestType, PackageObjectType,
   RecordCommitType, RecordHistoryResultType, RecordIndexObjectType, RecordObjectType, TRANSFER_PROTOCOL_VERSION, WorkspaceRecordType,
   decodeCollectionManifest, encodeCollectionManifest, indexCollectionType,
 } from '@elaraai/e3-types';
@@ -657,7 +657,7 @@ describe('PR 3.1 e3-api-server hardening: decodeBody limits, 413/400 error mappi
     const app = new Hono();
     app.onError(e3ErrorHandler);
     app.post('/mut', async (c) => {
-      await decodeBody(c, MutationCallRequestType);
+      await decodeBody(c, MutationsRequestType);
       return c.text('ok');
     });
     app.post('/fn', async (c) => {
@@ -666,8 +666,9 @@ describe('PR 3.1 e3-api-server hardening: decodeBody limits, 413/400 error mappi
     });
 
     // 1. Entry-count bomb: 70,000 empty Blob args (> 65,536 maxEntries) -> HTTP 400 bad_request
-    const manyBlobs = encodeBeast2For(MutationCallRequestType)({
-      args: Array.from({ length: 70_000 }, () => new Uint8Array(0)),
+    const manyBlobs = encodeBeast2For(MutationsRequestType)({
+      asks: [], close: false, from: none,
+      saves: [{ mutation: 'm', args: Array.from({ length: 70_000 }, () => new Uint8Array(0)) }],
       actor: none,
       limits: none,
     });
@@ -758,7 +759,7 @@ describe('PR 3.1 e3-api-server hardening: decodeBody limits, 413/400 error mappi
     const bomb = encodeBeast2For(StringType)('Q'.repeat(66 * 1024 * 1024));
     const routes: Array<[string, string, string]> = [
       ['PUT', `/api/repos/${REPO}/workspaces/put-ws/datasets/inputs/note`, 'PUT /datasets/*'],
-      ['POST', `/api/repos/${REPO}/workspaces/${WS}/records/plans/mutations/m`, 'POST /records/:rec/mutations/:mut'],
+      ['POST', `/api/repos/${REPO}/workspaces/${WS}/records/plans/mutations`, 'POST /records/:rec/mutations'],
       ['POST', `/api/repos/${REPO}/packages/p/1.0.0/functions/f`, 'POST /packages/.../functions/:fn'],
       ['POST', `/api/repos/${REPO}/workspaces/${WS}/functions/f/calls`, 'POST /workspaces/:ws/functions/:fn/calls'],
       ['POST', `/api/repos/${REPO}/workspaces/${WS}/functions/f`, 'POST /workspaces/:ws/functions/:fn'],

@@ -1834,15 +1834,15 @@ level shows, their removal stands, and nothing is left to save
 `record/remote-edits.dom.test.tsx`). Left as typed, the grid read no conflict
 and Save was on: it wrote the old level over theirs, and put the removed
 member back. A Save whose answer never comes — saved all the same, another
-session's write, then Retry — is held on e3 in the Record
-(`record/unanswered-save.dom.test.tsx`): e3 answers the request it remembers,
+session's write meanwhile — is held on e3 in the Record
+(`record/unanswered-save.dom.test.tsx`): the page asks e3 what became of it,
 so a new member is saved once, a change put back by Undo since is still to
 save, and another session's change of the same part meanwhile is no conflict;
-sixteen other Saves on, e3 has forgotten the request and refuses it, and the
-session judges it by what e3 holds — a new member saved once all the same,
-never again under another key. What such a Save wrote put back exactly by
-another session before Retry is acknowledged at the state e3 answers with,
-never waited on (`record/remote-edits.dom.test.tsx`, the crew read a window at
+sixty-four other pages on, e3 has forgotten the page, and the
+session judges the Save by what e3 holds — a new member saved once all the
+same, never again under another key. What such a Save wrote put back exactly by
+another session before the page has asked is acknowledged at the state e3
+answers with, never waited on (`record/remote-edits.dom.test.tsx`, the crew read a window at
 a time; east-ui-components' "A Save with no answer").
 
 A change saved here that another session puts back exactly before the builder

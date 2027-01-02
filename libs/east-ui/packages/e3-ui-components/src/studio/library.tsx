@@ -94,12 +94,14 @@ import { useEquivalent } from "../shared/equivalent.js";
 import { useE3ConfigOptional } from "../platform/e3-config.js";
 import { CardIconButton, LibraryNoticeBand, LibraryStage, type LibraryNotice, type ViewOrEdit } from "../shared/library-frame.js";
 import { NamePopover } from "../shared/name-popover.js";
-import { openCodec, tellHost, useOpen } from "../shared/open.js";
+import { LeaveContext, type Leave } from "../shared/no-answer.js";
+import { openCodec, tellHost, useOpen, useStillShown } from "../shared/open.js";
 import { entryRow } from "../shared/records/entry-row.js";
 import { Seg, SegMenu } from "../shared/schedule/segments.js";
 import { sourcePart } from "../shared/schedule/visibility.js";
 import { LibraryNewButton, SliceGallery, libraryCard, libraryGallery, scopedToOne, useLibraryRail, useRailValue } from "../shared/slice-gallery.js";
 import { TagsFormType, TagsType, type Tags } from "../shared/tags-form.js";
+import { writeRefusal } from "../shared/write-words.js";
 import type { AlertsHandle } from "./alert-context.js";
 import { builderHistoryKey } from "./builder.js";
 import { useStudioMessages, type StudioMessages } from "./messages.js";
@@ -491,6 +493,7 @@ function NewPage({ labelled, fixed, starting, onStarting, home, onCreate }: NewP
             nameTaken={(name) => m.nameTaken({ name })}
             confirm={m.createPage()}
             cancel={m.cancel()}
+            noAnswer={m.writeNoAnswer()}
             onConfirm={create}
         >
             <Box as="span" css={edit.hint} data-page-library-from="">{m.startsFrom({ template: starting?.from?.entry.title })}</Box>
@@ -590,16 +593,28 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
         window.addEventListener("popstate", onPopState);
         return () => window.removeEventListener("popstate", onPopState);
     }, [backToPrevious]);
-    const onDeleted = useCallback((said: LibraryNotice) => {
-        setTrail([]);
-        show(LIBRARY);
+    // A write's answer may take a while, and its popover be left meanwhile: who has opened something else since the press
+    // (`from`) stays there, and the notice says what became of it.
+    const still = useStillShown(SHOWS, shows);
+    const madeElsewhere = useCallback((from: Shows, name: string): boolean => {
+        if (still(from)) return false;
+        setNotice({ status: "success", text: m.writeMade({ name }) });
+        return true;
+    }, [still, m]);
+    const leave = useMemo((): Leave => ({ close: m.writeClose(), refusedLate: (text) => setNotice({ status: "error", text }) }), [m]);
+    const onDeleted = useCallback((from: Shows, said: LibraryNotice) => {
+        if (still(from)) {
+            setTrail([]);
+            show(LIBRARY);
+        }
         setNotice(said);
-    }, [show]);
+    }, [show, still]);
     // A copy opens in the builder; the host is told of a new page, as New page tells it.
-    const onDuplicated = useCallback((key: Key, template: boolean) => {
+    const onDuplicated = useCallback((from: Shows, key: Key, template: boolean) => {
+        if (madeElsewhere(from, key.page)) return;
         go(variant("edit", key));
         if (!template) tellHost(onOpen, key);
-    }, [go, onOpen]);
+    }, [go, onOpen, madeElsewhere]);
 
     // The rail, the shown view's source's fields alone, each source counted in its noun; then New page, which follows it.
     const nouns = useMemo(() => ({ [SOURCE.pages]: m.pageNoun().plural, [SOURCE.templates]: m.templateNoun().plural }), [m]);
@@ -622,15 +637,16 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
         // A conflict is a name the project holds — before the popover opened, or since: the library holds no page's name
         // to refuse it by sooner, so it says the name is taken, never that another write took it first.
         if (outcome.type === "conflict") return m.nameTaken({ name: key.page });
-        const refused = east.nameWriteRefusal(outcome, key.page);
+        const refused = writeRefusal(outcome, m, (of) => east.nameWriteRefusal(of, key.page));
         if (refused.type === "some") return refused.value;
+        if (madeElsewhere(LIBRARY, key.page)) return undefined;
         if (inPlace) {
             setOpened(from === undefined ? undefined : printKey(from.key));
             go(variant("edit", key));
         }
         tellHost(onOpen, key);
         return undefined;
-    }, [write, inPlace, go, onOpen, m]);
+    }, [write, inPlace, go, onOpen, m, madeElsewhere]);
 
     // A press on a template's card opens New page from it. On a page's: joined to a builder elsewhere, it asks the host for
     // the page; in place, it shows the page — to read, or, for an author's page never published, in the builder.
@@ -654,11 +670,11 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
             go(variant("edit", row.key));
         },
         onDuplicated: (row, key, template) => {
-            setOpened(printKey(row.key));
-            onDuplicated(key, template);
+            if (still(LIBRARY)) setOpened(printKey(row.key));
+            onDuplicated(LIBRARY, key, template);
         },
-        onDeleted,
-    }), [write, edit, alerts, editKey, go, onDuplicated, onDeleted]);
+        onDeleted: (said) => onDeleted(LIBRARY, said),
+    }), [write, edit, alerts, editKey, go, still, onDuplicated, onDeleted]);
     const sources = place?.sources;
     const cards = useMemo(() => (sources === undefined ? undefined : { sources, author: cardAuthor }), [sources, cardAuthor]);
     const gallery = useEntryGallery({ view, open: value.page, components, place: cards, onPress });
@@ -693,7 +709,9 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
         if (write === undefined || !edit || shows.type === "library") return undefined;
         const key = shows.value;
         return {
-            pages: write, editKey, onDuplicated, onDeleted,
+            pages: write, editKey,
+            onDuplicated: (copy, template) => onDuplicated(shows, copy, template),
+            onDeleted: (said) => onDeleted(shows, said),
             onSwitch: (next: ViewOrEdit) => go(variant(next === "view" ? "page" : "edit", key)),
         };
     }, [write, edit, shows, editKey, onDuplicated, onDeleted, go]);
@@ -732,17 +750,20 @@ export const EastChakraStudioLibrary = memo(function EastChakraStudioLibrary({ v
         const templates = misscoped === "templates";
         return <BannerView status="error" title={m.sourceKind({ templates })} description={m.sourceKindHint({ templates })} />;
     }
+    const band = notice === undefined ? undefined : <LibraryNoticeBand notice={notice} onDismiss={() => setNotice(undefined)} />;
     const library = (
-        <BuilderFrame storageKey={`${storageKey}.${libraryKey}.frame`} label={m.pageLibrary()} toolbar={toolbar}
-            banners={notice === undefined ? undefined : <LibraryNoticeBand notice={notice} onDismiss={() => setNotice(undefined)} />}>
+        <BuilderFrame storageKey={`${storageKey}.${libraryKey}.frame`} label={m.pageLibrary()} toolbar={toolbar} banners={band}>
             {shown !== undefined && (
                 <SliceGallery key={view} part={shown} id={`${libraryKey}.${view}`} gallery={gallery} decode={pageRow} empty={empty} narrowed={narrowed} />
             )}
         </BuilderFrame>
     );
-    // Joined to a builder elsewhere, the library is its frame alone, as it was.
-    if (place === undefined) return library;
-    return <LibraryStage shown={framed} opened={opened}>{library}</LibraryStage>;
+    return (
+        <LeaveContext.Provider value={leave}>
+            {/* Joined to a builder elsewhere, the library is its frame alone, as it was. */}
+            {place === undefined ? library : <LibraryStage shown={framed} opened={opened} notice={band}>{library}</LibraryStage>}
+        </LeaveContext.Provider>
+    );
 }, (prev, next) => payloadEquivalent(prev.value, next.value) && prev.storageKey === next.storageKey);
 
 implementUIComponent(StudioLibraryComponent, EastChakraStudioLibrary);

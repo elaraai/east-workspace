@@ -35,6 +35,8 @@ const WITHIN = DEEPER > 0 || RUNS > 1 ? 10_800_000 : 600_000;
 const OWN = /^(edit|both|undo|redo|discard|save|deliver\(|read|redraw)/;
 /** A Save's ways in each record: answered, its answer lost, or lost itself, with the gestures and Undo around it. */
 const ANSWERS = /^(edit|both|undo|save|deliver|lose|read|retry|askAgain)/;
+/** A Save that one record refuses by a rule, or that was never sent, beside the other record's, with the gestures, Undo, Discard and an automatic Save. */
+const NOT_IN = /^(edit|both|undo|discard|save|autosave$|deliver\(|refused|notSaved|read)/;
 /** An optimiser's result among the gestures, a person's Save and an automatic one. */
 const AUTOMATIC = /^(edit|both|optimise|undo|redo|save|autosave|deliver\()/;
 /** A run of one record's gestures under one key — joined, brought back — among the other's gestures, Undo, Redo, Discard and Save. */
@@ -54,6 +56,12 @@ for (const shape of ["fields", "whole"] as const) {
         it("a Save answered, its answer lost, or lost itself, in each record: every ordering with gestures and Undo", async () => {
             const count = await explore(5 + DEEPER, ANSWERS);
             console.info(`[editing model] ${shape} desk answers: ${count} orderings`);
+            expect(count).toBeGreaterThan(DEEPER < 0 ? 0 : 2_000);
+        }, WITHIN);
+
+        it("a Save that is not in, in each record: every ordering with gestures, Undo, Discard, Save and an automatic Save", async () => {
+            const count = await explore(5 + DEEPER, NOT_IN);
+            console.info(`[editing model] ${shape} desk not in: ${count} orderings`);
             expect(count).toBeGreaterThan(DEEPER < 0 ? 0 : 2_000);
         }, WITHIN);
 

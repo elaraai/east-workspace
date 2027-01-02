@@ -10,8 +10,8 @@
  * regions and the panes it is given — none, a library, an inspector, or both
  * — the grid a phone's only in a phone's frame, never beside overlaid panes'
  * rails — the sheet's items in the frame's one toolbar, a Save's banners — a
- * conflict, a write with no answer and its Retry, the out-of-date notice and
- * its Discard — the footer's last save, a week the record does not hold, and
+ * conflict, a write with no answer, the out-of-date notice and its
+ * Discard — the footer's last save, a week the record does not hold, and
  * the panes' open tab and collapsed state kept under the sheet's name. A
  * record read a window at a time (`sheetPaged`, #1199) names a Save's
  * conflicting rows with the record never read whole: each row read by its key
@@ -28,6 +28,7 @@ import { act, sheetHarness, settle, slot, tabs } from "./harness.test-utils.js";
 import { overlaidFrame } from "../frame.test-utils.js";
 import { conflictCards } from "../../e3-web-mount.test-utils.js";
 import { rowKeysOf } from "../../e3-web.test-utils.js";
+import { lostFromTheSave, pageNetwork } from "../../record/page-network.test-utils.js";
 import { keptName } from "@elaraai/east-ui-components/internal";
 
 const h = sheetHarness();
@@ -221,30 +222,26 @@ test("a record read a window at a time carries a Save's drafts over to the rows 
     expect(h.requests("read", JOBS_DATASET)).toEqual([]);
 });
 
-test("a write with no answer is a banner with Retry, which sends the same request again and commits once (SB23)", async () => {
+test("a write with no answer is a banner that says to keep the page open, with nothing to press; it goes once the page has found out by itself, and the write is one commit (SB23)", async () => {
+    const net = pageNetwork(h);
     const { container, getByRole } = await h.mount(ex.sheetBasic);
     await typeTask(container, 1, "Edge banding, both edges");
     const deployed = await commits();
-    // The write reaches e3, and every answer to it is lost on its way back: the client tries again under the same
-    // key until it gives up, which leaves the write unknown.
-    const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === JOBS.name, "lost");
+    // The write reaches e3, and its answer is lost on its way back with the connection.
+    net.fate = lostFromTheSave("all");
     await act(async () => { press(getByRole("button", { name: "Save" })); });
-    await waitFor(() => expect(banners(container)).toEqual(["unknown"]), { timeout: 15_000 });
-    const unknown = slot(container, "banners")!.querySelector('[data-session-banner="unknown"]')!;
-    expect(unknown.textContent).toContain(editingMessages.bannerUnknown());
-    expect(unknown.textContent).toContain("fetch failed: the test lost e3's answer");
+    await waitFor(() => expect(banners(container)).toEqual(["noAnswer"]), { timeout: 20_000 });
+    const waiting = slot(container, "banners")!.querySelector('[data-session-banner="noAnswer"]')!;
+    expect(waiting.textContent).toContain(editingMessages.bannerNoAnswer());
+    expect(waiting.querySelector("button")).toBeNull();
     expect(slot(container, "toolbar")!.querySelector('[role="alert"]')).toBeNull();
 
-    losing();
-    await act(async () => { press(unknown.querySelector('[data-banner-action="apply"]')!); });
+    net.fate = (_going, go) => go();
+    await waitFor(() => expect(banners(container)).toEqual([]), { timeout: 15_000 });
     await settle();
-    expect(banners(container)).toEqual([]);
     expect((await readJobs()).get("J-0002")!.task).toBe("Edge banding, both edges");
-    // Every try, Retry's too, under the one request id: one commit.
-    const keys = h.requests("mutate", JOBS.name).map((request) => request.idempotencyKey);
-    expect(keys.length).toBeGreaterThan(1);
-    expect(keys[0]).toBeDefined();
-    expect(new Set(keys).size).toBe(1);
+    // Sent once, and asked about after that: one commit.
+    expect(h.requests("mutate", JOBS.name)).toHaveLength(1);
     expect(await commits()).toEqual(["patch", ...deployed]);
 });
 

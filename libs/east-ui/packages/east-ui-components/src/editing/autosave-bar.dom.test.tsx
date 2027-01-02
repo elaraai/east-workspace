@@ -25,6 +25,7 @@ import { HistoryBar, type HistoryBarProps } from "./HistoryBar.js";
 import { EditHistory } from "./history.js";
 import { editingMessages, type EditingWords } from "./messages.js";
 import { EditSession, type EntryVersion } from "./session.js";
+import { flushAutosaves } from "./use-autosave.js";
 
 /** Ark positioners observe sizes; jsdom has no ResizeObserver. */
 class ResizeObserverStub {
@@ -405,6 +406,27 @@ test("on, a tab hidden saves at once what is due; with the bar gone, nothing is 
     await setEnd(session, "b", 2n, 5n);
     await pass(60_000);
     expect(sent).toHaveLength(1);
+});
+
+test("on, a page that is left sends what is due once, whether its own listener hears it, who ends the page asks for it, or both; off, and with the bar gone, nothing", async () => {
+    vi.useFakeTimers();
+    const left = () => { window.dispatchEvent(new Event("pagehide")); };
+    for (const asked of [[left], [flushAutosaves], [flushAutosaves, left]]) {
+        turnOn();
+        const { session, sent } = runs();
+        const ui = mount(session);
+        await setEnd(session, "a", 1n, 4n);
+        await act(async () => { for (const ask of asked) ask(); for (let i = 0; i < 6; i++) await Promise.resolve(); });
+        expect(sent).toHaveLength(1);
+        act(() => { session.reconcile(variant("snapshot", [{ id: "a", end: 4n }, { id: "b", end: 2n }]), () => undefined); });
+        for (const gone of [() => { kept(CHOICE, keptFlag).write(false); }, () => { turnOn(); ui.stop(); }]) {
+            act(gone);
+            await setEnd(session, "b", 2n, 5n);
+            await act(async () => { flushAutosaves(); left(); for (let i = 0; i < 6; i++) await Promise.resolve(); });
+            expect(sent).toHaveLength(1);
+            await setEnd(session, "b", 5n, 2n);
+        }
+    }
 });
 
 test("on, an optimiser's result is never saved by itself: what was changed before it goes, Save wears the ring and says why, the panel says why, and a person's Save ends the wait", async () => {

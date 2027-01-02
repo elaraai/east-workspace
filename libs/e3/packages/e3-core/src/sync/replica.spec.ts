@@ -579,12 +579,11 @@ describe('a replica of a selection', { concurrency: false }, () => {
         await assert.rejects(replicaCreate(storage, replica, 'ws-bad-load', { ...description, datasets: badLoad }, objects), refused, slot);
       }
 
-      // Allowlisted $schema, $idem, and each slot of a load source are accepted
+      // Allowlisted $schema, and each slot of a load source, are accepted
       const goodDatasets = new Map(description.datasets).set(path, variant('value', {
         hash: ref.value.hash,
         versions: new Map([
           ['$schema', 'm1,m2'],
-          ['$idem', `abcd=${'a'.repeat(64)}`],
           [LOAD_PENDING_SLOT, 'erp'],
           [loadSourceSlot('erp'), 'c'.repeat(64)],
           [loadCommitSlot('erp'), 'b'.repeat(64)],

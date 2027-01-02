@@ -13,6 +13,7 @@
 
 import { withArticle } from "../shared/article.js";
 import { capitalised } from "../shared/capital.js";
+import { writeWords } from "../shared/write-words.js";
 import type { StudioMessages } from "./messages.js";
 
 /** What each chart kind is for, under its segments: the spec's words for a column, and the Chart chapter's for the rest. */
@@ -44,6 +45,8 @@ const AXIS_NAME: Readonly<Record<"value" | "x" | "left" | "right" | "y", string>
 
 /** The Studio's English messages — the default table. */
 export const studioMessages: StudioMessages = {
+    ...writeWords,
+    publishUnknown: () => "Not known whether this was published. Publish again only if it isn't live.",
     statusDraft: () => "Draft",
     statusLive: () => "Live",
     statusLiveEdited: () => "Live · edited",
@@ -569,6 +572,7 @@ export const studioMessages: StudioMessages = {
     alertKeep: () => "Keep",
     alertTooMany: ({ count, limit }) => `This visual has ${count} rows: an alert watches at most ${limit}. Narrow it, or keep fewer groups.`,
     alertConflict: ({ name, why }) => `${name}: ${why}`,
+    alertUnknown: () => "Not known whether this was saved. Look at the alerts before you press again.",
     alertCannot: () => "Fill this visual's wells to set an alert on it.",
     alertStatus: ({ status, at }) => {
         switch (status) {

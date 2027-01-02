@@ -248,19 +248,16 @@ describe("Roster week lifecycle", () => {
         expect([card!.item, card!.yours]).toEqual(["C. Clover", "Yours, Removed"]);
         expect(card!.theirs).toContain("last changed by another session");
     });
-    test("a lost Publish response stays unconfirmed and retry uses the same request identity", async () => {
+    test("a Publish whose answer is lost is published once: the page asks by itself what became of it, with nothing to press", async () => {
         const { container } = await h.mount(ex.rosterWarehouse);
         const deployed = await commits(ex.rosterWeeks);
-        // The Publish lands on e3, and every answer to it is lost on the way back: the client tries again under the same id
-        // until it gives up, which leaves the write unknown.
-        const losing = h.e3.fail((request) => request.kind === "mutate" && request.record === ex.rosterWeeks.name, "lost");
+        // The Publish lands on e3, and its answer is lost on the way back: it is never sent a second time.
+        h.e3.fail((request) => request.kind === "mutate" && request.record === ex.rosterWeeks.name, "lost");
         await act(async () => { fireEvent.click(history(container, "Publish week")); });
-        await waitFor(() => expect(container.querySelector('[data-session-banner="unknown"]')).not.toBeNull(), { timeout: 15_000 });
-        losing();
-        await press(history(container, editingMessages.retryRequest()));
-        const keys = h.requests("mutate", ex.rosterWeeks.name).map(request => request.idempotencyKey);
-        expect(keys.length).toBeGreaterThan(1); expect(keys[0]).toBeDefined(); expect(new Set(keys).size).toBe(1);
-        expect(container.querySelector('[data-session-banner="unknown"]')).toBeNull();
+        await waitFor(() => expect(slot(container, "toolbar").querySelector("[data-roster-status]")?.textContent).toBe("Published"), { timeout: 15_000 });
+        await settle();
+        expect(h.requests("mutate", ex.rosterWeeks.name)).toHaveLength(1);
+        expect(container.querySelector("[data-session-banner]")).toBeNull();
         expect((await h.read(ex.rosterWeeks)).get(START)!.state.type).toBe("issued");
         expect(await commits(ex.rosterWeeks)).toEqual(["patch", ...deployed]);
     });

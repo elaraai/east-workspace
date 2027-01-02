@@ -8,8 +8,8 @@
  * says its name (`RecordMutateOptions.sender`), over any backend:
  *
  * - a request that follows the last the record took from the program is taken,
- *   and one that does not is refused, whatever others wrote since; the last
- *   sixteen requests with a key are answered as they are without a name;
+ *   that last one is answered with its commit as often as it comes, and any
+ *   other is refused, whatever others wrote since;
  * - so is each after everything a record goes through: a load, a reindex, a
  *   compaction with a gc, a migration, a rollback, a deploy that keeps it,
  *   resets it, or drops it for another to declare it again, in a copy, and in
@@ -36,7 +36,7 @@ import { repoGc } from '../gc.js';
 import { packageImport } from '../package-files.js';
 import { recordLoad } from '../record-load.js';
 import {
-  RECORD_KEYS_REMEMBERED, recordCompact, recordMutate, recordReindex, recordSenders, recordSystemCommit, type MutationOutcome, type RecordMutateOptions,
+  recordCompact, recordMutate, recordReindex, recordSenders, recordSystemCommit, type MutationOutcome, type RecordMutateOptions,
 } from '../records.js';
 import { storeCollection } from '../store-collection.js';
 import type { StorageBackend } from '../storage/interfaces.js';
@@ -116,8 +116,7 @@ const patch = (
 
 /** What a request of the program says beside what it adds: its key, and that it
  *  follows a commit. */
-const following = (after: string | null, key: string, name = FEED): Pick<RecordMutateOptions, 'idempotencyKey' | 'sender'> =>
-  ({ idempotencyKey: key, sender: { name, after } });
+const following = (after: string | null, key: string, name = FEED): Pick<RecordMutateOptions, 'sender'> => ({ sender: { name, after, key } });
 
 /** Sends the program's request for an item, whose key is the item. */
 const sends = (stocked: Stocked, item: string, after: string | null): Promise<MutationOutcome> => receive(stocked, item, following(after, item));
@@ -134,10 +133,10 @@ async function committed(sending: Promise<MutationOutcome>): Promise<string> {
 const refused = (sending: Promise<MutationOutcome>, after: string | null, last: { commit: string; key: string } | null): Promise<void> =>
   assert.rejects(sending, new RecordSenderError('stock', FEED, after, last));
 
-/** Others write to the record, each with a key: as many as a record remembers,
- *  so it remembers none of the requests before. */
-async function others(stocked: Stocked, count = RECORD_KEYS_REMEMBERED): Promise<void> {
-  for (let i = 0; i < count; i++) await committed(receive(stocked, 'theirs', { idempotencyKey: `theirs-${i}` }));
+/** Others write to the record, so that the program's last request is not the
+ *  record's last. */
+async function others(stocked: Stocked, count = 16): Promise<void> {
+  for (let i = 0; i < count; i++) await committed(receive(stocked, 'theirs'));
 }
 
 /** How many of an item the record holds: how often its request was applied. */
@@ -330,7 +329,7 @@ export function recordSenderTests(setup: BackendSetup): void {
       };
     };
 
-    it('has each request taken that follows its last, refused that does not, and answered while it is among the record\'s last sixteen', async (t) => {
+    it('has each request taken that follows its last, its last one answered with its commit whatever others wrote since, and any other refused', async (t) => {
       const stocked = await (await lab(t))();
       assert.deepEqual(await sendersOf(stocked), new Map(), 'the record has taken none');
       const a = await committed(sends(stocked, 'a', null));
@@ -342,31 +341,19 @@ export function recordSenderTests(setup: BackendSetup): void {
       const b = await committed(sends(stocked, 'b', a));
       await refused(sends(stocked, 'after the one before', a), a, { commit: b, key: 'b' });
 
-      // Fifteen others beside it: it is the oldest the record remembers
-      await others(stocked, RECORD_KEYS_REMEMBERED - 1);
-      assert.equal(await committed(sends(stocked, 'b', a)), b);
+      for (const count of [0, 1, 16]) {
+        await others(stocked, count);
+        assert.equal(await committed(sends(stocked, 'b', a)), b, `${count} others`);
+      }
       assert.deepEqual(await sendersOf(stocked), new Map([[FEED, { commit: b, key: 'b' }]]), 'an answer changes nothing');
-      await committed(receive(stocked, 'theirs', { idempotencyKey: 'the sixteenth' }));
-      await refused(sends(stocked, 'b', a), a, { commit: b, key: 'b' });
       await refused(sends(stocked, 'a', null), null, { commit: b, key: 'b' });
 
-      // Those with no key, and those of a program of another name, are others too
-      await committed(receive(stocked, 'theirs'));
+      // Those of a program of another name are others too
       const theirs = await committed(receive(stocked, 'theirs', following(null, 'a key', 'another feed')));
       const c = await committed(sends(stocked, 'c', b));
       assert.deepEqual(await sendersOf(stocked), new Map([[FEED, { commit: c, key: 'c' }], ['another feed', { commit: theirs, key: 'a key' }]]));
       for (const item of ['a', 'b', 'c']) assert.equal(await applied(stocked, item), 1n, item);
       for (const item of ['first', 'after another', 'after the one before']) assert.equal(await applied(stocked, item), 0n, item);
-    });
-
-    it('may have sent by its keys alone before: what it landed so is answered while the record remembers it, and its first request by its name follows none', async (t) => {
-      const stocked = await (await lab(t))();
-      const landed = await committed(receive(stocked, 'a', { idempotencyKey: 'a' }));
-      assert.equal(await committed(sends(stocked, 'a', null)), landed);
-      assert.deepEqual(await sendersOf(stocked), new Map(), 'an answer names no sender');
-      const b = await committed(sends(stocked, 'b', null));
-      assert.deepEqual(await sendersOf(stocked), new Map([[FEED, { commit: b, key: 'b' }]]));
-      assert.equal(await applied(stocked, 'a'), 1n);
     });
 
     for (const { name, through, holds } of BETWEEN) {
@@ -382,12 +369,15 @@ export function recordSenderTests(setup: BackendSetup): void {
         const last = anew ? null : { commit: b, key: 'b' };
         const holding = { a: anew ? 0n : 1n, b: holds === undefined ? 1n : 0n };
         assert.deepEqual(await sendersOf(landed), new Map(last === null ? [] : [[FEED, last]]));
-        if (anew) await refused(sends(landed, 'b', a), a, null);
-        else await committed(sends(landed, 'b', a));
+        const again = async () => {
+          if (anew) await refused(sends(landed, 'b', a), a, null);
+          else assert.equal(await committed(sends(landed, 'b', a)), b);
+        };
+        await again();
         assert.deepEqual({ a: await applied(landed, 'a'), b: await applied(landed, 'b') }, holding);
 
         await others(landed);
-        await refused(sends(landed, 'b', a), a, last);
+        await again();
         await refused(sends(landed, 'another', a), a, last);
         assert.deepEqual({ a: await applied(landed, 'a'), b: await applied(landed, 'b') }, holding);
         const c = await committed(sends(landed, 'c', last?.commit ?? null));
@@ -412,9 +402,9 @@ export function recordSenderTests(setup: BackendSetup): void {
       ['its patch is laid again', (stocked: Stocked, item: string, after: string) => patch(stocked, 'own', item, following(after, item))],
     ] as const;
     for (const [way, send] of ways) {
-      it(`has a request sent twice at once applied once, where ${way}: the one that comes second is answered with its commit, or refused once sixteen others have come between`, async (t) => {
+      it(`has a request sent twice at once applied once, where ${way}: the one that comes second is answered with its commit, also once others have come between`, async (t) => {
         const workspace = await lab(t);
-        for (const between of [0, RECORD_KEYS_REMEMBERED]) {
+        for (const between of [0, 16]) {
           const stocked = await workspace();
           const a = await committed(sends(stocked, 'a', null));
           let landed = '';
@@ -422,9 +412,7 @@ export function recordSenderTests(setup: BackendSetup): void {
             landed = await committed(send(stocked, 'b', a));
             await others(stocked, between);
           }), 'b', a);
-          await Promise.allSettled([slow]);
-          if (between === 0) assert.equal(await committed(slow), landed);
-          else await refused(slow, a, { commit: landed, key: 'b' });
+          assert.equal(await committed(slow), landed);
           assert.equal(await applied(stocked, 'b'), 1n, `${between} others`);
         }
       });
@@ -446,10 +434,10 @@ export function recordSenderTests(setup: BackendSetup): void {
       });
     }
 
-    it('has a request applied once whose write landed with its answer lost: it is answered with its commit, or as its write ended once sixteen others have come between', async (t) => {
+    it('has a request applied once whose write landed with its answer lost: the call throws, and sent again it is answered with its commit, also once others have come between', async (t) => {
       const workspace = await lab(t);
       const reset = new Error('the connection was reset');
-      for (const between of [0, RECORD_KEYS_REMEMBERED]) {
+      for (const between of [0, 16]) {
         const stocked = await workspace();
         const a = await committed(sends(stocked, 'a', null));
         const lost: Stocked = {
@@ -460,21 +448,17 @@ export function recordSenderTests(setup: BackendSetup): void {
             throw reset;
           }),
         };
-        const sending = sends(lost, 'b', a);
-        if (between === 0) await committed(sending);
-        else await assert.rejects(sending, reset);
+        await assert.rejects(sends(lost, 'b', a), reset);
         const last = (await sendersOf(stocked)).get(FEED);
         assert.equal(last?.key, 'b', 'the record names it');
-        if (between > 0) await refused(sends(stocked, 'b', a), a, last);
+        assert.equal(await committed(sends(stocked, 'b', a)), last.commit);
         assert.equal(await applied(stocked, 'b'), 1n, `${between} others`);
       }
     });
 
-    it('is told that a request is invalid with no key, or under a name that cannot be a file\'s, and nothing is written', async (t) => {
+    it('is told that a request is invalid under a name that cannot be a file\'s, and nothing is written', async (t) => {
       const stocked = await (await lab(t))();
       const before = await refOf(stocked);
-      assert.deepEqual(await receive(stocked, 'a', { sender: { name: FEED, after: null } }),
-        { kind: 'invalid', message: `a request that names its sender goes with an idempotency key, and this one of '${FEED}' has none` });
       for (const name of [...MALFORMED_NAMES.sender, 'a "feed"']) {
         assert.deepEqual(await receive(stocked, 'a', following(null, 'a', name)),
           { kind: 'invalid', message: `the sender name ${JSON.stringify(name)} ${nameProblem('sender', name)}` });

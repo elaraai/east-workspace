@@ -15,8 +15,10 @@
  * half written; or the process is gone, and calls nothing more.
  *
  * After each, the record is as it was, or as the write leaves it, and the
- * write made again under its key, by another server, comes to the state a
- * cluster without faults came to: one hash, so the same bytes.
+ * page's Save sent again, by another server, comes to the state a cluster
+ * without faults came to: one hash, so the same bytes. Only one that its page
+ * was told is not in, as its launch failed, is not taken again: made again, it
+ * is the page's next.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -30,7 +32,8 @@ import e3 from '@elaraai/e3';
 import type { MutationApply, MutationResult, MutationSpec, TaskExecuteOptions, TaskRunner } from '../execution/interfaces.js';
 import { repoGc } from '../gc.js';
 import { packageImport } from '../package-files.js';
-import { recordMutate, type MutationOutcome } from '../records.js';
+import type { Heard } from '../record-pages.js';
+import { recordAsked, recordMutate, type MutationOutcome } from '../records.js';
 import type { LockHandle, LockService, StorageBackend } from '../storage/interfaces.js';
 import { createTempDir, removeTempDir } from '../test-helpers.js';
 import { workspaceDeploy } from '../workspace-files.js';
@@ -217,24 +220,27 @@ describe('a mutation\'s launch, with a fault at each call it makes of the store'
     removeTempDir(tempDir);
   });
 
-  /** A cluster holding a record of the subject's first rows. */
-  async function clusterOf<K>(subject: Subject<K>, rows: SortedMap<K, Job>): Promise<SimulatedCluster> {
+  /** A cluster holding a record of the subject's first rows, a page's Save 1,
+   *  and what the page had heard of the record before that. */
+  async function clusterOf<K>(subject: Subject<K>, rows: SortedMap<K, Job>): Promise<{ cluster: SimulatedCluster; since: Heard }> {
     const cluster = new SimulatedCluster({ seed: 1990 });
     await cluster.init();
     await packageImport(cluster.storage, cluster.repo, zip);
     await workspaceCreate(cluster.storage, cluster.repo, 'ws');
     await workspaceDeploy(cluster.storage, cluster.repo, 'ws', 'faults', '1.0.0', { runner: cluster.createInstance().runner });
-    const seeded = await write(cluster, subject, subject.patch(subject.empty(), rows), 'start');
+    const { heard: since } = await recordAsked(cluster.storage, cluster.repo, 'ws', subject.name, [], false);
+    const seeded = await write(cluster, subject, subject.patch(subject.empty(), rows), 1n, since);
     assert.equal(seeded.kind, 'committed');
-    return cluster;
+    return { cluster, since };
   }
 
-  /** Makes a Save under a key, by a server of its own unless given one. */
+  /** Makes the page's Save numbered `n`, by a server of its own unless given one. */
   function write<K>(
-    cluster: SimulatedCluster, subject: Subject<K>, patch: Uint8Array, key: string,
+    cluster: SimulatedCluster, subject: Subject<K>, patch: Uint8Array, n: bigint, since: Heard,
     by: { storage: StorageBackend; runner: TaskRunner } = cluster.createInstance(),
   ): Promise<MutationOutcome> {
-    return recordMutate(by.storage, by.runner, cluster.repo, 'ws', subject.name, 'patch', [patch], { actor: 'faults', idempotencyKey: key, limits: { timeoutMs: 20_000, maxLogBytes: 4_096 } });
+    return recordMutate(by.storage, by.runner, cluster.repo, 'ws', subject.name, 'patch', [patch],
+      { actor: 'faults', from: { page: 'p', first: n, last: n, since, mayBeCut: false }, limits: { timeoutMs: 20_000, maxLogBytes: 4_096 } });
   }
 
   async function stateOf<K>(cluster: SimulatedCluster, subject: Subject<K>): Promise<string> {
@@ -259,11 +265,11 @@ describe('a mutation\'s launch, with a fault at each call it makes of the store'
    */
   async function sweep<K>(subject: Subject<K>, how: How): Promise<string[]> {
     let rows = startOf(subject);
-    const cluster = await clusterOf(subject, rows);
-    const control = await clusterOf(subject, rows);
+    const { cluster, since } = await clusterOf(subject, rows);
+    const { cluster: control, since: sinceControl } = await clusterOf(subject, rows);
     assert.equal(await stateOf(cluster, subject), await stateOf(control, subject));
     const hits: string[] = [];
-    for (let at = 0; ; at++) {
+    for (let at = 0, n = 2n; ; at++, n++) {
       const next = afterSave(subject, rows, at);
       const patch = subject.patch(rows, next);
       const was = await stateOf(cluster, subject);
@@ -280,12 +286,13 @@ describe('a mutation\'s launch, with a fault at each call it makes of the store'
         },
       }) as TaskRunner;
       const outcome = await Promise.race([
-        write(cluster, subject, patch, `save-${at}`, { storage: fault.storage, runner }).catch((err: unknown) => err as Error),
+        write(cluster, subject, patch, n, since, { storage: fault.storage, runner }).catch((err: unknown) => err as Error),
         fault.crashed,
       ]);
       const hit = fault.hit();
-      const committed = outcome instanceof Error || outcome === 'crashed' ? null : outcome.kind === 'committed' ? outcome.stateHash : null;
-      const wanted = await write(control, subject, patch, `save-${at}`);
+      const told = outcome instanceof Error || outcome === 'crashed' ? null : outcome;
+      const committed = told?.kind === 'committed' ? told.stateHash : null;
+      const wanted = await write(control, subject, patch, BigInt(at) + 2n, sinceControl);
       assert.ok(wanted.kind === 'committed');
       const at_ = `a Save whose call ${at}, ${hit ?? 'none'}, ${how}`;
 
@@ -306,8 +313,12 @@ describe('a mutation\'s launch, with a fault at each call it makes of the store'
         await fault.letGo();
       } else assert.equal(await running(cluster), 0, `${at_}: no execution is left recorded as running`);
 
-      const again = await write(cluster, subject, patch, `save-${at}`);
-      assert.ok(again.kind === 'committed', `${at_}: made again, it commits: ${JSON.stringify(again)}`);
+      if (told !== null && committed === null) {
+        assert.equal((await write(cluster, subject, patch, n, since)).kind, 'not_saved', `${at_}: its page was told it is not in, and it never will be`);
+        n++;
+      }
+      const again = await write(cluster, subject, patch, n, since);
+      assert.ok(again.kind === 'committed', `${at_}: made again, it commits: ${again.kind}`);
       assert.equal(again.stateHash, wanted.stateHash, `${at_}: to the same bytes`);
       assert.equal(await stateOf(cluster, subject), wanted.stateHash);
       assert.equal(await running(cluster), 0, `${at_}: and what a crash left running is settled`);

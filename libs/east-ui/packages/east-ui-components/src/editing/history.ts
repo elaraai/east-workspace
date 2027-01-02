@@ -51,7 +51,7 @@ import { StringType, equalFor, variant } from "@elaraai/east";
 import type { AutosaveState } from "./autosave.js";
 import type { BatchReadiness } from "./draft.js";
 import type { HistoryAction } from "./HistoryBar.js";
-import type { ConflictChoice, EditIssue, EditSession, EntryConflicts, EntryUpdate, Origin, SettledConflict } from "./session.js";
+import type { ConflictChoice, EditIssue, EditSession, EntryConflicts, EntryUpdate, NotSaved, Origin, SettledConflict } from "./session.js";
 
 /** A session's state, as the history reads it. */
 type Status = EditSession<unknown>["status"];
@@ -70,7 +70,7 @@ export interface EditHistoryPart<W> {
 }
 
 /** The states the history reads as, in order: the first one a session is in is the history's. */
-const STATUS_ORDER: readonly Exclude<Status, "idle">[] = ["unknown", "applying", "reconciling", "conflict", "rejected"];
+const STATUS_ORDER: readonly Exclude<Status, "idle">[] = ["unknown", "applying", "reconciling", "conflict", "rejected", "notSaved"];
 /** Where its requests stand as an automatic Save reads them, in order: the first one a session is in is the history's. */
 const SAVING_ORDER: readonly Exclude<AutosaveState, "idle">[] = ["unanswered", "readBackFailed", "sending", "readingBack"];
 
@@ -105,6 +105,8 @@ export class EditHistory<W> {
     private acting = 0;
     /** Something moved since the history last said so. */
     private moved = false;
+    /** An automatic Save over the history is on ({@link EditHistory.autosaves}). */
+    private autosaving = false;
     /** The run of one session's gestures the last step is ({@link EditHistory.record}'s `joins`): the step, the run's key, and the tag its session holds it by. */
     private openRun: { readonly step: readonly string[]; readonly joins: string; readonly tag: string } | undefined;
     /** How many runs have begun: each run's tag is its own. */
@@ -125,6 +127,7 @@ export class EditHistory<W> {
             if (Object.is(next.get(key), session)) continue;
             this.unsubscribes.get(key)?.();
             this.unsubscribes.delete(key);
+            if (this.autosaving) session.autosaves(false);
             this.sessions.delete(key);
             this.floors.delete(key);
             this.forget(key);
@@ -141,6 +144,8 @@ export class EditHistory<W> {
         for (const [key, session] of next) this.sessions.set(key, session);
         const after = [...this.sessions.keys()];
         if (before.length !== after.length || before.some((key, i) => !stringEqual(key, after[i]!))) this.moved = true;
+        // One new to it is told too that an automatic Save is on.
+        if (this.autosaving) this.autosaves(true);
         if (this.acting === 0) this.settle();
     }
 
@@ -174,6 +179,8 @@ export class EditHistory<W> {
         const all = this.all;
         return STATUS_ORDER.find((status) => all.some((session) => session.status === status)) ?? "idle";
     }
+    /** Why the first session that is `"notSaved"` is. */
+    get why(): NotSaved { return this.all.find((session) => session.status === "notSaved")?.why ?? variant("no_connection", null); }
     /** A source moved under a session's pending drafts. */
     get stale(): boolean { return this.all.some((session) => session.stale); }
     /** A session's drafts are being carried over to the base its source moved to. */
@@ -280,6 +287,13 @@ export class EditHistory<W> {
     get saving(): AutosaveState {
         const all = this.all;
         return SAVING_ORDER.find((state) => all.some((session) => session.saving === state)) ?? "idle";
+    }
+    /** An automatic Save says whether it is on: each session hears it, and where it stops there ({@link EditSession.autosaves}). */
+    autosaves(on: boolean): void {
+        this.autosaving = on;
+        this.run(() => {
+            for (const [key, session] of this.sessions) session.autosaves(on, () => (this.stepped ? "all" : this.stops().get(key)));
+        });
     }
     /** Whether an optimiser's result waits for a person's Save in a session: a change still to save that an automatic Save sends none of. */
     get autosaveHeld(): boolean { return this.all.some((session) => session.autosaveHeld); }

@@ -18,7 +18,7 @@ import {
 import { BEAST2_CONTENT_TYPE, RecordSummaryTotalsType, type Error as ApiErrorValue } from '@elaraai/e3-types';
 import { workspaceRecordDescribe, workspaceRecordHistory, workspaceRecordLoad, workspaceRecordMutate } from './records.js';
 import {
-  MutationResultType, RecordCommitArgsType, RecordHistoryResultType, RecordLoadAnswerType, RecordMigrationAppliedType, RecordSignatureType, ResponseType,
+  MutationsResultType, RecordCommitArgsType, RecordHistoryResultType, RecordLoadAnswerType, RecordMigrationAppliedType, RecordSignatureType, ResponseType,
   type RecordLoadAnswer, type RecordLoadState,
 } from './types.js';
 
@@ -71,8 +71,10 @@ describe('record responses', () => {
     assert.deepEqual(commits[0]!.delta, some(HASH));
     assert.ok(equalFor(OptionType(RecordCommitArgsType))(commits[0]!.args, args));
 
-    serve(encodeBeast2For(ResponseType(MutationResultType))(variant('success', {
-      outcome: variant('conflict', { attempts: 1n, detail: some('delete of "p-7", which the record does not hold') }),
+    serve(encodeBeast2For(ResponseType(MutationsResultType))(variant('success', {
+      heard: { begun: HASH, count: 1n }, requestBytes: 1n << 20n, asks: [],
+      saves: [variant('conflict', { attempts: 1n, detail: some('delete of "p-7", which the record does not hold') })],
+      error: none,
     })));
     const result = await workspaceRecordMutate(BASE, 'r', 'ws', 'plans', 'drop', call, { token: null });
     assert.ok(result.outcome.type === 'conflict', `expected conflict, got ${result.outcome.type}`);

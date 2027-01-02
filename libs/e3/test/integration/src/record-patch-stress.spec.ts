@@ -32,12 +32,13 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { inspect } from 'node:util';
 import { IntegerType, StringType, encodeBeast2For, printFor, variant } from '@elaraai/east';
 import {
   LocalOrchestrator, LocalStorage, LocalTaskRunner, RepositoryBusyError, TASKS_LOCK, WorkspaceLockError,
-  decodeMutationArgs, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit, sweepScratchDirs,
+  decodeMutationArgs, recordAsked, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit, sweepScratchDirs,
   verifyRecord, workspaceCopy, workspaceCreate, workspaceDeploy, workspaceExport, workspaceGetDataset,
-  type LockHandle, type LockOperation, type MutationOutcome, type RecordMutateOptions, type StorageBackend, type TaskRunner,
+  type Heard, type LockHandle, type LockOperation, type MutationOutcome, type RecordMutateOptions, type StorageBackend, type TaskRunner,
 } from '@elaraai/e3-core';
 import { alive, createTestDir, exitsWithin, processTree, removeTestDir, runE3Command } from './helpers.js';
 import { eastCDoing, firstJobs, importJobs, jobId, jobOf, jobsOf, noScripts, patchOf, pidTo, stateOf, type Job, type Jobs } from './record-jobs.js';
@@ -119,8 +120,15 @@ describe('a record many write at once, each write applied in its launch', { skip
     on: StorageBackend = storage, runner: TaskRunner = server(),
   ): Promise<MutationOutcome> => recordMutate(on, runner, repo, workspace, 'jobs', mutation, args, { actor: 'stress', maxRetryMs: 300_000, ...options });
 
+  /** What a page hears of a workspace's record before it first sends a Save. */
+  const heard = async (workspace: string): Promise<Heard> => (await recordAsked(storage, repo, workspace, 'jobs', [], false)).heard;
+
+  /** A page's Save by its number, sent once each before it is answered. */
+  const from = (page: string, n: number, since: Heard): Partial<RecordMutateOptions> =>
+    ({ from: { page, first: BigInt(n), last: BigInt(n), since, mayBeCut: false } });
+
   function committed(outcome: MutationOutcome): Extract<MutationOutcome, { kind: 'committed' }> {
-    assert.ok(outcome.kind === 'committed', JSON.stringify(outcome));
+    assert.ok(outcome.kind === 'committed', inspect(outcome));
     return outcome;
   }
 
@@ -442,6 +450,7 @@ describe('a record many write at once, each write applied in its launch', { skip
     const writer = async (w: number): Promise<void> => {
       const on = w % 2 === 0 ? storage : new LocalStorage();
       const runner = server();
+      const since = await heard('ws');
       for (let save = 1; running(); save++) {
         // Its own jobs, which lie among every other writer's: some changed, some gone, some back
         const next = jobsOf(models[w]!);
@@ -455,7 +464,7 @@ describe('a record many write at once, each write applied in its launch', { skip
         for (;;) {
           const began = Date.now();
           try {
-            committed(await work(() => mutate('ws', 'patch', [patch], { idempotencyKey: `${w}-${save}` }, on, runner)));
+            committed(await work(() => mutate('ws', 'patch', [patch], from(`w-${w}`, save, since), on, runner)));
             load.slowestMs = Math.max(load.slowestMs, Date.now() - began);
             break;
           } catch (err) {
@@ -599,16 +608,17 @@ describe('a record many write at once, each write applied in its launch', { skip
     // The control's writes are another process's: none is given what an aborted
     // one's delta came to
     const own = new LocalStorage();
+    const since = await heard('ws');
     let aborted = 0;
     let at = 1;
-    for (; ; at++) {
+    for (let n = 1; ; at++, n++) {
       const next = jobsOf(rows);
       for (let i = at % 10; i < 3_000; i += 10) next.set(jobId(i), jobOf(i, at));
       const patch = patchOf(rows, next);
       const was = await stateOf(storage, repo, 'ws');
       const aborting = new AbortController();
       const reached = { calls: 0 };
-      const outcome = await mutate('ws', 'patch', [patch], { signal: aborting.signal, idempotencyKey: `${at}` },
+      const outcome = await mutate('ws', 'patch', [patch], { signal: aborting.signal, ...from('p', n, since) },
         atCall(storage, reached, at, () => aborting.abort()));
       const now = await stateOf(storage, repo, 'ws');
       // After, since a launch made before is one the cache answers here
@@ -616,12 +626,15 @@ describe('a record many write at once, each write applied in its launch', { skip
       if (outcome.kind === 'committed') {
         assert.equal(now, wanted, `call ${at}: committed, and the record is as the write leaves it`);
       } else {
-        assert.ok(outcome.kind === 'failed' && outcome.stderr === 'aborted', `call ${at}: ${JSON.stringify(outcome)}`);
+        assert.ok(outcome.kind === 'failed' && outcome.stderr === 'aborted', `call ${at}: ${inspect(outcome)}`);
         assert.equal(now, was, `call ${at}: aborted, and the record is as it was`);
         aborted++;
+        // Its page was told that it is not in, so it goes again as the next
+        assert.equal((await mutate('ws', 'patch', [patch], from('p', n, since))).kind, 'not_saved', `call ${at}: aborted, it never lands`);
+        n++;
       }
       assert.deepEqual(scratch(), [], `call ${at}: the launch's directory is gone`);
-      assert.equal(committed(await mutate('ws', 'patch', [patch], { idempotencyKey: `${at}` })).stateHash, wanted, `call ${at}: made again, it lands once`);
+      assert.equal(committed(await mutate('ws', 'patch', [patch], from('p', n, since))).stateHash, wanted, `call ${at}: made again, it lands once`);
       rows = next;
       if (reached.calls < at) break;
     }

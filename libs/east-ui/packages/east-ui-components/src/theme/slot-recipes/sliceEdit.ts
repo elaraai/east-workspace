@@ -30,7 +30,7 @@ export const sliceEditSlotRecipe = defineSlotRecipe({
         "body", "foot", "footLink", "footDanger", "footActions",
         "clauseRow", "clauseConj", "clauseBox", "clauseField", "clauseOp", "clauseVal",
         "builderRow", "resolveLine", "moreBody", "moreRow", "moreRowOpen", "moreRowEdit", "moreRowRemove",
-        "chipToggle", "chipEdit", "hint", "hintError",
+        "chipToggle", "chipEdit", "hint", "hintError", "hintWarn",
         "form", "field", "textArea", "hintRow", "hintAction",
         "anchor", "disclosure", "disclosureRegion", "disclosureLabel", "disclosureBody", "disclosureFoot",
         "choiceList", "choice", "choiceLabel", "choiceCount", "choiceCounts", "choiceCountsGap", "choicePending", "controlRow", "fieldLabel", "fieldActions",
@@ -203,6 +203,12 @@ export const sliceEditSlotRecipe = defineSlotRecipe({
             fontFamily: "mono",
             fontSize: "{fontSizes.label.sm}",
             color: "fg.danger",
+        },
+        // The hint while a write waits long for its answer, in the warning that a banner says it in.
+        hintWarn: {
+            fontFamily: "mono",
+            fontSize: "{fontSizes.label.sm}",
+            color: "fg.warning",
         },
 
         // --- the form that names something new (NamePopover) ---

@@ -14,6 +14,7 @@
  * This is read-only and does not require a lock.
  */
 
+import { heardOf, pagesOf, type Heard } from './record-pages.js';
 import { compareFor, decodeBeast2For, equalFor, printFor, StringType, variant } from '@elaraai/east';
 import {
   LockStateType,
@@ -141,6 +142,8 @@ export interface WorkspaceStatusResult {
   lock: LockHolderInfo | null;
   /** Status of all datasets */
   datasets: DatasetStatusInfo[];
+  /** Where each record is that the answer was asked for by name, by its path: what a page that saves to it goes by */
+  records: ReadonlyMap<string, Heard>;
   /** Status of all tasks */
   tasks: TaskStatusInfo[];
   /** Summary counts */
@@ -747,6 +750,13 @@ export async function workspaceStatus(
     };
   });
 
+  // Where each record is, of those the answer was asked for by name
+  const records = new Map<string, Heard>();
+  for (const path of named === null ? [] : datasetPaths) {
+    const heard = recordHeard(refs, path);
+    if (heard !== null) records.set(pathToString(path), heard);
+  }
+
   // Build task status info
   const taskStatusInfos: TaskStatusInfo[] = [];
   for (const taskName of answered) {
@@ -787,6 +797,7 @@ export async function workspaceStatus(
     workspace: ws,
     lock,
     datasets: datasetStatusInfos,
+    records,
     tasks: taskStatusInfos,
     summary,
   };
@@ -1060,4 +1071,12 @@ export async function workspaceStatusRevision(storage: StorageBackend, repo: str
   if (revision === null) throw new WorkspaceNotFoundError(ws);
   const lockState = await storage.locks.getState(repo, ws);
   return computeHash(new TextEncoder().encode(`${revision}\n${lockState === null ? '' : printLockState(lockState)}`));
+}
+
+/** Where a record is; null for a dataset that is no record, or holds nothing. */
+function recordHeard(refs: ReadonlyMap<string, DatasetRef>, path: TreePath): Heard | null {
+  const refPath = treePathToRefPath(path);
+  const ref = refs.get(refPath);
+  if (!refPath.startsWith('records/') || ref?.type !== 'value') return null;
+  return heardOf(pagesOf(ref.value.versions));
 }

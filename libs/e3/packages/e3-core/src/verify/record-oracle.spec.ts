@@ -901,7 +901,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       rowType: SimpleValType,
       initialRows: initial,
       patchMutation: 'patch',
-      seed: 6002,
+      seed: 6008,
       operations: 80,
       verifyEvery: 40,
       compactProb: 0.05,

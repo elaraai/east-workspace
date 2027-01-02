@@ -12,6 +12,7 @@
 
 import { withArticle } from "../../shared/article.js";
 import { capitalised } from "../../shared/capital.js";
+import { writeWords } from "../../shared/write-words.js";
 import { lastUnit, type ComparisonKind, type LastUnit, type StepKind } from "../steps/values.js";
 import type { PlanCombineKind, PlanTotalRule, QueryMessages, SlotKind } from "./messages.js";
 import type { InputKind } from "./refs.js";
@@ -167,6 +168,7 @@ function englishList(items: readonly string[]): string {
 
 /** The query builder's English messages — the default table. */
 export const queryMessages: QueryMessages = {
+    ...writeWords,
     stepTitle: ({ kind, noun }) => (kind === "drill" ? `Open each ${noun}'s list` : STEP_TITLE[kind]),
     stepVerb: ({ kind }) => STEP_VERB[kind],
     addStepLabel: ({ kind, noun }) => {

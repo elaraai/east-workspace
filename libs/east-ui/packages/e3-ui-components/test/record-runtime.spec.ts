@@ -36,15 +36,17 @@ import {
     encodeBeast2For,
     equalFor,
     isValueOf,
+    none,
     printFor,
     toEastTypeValue,
     variant,
     type ValueTypeOf,
 } from "@elaraai/east";
-import { FuncDraftType, RecordBindHandleType } from "@elaraai/e3-ui/internal";
+import { FuncDraftType, RecordBindHandleType, RecordOutcomeType } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/bind/record/record";
 import * as fixtures from "@elaraai/e3-ui/fixtures/bind/record/record";
-import { MutationCallRequestType, RecordCommitInfoType, type TreePath } from "@elaraai/e3-types";
+import { recordLine } from "@elaraai/e3-api-client";
+import { MutationsRequestType, RecordCommitInfoType, type TreePath } from "@elaraai/e3-types";
 import type { E3Request } from "../src/e3-web.test-utils.js";
 import {
     RecordRuntime,
@@ -125,11 +127,15 @@ function ended(runtime: RecordRuntime, record: string, handle: Handle): Promise<
     });
 }
 
-/** The arguments the mutation requests sent, each decoded as an Integer. */
-function sentIntegers(name: string): bigint[] {
-    return h.requests("mutate").filter(mutates(name)).map((request) =>
-        decodeBeast2For(IntegerType)(decodeBeast2For(MutationCallRequestType)(request.body!).args[0]!));
-}
+/** What the page's requests carried to a record: how many Saves each, of which mutations. */
+const requested = (): string[][] => h.requests("mutate").map((request) => decodeBeast2For(MutationsRequestType)(request.body!).saves.map((save) => save.mutation));
+
+/** The arguments of each Save sent of a mutation, in order, as the bytes it sent. */
+const savesSent = (name: string): Uint8Array[][] =>
+    h.requests("mutate").flatMap((request) => decodeBeast2For(MutationsRequestType)(request.body!).saves).filter((save) => save.mutation === name).map((save) => save.args);
+
+/** And each decoded as an Integer. */
+const sentIntegers = (name: string): bigint[] => savesSent(name).map(([arg]) => decodeBeast2For(IntegerType)(arg!));
 
 // =============================================================================
 // signatureOfRecordHandleType
@@ -248,7 +254,10 @@ describe("RecordRuntime — mutation lifecycle", () => {
         ] as const) {
             const { cache, runtime, handle } = await newRuntime();
             const api = createDefaultRecordApi(h.e3.apiUrl, h.e3.repo, h.options);
-            runtime.initialize({ ...api, mutate: async () => ({ outcome: variant("failed", { exitCode: -1n, stderr }) }) }, cache, h.workspace);
+            runtime.initialize({ ...api, line: (_workspace, _record, changed) => recordLine({
+                send: async ({ saves }) => ({ heard: { begun: "", count: 0n }, requestBytes: 1n << 20n, asks: [], saves: saves.map(() => variant("failed", { exitCode: -1n, stderr })), error: none }),
+                changed, late: 10_000,
+            }) }, cache, h.workspace);
             handle.mutate.increment(1n);
             await h.settle();
             assert.equal(handle.mutate.error().value!.message, message);
@@ -274,18 +283,130 @@ describe("RecordRuntime — mutation lifecycle", () => {
         assert.match(handle.mutate.error().value!.message, new RegExp(`timed out after ${MUTATION_DEADLINE_MS}ms`));
     });
 
-    test("a write the network never carries maps to failed / transport, and refreshes nothing", async () => {
+    test("a write the network never carries is not saved, for no connection: the record is asked, which will never take it, and nothing is refreshed", async () => {
         const { runtime, handle } = await newRuntime();
         const polls = h.requests("status").length;
 
         h.e3.fail(mutates("increment"), "network");
         handle.mutate.increment(1n);
-        // e3's client tries the write again after the network fails it, and gives up after its last try.
         await ended(runtime, ex.counter.name, handle);
         await h.settle();
-        assert.equal(handle.mutate.error().value!.kind.type, "transport");
+        const error = handle.mutate.error().value!;
+        assert.ok(error.kind.type === "not_saved");
+        assert.deepEqual([error.kind.value.type, error.message], ["no_connection", "Not saved. No connection."]);
         assert.equal(h.requests("status").length, polls, "no refresh");
         assert.equal(await h.read(ex.counter), 0n);
+    });
+});
+
+// =============================================================================
+// What of several writes is said, and until when
+// =============================================================================
+
+describe("RecordRuntime — what several writes say (east-workspace#2176)", () => {
+    const LOOK = "Look at the record, and press again only if it isn't there.";
+    /** Who pressed one of the others reads it too, and theirs is in. */
+    const REFUSED = `the counter holds fewer than that. ${LOOK}`;
+    /** What the handle says: its status, and why. */
+    const says = (handle: Handle): [string, string | undefined] => {
+        const error = handle.mutate.error();
+        return [handle.mutate.status().type, error.type === "some" ? error.value.message : undefined];
+    };
+
+    for (const way of ["in one request", "the second and the third in the next one"] as const) {
+        test(`three presses, ${way}: the second is refused and the third lands, and the refusal stands until the next press`, async () => {
+            const { handle } = await newRuntime();
+            if (way === "in one request") { handle.mutate.increment(5n); handle.mutate.take(7n); handle.mutate.increment(1n); await h.settle(); }
+            else {
+                const held = h.e3.hold(mutates("increment"));
+                handle.mutate.increment(5n);
+                await held.holding;
+                handle.mutate.take(7n);
+                handle.mutate.increment(1n);
+                assert.deepEqual(says(handle), ["running", undefined], "one request at a time: what was pressed meanwhile waits");
+                held.release();
+                await h.settle();
+            }
+            assert.deepEqual(requested(), way === "in one request" ? [["increment", "take", "increment"]] : [["increment"], ["take", "increment"]]);
+            assert.equal(await h.read(ex.counter), 6n, "the third is in");
+            assert.deepEqual(says(handle), ["failed", REFUSED]);
+            await h.settle();
+            assert.deepEqual(says(handle), ["failed", REFUSED], "told for as long as nobody presses");
+
+            handle.mutate.increment(1n);
+            assert.deepEqual(says(handle), ["running", undefined], "pressed by a person who has been told");
+            await h.settle();
+            assert.deepEqual(says(handle), ["committed", undefined]);
+        });
+    }
+
+    for (const which of ["the first", "the second", "both"] as const) {
+        test(`two presses, and the connection takes ${which}: who made either reads the same words, which say "not saved" only where neither is in`, async () => {
+            const { runtime, handle } = await newRuntime();
+            const taken = { "the first": [1n], "the second": [10n], both: [1n, 10n] }[which];
+            const held = h.e3.hold(mutates("increment"));
+            // Each try of a request, whichever of the two it carries
+            h.e3.fail((request) => mutates("increment")(request) && decodeBeast2For(MutationsRequestType)(request.body!).saves.some(({ args }) => taken.includes(decodeBeast2For(IntegerType)(args[0]!))), "network");
+            const first = handle.commit.increment("one", 1n);
+            await held.holding;
+            const second = handle.commit.increment("two", 10n);
+            held.release();
+            await ended(runtime, ex.counter.name, handle);
+            const isIn = [(await first).type, (await second).type].map((type) => type === "committed");
+            assert.deepEqual(isIn, { "the first": [false, true], "the second": [true, false], both: [false, false] }[which]);
+            assert.equal(await h.read(ex.counter), { "the first": 10n, "the second": 1n, both: 0n }[which]);
+            assert.deepEqual(says(handle), ["failed", which === "both" ? "Not saved. No connection." : `Not known whether this was saved. ${LOOK}`]);
+        });
+    }
+
+    test("one that is refused before it is sent stands just so, though one made before it lands after", async () => {
+        // The counter's reset takes no argument: this handle gives it one.
+        const { handle } = await newRuntime(ex.counter, RecordBindHandleType(IntegerType, { increment: [IntegerType], reset: [IntegerType] }));
+        const held = h.e3.hold(mutates("increment"));
+        handle.mutate.increment(5n);
+        await held.holding;
+        (handle.mutate as unknown as { reset: (n: bigint) => null }).reset(1n);
+        held.release();
+        await h.settle();
+        const [status, message] = says(handle);
+        assert.equal(status, "failed");
+        assert.match(message!, /signature mismatch for mutation "reset"/);
+        assert.equal(await h.read(ex.counter), 5n);
+
+        handle.mutate.increment(1n);
+        await h.settle();
+        assert.deepEqual(says(handle), ["committed", undefined]);
+    });
+
+    test("a table's write is refused while a button's is on its way, and the table makes its next one before that lands: with all in, nothing is said of the first", async () => {
+        const { handle } = await newRuntime();
+        const [refused, button] = [h.e3.hold(mutates("take")), h.e3.hold(mutates("increment"))];
+        const first = handle.commit.take("one", 7n);
+        await refused.holding;
+        handle.mutate.increment(5n);
+        refused.release();
+        assert.equal((await first).type, "failed");
+        await button.holding;
+        const next = handle.commit.take("two", 2n);
+        assert.deepEqual(says(handle), ["running", undefined]);
+        button.release();
+        assert.equal((await next).type, "committed");
+        await h.settle();
+        assert.deepEqual([await h.read(ex.counter), says(handle)], [3n, ["committed", undefined]]);
+    });
+
+    test("a button's press was refused, which the page has said, and a button is pressed while a table's write is on its way: with both in, nothing is said of the first", async () => {
+        const { handle } = await newRuntime();
+        handle.mutate.take(7n);
+        await h.settle();
+        assert.deepEqual(says(handle), ["failed", "the counter holds fewer than that"]);
+        const table = h.e3.hold(mutates("increment"));
+        void handle.commit.increment("one", 5n);
+        await table.holding;
+        handle.mutate.take(2n);
+        table.release();
+        await h.settle();
+        assert.deepEqual([await h.read(ex.counter), says(handle)], [3n, ["committed", undefined]]);
     });
 });
 
@@ -311,12 +432,18 @@ describe("RecordRuntime — the awaited write", () => {
         assert.deepEqual(sentIntegers("increment"), [5n]);
     });
 
-    test("the request id travels as the idempotency key, and a write without one sends none", async () => {
+    test("a write made again by its request's id is answered as it ended, and sent once; each without one is a write of its own", async () => {
         const { handle } = await newRuntime();
-        await handle.commit.increment("req-7", 1n);
+        const first = await handle.commit.increment("req-7", 1n), again = await handle.commit.increment("req-7", 1n);
+        assert.ok(equalFor(RecordOutcomeType)(first, again));
+        assert.equal(h.requests("mutate").length, 1);
         await handle.commit.increment("", 1n);
-        const sent = h.requests("mutate").filter(mutates("increment"));
-        assert.deepEqual(sent.map((request) => request.idempotencyKey), ["req-7", undefined]);
+        await handle.commit.increment("", 1n);
+        assert.equal(await h.read(ex.counter), 3n);
+        // Numbered by the page, in the order they were made.
+        const from = h.requests("mutate").map((request) => decodeBeast2For(MutationsRequestType)(request.body!).from.value!);
+        assert.deepEqual(from.map(({ first }) => first), [1n, 2n, 3n]);
+        assert.equal(new Set(from.map(({ page }) => page)).size, 1);
     });
 
     test("a conflict reads the record and its history again before it settles", async () => {
@@ -337,15 +464,14 @@ describe("RecordRuntime — the awaited write", () => {
         assert.match(handle.mutate.error().value!.message, /no longer matches the record .*re-read it and resubmit/);
     });
 
-    test("an unanswered call is a transport outcome, and so is a record that cannot be described", async () => {
+    test("one that never reached e3 is not saved, for no connection; one of a record that e3 has not is refused, in e3's words", async () => {
         const { runtime, handle } = await newRuntime();
         h.e3.fail(mutates("increment"), "network");
-        const lost = await handle.commit.increment("req-3", 1n);
-        assert.equal(lost.type, "transport");
-        assert.match(lost.value["message"] as string, /fetch failed/);
+        const outcomeEqual = equalFor(RecordOutcomeType);
+        assert.ok(outcomeEqual(await handle.commit.increment("req-3", 1n), variant("not_saved", variant("no_connection", null))));
 
         const undescribed = runtime.buildHandle(toEastTypeValue(CounterHandle), "no_such_record") as unknown as Handle;
-        assert.equal((await undescribed.commit.increment("", 1n)).type, "transport");
+        assert.equal(printFor(RecordOutcomeType)(await undescribed.commit.increment("", 1n)), `.invalid (message="dataset not found")`);
     });
 
     test("a mutation the deployed record lacks is invalid, and nothing is sent", async () => {
@@ -375,7 +501,7 @@ describe("RecordRuntime — the write not made (#1620)", () => {
     const bytesEqual = equalFor(ArrayType(BlobType));
     const integerBytes = encodeBeast2For(IntegerType);
     /** The arguments the last request of the mutation named sent, as the bytes it sent. */
-    const sentArgs = (name: string) => decodeBeast2For(MutationCallRequestType)(h.requests("mutate").filter(mutates(name)).at(-1)!.body!).args;
+    const sentArgs = (name: string) => savesSent(name).at(-1)!;
 
     test("draft.<name> answers the call as a draft and asks nothing of e3, the cache or the channel: no request, no key read, no status moved, no reader told", async () => {
         const { runtime, handle } = await newRuntime();
@@ -530,25 +656,26 @@ describe("RecordRuntime — validation", () => {
 });
 
 // =============================================================================
-// Latest-wins + cancel
+// In order + cancel
 // =============================================================================
 
-describe("RecordRuntime — latest-wins + cancel", () => {
-    test("a superseded mutation's late response is discarded", async () => {
+describe("RecordRuntime — in order + cancel", () => {
+    test("a write made while another is on its way waits for it, and lands after it", async () => {
         const { handle } = await newRuntime();
-        // The first write takes more than the counter will hold: e3 fails it, late.
-        const first = h.e3.hold(mutates("take"));
-        handle.mutate.take(100n);
+        const first = h.e3.hold(mutates("increment"));
+        handle.mutate.increment(5n);
         await first.holding;
 
-        handle.mutate.increment(2n);
+        // Taken first, it would be refused: the counter holds nothing.
+        handle.mutate.take(3n);
         await h.settle();
-        assert.equal(handle.mutate.status().type, "committed");
+        assert.equal(handle.mutate.status().type, "running");
+        assert.deepEqual(requested(), [["increment"]]);
 
         first.release();
         await h.settle();
-        assert.equal(h.requests("mutate").filter(mutates("take")).length, 1, "e3 answered it");
-        assert.equal(handle.mutate.status().type, "committed", "not clobbered by the stale failure");
+        assert.equal(handle.mutate.status().type, "committed");
+        assert.equal(await h.read(ex.counter), 2n);
     });
 
     test("cancel marks cancelled and discards the late response", async () => {

@@ -14,7 +14,7 @@
  *   summary's `merged` moved only by a net that is not nothing;
  * - a delta applied to a later state than the one it was made over: the state
  *   two writes in order leave, or a conflict;
- * - a keyed retry of a commit that landed while its caller saw it fail;
+ * - a page's Save sent again that landed while its caller saw it fail;
  * - everything done to the record afterwards: a rollback, a restore, a
  *   compaction, a reindex, a migrating deploy, a copy and a backup, each
  *   leaving a record `verifyRecord` finds nothing wrong with.
@@ -58,6 +58,7 @@ import { workspaceCopy, workspaceCreate } from './workspaces.js';
 import { workspaceDeploy, workspaceExport } from './workspace-files.js';
 import { readRecordState, writeRecordState, type RecordStateRefs } from './record-state.js';
 import {
+  recordAsked,
   recordCompact,
   recordHistory,
   recordMutate,
@@ -525,21 +526,14 @@ describe('a record\'s rules, whatever applies its delta', () => {
     });
   }
 
-  /** The store, each conditional write of a ref made through `through`, and
-   *  `beforeRead` called before each read of one that asks for no revision. */
-  function overSwap(through: (swap: () => Promise<unknown>) => Promise<void>, beforeRead: () => void = () => {}): StorageBackend {
+  /** The store, each conditional write of a ref made through `through`. */
+  function overSwap(through: (swap: () => Promise<unknown>) => Promise<void>): StorageBackend {
     const bound = (target: object, name: string | symbol): unknown => {
       const value: unknown = Reflect.get(target, name, target);
       return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
     };
     const datasets = new Proxy(storage.datasets, {
       get: (target, name) => {
-        if (name === 'read') {
-          return async (...args: Parameters<typeof target.read>) => {
-            beforeRead();
-            return target.read(...args);
-          };
-        }
         if (name !== 'writeIf') return bound(target, name);
         return async (...args: Parameters<typeof target.writeIf>) => {
           let wrote: unknown;
@@ -596,32 +590,30 @@ describe('a record\'s rules, whatever applies its delta', () => {
 
   describe('a commit that landed while its caller saw it fail (C7)', () => {
     for (const shape of SHAPES) {
-      it(`${shape.what}: a keyed retry is answered by it, and applies nothing twice, other writes since or not`, async () => {
+      it(`${shape.what}: a page's Save sent again is answered as in, and applies nothing twice, other writes since or not`, async () => {
         const ws = await workspace(`retry-${shape.record}`);
         const at: Edit = { source: 'a', id: '1', is: row('open', 1n) };
         committed(await save(ws, shape, [at]));
+        const { heard } = await recordAsked(storage, repo, ws, shape.record, [], false);
         // No patch, which would refuse a second time: hours added to whatever the row holds
         const add = (on: StorageBackend): Promise<MutationOutcome> =>
-          recordMutate(on, runner, repo, ws, shape.record, 'add_hours', [shape.hoursKey(at.id), encodeBeast2For(IntegerType)(5n)], options({ idempotencyKey: 'add-5' }));
+          recordMutate(on, runner, repo, ws, shape.record, 'add_hours', [shape.hoursKey(at.id), encodeBeast2For(IntegerType)(5n)],
+            options({ from: { page: 'p', first: 1n, last: 1n, since: heard, mayBeCut: false } }));
 
-        // The store goes away as the write lands, so it is not found by its key either
-        let away = false;
-        const answers = (): void => {
-          if (away) throw new Error('the store timed out');
-        };
+        // The store goes away as the write lands
         await assert.rejects(add(overSwap(async (swap) => {
           await swap();
-          away = true;
-          answers();
-        }, answers)), /the store timed out/);
+          throw new Error('the store timed out');
+        })), /the store timed out/);
         const landed = await head(ws, shape.record);
 
         const before = ran;
-        assert.deepEqual(await add(storage), { kind: 'committed', commitHash: landed.commit, stateHash: landed.state });
+        const now = { begun: heard.begun, count: heard.count + 1n };
+        assert.deepEqual(await add(storage), { kind: 'committed', commitHash: landed.commit, stateHash: landed.state, heard: now });
         committed(await save(ws, shape, [{ source: 'b', id: '1', is: row('open', 2n) }]));
         const since = await head(ws, shape.record);
-        assert.equal(ran - before, 1, 'the retry ran no program, and the write after it one');
-        assert.deepEqual(await add(storage), { kind: 'committed', commitHash: landed.commit, stateHash: since.state });
+        assert.equal(ran - before, 1, 'the Save sent again ran no program, and the write after it one');
+        assert.deepEqual(await add(storage), { kind: 'committed', commitHash: since.commit, stateHash: since.state, heard: now });
         assert.deepEqual((await hoursOf(ws, shape))[0], [shape.printed(at), 6n]);
         assert.equal((await recordHistory(storage, repo, ws, shape.record)).filter(({ commit }) => commit.mutation === 'add_hours').length, 1);
       });

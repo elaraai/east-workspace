@@ -295,9 +295,6 @@ export function originObjects(storage: StorageBackend, repo: string, description
 /** `$`-prefixed ref metadata slots permitted in a sync description, beside
  *  those of a composite record's load sources ({@link loadSlotOf}). */
 const STATIC_REF_SLOTS = new Set([
-  '$idem',
-  '$idem.commit',
-  '$idem.log',
   '$schema',
   '$migrations',
   '$userSet',
@@ -315,10 +312,7 @@ function checkVersionSlot(slot: string, value: string): void {
     checkHash('object hash', value);
     return;
   }
-  if (STATIC_REF_SLOTS.has(slot)) {
-    if (slot === '$idem.commit') checkHash('object hash', value);
-    return;
-  }
+  if (STATIC_REF_SLOTS.has(slot)) return;
   const load = loadSlotOf(slot);
   if (load !== null) {
     if (load.field === 'delivery' || load.field === 'commit') checkHash('object hash', value);

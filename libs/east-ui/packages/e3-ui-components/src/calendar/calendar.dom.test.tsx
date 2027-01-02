@@ -470,24 +470,20 @@ describe("Calendar explicit action forms", () => {
         expect((await h.read(ex.calendarServices)).has("service1")).toBe(false);
     });
 
-    test("a write whose answers are lost leaves its kind unknown; Retry resends the same request, and nothing is written twice", async () => {
+    test("a write whose answer is lost: the page asks by itself what became of it, and each kind is written once, with nothing to press", async () => {
         const { container } = await h.mount(ex.calendarOperations);
         for (const [kind, key] of [["job", "job1"], ["service", "service1"]]) {
             await press(event(container, kind!, key!));
             await act(async () => { fireEvent.keyDown(event(container, kind!, key!), { key: "Delete" }); }); await settle();
         }
         const deployed = { jobs: await commits(ex.calendarJobs), services: await commits(ex.calendarServices) };
-        // Every answer to the jobs' patch is lost on its way back: it reaches e3, and the client tries again under the
-        // same key until it gives up, which leaves the write unknown.
-        const losing = h.e3.fail(request => request.kind === "mutate" && request.record === ex.calendarJobs.name, "lost");
+        // The answer to the jobs' patch is lost on its way back: it reaches e3, and is never sent a second time.
+        h.e3.fail(request => request.kind === "mutate" && request.record === ex.calendarJobs.name, "lost");
         await act(async () => { fireEvent.click(history(container, editingMessages.apply())); });
-        await waitFor(() => expect(container.querySelector('[data-session-banner="unknown"]')).not.toBeNull(), { timeout: 15_000 });
+        await waitFor(() => expect([history(container, editingMessages.discard()).hasAttribute("disabled"), history(container, editingMessages.apply()).getAttribute("aria-busy")]).toEqual([true, null]), { timeout: 15_000 });
+        expect((await jobs()).has("job1")).toBe(false);
         expect((await h.read(ex.calendarServices)).has("service1")).toBe(false);
-        losing();
-        await press(history(container, editingMessages.retryRequest()));
-        const sent = h.requests("mutate", ex.calendarJobs.name).map(request => request.idempotencyKey);
-        expect(sent.length).toBeGreaterThan(1); expect(sent[0]).toBeDefined();
-        expect(new Set(sent).size).toBe(1);
+        expect(h.requests("mutate", ex.calendarJobs.name)).toHaveLength(1);
         expect(container.querySelector('[data-session-banner]')).toBeNull();
         expect(await commits(ex.calendarJobs)).toEqual(["patch", ...deployed.jobs]);
         expect(await commits(ex.calendarServices)).toEqual(["patch", ...deployed.services]);
