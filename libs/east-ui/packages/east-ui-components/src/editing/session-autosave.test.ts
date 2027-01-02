@@ -130,6 +130,32 @@ test("with no optimiser's result drafted, an automatic Save sends what a person'
     expect(await refused).toBe(false);
 });
 
+test("a person's Save says whether the source took it too, which where the session stands afterwards doesn't: after a conflict it is idle, its drafts carried over", async () => {
+    const issue = { entry: "J1", row: none, field: none, message: "Changed since this edit began" };
+    const ends: [Answer, boolean, string][] = [
+        [saved("r2"), true, "reconciling"], [variant("conflict", [issue]), false, "idle"], [variant("rejected", [issue]), false, "rejected"],
+        [notSaved("no_connection"), false, "notSaved"], [variant("unknown", null), false, "unknown"],
+    ];
+    for (const [end, took, status] of ends) {
+        const { session, answer } = saving();
+        setQty(session, "J1", cut, 5n);
+        // Its host has the other write as the conflict comes, and carries the drafts over to it at once
+        session.subscribe(() => {
+            if (session.status !== "conflict" || session.carrying) return;
+            session.observeBase(variant("revision", "r2"));
+            session.merge(variant("revision", "r2"), () => some({ ...cut, qty: 9n }));
+        });
+        const going = session.apply();
+        await answer(end);
+        expect([await going, session.status], end.type).toEqual([took, status]);
+    }
+    const { session, fail } = saving();
+    setQty(session, "J1", cut, 5n);
+    const going = session.apply();
+    await fail("The network dropped the answer");
+    expect([await going, session.status]).toEqual([false, "unknown"]);
+});
+
 test("an automatic Save with nothing it may send asks the source nothing, and a write left with no answer is not taken", async () => {
     const { session, sent, fail } = saving();
     expect(await session.autosave()).toBe(false);
@@ -664,20 +690,53 @@ test.each(["no_connection", "no_reason", "signed_out"] as const)("an automatic S
     setQty(session, "J1", cut, 5n);
     advance(AUTOSAVE_PAUSE_MS);
     await answer(notSaved(why));
-    expect([session.status, session.why, session.triesAgain, session.pending, sent.length]).toEqual(["notSaved", why, true, 1, 1]);
+    expect([session.status, session.why.type, session.goesByItself, session.pending, sent.length]).toEqual(["notSaved", why, true, 1, 1]);
     advance(60_000);
     expect([batches(sent), sent[1]!.requestId === sent[0]!.requestId]).toEqual([[["J1"], ["J1"]], false]);
     await answer(notSaved(why));
+    // Turned off, nothing sends it: whoever draws the session hears so, and its person presses Save
+    let heard = 0;
+    session.subscribe(() => { heard++; });
     autosave.enable(false);
+    expect([heard, session.goesByItself, session.canApply]).toEqual([1, false, true]);
     advance(TEN_MINUTES);
     expect([session.status, sent.length]).toEqual(["notSaved", 2]);
+    autosave.enable(true);
+    expect([heard, session.goesByItself]).toEqual([2, true]);
+    // The page's automatic Save ends with its page's builder
     autosave.dispose();
+    expect([heard, session.goesByItself]).toEqual([3, false]);
+});
+
+test("over several records, a Save that had no connection goes again by itself but where the history was stepped back in another record: nothing is sent from there, so its person presses Save. A record that joins hears that an automatic Save is on, and one that leaves that none is", async () => {
+    const { history, jobs, shifts, stops, change } = several();
+    const autosave = createAutosave(history, testClock().clock);
+    autosave.enable(true);
+    history.record([change("jobs", "J1", cut, 5n)], "typed", "Set quantity");
+    history.record([change("shifts", "J1", cut, 3n)], "typed", "Set quantity");
+    void history.apply();
+    await jobs.answer(notSaved("no_connection"));
+    await shifts.answer(saved("r2"));
+    shifts.session.reconcile(variant("revision", "r2"), () => some({ ...cut, qty: 3n }));
+    const says = () => [jobs.session.status, jobs.session.goesByItself, jobs.session.canApply, history.canAutosave];
+    expect(says()).toEqual(["notSaved", true, true, true]);
+    history.undo();
+    expect(says()).toEqual(["notSaved", false, true, false]);
+    history.redo();
+    expect(says()).toEqual(["notSaved", true, true, true]);
+    history.sync([["shifts", shifts.session], ["stops", stops.session]]);
+    expect(says().slice(0, 2)).toEqual(["notSaved", false]);
+    history.sync([["jobs", jobs.session], ["shifts", shifts.session]]);
+    expect(says().slice(0, 2)).toEqual(["notSaved", true]);
+    autosave.dispose();
+    expect(says().slice(0, 2)).toEqual(["notSaved", false]);
 });
 
 test.each([
     ["the record refused it", variant("rejected", [{ entry: "J1", row: none, field: none, message: "At most 4" }])], ["others were first at every try", notSaved("others_first")],
+    ["the source says in its own words what stood in its way", variant("not_saved", variant("other", "You do not have access to this"))],
     ["the server failed", notSaved("server_failed")], ["the page was left before it was sent", notSaved("page_left")], ["it is not known", variant("unknown", null)],
-] as [string, Answer][])("an automatic Save that is not in otherwise is not sent again by itself, whatever others write meanwhile: %s; it goes with the next change, or with its person's Retry", async (_how, end) => {
+] as [string, Answer][])("an automatic Save that is not in otherwise is not sent again by itself, and its person is told still, whatever others write meanwhile: %s; it goes with the next change, or with its person's Retry", async (_how, end) => {
     const { session, sent, answer } = saving();
     const { clock, advance } = testClock();
     const autosave = createAutosave(session, clock);
@@ -686,15 +745,17 @@ test.each([
     advance(AUTOSAVE_PAUSE_MS);
     await answer(end);
     advance(TEN_MINUTES);
+    // Save is off over a refusal alone, as long as it would come again. One not known has its Retry
+    expect(session.canApply).toBe(end.type === "not_saved");
     // Another's write of another entry, and then one of another part of this one
     for (const [revision, now] of [["r2", cut], ["r3", { ...cut, task: "Panel cutting, red" }]] as const) {
         const base = variant("revision", revision);
         session.reconcile(base, () => some(now), { value: revision });
         session.observeBase(base); session.merge(base, () => some(now));
         advance(TEN_MINUTES);
-        expect([sent.length, session.pending, session.triesAgain, session.canAutosave], revision).toEqual([1, 1, false, false]);
-        // Nobody stepped back: Save's tooltip, which reads this, names no Undo.
-        expect([session.autosaveWaits, session.autosaveStepped], revision).toEqual(["refused", false]);
+        expect([sent.length, session.pending, session.goesByItself, session.canAutosave], revision).toEqual([1, 1, false, false]);
+        // Said still, with the record's own reason. And nobody stepped back: Save's tooltip, which reads this, names no Undo.
+        expect([session.status, session.issues, session.autosaveStepped], revision).toEqual([end.type === "not_saved" ? "notSaved" : end.type, end.type === "rejected" ? end.value : [], false]);
     }
     setQty(session, "J2", band, 8n);
     advance(TEN_MINUTES);

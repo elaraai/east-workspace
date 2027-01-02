@@ -436,7 +436,10 @@ function Bar<W>({
     const { m } = words;
     const readiness = session.readiness;
     const status = session.status;
-    const issues = readiness.type === "ready" ? session.issues : readiness.value;
+    // What a source says of a change as a whole flags nothing that the button could go to: its banner says it, and a host
+    // that lists the issues itself counts it with them.
+    const issues = readiness.type !== "ready" ? readiness.value
+        : onOpenIssues !== undefined ? session.issues : session.issues.filter((issue) => issue.entry !== "");
     // The drafts' changes as a person counts them: a row moved under another key is one.
     const changes = changeCount(session);
     // An open editor is committed before Undo, Discard and Save: each is on for it while the session takes a gesture —

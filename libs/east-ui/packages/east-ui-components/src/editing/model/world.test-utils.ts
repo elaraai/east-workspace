@@ -64,9 +64,18 @@
  *   a rule of the record, or not saved for a reason of the way there. What
  *   the page before sent may reach the record only once the page is loaded
  *   again; not once it was told.
- * - **A refused Save waits for its person.** Nothing sends it again by
- *   itself. An automatic Save tries again only where there was no
- *   connection, or nobody was signed in.
+ * - **A refused Save waits for its person, who is told why.** What they are
+ *   told of a Save that is not in stands, whatever else is written and read,
+ *   until they change something or press Save, or nothing is left to save.
+ *   Until then nothing sends it again by itself: an automatic Save tries
+ *   again only where there was no connection, or nobody was signed in — and
+ *   once as the page is loaded again, which says again why it is not in.
+ * - **A change that is not in is never a dead end.** With nothing on its way
+ *   and no conflict to choose, Save is on. It is off only where the change
+ *   itself was refused, and then it is said what of it; where it can't be told
+ *   whether it is in, Retry is there. And the word of a Save that is not in
+ *   says to press Save exactly where no automatic Save sends it: none is on,
+ *   or it has nothing that it may send.
  * - **A conflict holds its record's Save.** While a conflict of a session's
  *   waits to be chosen no Save is offered and no request is made — a
  *   person's, or an automatic one — of the row in conflict or any other.
@@ -154,6 +163,9 @@ const DRAFT_TYPES: Readonly<Record<DraftShape, EastType>> = { fields: Editing.Ty
 const decodeBatch = decodeBeast2For(Batch);
 const printNumber = printFor(IntegerType);
 const KEY_ORDER = some(variant("keyOrder", null));
+/** Why a world's Save may not be in: a reason that an automatic Save tries again after, and two after which it waits for its person. */
+const NOT_SAVED_HERE = ["no_connection", "others_first", "other"] as const;
+type NotSavedHere = typeof NOT_SAVED_HERE[number];
 /** A version of a row the session holds none of. */
 const ABSENT: EntryVersion<undefined> = { draft: undefined, wire: undefined, place: none };
 /** Every key a world's rows may stand under: two it begins with, and one a session may add. */
@@ -258,6 +270,10 @@ export class ModelClient {
     late: BatchValue | undefined;
     /** The requests it was told are not in. */
     private readonly toldNotIn = new Set<string>();
+    /** What its person is to be told of their last Save, which is not in: until they change something or press Save, or nothing is left to save. */
+    private word: "rejected" | "notSaved" | undefined;
+    /** Whether an automatic Save may try that one again by itself: there was no connection, or the page has been loaded again since. */
+    private tries = false;
     /** Its Save being prepared, before its request is sent: what ends the preparation, either way. */
     preparing: { readonly done: () => void; readonly fail: (error: Error) => void } | undefined;
     /**
@@ -442,6 +458,8 @@ export class ModelClient {
         if (this.sending === "automatic" && (this.allWait || this.left !== this.cursor)) {
             this.misfire = `${this.name}'s automatic Save sent ${this.allWait ? "drafts that wait for a person's Save" : "what Undo or Redo stepped to"}`;
         }
+        if (this.sending === "automatic" && this.word !== undefined && !this.tries) this.misfire = `${this.name}'s automatic Save sent again what was ${this.word === "rejected" ? "refused" : "not saved, and waits for its person"}, and its person has done nothing since`;
+        this.word = undefined;
         // Nor is any request made of a record while one of its conflicts waits to be chosen: a person's, or an automatic one.
         if (this.session.unsettled > 0) {
             this.misfire = `${this.name}'s ${this.sending === "automatic" ? "automatic Save" : "Save"} was sent while ${this.session.unsettled} of its conflicts waited to be chosen`;
@@ -523,14 +541,11 @@ export class ModelClient {
             // What its host says the source holds now, once read since the Save was answered: the collection of one read
             // whole, the revision of one read a revision at a time.
             const holds = this.says && this.heard !== "none" ? { value: this.heard !== "read" ? undefined : this.inline ? rows : revision } : undefined;
-            const refused = this.session.status === "rejected";
             this.session.confirmFailed(undefined);
             this.session.reconcile(base, read, holds);
             this.session.nameConflicts(base, read);
             this.session.observeBase(base);
             this.session.merge(base, read);
-            // What is left of a Save that a rule refused waits for its person, also once the source has moved on.
-            if (refused && this.session.status === "idle" && this.session.entries.size > 0) this.left = undefined;
             // Read whole, the session reads at the collection it is handed, but while a request of its own is unresolved.
             if (this.inline && !this.session.locked) this.based = revision;
             // The screen, drawn again as the session moves: what a Save landed that its rows now show is let go.
@@ -701,6 +716,7 @@ export class ModelClient {
     /** Discard: every draft dropped, by its person's own choice. */
     discard(): void {
         this.session.discard();
+        this.word = undefined;
         this.taken = 0;
         this.left = 0;
         this.allWait = false;
@@ -904,6 +920,7 @@ export class ModelClient {
      * the source holds there, as the session knows it, or back at what it stood at before they changed it.
      */
     private acted(shifts: readonly Shift[], before: Screen, label: string): void {
+        this.word = undefined;
         const after = this.shownRows();
         for (const key of KEYS) {
             for (const field of FIELDS) {
@@ -984,8 +1001,8 @@ export class ModelClient {
 
     /**
      * The page reloaded: its drafts kept as the tab keeps them (`keep.ts`: each one's draft and what both began from,
-     * beast2 at the draft's type; whether an optimiser's result among them waited, and whether they stood where Undo or
-     * Redo left them) and restored into a session made anew, over a page that reads the record as it now is. A request
+     * beast2 at the draft's type; whether an optimiser's result among them waited, whether they stood where Undo or
+     * Redo left them, and why their last Save is not in) and restored into a session made anew, over a page that reads the record as it now is. A request
      * on its way is no one's to hear any more. The history is not kept.
      */
     reload(): void {
@@ -994,7 +1011,8 @@ export class ModelClient {
         const again = (value: option<unknown>): option<unknown> => (value.type === "some" ? some(decode(encode(value.value))) : none);
         const entries = this.session.keptEntries.map((entry) => ({ ...entry, was: again(entry.was), draft: again(entry.draft) }));
         const held = entries.length > 0 && this.session.autosaveHeld;
-        const stepped = entries.length > 0 && this.session.autosaveWaits;
+        const stepped = entries.length > 0 && this.session.autosaveStepped;
+        const why = this.session.keptWhy;
         // A Save whose outcome the session does not know — on its way, or its answer lost — is kept with the drafts, and
         // sent again by the page as it loads: what was drafted since it was sent stands as it did, a row put back as its
         // edit began among them, and what it saved is no draft the record's next change could ask of.
@@ -1013,6 +1031,9 @@ export class ModelClient {
         this.out = undefined;
         this.preparing = undefined;
         this.shot = undefined;
+        // A refusal is not kept: the page that loads sends the change anew, and says so then.
+        if (this.word === "rejected" || entries.length === 0) this.word = undefined;
+        this.tries = true;
         // Read whole, with a request kept, its drafts stand where that request's did until the record has answered it.
         if (request === undefined) this.based = undefined;
         this.stood = this.inline && request !== undefined ? this.record.revision : undefined;
@@ -1020,7 +1041,7 @@ export class ModelClient {
         this.heard = "none";
         this.follows = false;
         this.session = this.open();
-        this.session.restore(entries, held, stepped);
+        this.session.restore(entries, held, stepped, why);
         if (request !== undefined) {
             this.session.restoreRequest({
                 ...request, payload: request.payload.slice(), minted: new Map(request.minted),
@@ -1115,6 +1136,10 @@ export class ModelClient {
         if (answered && answer.type === "unknown") { this.follows = true; this.unsure(out.batch); }
         if (answered) this.page.hears();
         if (answered && answer.type !== "applied" && answer.type !== "unknown") this.toldNotIn.add(out.batch.requestId);
+        if (answered) {
+            this.word = answer.type === "rejected" ? "rejected" : answer.type === "not_saved" ? "notSaved" : undefined;
+            this.tries = answer.type === "not_saved" && answer.value.type === "no_connection";
+        }
         if (answered) out.resolve(answer);
         else { this.unanswered.add(out.batch.requestId); out.reject(new Error("No answer")); }
         await settled();
@@ -1164,17 +1189,17 @@ export class ModelClient {
     }
 
     /**
-     * Its request ends without the record taking it, and nobody refused it: it was never sent, or others were first at
-     * every try of it until its time was over, which settled it.
+     * Its request ends without the record taking it, and nobody refused what it changes: it was never sent; others were
+     * first at every try of it until its time was over, which settled it; or something else ended it, in words of its own.
      *
      * @param why - What it is told
      */
-    async notSaved(why: "no_connection" | "others_first"): Promise<void> {
+    async notSaved(why: NotSavedHere): Promise<void> {
         const out = this.out;
         if (out === undefined) return;
         if (why === "no_connection") this.page.takesBack(out.batch.requestId);
         else this.page.closes(out.batch.requestId);
-        this.out = { ...out, answer: variant("not_saved", variant(why, null)) };
+        this.out = { ...out, answer: variant("not_saved", why === "other" ? variant("other", "You do not have access to this") : variant(why, null)) };
         await this.deliver(true);
     }
 
@@ -1314,6 +1339,10 @@ export class ModelClient {
         if (this.record.commits.some(({ requestId }) => requestId !== undefined && this.toldNotIn.has(requestId))) {
             throw new ModelFault(`${this.name} was told that a Save is not in, and it is`);
         }
+        if (this.session.pending === 0) this.word = undefined;
+        const { status, issues } = this.session, says = status === "rejected" || status === "notSaved" ? status : undefined;
+        if (says !== this.word) throw new ModelFault(`${this.name} is to be told ${this.word === undefined ? "nothing of a Save that is not in" : `that its last Save is ${this.word}`}, and its session says ${status}`);
+        if (issues.length > 0 !== (status === "rejected" || status === "conflict")) throw new ModelFault(`${this.name}'s session says ${status}, with ${issues.length} issues`);
         const base = this.sessionRevision;
         const rows = this.shownRows();
         for (const [key, row] of rows) for (const field of FIELDS) this.show(key, field, row?.[field]);
@@ -1427,8 +1456,8 @@ export class ModelClient {
     autosaveMay(): boolean | undefined {
         const { session } = this;
         if (this.out !== undefined || this.preparing !== undefined || session.locked || session.carrying || session.unsettled !== 0 || this.reading) return undefined;
-        // Refused, or unknown to the record, nothing is sent again by itself; not saved, only where the way there failed it.
-        if (session.status === "rejected" || session.status === "unknown" || (session.status === "notSaved" && session.why === "others_first")) return false;
+        // Refused, or unknown to the record, nothing is sent again by itself; not saved, only where the way there failed it, or the page was loaded again.
+        if (session.status === "rejected" || session.status === "unknown" || (session.status === "notSaved" && !this.tries)) return false;
         if (session.status !== "idle" && session.status !== "notSaved") return undefined;
         if (this.allWait || this.left !== this.cursor) return false;
         const stop = this.steps.findIndex((step, i) => i >= this.taken && i < this.cursor && step.optimise);
@@ -1654,7 +1683,7 @@ export class ModelWorld {
             // Lost before the record hears it — or heard, its answer still to come.
             if (client.unheard) ops.push(`${c}.lose`, `${c}.land`);
             // Refused by a rule of the record; or never sent, or behind others until its time was over.
-            if (client.first) ops.push(`${c}.refused`, `${c}.notSaved(no_connection)`, `${c}.notSaved(others_first)`);
+            if (client.first) ops.push(`${c}.refused`, ...NOT_SAVED_HERE.map((why) => `${c}.notSaved(${why})`));
             if (client.late !== undefined) ops.push(`${c}.arrives`);
             if (session.status === "unknown" && client.out === undefined) ops.push(`${c}.retry`);
             if (!textEqual(client.known.revision, this.record.revision) || client.awaitsRead) ops.push(`${c}.see`);
@@ -1759,7 +1788,7 @@ export class ModelWorld {
             case "lose": await client.lose(); break;
             case "land": client.land(); break;
             case "refused": client.land(true); await client.deliver(true); break;
-            case "notSaved": await client.notSaved(args[0] as "no_connection" | "others_first"); break;
+            case "notSaved": await client.notSaved(args[0] as NotSavedHere); break;
             case "arrives": client.arrives(); break;
             case "retry": await client.retry(); break;
             case "see": client.see(); break;
@@ -1796,6 +1825,20 @@ export class ModelWorld {
             if (may !== undefined && session.canAutosave !== may) {
                 throw new ModelFault(may ? `${client.name} has a change an automatic Save may send, and its session says it has none` : `${client.name}'s session says an automatic Save may send, and it has nothing it may`);
             }
+            if (may === undefined) continue;
+            // A change that is not in is never a dead end: Save is on, but where what was refused has to be changed, and is
+            // said; or Retry is there. (A read still to come since a Save was answered is waited for.)
+            const isSaid = session.status === "unknown" || (session.status === "rejected" && session.issues.length > 0);
+            if (session.pending > 0 && !session.awaitsRead && !session.canApply && !isSaid) {
+                throw new ModelFault(`${client.name} holds ${session.pending} to save with nothing on its way, its session ${session.status}, and no Save is offered`);
+            }
+            // And the word says to press Save exactly where no automatic Save sends it: with one on, and with none.
+            for (const on of session.status === "notSaved" ? [true, false] : []) {
+                session.autosaves(on);
+                if (session.goesByItself !== (on && may)) {
+                    throw new ModelFault(`${client.name}'s last Save is not in, and with an automatic Save ${on ? "on" : "off"} its person is ${session.goesByItself ? "not " : ""}told to press Save, where one ${on && may ? "sends it" : "sends nothing"}`);
+                }
+            }
         }
         const requests = this.record.commits.flatMap(({ requestId }) => (requestId === undefined ? [] : [requestId]));
         if (new Set(requests).size !== requests.length) throw new ModelFault("The record applied a batch more than once");
@@ -1830,7 +1873,7 @@ export class ModelWorld {
                     await step(session.unsettled > 0 && !session.carrying, "settle", ["draft"]);
                     await step(session.status === "unknown" && client.out === undefined, "retry");
                     await step(session.canApply && client.out === undefined, "save");
-                    // Refused by a rule of the record: its person changes something, and saves again.
+                    // Refused by a rule of the record, which stands as it did: its person changes something, and saves again.
                     await step(session.status === "rejected" && session.unsettled === 0, client.canEdit("k1") ? "edit" : "add", client.canEdit("k1") ? ["k1", "a"] : ["k1"]);
                     // A Save that waits for good to be read back: its person reloads the page.
                     await step(client.waitsForGood(), "reload");

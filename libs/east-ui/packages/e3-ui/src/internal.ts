@@ -80,6 +80,7 @@ export {
     recordBindPlatformFn,
     recordBindTaggedPlatformFn,
     RecordBindPrimitives,
+    changeRefused,
     recordSourcesOf,
     recordExternalSourcesOf,
     resolvedSolutionSource,

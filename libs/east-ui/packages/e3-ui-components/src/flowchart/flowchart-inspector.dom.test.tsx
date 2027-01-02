@@ -725,13 +725,12 @@ describe("Issues (R16)", () => {
         const c = await open();
         await click(c.querySelector("[data-flowchart-lane='sort']")!);
         await retype(c, "label", "Sorting");
-        // e3 refuses the lanes' write, saying the mutation is invalid: the session hears a refusal, and nothing is
-        // committed — a write e3 committed would move the record, and the session would let the refusal go.
+        // The program of the lanes' write ends itself, naming why: the session hears a refusal, and nothing is committed.
         const refuse = ({ body }: E3Request) => {
             const { from, saves } = decodeBeast2For(MutationsRequestType)(body!);
             return new Uint8Array(encodeBeast2For(ResponseType(MutationsResultType))(variant("success", {
                 heard: getSomeorUndefined(from)!.since, requestBytes: 1_000_000n, asks: [], error: none,
-                saves: saves.map(() => variant("invalid", { message: "The lanes are held for review" })),
+                saves: saves.map(() => variant("failed", { exitCode: 1n, stderr: "The lanes are held for review" })),
             })));
         };
         const stop = h.e3.fail((request) => request.kind === "mutate" && request.record === ex.depotLanes.name, { refuse });
@@ -745,7 +744,7 @@ describe("Issues (R16)", () => {
             const issue = panel(c).querySelector<HTMLElement>("[data-inspector-issue]");
             return [issue?.getAttribute("data-inspector-issue"), issue?.querySelector("[data-kind]")?.textContent, issue?.querySelector("[data-kind]")?.getAttribute("data-kind")];
         };
-        await waitFor(() => expect(first(), said()).toEqual(["save", "The lanes are held for review", "invalid"]), { timeout: 15_000 });
+        await waitFor(() => expect(first(), said()).toEqual(["save", "The write failed: The lanes are held for review", "invalid"]), { timeout: 15_000 });
         stop();
         // The lanes as they were: the write never reached e3.
         expect(laneEqual((await h.read(ex.depotLanes)).get("sort")!, stored.get("sort")!)).toBe(true);

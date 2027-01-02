@@ -127,8 +127,8 @@ const ADDED = /^(c\d\.(remove\(k1\)|add\(k[13]\)|edit\(k3,a\)|remove\(k3\)|undo|
 const AUTOMATIC = /^c\d\.(edit\(k1,[ab]\)|optimise|undo|redo|save|autosave|deliver|read|redraw)/;
 /** A page reloaded with drafts kept, at every point of a Save and of another session's write. */
 const RELOADED = /^(c\d\.(edit\(k[12],a\)|optimise|undo|save|autosave|deliver|deliverUnanswered|reload|arrives|read|redraw|settle\(draft\))|remote\.edit\(k1,a\))/;
-/** A Save that is not in — refused by a rule of the record, never sent, or behind others until its time was over — among a person's gestures, an optimiser's result, an automatic Save and another session's write. */
-const NOT_IN = /^(c\d\.(edit\(k1,a\)|edit\(k2,a\)|optimise|undo|discard|save|autosave|deliver|refused|notSaved|see|read|settle\(draft\))|remote\.edit\(k1,a\))/;
+/** A Save that is not in — refused by a rule of the record, never sent, or behind others until its time was over — among a person's gestures, an optimiser's result, an automatic Save, another session's write of the row or of another, and the page loaded again. */
+const NOT_IN = /^(c\d\.(edit\(k1,a\)|edit\(k2,a\)|optimise|undo|discard|save|autosave|deliver|refused|notSaved|see|read|settle\(draft\)|reload)|remote\.edit\(k[12],a\))/;
 /** A Save prepared before it is sent, done or failing, at every point of the gestures, an automatic Save and another session's write. */
 const PREPARED = /^(c\d\.(edit\(k1,[ab]\)|optimise|undo|save|autosave|prepared|prepareFails|deliver|see|read|redraw|settle\(draft\))|remote\.edit\(k1,a\))/;
 /** A source read whole: a person's gestures, Saves and choices with another session's writes, each new collection read and drawn at once. */
@@ -269,7 +269,7 @@ for (const shape of ["fields", "whole"] as const) {
             expect(found.worlds).toBeGreaterThan(DEEPER < 0 ? 0 : 5_000);
         }, WITHIN);
 
-        it("a Save that is not in: every ordering of a refusal, one never sent and one behind others with gestures, an automatic Save and another session's write", async () => {
+        it("a Save that is not in: every ordering of a refusal, one never sent and one behind others with gestures, an automatic Save, another session's write and a reload", async () => {
             const found = await explore({ shape, remotes: 1 }, 5 + DEEPER, (op) => NOT_IN.test(op));
             console.info(said(`${shape} not in`, found));
             expect(found.worlds).toBeGreaterThan(DEEPER < 0 ? 0 : 2_500);
@@ -462,11 +462,63 @@ describe("what the harness found of a page reloaded", () => {
             expect(world.record.applied).toBe(1);
         });
 
-        it(`a Save that nobody refused may be pressed again as it stands, and an automatic Save tries again only where there was no connection (${shape})`, async () => {
-            for (const [why, again] of [["no_connection", true], ["others_first", false]] as const) {
-                const world = await worldAfter({ shape, remotes: 0 }, ["c0.edit(k1,a)", "c0.autosave", `c0.notSaved(${why})`]);
+        it(`why a Save was refused stands as others write, this row or another, and no automatic Save sends it again: its person may press Save once the record has moved, and the refusal is over where nothing of it is left (${shape})`, async () => {
+            for (const theirs of ["remote.edit(k1,b)", "remote.edit(k2,a)"]) {
+                const world = await worldAfter({ shape }, ["c0.edit(k1,a)", "c0.autosave", "c0.refused", theirs, "c0.see", "c0.read"]);
                 const { session } = world.clients[0]!;
-                expect([session.status, session.why, session.pending, session.canApply, session.canAutosave, session.triesAgain]).toEqual(["notSaved", why, 1, true, again, again]);
+                expect([session.status, session.issues.length, session.pending, session.canApply, session.canAutosave], theirs).toEqual(["rejected", 1, 1, true, false]);
+                await world.run("c0.save");
+                expect([session.status, session.issues.length], theirs).toEqual(["applying", 0]);
+                await world.rest();
+                expect(world.record.applied, theirs).toBe(1);
+            }
+            // Removed here, refused, and then removed by another session too
+            const gone = (await worldAfter({ shape }, ["c0.remove(k1)", "c0.autosave", "c0.refused", "remote.remove(k1)", "c0.see", "c0.read"])).clients[0]!.session;
+            expect([gone.status, gone.issues, gone.pending]).toEqual(["idle", [], 0]);
+        });
+
+        it(`a conflict in the row of a refused Save is chosen first, which ends the refusal: what is chosen is sent by itself (${shape})`, async () => {
+            const world = await worldAfter({ shape }, ["c0.edit(k1,a)", "c0.autosave", "c0.refused", "remote.edit(k1,a)", "c0.see", "c0.read"]);
+            const { session } = world.clients[0]!;
+            expect([session.status, session.unsettled, session.canApply, session.canAutosave]).toEqual(["rejected", 1, false, false]);
+            await world.run("c0.settle(draft)");
+            expect([session.status, session.issues, session.canAutosave]).toEqual(["idle", [], true]);
+            await world.rest();
+        });
+
+        it(`a change made while the drafts of a refused Save are carried over ends the refusal there and then, and is sent by itself (${shape})`, async () => {
+            const world = await worldAfter({ shape }, ["c0.edit(k1,a)", "c0.autosave", "c0.refused", "remote.edit(k1,b)", "c0.see", "c0.edit(k1,a)"]);
+            const { session } = world.clients[0]!;
+            expect([session.carrying, session.status, session.issues]).toEqual([true, "idle", []]);
+            await world.run("c0.read");
+            expect([session.carrying, session.status, session.canAutosave]).toEqual([false, "idle", true]);
+            await world.rest();
+        });
+
+        it(`a page loaded again tries a refused Save once by itself, and says again why it is not in (${shape})`, async () => {
+            const world = await worldAfter({ shape, remotes: 0 }, ["c0.edit(k1,a)", "c0.autosave", "c0.refused", "c0.reload", "c0.read"]);
+            expect([world.clients[0]!.session.status, world.clients[0]!.session.canAutosave]).toEqual(["idle", true]);
+            for (const op of ["c0.autosave", "c0.refused"]) await world.run(op);
+            expect([world.clients[0]!.session.status, world.clients[0]!.session.canAutosave]).toEqual(["rejected", false]);
+            await world.rest();
+            expect(world.record.applied).toBe(1);
+        });
+
+        it(`a Save that nobody refused for what it changes may be pressed again as it stands. An automatic Save tries again only where there was no connection, and a page loaded again once after any reason: where none does, its person is told to press Save (${shape})`, async () => {
+            for (const [why, again] of [["no_connection", true], ["others_first", false], ["other", false]] as const) {
+                const world = await worldAfter({ shape, remotes: 0 }, ["c0.edit(k1,a)", "c0.autosave", `c0.notSaved(${why})`]);
+                const client = world.clients[0]!;
+                /** Where the session stands, and whether what is not in goes again by itself: with an automatic Save on, and with none. */
+                const stands = () => {
+                    const { session } = client;
+                    const goes = [true, false].map((on) => { session.autosaves(on); return session.goesByItself; });
+                    return [session.status, session.why.type, session.pending, session.canApply, session.canAutosave, ...goes];
+                };
+                expect(stands()).toEqual(["notSaved", why, 1, true, again, again, false]);
+                for (const op of ["c0.reload", "c0.read"]) await world.run(op);
+                expect(stands(), "loaded again").toEqual(["notSaved", why, 1, true, true, true, false]);
+                for (const op of ["c0.autosave", `c0.notSaved(${why})`]) await world.run(op);
+                expect(stands(), "and tried once").toEqual(["notSaved", why, 1, true, again, again, false]);
                 await world.rest();
                 expect(world.record.applied).toBe(1);
             }

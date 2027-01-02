@@ -7,9 +7,10 @@
  * A page's line for one record (`recordLine`), held to what it promises over every order of what can meet there, to a
  * depth, and over random lives past it: presses, also before the record has been described, answers, requests and answers
  * lost, a gateway that answers in e3's place, e3's own refusal, access to the record taken away and given back, others that
- * save, others that are first at every try, silence, the page loaded again, and the page before it shown once more by Back, which then is loaded again, as a page's
- * own lines do it (e3-ui-components' `record-lines.ts`). The record is played, in plain numbers, by the rule that
- * `e3-core`'s `record-pages.ts` holds over its ref, and so is the clock.
+ * save, others that are first at every try, silence, the machine's clock set by somebody, the page loaded again, and the
+ * page before it shown once more by Back, which then is loaded again, as a page's own lines do it (e3-ui-components'
+ * `record-lines.ts`). The record is played, in plain numbers, by the rule that `e3-core`'s `record-pages.ts` holds over
+ * its ref, and so are the clocks.
  *
  * What holds in every one of them:
  *
@@ -22,6 +23,8 @@
  * - A page that was left sends, keeps and tells nothing more, whatever it is answered and whatever is pressed on it.
  * - While a Save has no outcome, the word says so. What of the Saves is not in is said from then on, whatever lands after
  *   it, until the person presses having been told. What the word says now is what was told last.
+ * - The word is read by whoever made one of them. So where it says that one is not in, and some of the others are in, or
+ *   may be, it says that too: nobody reads that their Save isn't in which is.
  * - Once requests get through, every Save has an outcome.
  */
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -37,21 +40,24 @@ const REMEMBERED = 2;
 
 // ── The clock ───────────────────────────────────────────────────────────────
 
-const real = { now: performance.now.bind(performance), set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+const real = { now: performance.now.bind(performance), today: Date.now, set: globalThis.setTimeout, clear: globalThis.clearTimeout };
 let now = 0;
+/** By how much the machine's own clock is ahead: a person can set that one. */
+let ahead = 0;
 let timers = new Map<number, { at: number; run: () => void }>();
 let serial = 0;
 beforeEach(() => {
   performance.now = () => now;
+  Date.now = () => Date.UTC(2027, 0, 2) + now + ahead;
   globalThis.setTimeout = ((run: () => void, ms: number) => {
     timers.set(++serial, { at: now + ms, run });
     return serial;
   }) as unknown as typeof setTimeout;
   globalThis.clearTimeout = ((id: number) => { timers.delete(id); }) as typeof clearTimeout;
 });
-afterEach(() => { performance.now = real.now; globalThis.setTimeout = real.set; globalThis.clearTimeout = real.clear; });
+afterEach(() => { performance.now = real.now; Date.now = real.today; globalThis.setTimeout = real.set; globalThis.clearTimeout = real.clear; });
 /** A clock that stands at nothing, for the next life. */
-const begin = (): void => { now = 0; timers = new Map(); };
+const begin = (): void => { now = 0; ahead = 0; timers = new Map(); };
 /** Lets what a promise sets going run to its end. */
 const settled = async (): Promise<void> => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 /** Time passes: whatever is due runs at its time. */
@@ -261,7 +267,7 @@ const MOVES = [
   'press add', 'press refuse', 'the record is described', 'its description refuses what was pressed',
   'answered', 'lost on its way', 'answer lost', 'a gateway answers', 'answered by a gateway after it was taken', 'e3 refuses it', 'an error ends it',
   'its person may not open the record',
-  'others are first', 'others are first until its time is over', 'another saves', 'ten seconds pass',
+  'others are first', 'others are first until its time is over', 'another saves', 'ten seconds pass', 'the clock is set an hour on', 'the clock is set back',
   'loaded again', 'loaded again, and the tab has kept nothing', 'an old one arrives',
   'back to the page before', 'back to the page before, which was answered meanwhile',
 ] as const;
@@ -275,6 +281,8 @@ class Life {
   private readonly presses: { readonly mutation: string; readonly known: Map<Page, Known> }[] = [];
   /** What each page should tell the person of: the first that is not in since they were last told. */
   private readonly notIn = new Map<Page, string | null>();
+  /** How many presses there were as the person was last told of all: the word is read for those since, whoever made them. */
+  private told = 0;
   /** e3 refused to say of some, or the tab forgot them: they are "not known", and nothing holds back those after them. */
   private untold = false;
   /** The record was closed to its person for a while: what may be in is "not known" too, and holds back those after it. */
@@ -301,6 +309,8 @@ class Life {
       'the record is described': this.checks.length > 0, 'its description refuses what was pressed': this.checks.length > 0,
       'an error ends it': saves, 'others are first': saves, 'others are first until its time is over': saves,
       'another saves': this.tab.record.others < 2, 'ten seconds pass': true,
+      // The machine's clock matters to what a page kept for the next
+      'the clock is set an hour on': ahead === 0 && this.loads < 2, 'the clock is set back': ahead > 0,
       'loaded again': this.loads < 2, 'loaded again, and the tab has kept nothing': this.loads < 2,
       'an old one arrives': this.old.length > 0, 'back to the page before': back, 'back to the page before, which was answered meanwhile': back,
     };
@@ -332,7 +342,7 @@ class Life {
     switch (move) {
       case 'press add': case 'press refuse':
         // As the page's runtime does: a press after the word was shown with nothing under way is one of a person who was told
-        if (!tab.line.word.pending) { tab.line.told(); this.notIn.set(tab.page, null); }
+        if (!tab.line.word.pending) { tab.line.told(); this.notIn.set(tab.page, null); this.told = this.presses.length; }
         this.presses.push({ mutation: `${move.slice(6)} ${this.presses.length}`, known: new Map() });
         this.tell(this.presses.length - 1, false);
         await settled();
@@ -355,6 +365,8 @@ class Life {
         }
         break;
       case 'another saves': tab.record.other(); break;
+      case 'the clock is set an hour on': ahead = 3_600_000; break;
+      case 'the clock is set back': ahead = 0; break;
       case 'ten seconds pass': {
         const before = tab.out.slice();
         await pass(LATE);
@@ -385,6 +397,7 @@ class Life {
   private async leave(go: () => Promise<void>, forgets = false): Promise<void> {
     const { tab } = this, handedIn = this.presses.map(this.openIn(tab.page));
     this.forgot = forgets;
+    if (forgets) this.told = this.presses.length;
     // What waits for the record's description waits no more: the page that asked for it is gone
     this.checks = [];
     tab.unchecked.clear();
@@ -426,6 +439,10 @@ class Life {
     assert.equal(word.pending, open, 'the word, and whether a Save has no outcome');
     assert.equal(word.notIn?.mutation ?? null, this.notIn.get(page) ?? null, 'what is not in since the person was told');
     assert.deepEqual(this.tab.word, word, 'what was told last, and what the word says now');
+    if (word.pending || word.notIn === null) return;
+    const isIn = this.presses.slice(this.told).find(({ mutation }) => rows.includes(mutation))?.mutation;
+    if (!word.notIn.someIn) assert.equal(isIn, undefined, `${isIn} is in, and who pressed it reads that ${word.notIn.mutation} is not, as if nothing were`);
+    else assert.ok(isIn !== undefined || this.presses.some((_, k) => k >= this.told && ends(k).includes('unknown')), 'some are in, it says, and none is');
   }
   async rest(): Promise<void> {
     await this.check(null);
@@ -523,6 +540,27 @@ describe('a page\'s line for one record', () => {
   it('a refused press stays said although a later one lands: all three in one request', () => quick('one'));
   it('a refused press stays said although a later one lands: in two requests', () => quick('two'));
 
+  it('two presses, one of them lost with the connection: the word says that it is not in, and that another is, whichever it was, also in a page that is loaded meanwhile. With both lost it says so of both', async () => {
+    for (const isLost of ['the first', 'the second', 'the second, and the page is loaded again', 'both'] as const) {
+      const { tab, press } = await tabWith();
+      press('add 1');
+      await settled();
+      if (isLost.startsWith('the second')) { press('add 2'); await tab.answer(); await tab.answer(offline); }
+      else { await tab.answer(offline); press('add 2'); }
+      if (isLost === 'both') { await tab.answer(); await tab.answer(offline); }
+      if (isLost.endsWith('again')) { await tab.reload(); tab.out.splice(0, 2); for (let i = 0; i < 9; i++) { await tab.answer(); await pass(LATE); } }
+      await tab.rest();
+      const first = isLost.startsWith('the second') ? 2 : 1, end = notSaved(isLost.endsWith('again') ? 'no_reason' : 'no_connection');
+      assert.deepEqual([tab.record.rows, tab.word.notIn], [isLost === 'both' ? [] : [`add ${3 - first}`], { mutation: `add ${first}`, end, someIn: isLost !== 'both' }], isLost);
+      // The next press is of a person who has been told
+      press('add 3');
+      await settled();
+      await tab.answer(offline);
+      await tab.rest();
+      assert.deepEqual(tab.word.notIn, { mutation: 'add 3', end: notSaved('no_connection'), someIn: false }, isLost);
+    }
+  });
+
   it('a Save that others are before at every try is sent again with its number until its time is over, and then it is closed', async () => {
     const { tab, ends, press } = await tabWith();
     press('add 1');
@@ -590,6 +628,31 @@ describe('a page\'s line for one record', () => {
     }
   });
 
+  it('loaded again, and once more, the page waits for what was sent as long as if it had been loaded once, and no longer whatever its clock is set to: the record closes it, and a copy lands no more', async () => {
+    for (const [clock, sets, waits] of [['is left alone', 0, 50_000], ['is set an hour on', 3_600_000, 0], ['is set back an hour', -3_600_000, WAIT]] as const) {
+      const { tab, press } = await tabWith();
+      press('add 1');
+      await settled();
+      const before = tab.out.slice();
+      await tab.reload();
+      // Its last request is late too, and is on its way from now on
+      const leaving = tab.out.find((o) => !before.includes(o) && o.request.saves.length > 0)!;
+      for (let i = 0; i < 4; i++) { await tab.answer(); await pass(LATE); }
+      assert.deepEqual([tab.word.pending, tab.out.at(-1)!.request.close], [true, false], clock);
+      ahead = sets;
+      await tab.reload();
+      for (let t = 0; t < waits; t += LATE) {
+        assert.equal(tab.out.at(-1)!.request.close, false, `${clock}: ${t} ms after the second load`);
+        await tab.answer();
+        await pass(LATE);
+      }
+      assert.equal(tab.out.at(-1)!.request.close, true, clock);
+      await tab.rest();
+      tab.record.take(leaving.request);
+      assert.deepEqual([tab.record.rows, tab.word.notIn], [[], { mutation: 'add 1', end: notSaved('no_reason'), someIn: false }], clock);
+    }
+  });
+
   it('left before the record has said where it is, a Save is not sent: the page loaded next says that it is not saved, and Back sends it no more', async () => {
     const { tab } = await tabWith(false), given = { mutation: 'add 7', args: [] };
     void tab.line.save(given, { id: 'a' });
@@ -631,7 +694,7 @@ describe('a page\'s line for one record', () => {
       if (then === 'late') tab.record.take(between[0]!.request);
       assert.deepEqual(
         [tab.record.rows, tab.word.notIn],
-        then === 'in time' ? [['add 1', 'add 58', 'add 59'], null] : [['add 1', 'add 59'], { mutation: 'add 58', end: notSaved('no_reason') }],
+        then === 'in time' ? [['add 1', 'add 58', 'add 59'], null] : [['add 1', 'add 59'], { mutation: 'add 58', end: notSaved('no_reason'), someIn: true }],
       );
     }
   });

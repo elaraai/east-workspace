@@ -33,8 +33,9 @@ globalThis.addEventListener?.("pagehide", () => {
     const all = [...lines.values()].flatMap((of) => [...of.values()]);
     for (const { line } of all) line.leave();
     isOver = true;
-    const never = requestsWithoutAnswer().filter((id) => !all.some(({ line }) => line.has(id)));
-    if (never.length > 0) keptNever().write(never);
+    const open = requestsWithoutAnswer(), never = open.filter((id) => !requestHandedInBefore(id) && !all.some(({ line }) => line.has(id)));
+    // Beside those of the pages before it, which it may have had no time to ask about: but for the ones it has an answer of
+    if (never.length > 0) keptNever().write([...(keptNever().read() ?? []).filter((id) => open.includes(id) || !requestHandedInBefore(id)), ...never]);
     endKept();
 });
 globalThis.addEventListener?.("pageshow", ({ persisted }) => {

@@ -162,13 +162,29 @@ describe("a page's lines", () => {
         }
     });
 
+    it("tell so too where pages were left one after the other, each with such a Save: of one that a page between had no answer of yet, or had nobody to ask about. One that it had an answer of is kept no more", async () => {
+        /** A page with sessions that keep these Saves of the pages before it, and have no answer to those: it is left. */
+        const left = (before: string[], open: string[]): void => {
+            loadedAgain(); Object.assign(sessions, { before, open });
+            window.dispatchEvent(new Event("pagehide"));
+        };
+        const told = (...ids: string[]) => { loadedAgain(); Object.assign(sessions, { before: ids, open: ids }); return ids.map(endBefore); };
+        left([], ["first"]);
+        left(["first"], ["first", "second"]);
+        expect(told("first", "second")).toEqual([LEFT, LEFT]);
+        left([], ["third"]);
+        expect(told("first", "second", "third")).toEqual([LEFT, LEFT, LEFT]);
+        left(["first", "third"], ["third", "fourth"]);
+        expect(told("first", "second", "third", "fourth")).toEqual([UNKNOWN, LEFT, LEFT, LEFT]);
+    });
+
     it("are left before the record has said where it is: what was pressed is not sent, and the page loaded next says so", async () => {
         holds = [];
         void pageLine(...AT, "crew", options(), () => undefined).save(press);
         await settled(); window.dispatchEvent(new Event("pagehide")); await settled();
         expect(requests.flatMap(({ request }) => request.saves)).toEqual([]);
         loadedAgain();
-        expect(pageLine(...AT, "crew", options(), () => undefined).word.notIn).toEqual({ mutation: "add", end: variant("not_saved", variant("page_left", null)) });
+        expect(pageLine(...AT, "crew", options(), () => undefined).word.notIn).toEqual({ mutation: "add", end: variant("not_saved", variant("page_left", null)), someIn: false });
     });
 
     it("of a page that was left are over: whatever comes, they send, keep and tell nothing more, and where Back shows the page again it takes no press and is loaded again", async () => {

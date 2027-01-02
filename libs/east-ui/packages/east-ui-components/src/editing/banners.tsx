@@ -9,8 +9,9 @@
  * band form): every host that draws the bar draws these, under its toolbar,
  * and the bar repeats none of it. In the order a builder lists them: changes that conflict with newer
  * ones, whose Choose opens the history bar's conflicts; an Apply's conflicts, naming each
- * issue's place; an Apply the source refused, with its reasons; one that is
- * not in and that nobody refused, with why; one without an answer for ten
+ * issue's place; an Apply whose change the source refused, with its reasons;
+ * one that is not in for anything else, with why, and "press Save" where no
+ * automatic Save sends it again; one without an answer for ten
  * seconds, which the page goes on asking about; one of which it isn't known
  * whether it is in, with Retry; an Apply whose result could not be read back, with
  * Retry; drafts the source moved under, with Discard; and drafts a reload
@@ -142,9 +143,9 @@ export function SessionBanners<W>({ session, words, onAction, where, issueText, 
     const word = (kind: Parameters<typeof m.bannerWord>[0]["kind"]) => m.bannerWord({ kind });
     const errorText = error === undefined ? undefined : sessionErrorText(error, words);
     const unsettled = session.unsettled;
-    // A Save that is not in, or not known, over which somebody has changed the row since: one change, and one banner. The
-    // conflict is chosen first, since neither Save nor Retry sends anything before that; a Save not known is said again
-    // after it. One still out keeps its Retry, which asks again.
+    // A Save that is refused, not in, or not known, over which somebody has changed the row since: one change, and one
+    // banner. The conflict is chosen first, since neither Save nor Retry sends anything before that; a Save not known is
+    // said again after it. One still out keeps its Retry, which asks again.
     const met = unsettled > 0 && !session.locked;
     return (
         <>
@@ -169,14 +170,14 @@ export function SessionBanners<W>({ session, words, onAction, where, issueText, 
                     <BannerView status="error" form="band" word={word("rejected")} title={titled(m.bannerRejected())} description={errorText} actions={action(m.retryRequest(), "apply")} />
                 </Box>
             )}
-            {status === "rejected" && (
+            {status === "rejected" && !met && (
                 <Box data-session-banner="rejected">
                     <BannerView status="error" form="band" word={word("rejected")} title={titled(m.bannerRejected())} description={issues(session.issues)} />
                 </Box>
             )}
             {status === "notSaved" && !met && (
                 <Box data-session-banner="notSaved">
-                    <BannerView status="error" form="band" word={word("notSaved")} title={titled(m.bannerNotSaved({ why: session.why, press: !session.triesAgain }))} />
+                    <BannerView status="error" form="band" word={word("notSaved")} title={titled(m.bannerNotSaved({ why: session.why, press: !session.goesByItself }))} />
                 </Box>
             )}
             {status === "applying" && late && (

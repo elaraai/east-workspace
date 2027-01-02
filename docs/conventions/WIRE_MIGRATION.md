@@ -985,7 +985,9 @@ Each wire changed under this rule, with the kind it is.
   into it. `RecordOutcomeType` and the `kind` of `RecordErrorType` (e3-ui) gain
   `not_saved` and `unknown`, and so does `EditingApplyResultType` (east-ui),
   what an editing session's Save answers, which travels in east-ui's `SnapGrid`
-  arm and in every e3-ui builder's payload: packages are re-exported. The first
+  arm and in every e3-ui builder's payload: packages are re-exported. Its
+  `not_saved` has one reason more than a record's, `other`, in the source's own
+  words. The first
   two lose `transport`, so a UI that matched on it is written for `not_saved`
   and `unknown` before it is exported again. Of the API's types, a
   workspace's status gains `records`, where each record is that the request

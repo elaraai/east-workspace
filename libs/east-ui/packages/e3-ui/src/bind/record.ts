@@ -110,8 +110,14 @@ export type RecordMutateStatusType = typeof RecordMutateStatusType;
  *   `conflict` (the compare-and-swap lost the race, or the write no longer
  *   matched the record), `not_saved` (not in, and nobody refused it: why),
  *   `unknown` (whether it is in isn't known: for good where the status is
- *   `failed`, and for now where it is `running`)
- * @property message - One-line human-readable summary, always present
+ *   `failed`, and for now where it is `running`). One error speaks of all the
+ *   writes that were on their way together, whichever handle made them: where
+ *   some of them are in, it is `unknown` in place of `not_saved`. What became
+ *   of one write is what its `commit.<name>` answers, which an async function
+ *   awaits; a `Button`'s `onClick` is none, and has this error alone
+ * @property message - One-line human-readable summary, always present. Of a
+ *   refused write that had others with it which are in, it says too to look at
+ *   the record before pressing again
  * @property stderr - Captured reducer stderr (empty unless the reducer ran)
  */
 export const RecordErrorType = StructType({
@@ -203,9 +209,13 @@ export type RecordBindingType = typeof RecordBindingType;
  * write it again. A page's writes of one record are made in the order of the
  * calls, and each once.
  *
- * @property committed - The new commit, and the record state it wrote
+ * @property committed - It is in, with a commit and a state of the record that
+ *   hold it: its own, or, where the page had to ask what became of it, the
+ *   newest the record has, which may be somebody else's
  * @property invalid - A lookup, arity or signature error; nothing ran
- * @property failed - The mutation's program failed; see its stderr
+ * @property failed - The mutation's program failed; see its stderr. An
+ *   `exitCode` of 1 is the program's own end. Any other is one that something
+ *   else made, as a limit of memory does, and -1 stands where the runner has none
  * @property timed_out - The program ran out of time; nothing was written
  * @property conflict - The compare-and-swap lost the race `attempts` times, or
  *   the write no longer matched the record — then `detail` names the key
@@ -1035,26 +1045,48 @@ type RecordSaveOf<H, B extends EastType> =
     H extends { draft: unknown } ? ExprType<ReturnType<typeof RecordSaveTypeFor<B>>> : RecordApplyFunction<B>;
 
 /**
+ * Whether a write was refused for what it changes: the mutation's program ran
+ * to its end, and failed. Then the change has to be made another way before it
+ * is saved.
+ *
+ * @remarks
+ * A runner exits 1 where its program failed (`unitExitCode`). Any other code is
+ * an end that the program didn't make: -1 where the runner has none, as a
+ * signal or a limit of memory ends it, or where it never began. That, a program
+ * out of time, and a request that e3 refused (no access, a mutation deployed
+ * anew) say nothing of the change: the same write may be made again.
+ *
+ * @internal
+ */
+export const changeRefused = East.function(
+    [RecordOutcomeType], BooleanType,
+    (_$, outcome) => outcome.match({ failed: (_$2, ended) => ended.exitCode.equal(1n) }, (_$2) => false),
+);
+
+/**
  * An awaited write's outcome as the editing session's answer. A commit is
- * applied at the record state it wrote, which a pinned source installs; a
- * conflict carries the issues naming what went stale; anything else refused
- * the write. One that is not in though nobody refused it, and one of which the
- * record can't tell, are handed on as they are.
+ * applied at the record state it is answered with, which holds it and which a
+ * pinned source installs; a conflict carries the issues naming what went stale;
+ * a change that was refused ({@link changeRefused}) is rejected. Whatever else
+ * kept it out is `not_saved`, in its own words, and so is one that is not in
+ * though nobody refused it; one of which the record can't tell is handed on.
  */
 const settleWrite = East.function(
     [RecordOutcomeType, ArrayType(Editing.Types.Issue)], Editing.Types.ApplyResult,
     ($, outcome, conflicts) => {
+        const refuses = $.const(changeRefused);
         const result = $.let(variant("conflict", conflicts), Editing.Types.ApplyResult);
         $.match(outcome, {
             committed: ($, done) => { $.assign(result, variant("applied", { revision: some(done.stateHash) })); },
-            invalid: ($, refused) => {
-                $.assign(result, variant("rejected", [{ entry: "", row: none, field: none, message: refused.message }]));
+            invalid: ($, refused) => { $.assign(result, variant("not_saved", variant("other", refused.message))); },
+            failed: ($, ended) => {
+                const said = $.const(East.str`The write failed: ${ended.stderr}`);
+                $.if(refuses(outcome), ($) => {
+                    $.assign(result, variant("rejected", [{ entry: "", row: none, field: none, message: said }]));
+                }).else(($) => { $.assign(result, variant("not_saved", variant("other", said))); });
             },
-            failed: ($, refused) => {
-                $.assign(result, variant("rejected", [{ entry: "", row: none, field: none, message: East.str`The write failed: ${refused.stderr}` }]));
-            },
-            timed_out: ($, refused) => {
-                $.assign(result, variant("rejected", [{ entry: "", row: none, field: none, message: East.str`The write ran out of time after ${refused.ms} ms and wrote nothing` }]));
+            timed_out: ($, ended) => {
+                $.assign(result, variant("not_saved", variant("other", East.str`The write ran out of time after ${ended.ms} ms and wrote nothing`)));
             },
             not_saved: ($, why) => { $.assign(result, variant("not_saved", why)); },
             unknown: ($) => { $.assign(result, variant("unknown", null)); },
@@ -1559,11 +1591,13 @@ type RecordDoors = {
  * (#1199) — never reads the record whole: its conflict names the record, with
  * what the record said of the write, and each entry the batch changed in the
  * words a moved one takes; the editing session reads them at the record's new
- * revision and keeps those another write moved. A commit is `applied` at the
- * state it wrote; an invalid, failed or timed-out write is `rejected`; one that
- * is not in and that nobody refused is `not_saved`, with why; and where the
- * record can't tell any more whether it is in, `unknown`: the session's Retry
- * then compares each entry with the record, and writes what is not there.
+ * revision and keeps those another write moved. A commit is `applied` at a
+ * state that holds it; one that the mutation's program refused is `rejected`,
+ * and has to be changed before it is saved; one that is not in for any other
+ * cause — no connection, no access, out of time — is `not_saved`, with why, and
+ * may be saved as it is; and where the record can't tell any more whether it is
+ * in, `unknown`: the session's Retry then compares each entry with the record,
+ * and writes what is not there.
  *
  * The record must declare the patch mutation and the handle be bound with it —
  * `Record.bind(record)` binds every mutation the record declares — and the

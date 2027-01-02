@@ -347,7 +347,8 @@ export type MutationOutcome = {
   /** Where the record was as it answered a page's Save. */
   heard?: Heard;
 } & (
-  /** New state + commit written, record ref swung to the new commit. */
+  /** In: its commit and the state it left. Of a page's Save that was in before, the record's newest of each, and of a
+   *  program's last request ({@link RecordMutateOptions.sender}) its own commit and the newest state, which hold it. */
   | { kind: 'committed'; commitHash: string; stateHash: string }
   /** Lookup/arity error — nothing ran. */
   | { kind: 'invalid'; message: string }

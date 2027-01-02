@@ -134,7 +134,7 @@ export function useQuerySession(options: QuerySessionOptions): QuerySessionState
             const result = await queryCommit(applyContext, entries, "");
             switch (result.type) {
                 case "applied": return undefined;
-                case "not_saved": return m.writeNotSaved({ why: result.value.type });
+                case "not_saved": return m.writeNotSaved({ why: result.value });
                 case "unknown": return m.writeUnknown();
                 default: return result.value[0]?.message;
             }

@@ -9,7 +9,7 @@
  * builder's Save, and buttons, with the connection, the sign-in and the answers lost as the test says.
  */
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { ArrayType, East, NullType, StringType, example } from "@elaraai/east";
 import { Box, Button, HStack, Reactive, Stat, Text, UIComponentType, VStack } from "@elaraai/east-ui";
@@ -70,7 +70,8 @@ test("no connection as Save is pressed: it says so, the change stays and Save st
     await step(c);
     net.fate = async () => lost();
     await press(save(c));
-    await waitFor(() => expect(banner(c)?.textContent).toBe("Not savedNo connection. Your changes are still here."), { timeout: 15_000 });
+    // No Autosave sends it once the connection is back: its person does
+    await waitFor(() => expect(banner(c)?.textContent).toBe("Not savedNo connection. Your changes are still here: press Save."), { timeout: 15_000 });
     expect(notSaved(c)).toMatchObject({ drafts: true, save: true, flagged: false });
     net.fate = (_going, go) => go();
     await press(save(c));
@@ -83,7 +84,7 @@ test("nobody is signed in: it says so, the change stays and Save stays on; signe
     await step(c);
     net.fate = async () => new Response(null, { status: 401 });
     await press(save(c));
-    await waitFor(() => expect(banner(c)?.textContent).toBe("Not savedYou are signed out. Your changes are still here."), { timeout: 15_000 });
+    await waitFor(() => expect(banner(c)?.textContent).toBe("Not savedYou are signed out. Your changes are still here: press Save."), { timeout: 15_000 });
     expect(notSaved(c)).toMatchObject({ drafts: true, save: true, flagged: false });
     net.fate = (_going, go) => go();
     await press(save(c));
@@ -132,7 +133,7 @@ test("a new member's Save is in, its answer lost, and sixty-six other pages save
     expect([await commits() - before, ids(c), [...(await crew()).keys()]]).toEqual([1, ["C-002", "C-003", "C-004"], ["C-002", "C-003", "C-004"]]);
 }, 90_000);
 
-const NO_ACCESS = "You do not have access to this repository", NOT_KNOWN = "Not known whether this was saved. Retry looks first.";
+const NO_ACCESS = "You do not have access to this repository", NOT_KNOWN = "Not known whether this was saved. Retry checks the record first.";
 /** The host's no to somebody who may not open the record, in its own words. */
 const noAccess = async () => Response.json({ error: { type: "forbidden", message: NO_ACCESS } }, { status: 403 });
 /** The same crew a window at a time: the page follows their record's hash, and never reads it whole. */
@@ -225,6 +226,65 @@ test.each(ways)("a Save is lost on its way, and access to the record, read %s, i
     expect([await commits() - before, (await crew()).get("C-002")?.forklift]).toEqual([1, "1"]);
 }, 90_000);
 
+const leave = () => act(async () => { window.dispatchEvent(new Event("pagehide")); });
+const noAccessYet = `Not saved${NO_ACCESS}. Your changes are still here: press Save.`;
+
+test.each(ways)("access to the record, read %s, is taken away before Save is pressed: nobody refused the change, so nothing is flagged and Save stays on, and it says why in the host's words and to press Save, also in the page that is loaded next; with access back a press saves it, once", async (_way, crewRead) => {
+    const net = pageNetwork(h), before = await commits();
+    let c = await mountWay(crewRead);
+    await step(c);
+    net.fate = noAccess;
+    for (const pressed of ["first", "again"]) {
+        await press(save(c));
+        await waitFor(() => expect(notSaved(c), pressed).toEqual({ banner: noAccessYet, drafts: true, save: true, flagged: false }), { timeout: 15_000 });
+    }
+    net.fate = (_going, go) => go();
+    await leave();
+    net.reload();
+    c = await mountWay(crewRead);
+    await waitFor(() => expect(notSaved(c)).toEqual({ banner: noAccessYet, drafts: true, save: true, flagged: false }), { timeout: 15_000 });
+    expect(await commits() - before).toBe(0);
+    await press(save(c));
+    await atRest(c);
+    expect([await commits() - before, (await crew()).get("C-002")?.forklift]).toEqual([1, "1"]);
+}, 90_000);
+
+test("with Autosave on, access to the record is taken away before a change is saved: it says to press Save, and sends nothing by itself once access is back; loaded again, the page saves it by itself, once", async () => {
+    const net = pageNetwork(h), before = await commits();
+    let c = await mountWay(savedByItself);
+    await step(c);
+    net.fate = noAccess;
+    await waitFor(() => expect(banner(c)?.textContent).toBe(noAccessYet), { timeout: 15_000 });
+    net.fate = (_going, go) => go();
+    const sent = net.sent.length;
+    await act(async () => { flushAutosaves(); await new Promise((ok) => setTimeout(ok, 3_000)); });
+    expect([net.sent.slice(sent).filter((going) => going.saves > 0), notSaved(c)]).toEqual([[], { banner: noAccessYet, drafts: true, save: true, flagged: false }]);
+    await leave();
+    net.reload();
+    c = await mountWay(savedByItself);
+    await atRest(c);
+    expect([await commits() - before, (await crew()).get("C-002")?.forklift]).toEqual([1, "1"]);
+}, 90_000);
+
+test("the page is loaded again while a Save is on its way that never arrives, a minute and a half after it went: it isn't waited for anew. The page says that it is not saved, and to press Save, and a press saves it, once", async () => {
+    const net = pageNetwork(h), before = await commits(), today = Date.now;
+    net.fate = (going, go) => (going.saves > 0 ? new Promise(() => undefined) : go());
+    const first = await mountCrew(net);
+    await step(first);
+    await press(save(first));
+    await leave();
+    const later = vi.spyOn(Date, "now").mockImplementation(() => today.call(Date) + 90_000);
+    try {
+        net.reload();
+        const c = await mountCrew(net);
+        await waitFor(() => expect(notSaved(c)).toEqual({ banner: "Not savedYour changes are still here: press Save.", drafts: true, save: true, flagged: false }), { timeout: 15_000 });
+        net.fate = (_going, go) => go();
+        await press(save(c));
+        await atRest(c);
+    } finally { later.mockRestore(); }
+    expect([await commits() - before, (await crew()).get("C-002")?.forklift]).toEqual([1, "1"]);
+}, 90_000);
+
 test("a Save is in, and access to the record is taken away before it is read back: it says that it is saved, and why it is not read back; with access back the page is at rest", async () => {
     const net = pageNetwork(h), c = await mountCrew(net), before = await commits();
     await step(c);
@@ -242,8 +302,6 @@ test("a Save is in, and access to the record is taken away before it is read bac
     await atRest(c);
     expect([await commits() - before, (await crew()).get("C-002")?.forklift]).toEqual([1, "1"]);
 }, 90_000);
-
-const leave = () => act(async () => { window.dispatchEvent(new Event("pagehide")); });
 
 test.each(["its first Save", "after another"])("Autosave is on, and the page is left right after a change, %s: its last request carries the change, and the next page shows it saved, once", async (which) => {
     const net = pageNetwork(h), c = await mountWay(savedByItself), before = await commits();
@@ -361,6 +419,59 @@ test.each(["in one request", "in two"])("three presses in a row, %s, the second 
     await says(c, "committed");
     expect(c.textContent).not.toContain(why);
     expect(await count()).toBe(3n);
+}, 60_000);
+
+/** The crew with its Save, beside two buttons that save to the same record and say what it says. */
+const besideButtons = example({
+    keywords: ["Record", "mutate", "Button"],
+    description: "The crew of the conflicts example, and beside it two buttons that save to it, with what their Saves come to",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const members = $.let(Record.bind(ex.recordConflictCrew, ["patch", "removes", "adds"]));
+            const levels = $.let(["0", "1", "2"], ArrayType(StringType));
+            const detail = $.let(members.mutate.error().match({ some: (_$2, e) => e.message, none: (_$2) => East.value("") }));
+            const remove = $.const(East.function([], NullType, ($2) => { $2(members.mutate.removes()); }));
+            const add = $.const(East.function([], NullType, ($2) => { $2(members.mutate.adds()); }));
+            return (
+                <VStack gap="3" align="stretch">
+                    <HStack gap="2"><Button onClick={remove}>One leaves</Button><Button onClick={add}>One joins</Button></HStack>
+                    <Text>{East.str`The buttons: ${members.mutate.status().getTag()}. ${detail}`}</Text>
+                    <Record
+                        record={members}
+                        title="Crew"
+                        edits={{ insertRows: false }}
+                        registers={{ levels: Record.register.members(levels, { kind: "level", key: l => l, label: l => l }) }}
+                        columns={{
+                            name: Record.column.title(ex.Crew, { header: "Name" }),
+                            forklift: Record.column.cycle(ex.Crew, "levels", { header: "Forklift" }),
+                        }}
+                        name="besideButtons"
+                    />
+                </VStack>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+test("the connection drops, the table's Save and then a button are pressed, and it comes back: the table's isn't in, and it says so; the button's is, and the button doesn't say that it isn't. Pressed again, the table's is in too", async () => {
+    const net = pageNetwork(h), c = (await h.mount(besideButtons, { storageKey: "page-line" })).container;
+    await waitFor(() => expect(ids(c)).toEqual(["C-001", "C-002", "C-003"]));
+    await click(c, "One leaves");
+    await says(c, "The buttons: committed.");
+    await step(c);
+    net.fate = async () => lost();
+    await press(save(c));
+    await click(c, "One joins");
+    await act(async () => { await new Promise((ok) => setTimeout(ok, 4_000)); });
+    net.fate = (_going, go) => go();
+    await says(c, `The buttons: failed. Not known whether this was saved. ${LOOK}`);
+    expect(banner(c)?.textContent).toBe("Not savedNo connection. Your changes are still here: press Save.");
+    expect([[...(await crew()).keys()], (await crew()).get("C-002")?.forklift]).toEqual([["C-002", "C-003", "C-004"], "0"]);
+    await press(save(c));
+    await says(c, "The buttons: committed.");
+    await atRest(c);
+    expect((await crew()).get("C-002")?.forklift).toBe("1");
 }, 60_000);
 
 test("a button's Save is in, its answer lost: it says to keep the page open, and then that it is saved; and two presses are two Saves, in their order", async () => {

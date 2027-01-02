@@ -28,8 +28,9 @@
  *   back that failed are tried again by themselves
  *   ({@link AutosaveTarget.retry}), each wait twice the last up to
  *   {@link AUTOSAVE_RETRY_MAX_MS}, until one goes through or the person changes
- *   something. One that the source refused waits for the person, and so does
- *   one that it can't tell of (`EditSession.canAutosaveTo`). A read back that
+ *   something. One that anything else kept out waits for the person, whose
+ *   Save sends it again, and so does one that the source refused or can't tell
+ *   of (`EditSession.canAutosaveTo`). A read back that
  *   has not moved for {@link AUTOSAVE_STALLED_MS} is asked for again the same
  *   way.
  * - **Before the page goes.** A tab hidden, or a page left, sends at once
@@ -78,6 +79,8 @@ export interface AutosaveTarget {
     readonly saving: AutosaveState;
     /** Ask again: a write left with no answer is sent again, its id unchanged; a read back is asked for again. */
     readonly retry: () => void;
+    /** Told whether an automatic Save is on: where none is, what is not in waits for its person, who is told to press Save. */
+    readonly autosaves: (on: boolean) => void;
 }
 
 /** The clock and the timer an automatic Save runs on. */
@@ -295,6 +298,7 @@ export function createAutosave(target: AutosaveTarget, clock: AutosaveClock = pa
             on = next;
             // Turned on over changes made before: they go after a pause from now, never at once.
             if (on) { actedAt = clock.now(); unsent = 0; }
+            target.autosaves(on);
             plan();
         },
         enabled: () => on,
@@ -318,6 +322,7 @@ export function createAutosave(target: AutosaveTarget, clock: AutosaveClock = pa
             disposed = true;
             stop();
             unsubscribe();
+            if (on) target.autosaves(false);
         },
     };
 }

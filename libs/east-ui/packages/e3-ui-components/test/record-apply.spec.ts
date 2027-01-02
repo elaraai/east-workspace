@@ -203,14 +203,11 @@ describe("Record.onApply — over the record's own entries", () => {
         assert.deepEqual([...(await h.read(ex.jobs)).entries()], [["a", { task: "Cut", qty: 3n }], ["b", { task: "Glue", qty: 4n }]]);
     });
 
-    test("a write the record has no door for is rejected with what the runtime found", async () => {
+    test("a write the record has no door for is not saved, with what the runtime found: nobody refused what it changes, and once the package is deployed anew it may be saved as it is", async () => {
         // The counter is no Dict of jobs, and has no patch door: the runtime refuses the write before sending it.
         const { runtime, handle } = await h.bindRecord(ex.counter, JobsHandle);
         const result = await sheetApply(runtime)(handle, EDIT);
-        assert.equal(result.type, "rejected");
-        const issues = result.value as { entry: string; message: string }[];
-        assert.deepEqual(issues.map((issue) => issue.entry), [""]);
-        assert.match(issues[0]!.message, /^no mutation "patch" on record "counter" in the deployed package$/);
+        assert.deepEqual(result, variant("not_saved", variant("other", `no mutation "patch" on record "counter" in the deployed package`)));
         assert.deepEqual(h.requests("mutate"), []);
     });
 
@@ -226,7 +223,7 @@ describe("Record.onApply — over the record's own entries", () => {
         assert.deepEqual([...(await h.read(ex.checkedJobs)).entries()], [["a", CUT], ["b", GLUE]], "nothing was written");
     });
 
-    test("a write past e3's deadline is rejected with its message", async (t) => {
+    test("a write past e3's deadline is not saved, with its message: nobody refused what it changes", async (t) => {
         const { runtime, handle } = await bound(ex.checkedJobs, JobsHandle, CUT_AND_GLUE, false);
         // The checked jobs' patch runs their index's program as a unit, which e3 times from when it starts it: held
         // as it starts, it runs on past its deadline while the clock e3 times it by moves on. The clock is e3's until
@@ -238,10 +235,7 @@ describe("Record.onApply — over the record's own entries", () => {
         t.mock.timers.tick(WRITE_DEADLINE_MS);
         const result = await applying;
         t.mock.timers.reset();
-        assert.equal(result.type, "rejected");
-        const issues = result.value as { entry: string; message: string }[];
-        assert.deepEqual(issues.map((issue) => issue.entry), [""]);
-        assert.equal(issues[0]!.message, `The write ran out of time after ${WRITE_DEADLINE_MS} ms and wrote nothing`);
+        assert.deepEqual(result, variant("not_saved", variant("other", `The write ran out of time after ${WRITE_DEADLINE_MS} ms and wrote nothing`)));
         assert.deepEqual([...(await h.read(ex.checkedJobs)).entries()], [["a", CUT], ["b", GLUE]], "nothing was written");
     });
 

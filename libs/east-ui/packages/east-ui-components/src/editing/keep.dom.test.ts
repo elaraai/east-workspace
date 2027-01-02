@@ -17,7 +17,7 @@ import { clearKept, keptName, resetKept } from "../platform/kept.js";
 import { liftDraft } from "./draft.js";
 import { draftsKeepingOf, keepDrafts, keptDraftsKey } from "./keep.js";
 import { madeFromKeys, randomKeys } from "./keys.js";
-import { EditSession, type EditSessionBinding, type EntryVersion } from "./session.js";
+import { EditSession, requestHandedInBefore, requestsWithoutAnswer, type EditSessionBinding, type EntryVersion } from "./session.js";
 
 const Job = StructType({ name: StringType, qty: IntegerType });
 const JobDraft = Editing.Types.Draft(Job);
@@ -310,6 +310,26 @@ describe("drafts kept through a reload", () => {
         expect([after.status, after.pending, sameDraft(after.entries.get("J1")!.draft as JobDraftValue, draftOf(cut))]).toEqual(["idle", 1, true]);
     });
 
+    test("a request that a page before this one sent is one without an answer, until its source has answered it here", async () => {
+        const before = session();
+        before.observeBase(jobs());
+        before.record([{ id: "J1", before: version("J1", cut), after: version("J1", { ...cut, qty: 5n }) }], "typed", "Set quantity");
+        void before.apply();
+        const request = before.keptRequest!, id = requestsWithoutAnswer().at(-1)!;
+        await answered();
+        expect(requestsWithoutAnswer()).not.toContain(id);
+        window.sessionStorage.clear();
+        reload();
+        let answer: (end: Awaited<ReturnType<NonNullable<EditSessionBinding<WireValue>["apply"]>>>) => void = () => undefined;
+        const after = session(Job, JobDraft, () => new Promise((ok) => { answer = ok; }));
+        after.restoreRequest(request);
+        after.observeBase(jobs());
+        expect([requestsWithoutAnswer().includes(id), requestHandedInBefore(id)]).toEqual([true, true]);
+        answer(variant("not_saved", variant("page_left", null)));
+        await answered();
+        expect([requestsWithoutAnswer().includes(id), requestHandedInBefore(id)]).toEqual([false, true]);
+    });
+
     test("what a later Save landed is kept as it left it, whatever an earlier one of the same entries was refused for: reloaded before it is read back, none of it is a draft again, and what was changed since is", async () => {
         for (const since of [false, true]) {
             resetKept();
@@ -469,23 +489,73 @@ describe("drafts kept through a reload", () => {
         expect([again.pending, again.autosaveStepped, again.canAutosave]).toEqual([2, false, true]);
     });
 
-    test("a Save that was refused waits still after a reload, and a second one, as no step back of anyone's: no automatic Save sends it until its person presses Save, or makes the next change", async () => {
-        const s = session(Job, JobDraft, () => variant("rejected", [{ entry: "J1", row: none, field: none, message: "At most 4" }]));
+    test("a Save that was refused is an automatic Save's to send again after a reload, and after a second one, as no step back of anyone's: once each, and so each page says why it is not in", async () => {
+        const why = [{ entry: "J1", row: none, field: none, message: "At most 4" }];
+        let sent = 0;
+        const refusing = () => session(Job, JobDraft, () => { sent++; return variant("rejected", why); });
+        const s = refusing();
         s.observeBase(jobs());
         s.record([{ id: "J1", before: version("J1", cut), after: version("J1", { ...cut, qty: 5n }) }], "typed", "Set quantity");
         void s.autosave();
         await answered();
-        for (let i = 0; i < 2; i++) {
+        for (const loads of [1, 2]) {
             reload();
-            const after = session();
+            const after = refusing();
             after.observeBase(jobs());
-            expect([after.pending, after.autosaveWaits, after.autosaveStepped, after.canAutosave, after.canApply]).toEqual([1, "refused", false, false, true]);
+            expect([after.pending, after.status, after.autosaveStepped, after.canAutosave, after.canApply], `loaded ${loads}`).toEqual([1, "idle", false, true, true]);
+            void after.autosave();
+            await answered();
+            // Refused once more, it stands, and nothing of it is sent by itself, also as somebody writes another job
+            after.observeBase(jobs(cut, { ...band, qty: 7n }));
+            expect([after.status, after.issues, after.canAutosave, await after.autosave(), sent], `loaded ${loads}`).toEqual(["rejected", why, false, false, 1 + loads]);
         }
+    });
+
+    test("why a Save is not in, where nobody refused what it changes, is said on by the page that loads, as long as its drafts are there; an automatic Save tries it once there, whatever the reason", async () => {
+        const reason = () => window.sessionStorage.getItem(keptName(`${KEY}:why`, { where: "tab" }));
+        const ends = [variant("other", "You do not have access to this"), variant("no_connection", null)] as const;
+        for (const why of ends) {
+            const away = () => session(Job, JobDraft, () => variant("not_saved", why));
+            const s = away();
+            s.observeBase(jobs());
+            s.record([{ id: "J1", before: version("J1", cut), after: version("J1", { ...cut, qty: 5n }) }], "typed", "Set quantity");
+            void s.apply();
+            await answered();
+            let after = s;
+            for (const loads of [1, 2]) {
+                reload();
+                after = away();
+                after.autosaves(true);
+                // Said also as another writes another job
+                for (const base of [jobs(), jobs(cut, { ...band, qty: 7n })]) after.observeBase(base);
+                expect([after.status, after.why, after.pending, after.canApply, after.canAutosave, after.goesByItself], `${why.type}, loaded ${loads}`).toEqual(["notSaved", why, 1, true, true, true]);
+            }
+            void after.autosave();
+            await answered();
+            expect([after.status, after.goesByItself, reason() === null], why.type).toEqual(["notSaved", why.type === "no_connection", false]);
+            // Gone with the drafts
+            after.discard();
+            expect([after.status, reason()], why.type).toEqual(["idle", null]);
+            reload();
+            const next = away();
+            next.observeBase(jobs());
+            expect([next.status, next.pending], why.type).toEqual(["idle", 0]);
+        }
+        // Gone with the next Save, and with a change; and bytes that this version does not read leave the drafts as they were
+        const s = session(Job, JobDraft, () => variant("not_saved", ends[0]));
+        s.observeBase(jobs());
+        s.record([{ id: "J1", before: version("J1", cut), after: version("J1", { ...cut, qty: 5n }) }], "typed", "Set quantity");
+        void s.apply();
+        expect(reason()).toBeNull();
+        await answered();
+        expect(reason()).not.toBeNull();
+        s.record([{ id: "J1", before: version("J1", { ...cut, qty: 5n }), after: version("J1", { ...cut, qty: 6n }) }], "typed", "Set quantity");
+        expect(reason()).toBeNull();
+        window.sessionStorage.setItem(keptName(`${KEY}:why`, { where: "tab" }), "AAECAwQF");
         reload();
-        const last = session();
-        last.observeBase(jobs());
-        last.record([{ id: "J2", before: version("J2", band), after: version("J2", { ...band, qty: 7n }) }], "typed", "Set quantity");
-        expect([last.autosaveWaits, last.canAutosave]).toEqual([false, true]);
+        const after = session();
+        after.observeBase(jobs());
+        expect([after.status, after.pending, draftsKeepingOf(after).state]).toEqual(["idle", 1, "kept"]);
     });
 
     test("a step back a person's Save took is no step to wait for after a reload", () => {

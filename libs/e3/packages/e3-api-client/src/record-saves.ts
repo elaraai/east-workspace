@@ -5,7 +5,7 @@
 
 /** Runs a page's line for one record ({@link recordLine}): its clock, its requests, and what the tab keeps of it. */
 import {
-  ArrayType, BooleanType, DictType, IntegerType, OptionType, SortedMap, StringType, StructType,
+  ArrayType, BooleanType, DateTimeType, DictType, IntegerType, OptionType, SortedMap, StringType, StructType,
   compareFor, decodeBeast2For, encodeBeast2For, none, some, variant, type ValueTypeOf,
 } from '@elaraai/east';
 import { DATASET_BATCH_MAX, RECORD_PAGE_WAIT_MS, RecordHeardType, SaveEndType, type NotSaved, type SaveEnd } from '@elaraai/e3-types';
@@ -21,18 +21,22 @@ const KeptType = StructType({
   /**
    * What was sent and has no outcome. `told`: its callers have been told that it isn't known, as the record was closed to
    * them. It may still be at work, so it is asked about before the next Save goes, and nothing more is said of it.
+   * `sentAt`: when it went last, by a clock that can be set. So no more rests on it than how long a page that is loaded
+   * again waits before it has the record close what it has not taken: what becomes of a Save, the record alone says.
    */
   sent: ArrayType(StructType({
     page: StringType,
     first: IntegerType,
     since: RecordHeardType,
     told: BooleanType,
-    saves: ArrayType(StructType({ id: OptionType(StringType), mutation: StringType })),
+    saves: ArrayType(StructType({ id: OptionType(StringType), mutation: StringType, sentAt: DateTimeType })),
   })),
   /** The outcomes that no caller has heard, by the Save's id. */
   ended: DictType(StringType, SaveEndType),
   /** The mutations that the page was left with before they could be sent. */
   left: ArrayType(StringType),
+  /** Whether one made beside these is in, or may be, which its person hasn't been told ({@link LineWord.notIn}). */
+  someIn: BooleanType,
 });
 const encodeKept = encodeBeast2For(KeptType);
 const decodeKept = decodeBeast2For(KeptType);
@@ -69,8 +73,11 @@ export interface LineWord {
   readonly pending: boolean;
   /** And one of them has had none for `late`. */
   readonly noAnswer: boolean;
-  /** The first that is not in, or not known, since the person was last told. One that lands later takes nothing of it away. */
-  readonly notIn: { readonly mutation: string; readonly end: NotInEnd } | null;
+  /**
+   * The first that is not in, or not known, since the person was last told. One that lands later takes nothing of it away.
+   * `someIn`: of those made since, some are in, or may be, and whoever made one of them reads this too.
+   */
+  readonly notIn: { readonly mutation: string; readonly end: NotInEnd; readonly someIn: boolean } | null;
 }
 
 /** An end of a Save that is not in, or not known to be. */
@@ -109,7 +116,10 @@ interface Item {
   readonly mutation: string;
   /** None of one that the page before sent. */
   readonly args: Uint8Array[] | undefined;
+  /** When its time began: as it was made, and of one that the page before sent, as that went. */
   readonly at: number;
+  /** When it went last, for the next page in the tab. */
+  sentAt: Date;
   readonly tells: ((end: SaveEnd) => void)[];
   /** It may go. */
   checked: boolean;
@@ -174,7 +184,9 @@ export function recordLine(host: RecordLineHost): RecordLine {
   const ended = new Map<string, SaveEnd>();
   /** Those that one has, of what is in or may be: an id is never made a second time. */
   const heardOf = new Map<string, SaveEnd>();
-  let notIn: LineWord['notIn'] = null;
+  let notIn: Omit<NonNullable<LineWord['notIn']>, 'someIn'> | null = null;
+  /** Of those made since the person was last told, one is in, or may be. */
+  let someIn = false;
   let isLeft = false;
 
   /** The request on its way: until when it is waited for, and whether it carries Saves. */
@@ -197,7 +209,7 @@ export function recordLine(host: RecordLineHost): RecordLine {
   const isLate = (): boolean => clock() - oldest() >= late;
   const isAway = (): boolean => clock() - awayAt < late;
   const isOver = (item: Item): boolean => clock() - item.at >= wait;
-  const word = (): LineWord => ({ pending: open.size > 0, noAnswer: isLate(), notIn });
+  const word = (): LineWord => ({ pending: open.size > 0, noAnswer: isLate(), notIn: notIn === null ? null : { ...notIn, someIn } });
 
   /** What the tab has kept of the page before. */
   function restored(): Sent<Item>[] {
@@ -208,11 +220,13 @@ export function recordLine(host: RecordLineHost): RecordLine {
       kept = decodeKept(bytes);
     } catch { return []; }
     for (const [id, end] of kept.ended) ended.set(id, end);
+    someIn = kept.someIn;
     if (kept.left.length > 0) notIn = { mutation: kept.left[0]!, end: notSaved('page_left') };
     return kept.sent.map(({ page, first, since, told, saves }) => {
-      const items = saves.map(({ id, mutation }): Item => ({
+      const items = saves.map(({ id, mutation, sentAt }): Item => ({
         id: id.type === 'some' ? id.value : hex(16), named: id.type === 'some', mutation, args: undefined,
-        at: clock(), tells: [], checked: true, maybeIn: true, notIn: notSaved('no_reason'),
+        at: clock() - Math.min(wait, Math.max(0, Date.now() - sentAt.getTime())), sentAt,
+        tells: [], checked: true, maybeIn: true, notIn: notSaved('no_reason'),
       }));
       if (!told) for (const item of items) open.set(item.id, item);
       return { page, first: Number(first), since, loaded: true, saves: items };
@@ -222,7 +236,7 @@ export function recordLine(host: RecordLineHost): RecordLine {
   function keep(): void {
     // What still waits as the page is left can't be sent: the next page in the tab says so
     const left = isLeft ? line.waiting : [];
-    const now = [line.out, ...line.asks, ...ended.values(), ...left];
+    const now = [line.out, line.out?.saves[0]?.sentAt ?? null, ...line.asks, ...ended.values(), ...left];
     if (now.length === keptAs.length && now.every((x, i) => Object.is(x, keptAs[i]))) return;
     keptAs = now;
     const leftAs = left.filter((i) => i.named).map(({ id }): [string, SaveEnd] => [id, notSaved('page_left')]);
@@ -231,10 +245,11 @@ export function recordLine(host: RecordLineHost): RecordLine {
       else host.kept?.write(encodeKept({
         sent: sent().map(({ page, first, since, saves }) => ({
           page, first: BigInt(first), since, told: !saves.some(({ id }) => open.has(id)),
-          saves: saves.map(({ id, named, mutation }) => ({ id: named ? some(id) : none, mutation })),
+          saves: saves.map(({ id, named, mutation, sentAt }) => ({ id: named ? some(id) : none, mutation, sentAt })),
         })),
         ended: new SortedMap([...ended, ...leftAs], byText),
         left: left.map((i) => i.mutation),
+        someIn,
       }));
     } catch { /* a store that is full, or refused: the next page knows of nothing here, and says so */ }
   }
@@ -249,6 +264,7 @@ export function recordLine(host: RecordLineHost): RecordLine {
     if (item.named && item.tells.length === 0) ended.set(item.id, as);
     if (item.named && item.tells.length > 0) hearsEnd(item.id, as);
     if (as.type !== 'committed') notIn ??= { mutation: item.mutation, end: as };
+    if (as.type === 'committed' || as.type === 'unknown') someIn = true;
     for (const tell of item.tells.splice(0)) tell(as);
   }
 
@@ -309,7 +325,6 @@ export function recordLine(host: RecordLineHost): RecordLine {
       const most = fitting(requestBytes);
       if (most === 0) return;
       line = next(line, most);
-      keep();
     }
     if (line.out !== null) fly({ saves: line.out });
   }
@@ -348,6 +363,12 @@ export function recordLine(host: RecordLineHost): RecordLine {
 
   function fly({ asks = [], close = false, saves: out }: Flight, leaving = false): void {
     const mine = ++flight;
+    if (out !== undefined) {
+      const sentAt = new Date(Date.now());
+      for (const item of out.saves) item.sentAt = sentAt;
+      // The tab has it before it goes
+      keep();
+    }
     flying = { until: clock() + (out === undefined ? late : wait), carries: out !== undefined };
     const request = {
       asks: asks.map((ask) => ({ ...wire(ask), last: BigInt(ask.first + ask.saves.length - 1) })),
@@ -442,7 +463,7 @@ export function recordLine(host: RecordLineHost): RecordLine {
       return;
     }
     const item: Item = {
-      id, named: by !== undefined, mutation, args, at: clock(), tells: [tell],
+      id, named: by !== undefined, mutation, args, at: clock(), sentAt: new Date(Date.now()), tells: [tell],
       checked: check === undefined, maybeIn: false, notIn: notSaved('no_connection'),
     };
     void check?.then((refused) => {
@@ -464,7 +485,7 @@ export function recordLine(host: RecordLineHost): RecordLine {
   return {
     save: (given, by) => new Promise((tell) => { save(given, by, tell); }),
     has: (id) => open.has(id) || ended.has(id) || heardOf.has(id),
-    told: () => { notIn = null; },
+    told: () => { notIn = null; someIn = false; },
     hear: (heard) => {
       const now = heard === undefined ? line.heard : { begun: heard.begun, count: heard.count };
       awayAt = -Infinity;
@@ -481,8 +502,8 @@ export function recordLine(host: RecordLineHost): RecordLine {
       isLeft = true;
       clearTimeout(timer);
       line = parting(line);
-      keep();
-      if (line.out !== null) fly({ saves: line.out, asks: line.asks, close: true }, true);
+      if (line.out === null) keep();
+      else fly({ saves: line.out, asks: line.asks, close: true }, true);
       flight++; // whatever is answered from here on, the next page asks for
     },
     get word() { return word(); },

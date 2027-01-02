@@ -214,7 +214,7 @@ export function AlertEditor({ visual, name, read, placement, studio, alerts, hel
     const writeOf = useCallback(async (writes: readonly AlertWrite[], label: string) => {
         const result = await save(alertChanges(writes, label, requestId()));
         if (result.type === "applied") return undefined;
-        if (result.type === "not_saved") return m.writeNotSaved({ why: result.value.type });
+        if (result.type === "not_saved") return m.writeNotSaved({ why: result.value });
         if (result.type === "unknown") return m.alertUnknown();
         return result.value.map((issue) => m.alertConflict({ name: issue.entry === "" ? trimmed : issue.entry, why: issue.message })).join(" ");
     }, [save, m, trimmed]);

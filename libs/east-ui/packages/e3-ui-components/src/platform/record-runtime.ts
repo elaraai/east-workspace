@@ -396,6 +396,17 @@ function errorOfEnd(outcome: Exclude<SaveEnd, { type: "committed" }>): RecordErr
 }
 
 /**
+ * What a record's channel says of a Save that is not in. The channel is every handle's of the record, so whoever made
+ * another Save with it reads this too: where some of those are in, nobody is told that theirs isn't.
+ */
+function errorOfWord({ end, someIn }: NonNullable<LineWord["notIn"]>): RecordError {
+    if (!someIn) return errorOfEnd(end);
+    if (end.type === "not_saved" || end.type === "unknown") return errorOfEnd(variant("unknown", null));
+    const error = errorOfEnd(end);
+    return { ...error, message: recordMessages.refusedBesideOthers({ why: error.message }) };
+}
+
+/**
  * What a read of a record whole says where its state is not loaded (east-workspace#1779): the record holds none yet,
  * or the surface pages it through `Data.bindPaged` and so never loads it whole (#1199), which leaves nothing there for
  * a read of it whole — a builder beside the library that pages its record. Which of the two the read cannot tell: a
@@ -1050,7 +1061,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
 
     /**
      * What a record's line says now, on the record's channel: a Save without an outcome runs, and says so once it has had
-     * none for long; and with none left, the first that is not in stands there, with its own reason, until the next Save.
+     * none for long; and with none left, the first that is not in stands there until the next Save ({@link errorOfWord}).
      */
     private said(workspace: string, record: string, word: LineWord): void {
         const key = recordChannelKey(workspace, record), entry = this.entry(key);
@@ -1060,7 +1071,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         if (entry.status === "cancelled" || (!word.pending && entry.status !== "running" && !left)) return;
         const was = entry.status, had = entry.error;
         const error = word.pending ? (word.noAnswer ? had ?? { kind: variant("unknown", null), message: recordMessages.noAnswer(), stderr: "" } : undefined)
-            : word.notIn === null ? undefined : errorOfEnd(word.notIn.end);
+            : word.notIn === null ? undefined : errorOfWord(word.notIn);
         entry.status = word.pending ? "running" : error === undefined ? "committed" : "failed";
         if (error === undefined) delete entry.error; else entry.error = error;
         if (entry.status !== was || !Object.is(error, had)) this.notify(key);

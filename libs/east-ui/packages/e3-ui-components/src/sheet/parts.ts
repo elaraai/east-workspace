@@ -395,9 +395,9 @@ export interface SheetHost {
      * Told of each step of the history as the history item, a key or a banner asks for it (#1533) — before it is
      * taken, the session as it stands, so a host can read what the step will take back or replay (`nextUndo`,
      * `nextRedo`, the drafts an Apply sends). What it answers is called once the step is taken: an Apply's once its
-     * request has been answered, the session then saying how. Absent, nothing is told.
+     * request has been answered, with whether the source took it. Absent, nothing is told.
      */
-    onHistory?: ((action: HistoryAction, session: SheetTransactions) => (() => void) | undefined) | undefined;
+    onHistory?: ((action: HistoryAction, session: SheetTransactions) => ((took: boolean) => void) | undefined) | undefined;
     /**
      * The inspector's forms, as the payload carries them (#1585): the bounds their numbers are held to — a changed row's
      * Save waits while one is outside them, and any row's cell outside them wears the warn wash. Absent, a sheet with no

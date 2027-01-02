@@ -700,12 +700,28 @@ requests; this file is the record of behaviour. Changes land under
   - **A UI that matches on a mutation's outcome, or on its `error`,** meets two
     more cases: `not_saved`, with why (`no_connection`, `no_reason`,
     `others_first`, `page_left`, `server_failed`, `signed_out`), and `unknown`,
-    where nobody can tell whether the Save is in. The case `transport` is gone:
+    where nobody can tell whether the Save is in. `error` is `unknown` too where
+    some Saves that were on their way together are in and some are not, since
+    whoever made either reads it. The case `transport` is gone:
     what it told of is one of these two now, or `invalid`, where the server
     itself refused the Save. A page's Save that others beat at every try was a
-    `conflict` that named nothing, and is `not_saved` with `others_first`.
+    `conflict` that named nothing, and is `not_saved` with `others_first`. A
+    `committed` whose answer was lost names the record's newest commit, which may
+    be somebody else's and whose state holds the Save, where it named the Save's
+    own.
   - **The browser's Back from another page loads this one again.** Its drafts are
     kept, as after any reload; the steps of Undo are not.
+  - **With Autosave on, a change that the record refused** is sent again once it
+    is changed or Save is pressed, and once by a page that is loaded again. Until
+    then the page says why it isn't saved. It was sent again each time that
+    somebody else saved.
+  - **Save stays on where nothing is wrong with the change**: where access was
+    taken away, the write ran out of time, the machine ended its program, or its
+    mutation is no longer deployed. The page says why, and to press Save. It said
+    that the change was rejected, and to change what is flagged, where nothing
+    was, and Save stayed off. Only what the mutation's own program refuses has to
+    be changed first. An `onApply` answers the others with `not_saved`, whose
+    `other` holds the reason in words, where it answered `rejected`.
   - **A host that switches over `recordMutate`'s answer** meets three kinds
     more in its type, `not_saved`, `unknown` and `cut`. Only a page's numbered
     Save (`from`) is answered so.
@@ -729,6 +745,9 @@ requests; this file is the record of behaviour. Changes land under
   Where somebody else deleted the one it was asked about, it moved to the card
   that took its place, and a press deleted that page, a live one too. It closes
   now, also where its card only moves.
+- **A Record says "Applied 2 changes" only of a Save that landed** (#2176). It
+  said so too of one that met somebody else's change, above the banner that said
+  that it conflicts.
 - `STOCK_PLATFORMS_BY_RUNNER.east_c` lists `east-c-datascience`, and rack
   routing sends a runner listing it to the new `c-datascience` tier.
 - The export's check of an imported function's platform calls knows which of

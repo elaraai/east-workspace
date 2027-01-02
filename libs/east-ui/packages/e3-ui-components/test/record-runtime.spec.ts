@@ -304,7 +304,9 @@ describe("RecordRuntime — mutation lifecycle", () => {
 // =============================================================================
 
 describe("RecordRuntime — what several writes say (east-workspace#2176)", () => {
-    const REFUSED = "the counter holds fewer than that";
+    const LOOK = "Look at the record, and press again only if it isn't there.";
+    /** Who pressed one of the others reads it too, and theirs is in. */
+    const REFUSED = `the counter holds fewer than that. ${LOOK}`;
     /** What the handle says: its status, and why. */
     const says = (handle: Handle): [string, string | undefined] => {
         const error = handle.mutate.error();
@@ -335,6 +337,25 @@ describe("RecordRuntime — what several writes say (east-workspace#2176)", () =
             assert.deepEqual(says(handle), ["running", undefined], "pressed by a person who has been told");
             await h.settle();
             assert.deepEqual(says(handle), ["committed", undefined]);
+        });
+    }
+
+    for (const which of ["the first", "the second", "both"] as const) {
+        test(`two presses, and the connection takes ${which}: who made either reads the same words, which say "not saved" only where neither is in`, async () => {
+            const { runtime, handle } = await newRuntime();
+            const taken = { "the first": [1n], "the second": [10n], both: [1n, 10n] }[which];
+            const held = h.e3.hold(mutates("increment"));
+            // Each try of a request, whichever of the two it carries
+            h.e3.fail((request) => mutates("increment")(request) && decodeBeast2For(MutationsRequestType)(request.body!).saves.some(({ args }) => taken.includes(decodeBeast2For(IntegerType)(args[0]!))), "network");
+            const first = handle.commit.increment("one", 1n);
+            await held.holding;
+            const second = handle.commit.increment("two", 10n);
+            held.release();
+            await ended(runtime, ex.counter.name, handle);
+            const isIn = [(await first).type, (await second).type].map((type) => type === "committed");
+            assert.deepEqual(isIn, { "the first": [false, true], "the second": [true, false], both: [false, false] }[which]);
+            assert.equal(await h.read(ex.counter), { "the first": 10n, "the second": 1n, both: 0n }[which]);
+            assert.deepEqual(says(handle), ["failed", which === "both" ? "Not saved. No connection." : `Not known whether this was saved. ${LOOK}`]);
         });
     }
 

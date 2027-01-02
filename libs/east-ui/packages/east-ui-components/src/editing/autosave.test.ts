@@ -54,13 +54,15 @@ interface Said {
 
 /**
  * A target the test scripts: what it says of itself, each Save it was asked
- * to send — the time, and its count of gestures then — and each ask again.
+ * to send — the time, and its count of gestures then — each ask again, and each
+ * time it was told whether an automatic Save is on.
  */
 function scripted(clock: AutosaveClock) {
     const listeners = new Set<() => void>();
     const state: Said = { edits: 0, canAutosave: false, saving: "idle" };
     const sent: { at: number; edits: number }[] = [];
     const asked: number[] = [];
+    const told: boolean[] = [];
     let reads = 0;
     let out: { resolve: (took: boolean) => void; reject: (error: Error) => void } | undefined;
     /** What an ask again does to the target, as the test sets it. */
@@ -76,11 +78,12 @@ function scripted(clock: AutosaveClock) {
             return new Promise<boolean>((resolve, reject) => { out = { resolve, reject }; });
         },
         retry: () => { asked.push(clock.now()); onRetry?.(); },
+        autosaves: (on) => { told.push(on); },
     };
     /** The target moves, and says so. */
     const say = (next: Partial<Said>): void => { Object.assign(state, next); said(); };
     return {
-        target, sent, asked, listeners, say,
+        target, sent, asked, told, listeners, say,
         /** How many times it was asked whether it had something to send. */
         reads: () => reads,
         /** A gesture: a change to send, said. */
@@ -413,6 +416,15 @@ test("turned off, a Save that waited is not sent; disposed, the target is heard 
     expect(sent).toEqual([]);
 });
 
+test("the target is told whether an automatic Save is on, each time that changes, and that none is as it goes: what is not in waits for its person from then on", () => {
+    const { autosave, told } = running(false);
+    expect(told).toEqual([]);
+    for (const on of [true, true, false, true]) autosave.enable(on);
+    expect(told).toEqual([true, false, true]);
+    autosave.dispose();
+    expect(told).toEqual([true, false, true, false]);
+});
+
 test("a target that throws as it is asked to save is tried again as one that could not be sent, never left to throw", async () => {
     const { clock, advance } = testClock();
     let tries = 0;
@@ -422,6 +434,7 @@ test("a target that throws as it is asked to save is tried again as one that cou
         edits: 1, canAutosave: true, saving: "idle",
         autosave: (): Promise<boolean> => { tries += 1; throw new Error("could not prepare"); },
         retry: () => undefined,
+        autosaves: () => undefined,
     };
     const autosave = createAutosave(target, clock);
     autosave.enable(true);

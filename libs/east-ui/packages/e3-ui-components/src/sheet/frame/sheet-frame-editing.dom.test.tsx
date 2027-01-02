@@ -19,6 +19,7 @@ import { test, expect } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import { East, SortedMap, StringType, compareFor, some, type ValueTypeOf } from "@elaraai/east";
 import { editingMessages } from "@elaraai/east-ui-components";
+import { flushAutosaves } from "@elaraai/east-ui-components/internal";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { Record, Sheet } from "@elaraai/e3-ui/internal";
 import * as ex from "@elaraai/e3-ui/examples/sheet/sheet";
@@ -50,6 +51,13 @@ const bookedJobs = {
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const jobs = $.let(Record.bind(ex.sheetBookedJobs, ["patch"]));
         return Sheet({ record: jobs, columns: { task: Sheet.column.text(ex.SheetJob, { header: "Task" }) }, name: "booked" });
+    }))),
+};
+/** The same jobs with Autosave on. */
+const bookedByItself = {
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        const jobs = $.let(Record.bind(ex.sheetBookedJobs, ["patch"]));
+        return Sheet({ record: jobs, columns: { task: Sheet.column.text(ex.SheetJob, { header: "Task" }) }, autosave: true, name: "bookedByItself" });
     }))),
 };
 
@@ -332,6 +340,36 @@ test("a refusal keeps every draft, with its banner and the reason; a revised dra
     expect((await h.read(ex.sheetBookedJobs)).get("J-0002")!.task).toBe("Edge banding, one edge");
     expect(drafted(container)).toBe(0);
 });
+
+test("with Autosave on, a refused change says why it isn't saved as long as it isn't: also once somebody else has saved another job, and after a reload. It is sent once by each page, and goes by itself once it is changed", async () => {
+    const booked = ex.sheetBookedJobs, net = pageNetwork(h);
+    const first = (await h.mount(bookedByItself)).container;
+    const says = (container: HTMLElement) => slot(container, "banners")?.querySelector('[data-session-banner="rejected"]')?.textContent;
+    const sent = () => net.sent.filter((going) => going.saves > 0).length;
+    /** Whatever an automatic Save has to send goes now, and not after its pause. */
+    const due = async () => { await act(async () => { flushAutosaves(); }); await settle(); };
+    await typeInto(cells(first, "task")[1]!, "Edge banding, both edges");
+    await waitFor(() => expect(says(first)).toContain("the edge bander is booked that week"), { timeout: 15_000 });
+    // Somebody else saves another job, which the page reads
+    await h.patch(booked, jobWith(await h.read(booked), "J-0003", { task: "CNC routing, blue" }));
+    await waitFor(() => expect(tasks(first)).toEqual(["Panel cutting", "Edge banding, both edges", "CNC routing, blue", "Spray finish"]), { timeout: 15_000 });
+    await due();
+    expect([says(first)?.includes("the edge bander is booked that week"), drafted(first), sent()]).toEqual([true, 1, 1]);
+    // The jobs have moved since, so Save may be pressed
+    expect(disabled(toolbar(first).getByRole("button", { name: "Save" }))).toBe(false);
+    for (const loads of [1, 2]) {
+        net.reload();
+        const { container } = await h.mount(bookedByItself);
+        await waitFor(() => expect(says(container), `loaded ${loads}`).toContain("the edge bander is booked that week"), { timeout: 15_000 });
+        await due();
+        expect([tasks(container)[1], drafted(container), sent()], `loaded ${loads}`).toEqual(["Edge banding, both edges", 1, 1 + loads]);
+        if (loads === 1) continue;
+        await typeInto(cells(container, "task")[1]!, "Edge banding, one edge");
+        expect(banners(container)).toEqual([]);
+        await waitFor(async () => expect((await h.read(booked)).get("J-0002")!.task).toBe("Edge banding, one edge"), { timeout: 15_000 });
+        await waitFor(() => expect([drafted(container), banners(container)]).toEqual([0, []]), { timeout: 15_000 });
+    }
+}, 90_000);
 
 test("a write with no answer is asked about by the page itself: after ten seconds the banner says to keep the page open, with no Retry, the editing goes on, and it never writes twice (SB28)", async () => {
     const net = pageNetwork(h);

@@ -1891,7 +1891,9 @@ export const MutationsRequestType = StructType({
 /**
  * The terminal result of a mutation call. Only `committed` wrote anything.
  *
- * - `committed`: the new commit + state hashes
+ * - `committed`: it is in, and the hashes name a commit and a state that hold
+ *   it: its own, or, where the page had to ask what became of it, the newest
+ *   the record has, which may be somebody else's
  * - `invalid`: record/mutation lookup or arity error; nothing ran
  * - `failed`: the mutation's program failed (incl. a body's `$.error`; see stderr)
  * - `timed_out`: the program exceeded its time budget

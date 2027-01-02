@@ -477,8 +477,8 @@ const applyEntries = Editing.apply(QueryEntryType, "id");
  * @param ctx - The record, the open query, its base and root, and the words
  * @param entries - The query's header and steps to commit
  * @param requestId - The request id handed to `commit.patch` (`""` outside a session batch)
- * @returns The session's `ApplyResult`: applied, conflict, rejected, `not_saved` — it is not in, and nobody refused it —
- *   or `unknown`, where whether it is in can't be known
+ * @returns The session's `ApplyResult`: applied, conflict, rejected, `not_saved` — it is not in, and nobody refused what
+ *   it changes — or `unknown`, where whether it is in can't be known
  */
 export async function queryCommit(ctx: QueryApplyContext, entries: readonly QueryEntry[], requestId: string): Promise<ApplyResult> {
     const east = queryEast();
@@ -521,8 +521,9 @@ export async function queryCommit(ctx: QueryApplyContext, entries: readonly Quer
         case "not_saved": return variant("not_saved", outcome.value);
         case "unknown": return variant("unknown", null);
         default: {
-            const refusal = east.nameWriteRefusal(outcome, next.name);
-            return variant("rejected", [{ entry: QUERY_HEADER_ID, row: none, field: none, message: refusal.type === "some" ? refusal.value : outcome.type }]);
+            const refusal = east.nameWriteRefusal(outcome, next.name), message = refusal.type === "some" ? refusal.value : outcome.type;
+            return east.changeRefused(outcome) ? variant("rejected", [{ entry: QUERY_HEADER_ID, row: none, field: none, message }])
+                : variant("not_saved", variant("other", message));
         }
     }
 }

@@ -150,6 +150,21 @@ describe('a record\'s programs on east-c', () => {
     assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
   });
 
+  // Who sends a write tells by the code whether its program refused the change (1) or the machine ended it, which says
+  // nothing of the change (e3-ui's `changeRefused`)
+  it('fails a write whose east-c the machine ends, as it does one that runs out of memory, with no exit code of a program\'s: -1, and the signal in its words; and commits the same write after', {
+    skip: process.platform === 'win32' ? 'Windows has no signals: a process ended from elsewhere leaves only its exit code' : false,
+  }, async () => {
+    await deploy();
+    const ended = join(tempDir, 'east-c-ended');
+    writeFileSync(ended, '#!/bin/sh\nkill -9 $$\n', { mode: 0o755 });
+    const failed = await withEnv({ EAST_C_BINARY: ended }, () => write(4));
+    assert.ok(failed.kind === 'failed', JSON.stringify(failed));
+    assert.deepStrictEqual([failed.exitCode, failed.stderr.includes('e3: runner killed by SIGKILL')], [-1, true], failed.stderr);
+    const outcome = await write(4);
+    assert.strictEqual(outcome.kind, 'committed', JSON.stringify(outcome));
+  });
+
   it('runs a task on e3\'s own east-c too, and one that names a library package on the project\'s', {
     skip: process.platform === 'win32' ? 'the project\'s runners here are POSIX shell scripts' : false,
   }, async () => {

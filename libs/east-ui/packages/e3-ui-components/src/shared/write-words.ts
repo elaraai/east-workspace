@@ -16,7 +16,7 @@
  */
 
 import { some, type ValueTypeOf, type option } from "@elaraai/east";
-import type { NotSavedWhy } from "@elaraai/east-ui-components/internal";
+import type { NotSaved, NotSavedWhy } from "@elaraai/east-ui-components/internal";
 import type { RecordOutcomeType } from "@elaraai/e3-ui/internal";
 
 /** Why a write is not in that nobody refused, in English; nothing where that isn't known. */
@@ -33,8 +33,8 @@ const WHY: { readonly [W in NotSavedWhy]: string } = {
 export interface WriteWords {
     /** It has had no answer for long, and the page goes on asking: wait. */
     readonly writeNoAnswer: () => string;
-    /** It is not in, and nobody refused it: why. */
-    readonly writeNotSaved: (p: { readonly why: NotSavedWhy }) => string;
+    /** It is not in, and nobody refused what it changes: why. */
+    readonly writeNotSaved: (p: { readonly why: NotSaved }) => string;
     /** Whether something was made, or saved, can't be known. */
     readonly writeUnknown: () => string;
     /** Whether something was deleted can't be known. */
@@ -48,7 +48,7 @@ export interface WriteWords {
 /** The English: what each surface's table starts from. */
 export const writeWords: WriteWords = {
     writeNoAnswer: () => "No answer yet. Keep this page open.",
-    writeNotSaved: ({ why }) => `${WHY[why]} Nothing was changed.`.trim(),
+    writeNotSaved: ({ why }) => `${why.type === "other" ? `${why.value.trim().replace(/\.$/, "")}.` : WHY[why.type]} Nothing was changed.`.trim(),
     writeUnknown: () => "Not known whether this was saved. Look in the library, and press again only if it isn't there.",
     deleteUnknown: () => "Not known whether this was deleted. Look in the library, and press again only if it is still there.",
     writeClose: () => "Close",
@@ -68,7 +68,7 @@ type Outcome = ValueTypeOf<typeof RecordOutcomeType>;
  */
 export function writeRefusal(outcome: Outcome, m: WriteWords, refused: (outcome: Outcome) => option<string>, unknown = m.writeUnknown()): option<string> {
     switch (outcome.type) {
-        case "not_saved": return some(m.writeNotSaved({ why: outcome.value.type }));
+        case "not_saved": return some(m.writeNotSaved({ why: outcome.value }));
         case "unknown": return some(unknown);
         default: return refused(outcome);
     }

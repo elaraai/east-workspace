@@ -62,13 +62,10 @@ type Base = ValueTypeOf<ReturnType<typeof EditingBaseTypeFor<Opaque>>> | ValueTy
 type Batch = Omit<ValueTypeOf<ReturnType<typeof EditingChangeSetTypeFor<Opaque>>>, "base"> & { base: Base };
 type Applied = ValueTypeOf<ReturnType<typeof EditingAppliedTypeFor<Opaque>>> | ValueTypeOf<ReturnType<typeof EditingAppliedTypeFor<Opaque, EastType>>>;
 type ApplyResult = ValueTypeOf<typeof EditingApplyResultType>;
-/** Why a request is not in that nobody refused. */
-export type NotSavedWhy = ValueTypeOf<typeof EditingNotSavedType>["type"];
-/**
- * Why an automatic Save sends nothing until its person presses Save or changes something: Undo or Redo left the drafts
- * where they stand, or a Save of them was refused.
- */
-export type AutosaveWait = "stepped" | "refused";
+/** Why a request is not in, where nobody refused what it changes. */
+export type NotSaved = ValueTypeOf<typeof EditingNotSavedType>;
+/** The reasons with words of their own here (`messages.ts`): any other comes in its source's words. */
+export type NotSavedWhy = Exclude<NotSaved["type"], "other">;
 /**
  * What a source's draft form answers a batch with ({@link EditSession.toDraft}): the draft of the write a Save of the
  * batch would make, as bytes at the source's own draft type; `unchanged` where the batch changes nothing; or the
@@ -708,14 +705,14 @@ const handedInBefore = new Set<string>();
  */
 export const requestHandedInBefore = (requestId: string): boolean => handedInBefore.has(requestId);
 
-/** The requests that this page made and has no answer to, by their ids. */
+/** The requests that this page's sessions have no answer to, by their ids: their own, and those that they ask about again. */
 const withoutAnswer = new Set<string>();
 
 /**
- * The requests that this page's sessions made and have no answer to: whoever ends the page as it is left tells by them
- * which ones no source was ever handed — one still prepared, or on its way there through a few steps of a promise.
+ * The requests that this page's sessions have no answer to: whoever ends the page as it is left tells by them which ones
+ * no source was ever handed — one still prepared, or on its way there through a few steps of a promise.
  *
- * @returns Their ids. None that a page before this one made
+ * @returns Their ids. Those that a page before this one sent are among them ({@link requestHandedInBefore})
  */
 export const requestsWithoutAnswer = (): readonly string[] => [...withoutAnswer];
 
@@ -815,11 +812,17 @@ export class EditSession<W> {
     /**
      * Where the latest request stands. `"unknown"`: whether it is in isn't known — no answer came, and it is sent again
      * as it was; or the source can't tell any more, and what is in is read from the source before the rest is sent
-     * ({@link EditSession.look}). `"notSaved"`: it is not in, and nobody refused it ({@link EditSession.why}).
+     * ({@link EditSession.look}). `"rejected"`: what it changes was refused, and has to be changed first. `"notSaved"`: it
+     * is not in, and nobody refused what it changes ({@link EditSession.why}): it goes again by itself
+     * ({@link EditSession.goesByItself}), or its person presses Save.
      */
     status: "idle" | "applying" | "unknown" | "reconciling" | "rejected" | "notSaved" | "conflict" = "idle";
     /** Why the latest request is not in, while it stands `"notSaved"`. */
-    why: NotSavedWhy = "no_connection";
+    why: NotSaved = variant("no_connection", null);
+    /** The page before this one said so, and this one has sent nothing since: an automatic Save tries it once, whatever the reason. */
+    private saidBefore = false;
+    /** Where the automatic Save that is on stops ({@link EditSession.autosaves}); `undefined` while none is on. */
+    private autosaveStop: (() => number | "all" | undefined) | undefined;
     /** The source's issues with the latest request. */
     issues: EditIssue[] = [];
     /** The latest error — the session's own (canonical), a host's or a source's. */
@@ -881,10 +884,12 @@ export class EditSession<W> {
     /**
      * How many steps were done as the last change was made — a gesture recorded, a conflict chosen, an optimiser's
      * result landed — or as a person's Save last took them: the one place an automatic Save sends from
-     * ({@link EditSession.stepped}). Or why the drafts wait for a person's Save, or for the next change, where the
-     * history went while they did: nothing is left to step back with, and no refusal left to read.
+     * ({@link EditSession.stepped}). `undefined` where the history went while the steps stood away from it: nothing is
+     * left to step back with, so the drafts wait for a person's Save, or for the next change.
      */
-    private drafted: number | AutosaveWait = 0;
+    private drafted: number | undefined = 0;
+    /** The source stands where it refused the last Save, which would be refused again as it is: it is sent once the source has moved, or its person has changed something. */
+    private refusedHere = false;
     /** The conflicts as last read, at the session's version: the same object while it does not move. */
     private conflictsCache: { readonly serial: number; readonly value: ReadonlyMap<string, EntryConflicts> } | undefined;
     /** A Save's conflict at a revision base whose entries the session has still to name (#1199). */
@@ -1040,7 +1045,7 @@ export class EditSession<W> {
         switch (this.status) {
             case "applying": return "sending";
             // A source that saved without naming its revision is asked nothing again by itself: the same answer would come.
-            // Nor is one that can't tell whether it saved: its person's Retry looks first.
+            // Nor is one that can't tell whether it saved: its person's Retry reads the source first.
             case "unknown": return this.submission === undefined || this.error === SESSION_TEXT.noRevision ? "idle" : "unanswered";
             case "reconciling": return this.error === undefined ? "readingBack" : "readBackFailed";
             default: return "idle";
@@ -1144,12 +1149,26 @@ export class EditSession<W> {
     get canApply(): boolean {
         return this.canSend && this.unsettled === 0 && this.free && this.sendable(this.current);
     }
-    /** No Save is out, and none was refused: one that is not in, and that nobody refused, may be sent as it stands. */
-    private get free(): boolean { return this.status === "idle" || this.status === "notSaved"; }
-    /** The last Save is not in since there was no connection, nobody was signed in, or its source gives no reason: an automatic Save tries again by itself. After any other reason its person presses Save, and the banner says so. */
-    get triesAgain(): boolean { return this.status === "notSaved" && ["no_connection", "no_reason", "signed_out"].includes(this.why); }
-    /** The source refused the last Save, can't tell of it, or it is not in for a reason that trying again would not mend: nothing is sent again by itself until its person presses Save, or changes something. */
-    private get refusedNow(): boolean { return this.status === "rejected" || (this.status === "unknown" && this.submission === undefined) || (this.status === "notSaved" && !this.triesAgain); }
+    /** No Save is out, and none was refused where the source stands: one that is not in may be sent as it is. */
+    private get free(): boolean { return this.status === "idle" || this.status === "notSaved" || (this.status === "rejected" && !this.refusedHere); }
+    /** The last Save is not in, or not known to be, and its person is told so until they press Save or change something, or nothing is left to save: also over a source that moves meanwhile. */
+    private get told(): boolean { return ["rejected", "notSaved", "unknown"].includes(this.status); }
+    /** The last Save is not in since there was no connection, nobody was signed in, or its source gives no reason: an automatic Save may try it again. After any other reason the same would most likely come again, at what it costs its source, so it waits for its person. */
+    private get triesAgain(): boolean { return this.status === "notSaved" && (this.saidBefore || ["no_connection", "no_reason", "signed_out"].includes(this.why.type)); }
+    /**
+     * An automatic Save says whether it is on, which is what a banner goes by ({@link EditSession.goesByItself}).
+     *
+     * @param on - Whether it is
+     * @param stop - Where it stops in this session, as asked: its own stop ({@link EditSession.heldFrom}) by default; one
+     *   history over several sessions stops each where its own order of the gestures says
+     */
+    autosaves(on: boolean, stop: () => number | "all" | undefined = () => this.heldFrom): void {
+        const was = this.autosaveStop !== undefined;
+        this.autosaveStop = on ? stop : undefined;
+        if (was !== on && this.status === "notSaved") this.changed();
+    }
+    /** What is not in goes again by itself: an automatic Save is on, and sends it, now or once what it waits on is over. Where none does, its person presses Save, and the banner says so. */
+    get goesByItself(): boolean { return this.autosaveStop !== undefined && this.triesAgain && this.holdsTo(this.autosaveStop()); }
     /** The source's state is to be read since it answered a Save: what it holds of the Save, whether its answer said that it is in or that it can't tell. */
     get awaitsRead(): boolean { return this.status === "reconciling" || this.unconfirmed?.read === false; }
     /** Whether some drafts — as they stand, or as they stood — pass their checks and hold a change to send. */
@@ -1206,7 +1225,11 @@ export class EditSession<W> {
      * @returns Whether it has
      */
     canAutosaveTo(stop: number | "all" | undefined): boolean {
-        if (stop === "all" || this.stepped || !this.canSend || this.unsettled !== 0 || (this.status !== "idle" && !this.triesAgain)) return false;
+        return this.canSend && this.unsettled === 0 && (this.status === "idle" || this.triesAgain) && this.holdsTo(stop);
+    }
+    /** Whether the drafts hold a change that an automatic Save which stops at a depth may send: none where Undo or Redo left the steps. */
+    private holdsTo(stop: number | "all" | undefined): boolean {
+        if (stop === "all" || this.stepped) return false;
         const drafts = this.draftsBefore(stop);
         return drafts !== undefined && this.sendable(drafts);
     }
@@ -1220,19 +1243,11 @@ export class EditSession<W> {
      * 2026): an automatic Save sends nothing from there (`autosave.ts`). A person who steps back to look at a change
      * has changed nothing, and one who wants an earlier state saved presses Save, which takes where the steps stand as
      * theirs. Back where the last change left them, or once a new change is made — saved with what stands under it —
-     * the steps are an automatic Save's again. So do the drafts of a refused Save stand, once they are carried over or
-     * loaded again ({@link EditSession.autosaveWaits} says which of the two it is).
+     * the steps are an automatic Save's again.
      */
     get stepped(): boolean { return this.drafted !== this.cursor; }
     /** Whether a change waits for a person's Save because Undo or Redo left it: one still to save that an automatic Save sends none of. */
-    get autosaveStepped(): boolean { return this.autosaveWaits === "stepped"; }
-    /** Why an automatic Save sends nothing until its person presses Save or changes something, which a reload keeps (keep.ts); `false` where it waits for neither. */
-    get autosaveWaits(): AutosaveWait | false { return this.pending > 0 && this.wait; }
-    /** The same, whether or not anything is left to save. */
-    private get wait(): AutosaveWait | false {
-        if (!this.stepped) return this.refusedNow && "refused";
-        return this.drafted === "refused" ? "refused" : "stepped";
-    }
+    get autosaveStepped(): boolean { return this.stepped && this.pending > 0; }
     /**
      * A change was made in another session of the one history that steps through this one (`EditHistory`): where this
      * one's steps stand is part of where that change left the history, so an automatic Save sends them with it.
@@ -1244,15 +1259,15 @@ export class EditSession<W> {
     }
     /**
      * A gesture ends what the last request left to say — a refusal, its
-     * issues, an error — as it always has. While a request is unresolved, or
-     * the drafts are carried over, what the session says is that request's, or
-     * the refused Save's the carry-over sends again: it stands until then. So
-     * does a Save that the source can't tell of, while it is still to be looked
-     * for, or something is left to save.
+     * issues, an error — as it always has. What the session says of a request
+     * that is unresolved stands until it is resolved, and what it says of a
+     * Save that another write got ahead of, until its drafts are carried over
+     * and it is sent again. So does a Save that the source can't tell of, while
+     * it is still to be looked for, or something is left to save.
      */
     private gestured(): void {
         this.made++;
-        if (this.locked || this.moving !== undefined || this.again) return;
+        if (this.locked || this.again || (this.moving !== undefined && this.status === "conflict")) return;
         if (this.status === "unknown" && (this.unconfirmed !== undefined || this.pending > 0)) return;
         this.status = "idle"; this.issues = []; this.error = undefined; this.conflicted = undefined;
     }
@@ -1736,17 +1751,21 @@ export class EditSession<W> {
      *
      * @param entries - The kept drafts
      * @param held - Whether an optimiser's result among them waited for a person's Save; `false` by default
-     * @param wait - Why they waited for a person's Save or the next change ({@link EditSession.autosaveWaits}), as they
-     *   do again; `false` by default
+     * @param stepped - Whether they stood where Undo or Redo had left them ({@link EditSession.autosaveStepped}), and so
+     *   wait as they did, for a person's Save or the next change; `false` by default
+     * @param why - Why the last Save of them was not in ({@link EditSession.keptWhy}), which is said on; `undefined` by default
      * @returns Whether they will be restored: `false` once the session has a base
      */
-    restore(entries: readonly KeptEntry<W>[], held = false, wait: AutosaveWait | false = false): boolean {
+    restore(entries: readonly KeptEntry<W>[], held = false, stepped = false, why?: NotSaved): boolean {
         if (this.base !== undefined) return false;
         this.restoring = entries;
         this.unaccepted = held && entries.length > 0;
-        this.drafted = (entries.length > 0 && wait) || 0;
+        this.drafted = stepped && entries.length > 0 ? undefined : 0;
+        if (why !== undefined && entries.length > 0) { this.status = "notSaved"; this.why = why; this.saidBefore = true; }
         return true;
     }
+    /** Why the last Save is not in, as a reload keeps it beside the drafts; `undefined` while nothing is said of one. */
+    get keptWhy(): NotSaved | undefined { return this.status === "notSaved" ? this.why : undefined; }
 
     /** Kept drafts, put back at the session's first base and carried over to it. */
     private restoreAt(base: Base, entries: readonly KeptEntry<W>[]): void {
@@ -1859,7 +1878,7 @@ export class EditSession<W> {
         // A positional source's target is its whole collection, as it was for the page that sent it ({@link EditSession.send}).
         const left = whole && this.keyOf === undefined ? this.transform?.(batch.base.value, batch, none) : undefined;
         this.binding.gate?.acquire();
-        handedInBefore.add(batch.requestId);
+        handedInBefore.add(batch.requestId); withoutAnswer.add(batch.requestId);
         this.submission = {
             id: batch.requestId, prepare: undefined, release: this.binding.gate?.release, expected: left?.type === "applied" ? this.encodeCollection(left.value) : undefined,
             placed, payload: request.payload, apply, refresh: this.binding.refresh, reads: this.binding.reads, took: new Set(),
@@ -2132,6 +2151,7 @@ export class EditSession<W> {
         }
         if (this.moving !== undefined && this.baseEqual(this.moving.base, base)) return;
         this.moving = { base: this.cloneBase(base), read: new Map() };
+        this.refusedHere = false;
         if (base.type === "snapshot") {
             this.merge(base, (id) => this.inSnapshot(base.value, id));
             return;
@@ -2187,7 +2207,7 @@ export class EditSession<W> {
             this.renumberedIds = new Map();
             this.moving = undefined;
             // Every draft taken back since the Save that is not in, or not known: nothing is left to say it of.
-            if (this.pending === 0) this.status = "idle";
+            if (this.pending === 0) { this.status = "idle"; this.issues = []; }
             this.changed();
             return "merged";
         }
@@ -2244,18 +2264,18 @@ export class EditSession<W> {
         // An optimiser's result no person's Save had taken goes on waiting, with every draft: the steps that told it apart go.
         const waits = this.heldFrom !== undefined;
         // And so does what Undo or Redo had left, away from where the last change did: nothing is left to step back with.
-        // And what is left of a Save that was refused: that the source moved is no reason to send it again by itself.
-        const wait = this.wait;
+        const stepped = this.stepped;
         this.base = this.cloneBase(base);
         this.baseline = baseline; this.current = current; this.ancestors = ancestors; this.forgetConflicts(); this.said = said;
         this.renumberedIds = renumbered;
         this.forgetMade();
         this.moving = undefined; this.unconfirmed = undefined;
         this.startHistory(renumbered); this.accepted = 0; this.unaccepted = waits && current.size > 0;
-        this.drafted = (current.size > 0 && wait) || 0;
-        // What is left of a Save that is not in, or that the source can't tell of, was asked for: its person is told until they press Save.
-        if ((this.status !== "unknown" && this.status !== "notSaved") || current.size === 0) this.status = "idle";
-        this.issues = []; this.error = undefined; this.conflicted = undefined;
+        this.drafted = stepped && current.size > 0 ? undefined : 0;
+        // What is left of a Save that is not in was asked for: its person is told of it still, a new entry by its new id.
+        if (!this.told || current.size === 0) this.status = "idle";
+        this.issues = this.status !== "rejected" ? [] : this.issues.map((issue) => ({ ...issue, entry: renumbered.get(issue.entry) ?? issue.entry }));
+        this.error = undefined; this.conflicted = undefined;
         this.draftsChanged();
         // A refused Save goes again with nothing to choose; with a conflict, the person's Save sends it once it is chosen.
         this.again = (refused || this.again) && this.unsettled === 0 && this.resent < RESENDS;
@@ -2273,7 +2293,7 @@ export class EditSession<W> {
      * @returns Whether the carry-over moves nothing
      */
     private unmoved(read: ReadonlyMap<string, option<unknown>>): boolean {
-        if (!["idle", "notSaved", "unknown"].includes(this.status) || this.again || this.unconfirmed !== undefined || this.conflicted !== undefined) return false;
+        if ((this.status !== "idle" && !this.told) || this.again || this.unconfirmed !== undefined || this.conflicted !== undefined) return false;
         for (const id of this.current.keys()) {
             const now = read.get(id);
             if (now === undefined) return false;
@@ -2689,10 +2709,13 @@ export class EditSession<W> {
     /**
      * Apply the batch, as the person's Save does. Retry of one with no answer keeps its immutable bytes and its captured
      * callback; of one that the source can't tell of, it looks first ({@link EditSession.look}).
+     *
+     * @returns Whether the source took it, as of an automatic Save ({@link EditSession.autosave}). Where the session
+     *   stands afterwards doesn't say so: after a conflict it is idle again, its drafts carried over to the other write
      */
-    async apply(): Promise<void> {
+    async apply(): Promise<boolean> {
         if (this.status === "unknown" && this.submission === undefined) {
-            if (this.unconfirmed !== undefined) { this.look(); return; }
+            if (this.unconfirmed !== undefined) { this.look(); return false; }
             this.status = "idle"; // It was looked for as the source moved: what is left is not in
         }
         this.again = false; this.resent = 0;
@@ -2705,7 +2728,7 @@ export class EditSession<W> {
         const said = this.serial;
         const sending = this.send();
         if (took && this.serial === said) this.changed();
-        await sending;
+        return sending;
     }
 
     /**
@@ -2825,7 +2848,7 @@ export class EditSession<W> {
             };
         }
         const request = this.submission;
-        this.status = "applying"; this.error = undefined; this.conflicted = undefined; this.changed();
+        this.status = "applying"; this.saidBefore = false; this.issues = []; this.error = undefined; this.conflicted = undefined; this.changed();
         if (request.prepare !== undefined) {
             try {
                 request.confirmed = await request.prepare(request.targets,
@@ -2859,7 +2882,7 @@ export class EditSession<W> {
             // session stands at — of one that the source can't tell of, once it has been read since the answer.
             if (request.carries === true) {
                 this.status = result.type === "not_saved" ? "notSaved" : result.type;
-                if (result.type === "not_saved") this.why = result.value.type;
+                if (result.type === "not_saved") this.why = result.value;
                 else if (result.type !== "unknown") this.issues = result.value;
                 if (result.type === "unknown") this.changed(); else this.carry(this.base!);
                 return false;
@@ -2869,9 +2892,9 @@ export class EditSession<W> {
             // gesture. (What a request sent again after no answer may have left is judged all the same, once the source
             // is seen to have moved.)
             if (this.pending === 0) { this.status = "idle"; this.issues = []; this.changed(); return false; }
-            if (result.type === "not_saved") { this.status = "notSaved"; this.why = result.value.type; this.changed(); return false; }
+            if (result.type === "not_saved") { this.status = "notSaved"; this.why = result.value; this.changed(); return false; }
             if (result.type === "unknown") { this.status = "unknown"; this.changed(); return false; }
-            this.status = result.type; this.issues = result.value;
+            this.status = result.type; this.issues = result.value; this.refusedHere = true;
             // At a revision base the source names no entry it would have to
             // read itself whole for (#1199): the session reads them at the
             // revision the source moves to (`nameConflicts`), and says the
@@ -3288,10 +3311,10 @@ export class EditSession<W> {
         // An optimiser's result no person's Save had taken goes on waiting, with every draft: the steps that told it apart go.
         const waits = this.heldFrom !== undefined;
         // And so does what Undo or Redo had left, away from where the last change did.
-        const wait = this.wait;
+        const stepped = this.stepped;
         this.baseline = baseline; this.current = current; this.ancestors = ancestors;
         this.startHistory(NO_RENAMES); this.accepted = 0; this.unaccepted = waits && current.size > 0;
-        this.drafted = (current.size > 0 && wait) || 0;
+        this.drafted = stepped && current.size > 0 ? undefined : 0;
         this.forgetMade();
         this.draftsChanged();
     }

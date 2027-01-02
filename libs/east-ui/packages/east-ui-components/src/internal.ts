@@ -119,8 +119,8 @@ export { LATE_MS, useLate } from "./editing/late.js";
 // Why a Save is not in that nobody refused, and that one has no answer yet, in English: what a write made outside a session
 // says of itself too. And what a popover says that asked a session for such a Save. The session's own words are here as
 // well as on the public entry, which a module read without a page cannot load.
-export { NOT_SAVED, NO_ANSWER, editingMessages, unsavedText } from "./editing/messages.js";
-export type { NotSavedWhy } from "./editing/session.js";
+export { NOT_SAVED, NO_ANSWER, editingMessages, sentenceWith, unsavedText } from "./editing/messages.js";
+export type { NotSaved, NotSavedWhy } from "./editing/session.js";
 export { type EditSource, type EditWindow } from "./editing/use-edit-session.js";
 export { entryLookup, editWindow, type CarriedEntry, type EntryLookup } from "./editing/carried.js";
 // A version 4 UUID that falls back to `crypto.getRandomValues` on pages served over plain HTTP (no `crypto.randomUUID`).
