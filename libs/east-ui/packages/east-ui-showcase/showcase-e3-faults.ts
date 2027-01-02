@@ -23,8 +23,9 @@
  * hold, slowing or fault takes it, and the log never lists it.
  *
  * A request's kind and dataset are read from its route as e3's API server
- * routes it, as e3-ui-components' test harness reads them
- * (`e3-web.test-utils.ts`' `e3RequestOf`).
+ * routes it, and a record's Saves are told from a question by their body, as
+ * e3-ui-components' test harness reads them (`e3-web.test-utils.ts`'
+ * `e3RequestOf`).
  *
  * @packageDocumentation
  */
@@ -33,7 +34,7 @@ import { decodeBeast2For, none, some } from "@elaraai/east";
 import { workspaceRecordMutate, type DatasetKeySearch } from "@elaraai/e3-api-client";
 import {
     DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetRowsRequestType, DatasetRunsRequestType, DatasetWithinRequestType,
-    pathToString, type DatasetRun,
+    MutationsRequestType, pathToString, type DatasetRun,
 } from "@elaraai/e3-types";
 import type { WebE3 } from "@elaraai/e3-web";
 
@@ -71,12 +72,13 @@ export function slowFromAddress(search: string): number | undefined {
 /**
  * What a request asks e3, as the hook names it: a builder's reads — a page, a
  * key search, rows or runs by key, a narrowing's placement or membership — a
- * read of a dataset whole, a write, a dataset's status, a record's mutation,
- * its history or its description, a function's call, or anything else.
+ * read of a dataset whole, a write, a dataset's status, a record's mutation, a
+ * page's question what became of its Saves or where the record is, a record's
+ * history or its description, a function's call, or anything else.
  */
 export type FaultKind =
     | "page" | "find" | "rows" | "runs" | "place" | "within" | "read" | "write" | "dataset-status"
-    | "mutate" | "history" | "describe" | "call" | "other";
+    | "mutate" | "asked" | "history" | "describe" | "call" | "other";
 
 /** Which requests a hold or a fault takes: every one it names — any kind, or any dataset, where it names none. */
 export interface FaultMatch {
@@ -194,6 +196,7 @@ const decodeRowsRequest = decodeBeast2For(DatasetRowsRequestType);
 const decodeRunsRequest = decodeBeast2For(DatasetRunsRequestType);
 const decodePlaceRequest = decodeBeast2For(DatasetPlaceRequestType);
 const decodeWithinRequest = decodeBeast2For(DatasetWithinRequestType);
+const decodeSavesRequest = decodeBeast2For(MutationsRequestType);
 
 /** Runs as a batch's body carries them, as `[row, count]`. */
 const runPairs = (runs: readonly DatasetRun[]): [number, number][] => runs.map((run) => [Number(run.row), Number(run.count)]);
@@ -341,9 +344,13 @@ export function withFaults(e3: WebE3, repo: string, workspaceOf: (area: string) 
     const fetch: typeof globalThis.fetch = async (input, init) => {
         const request = new Request(input, init);
         const url = new URL(request.url);
-        const { kind, dataset } = classify(request.method, url);
-        // A batch read's body names what it reads: read from a copy, so the request goes on whole.
-        const body = request.method === "POST" && BATCHES.includes(kind) ? new Uint8Array(await request.clone().arrayBuffer()) : undefined;
+        const { kind: route, dataset } = classify(request.method, url);
+        // Read from a copy, so the request goes on whole.
+        const bytes = async () => new Uint8Array(await request.clone().arrayBuffer());
+        // A batch read's body names what it reads.
+        const body = request.method === "POST" && BATCHES.includes(route) ? await bytes() : undefined;
+        // A page's Saves, or, with none, a question of its: where the record is, or what became of earlier ones.
+        const kind = route === "mutate" && decodeSavesRequest(await bytes()).saves.length === 0 ? "asked" : route;
         log.push({ kind, dataset, method: request.method, signal: request.signal, body });
         // A slowing: the request waits its own time, from when it was made — or until its caller gives it up.
         const slowing = rules.find((rule) => rule.live && rule.delay !== undefined && takes(rule.match, kind, dataset));
