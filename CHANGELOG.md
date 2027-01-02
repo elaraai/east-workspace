@@ -79,6 +79,14 @@ requests; this file is the record of behaviour. Changes land under
   between runners, machines and releases, and so may Random's log-normal,
   Weibull and Pareto draws. Don't make a key of one.
 
+### east
+
+- **A decoder keeps nothing of the functions it has read.** `decodeBeast2For`
+  held on to a part of every function with captures that it decoded, for as long
+  as its type was in use, so a page that read a Plan again and again grew by some
+  70 MB each time. An encoder did so with the functions it wrote. Both let go of
+  them now, in files of version 4 and 5. *Wire:* none.
+
 ### east-c
 
 - **east-c-datascience is a package beside the runner, not a build of it.**
