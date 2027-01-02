@@ -123,7 +123,7 @@ describe("a host's colour on the shared card, under its Colour by (east-workspac
         }
         render(<ChakraProvider value={system}><Card /></ChakraProvider>);
         // The recipe's own rule: what of a card on a number's step is set in the step's ink.
-        const inked = Object.keys(ITEM_STEP_FILL["&[data-item-color=step]"]).find((rule) => rule.startsWith("& *"))!.replace("&", "[data-item-color=step]");
+        const inked = Object.keys(ITEM_STEP_FILL["&[data-item-color=step]"]).find((rule) => rule.startsWith("& *"))!.replaceAll("&", "[data-item-color=step]");
         const words = [...card("a").querySelectorAll<HTMLElement>("*")].filter((el) => el.children.length === 0 && el.textContent !== "");
         expect(words.filter((el) => el.matches(inked)).map((el) => el.textContent)).toEqual(["Adze", "21 m³"]);
         expect(words.filter((el) => !el.matches(inked)).map((el) => el.textContent)).toEqual(["Late", "oiler", "sorted"]);

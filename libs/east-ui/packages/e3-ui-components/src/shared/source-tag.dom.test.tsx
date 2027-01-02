@@ -135,7 +135,7 @@ describe("the tag a row draws", () => {
         bind(defaultRecordRuntime, tags({ warehouse_management: WAREHOUSE }));
         // The recipe's own rule: what of an item on a number's step is set in the step's ink.
         const recipe = system.getSlotRecipe("itemColor") as unknown as { base: { card: Readonly<{ [selector: string]: object }> } };
-        const inked = Object.keys(recipe.base.card["&[data-item-color=step]"]!).find((rule) => rule.startsWith("& *"))!.replace("&", "[data-item-color=step]");
+        const inked = Object.keys(recipe.base.card["&[data-item-color=step]"]!).find((rule) => rule.startsWith("& *"))!.replaceAll("&", "[data-item-color=step]");
         const { container } = render(<ChakraProvider value={system}><div data-item-color="step"><b>Job 4</b>
             {["erp", "warehouse_management"].map((source) => <SourceTag key={source} origin={lockOrigin("orders", externalLockMessage(source))} says={undefined} size={size} />)}</div></ChakraProvider>);
         const drawn = [...container.querySelectorAll<HTMLElement>('[data-slot="sourceTag"]')];
