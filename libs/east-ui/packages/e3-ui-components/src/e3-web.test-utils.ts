@@ -241,7 +241,7 @@ export interface E3Alteration {
  * A fault that refuses a write in e3's place: the request never reaches e3,
  * so nothing is committed and the record stays as it was, and the fetch
  * answers `200` with the body given — beast2 of the route's answer — as e3
- * answers a mutation it refuses (`MutationResultType`'s `invalid`). An
+ * answers a mutation it refuses (`MutationsResultType`'s `invalid`). An
  * {@link E3Alteration} of a write's answer is no refusal: e3 has committed
  * the write by then, and a session that hears it refused sees the commit
  * once its record moves, and lets the refusal go.

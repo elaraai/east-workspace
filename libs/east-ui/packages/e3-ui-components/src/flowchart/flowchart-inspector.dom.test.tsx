@@ -50,7 +50,7 @@ import {
     East, FunctionType, NullType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, variant,
     type BlockBuilder, type ValueTypeOf,
 } from "@elaraai/east";
-import { MutationResultType, ResponseType } from "@elaraai/e3-types";
+import { MutationsRequestType, MutationsResultType, ResponseType } from "@elaraai/e3-types";
 import { Button, RecordSliceStateType, Text, UIComponentType, type RecordSliceWhereType } from "@elaraai/east-ui/internal";
 import { StateRuntime, editingMessages, formatters, getSomeorUndefined } from "@elaraai/east-ui-components";
 import { Data, Flowchart, Record } from "@elaraai/e3-ui/internal";
@@ -727,8 +727,14 @@ describe("Issues (R16)", () => {
         await retype(c, "label", "Sorting");
         // e3 refuses the lanes' write, saying the mutation is invalid: the session hears a refusal, and nothing is
         // committed — a write e3 committed would move the record, and the session would let the refusal go.
-        const refused = encodeBeast2For(ResponseType(MutationResultType))(variant("success", { outcome: variant("invalid", { message: "The lanes are held for review" }) }));
-        const stop = h.e3.fail((request) => request.kind === "mutate" && request.record === ex.depotLanes.name, { refuse: () => new Uint8Array(refused) });
+        const refuse = ({ body }: E3Request) => {
+            const { from, saves } = decodeBeast2For(MutationsRequestType)(body!);
+            return new Uint8Array(encodeBeast2For(ResponseType(MutationsResultType))(variant("success", {
+                heard: getSomeorUndefined(from)!.since, requestBytes: 1_000_000n, asks: [], error: none,
+                saves: saves.map(() => variant("invalid", { message: "The lanes are held for review" })),
+            })));
+        };
+        const stop = h.e3.fail((request) => request.kind === "mutate" && request.record === ex.depotLanes.name, { refuse });
         await press(SAVE);
         await openTab(c, "Issues");
         // The write can reach e3 after the Save's click has settled, as a slow runner sends it: the refusal stays in
