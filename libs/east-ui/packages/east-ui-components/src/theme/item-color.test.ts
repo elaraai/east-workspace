@@ -28,7 +28,7 @@ describe("a part with a ground of its own, on a coloured item", () => {
         const tones = Object.keys(pill).filter((selector) => selector.startsWith("&[data-tone="));
         expect(tones.map((tone) => [tone, pill[tone]!["background"], "&[data-item-ground]" in pill[tone]!])).toEqual([
             ["&[data-tone=success]", "bg.success.subtle", true], ["&[data-tone=warning]", "bg.warning.subtle", true], ["&[data-tone=danger]", "bg.danger.subtle", true],
-            ["&[data-tone=info]", "bg.brand.subtle", false], ["&[data-tone=neutral]", "bg.subtle", false],
+            ["&[data-tone=info]", "bg.info.subtle", true], ["&[data-tone=neutral]", "bg.subtle", false],
         ]);
     });
 });

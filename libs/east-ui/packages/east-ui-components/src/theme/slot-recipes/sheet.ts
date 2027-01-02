@@ -1267,7 +1267,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             "&[data-tone=success]": { background: "status.pos" },
             "&[data-tone=danger]": { background: "status.neg" },
             "&[data-tone=warning]": { background: "status.warn" },
-            "&[data-tone=info]": { background: "brand.solid" },
+            "&[data-tone=info]": { background: "status.info" },
         },
         ring: {
             position: "absolute",

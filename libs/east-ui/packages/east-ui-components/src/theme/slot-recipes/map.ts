@@ -54,6 +54,7 @@ export const mapSlotRecipe = defineSlotRecipe({
             "& path.elara-map-area--success": { stroke: "{colors.status.pos}", fill: "{colors.status.pos}" },
             "& path.elara-map-area--warning": { stroke: "{colors.status.warn}", fill: "{colors.status.warn}" },
             "& path.elara-map-area--danger": { stroke: "{colors.status.neg}", fill: "{colors.status.neg}" },
+            "& path.elara-map-area--info": { stroke: "{colors.status.info}", fill: "{colors.status.info}" },
             "& path.elara-map-area--pulse-danger": { animation: "map-pulse-danger 2.4s ease-in-out infinite", cursor: "pointer" },
             "& path.elara-map-area--pulse-success": { animation: "map-pulse-success 2.4s ease-in-out infinite", animationDelay: "1.2s", cursor: "pointer" },
             "& path.elara-map-area--pulse-warning": { animation: "map-pulse-warning 2.4s ease-in-out infinite", animationDelay: "0.6s", cursor: "pointer" },

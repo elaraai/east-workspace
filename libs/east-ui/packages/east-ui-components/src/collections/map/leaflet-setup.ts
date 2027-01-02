@@ -124,15 +124,15 @@ export function motionOptions(reduced: boolean): MapMotionOptions {
     return { zoomAnimation: !reduced, fadeAnimation: !reduced };
 }
 
-/** The six Map tones. */
-export type MapTone = "brand" | "ink" | "muted" | "success" | "warning" | "danger";
+/** The six tones an app names, and `info`, which an area or a cell takes from its status alone. */
+export type MapTone = "brand" | "ink" | "muted" | "success" | "warning" | "danger" | "info";
 
 /** Maps a status token tag to its area / cell tone. */
 export const STATUS_TONE: Record<string, MapTone> = {
     success: "success",
     danger: "danger",
     warning: "warning",
-    info: "brand",
+    info: "info",
     neutral: "muted",
 };
 
@@ -144,7 +144,8 @@ export function areaTone(area: MapAreaValue): MapTone {
 }
 
 /** Resolves an area's pulse kind, or `undefined` for static.
- *  `danger` ⇒ red, `warning` ⇒ amber, `success` / `info` ⇒ teal; `neutral` is static. */
+ *  `danger`, `warning` and `success` each have their own beat, `info` has `success`'s, and `neutral` is static. The
+ *  colour is the tone's: a pulse moves its strength alone. */
 export function areaPulse(area: MapAreaValue): "danger" | "success" | "warning" | undefined {
     const statusTag = area.status.type === "some" ? area.status.value.type : undefined;
     const derived = statusTag === "danger" ? "danger"

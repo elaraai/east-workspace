@@ -83,6 +83,9 @@ const ROW_NAME_LINE = centredLine(35, 19);
  */
 const ASSIGN_WORDS = { textStyle: "mono.sm", lineHeight: "19px", paddingTop: "1px", paddingBottom: "0" } as const;
 
+/** The line of an issue's title in the inspector: a whole, even height, so the 6px dot of its tone centres on one. */
+const ISSUE_TITLE_LINE = "18px";
+
 /**
  * A mark's fill and ink — a day's in the month, a pattern card's: the shift's colour token and the ink its shade takes
  * (`--roster-fill`, `--roster-ink`), and for a shift with no colour the theme's neutral, its solid and the paper on it —
@@ -122,7 +125,7 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         "rowHead", "eyebrow", "title", "detail", "requirement", "coverageHead", "metric", "coverageBar", "coverageSegment", "coverageTick", "coverageLine", "coverageName", "coverageFigures", "skillLine", "skillCode",
         "cell", "cellHead", "chips", "assignment", "assignmentName", "badge", "flag", "activity", "fit", "grip", "chipAction", "source", "dropStrip", "landing", "openPosition", "proposal", "proposalMark", "proposalName", "proposalReason", "proposalAction",
         "weekCell", "weekValue", "weekFill", "weekFillValue", "issueDot", "delta", "peopleHead", "peopleCell", "agenda", "agendaGroup", "agendaHead", "card", "cardHead", "cardTitle", "cardTitleRow", "actions", ...schedulePaneSlots, "section", "status",
-        "legendSwatch", "toolbarRange", "rangeTitle", "toolbarText", "error", "empty", ...schedulePickerSlots, "summary", "stat", "statValue", "statLabel", "issue", "issueTitle", "issueDetail", "issueActions",
+        "legendSwatch", "toolbarRange", "rangeTitle", "toolbarText", "error", "empty", ...schedulePickerSlots, "summary", "stat", "statValue", "statLabel", "issue", "issueTone", "issueTitle", "issueDetail", "issueActions",
         "readLine", "heldSlot", "widestSlot", "unreadValue",
         "peopleRow", "peopleName", "nameLine", "personName", "agencyBadge", "hoursCell", "hoursText", "meter", "meterFill", "dayCell", "tile", "tileLabel", "tileMeta", "tileWarn", "tileMore",
         "assign", "assignMenuHead", "assignItem", "swatch", "monthRow", "monthHead", "monthGutter", "weekHead", "weekNumber", "weekRange", "dayTicks", "dayTick", "monthCell",
@@ -249,8 +252,11 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         // hollow ring, one not started a muted ring. The legend draws each beside its word.
         summary: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "16px", padding: "16px", borderBottomWidth: "1px", borderColor: "border.subtle" },
         stat: { display: "flex", flexDirection: "column", gap: "4px" }, statValue: { textStyle: "num-lg" }, statLabel: { textStyle: "caption.eyebrow" },
-        issue: { ...INSPECTOR_SECTION, gap: "6px", borderLeft: "2px solid", borderLeftColor: "fg.warning", "&[data-tone=danger]": { borderLeftColor: "fg.danger" }, "&[data-tone=info]": { borderLeftColor: "brand.solid" } },
-        issueTitle: { textStyle: "body.sm", fontWeight: "semibold", textAlign: "left" }, issueDetail: { textStyle: "mono.xs", color: "fg.muted" }, issueActions: { display: "flex", gap: "8px", flexWrap: "wrap" },
+        // An issue in the inspector: a dot says its tone, in a column of its own before its words, which share one edge.
+        issue: { ...INSPECTOR_SECTION, display: "grid", gridTemplateColumns: "6px minmax(0, 1fr)", gap: "6px 8px", "& > :not([data-roster-issue-tone])": { gridColumn: 2 } },
+        // Centred on its title's first line, whole pixels over it and under it.
+        issueTone: { width: "6px", height: "6px", marginTop: "6px", borderRadius: "full", background: "status.warn", "&[data-tone=danger]": { background: "status.neg" }, "&[data-tone=info]": { background: "status.info" } },
+        issueTitle: { textStyle: "body.sm", lineHeight: ISSUE_TITLE_LINE, fontWeight: "semibold", textAlign: "left" }, issueDetail: { textStyle: "mono.xs", color: "fg.muted" }, issueActions: { display: "flex", gap: "8px", flexWrap: "wrap" },
         // A week whose read failed says so once, in its first row in view (#1398, CL11): one line across that row's
         // cells — a person's seven days, or every column of a shifts row — its head kept, the rest blank.
         readLine: { gridColumn: "2 / -1", display: "flex", alignItems: "center", minWidth: 0, padding: "6px 12px", borderLeftWidth: "1px", borderColor: "border.subtle",

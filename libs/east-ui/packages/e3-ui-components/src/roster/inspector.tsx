@@ -83,8 +83,13 @@ function fixable(issue: Issue, props: Args): boolean {
         : issue.assignment.type === "some" ? props.week.assignments.get(issue.assignment.value)?.place.day : undefined;
     return day === undefined ? props.commands.available : props.commands.availableOn(day);
 }
+/** The dot before an issue's title that says its tone. Its words say the rest, so it is hidden from a screen reader. */
+function IssueTone({ tone, styles }: { tone: Issue["tone"]["type"]; styles: RosterStyles }) {
+    return <Box as="span" css={styles.issueTone} data-roster-issue-tone="" data-tone={tone} aria-hidden="true" />;
+}
 export function RosterIssues({ props, issues }: { props: Args; issues: readonly Issue[] }) {
     return <>{issues.map((issue, index) => { const goes = issueGoesTo(issue, props.view, props.start, props.week, props.opensWeek); return <Box key={index} css={props.styles.issue} data-tone={issue.tone.type} data-roster-issue={issue.kind.type}>
+        <IssueTone tone={issue.tone.type} styles={props.styles} />
         {/* A Month with no Week, and nothing of the issue's to select: its title alone, nothing to press. */}
         {props.view.period === "month" && !props.opensWeek && goes.select === undefined ? <Box css={props.styles.issueTitle}>{issue.title}</Box>
             : <chakra.button type="button" css={props.styles.issueTitle} onClick={() => {
@@ -390,6 +395,7 @@ export function useRosterInspector(args: Args): BuilderFrameDock | undefined {
 function Refusals({ props }: { props: Args }) {
     return <><Box css={props.styles.section}><Box css={props.styles.sectionHead}>Not saved yet · {props.refusals.length}</Box></Box>
         {props.refusals.map((refusal, index) => <Box key={index} css={props.styles.issue} data-tone="warning" data-roster-issue="refusal">
+            <IssueTone tone="warning" styles={props.styles} />
             <chakra.button type="button" css={props.styles.issueTitle} onClick={() => props.onRefusal(refusal)}>{refusal.title}</chakra.button>
             <Box css={props.styles.issueDetail}>{refusal.text}</Box>
         </Box>)}</>;

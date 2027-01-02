@@ -521,7 +521,7 @@ export const librarySlotRecipe = defineSlotRecipe({
             "&[data-tone=success]": { color: "fg.success" },
             "&[data-tone=warning]": { color: "fg.warning" },
             "&[data-tone=danger]": { color: "fg.danger" },
-            "&[data-tone=info]": { color: "brand.solid" },
+            "&[data-tone=info]": { color: "fg.info" },
             "&[data-tone=neutral]": { color: "fg.subtle" },
         },
         statusPill: {
@@ -538,7 +538,7 @@ export const librarySlotRecipe = defineSlotRecipe({
             "&[data-tone=success]": { background: "bg.success.subtle", color: "fg.success", ...itemGroundOf("bg.success.subtle") },
             "&[data-tone=warning]": { background: "bg.warning.subtle", color: "fg.warning", ...itemGroundOf("bg.warning.subtle") },
             "&[data-tone=danger]": { background: "bg.danger.subtle", color: "fg.danger", ...itemGroundOf("bg.danger.subtle") },
-            "&[data-tone=info]": { background: "bg.brand.subtle", color: "brand.fg" },
+            "&[data-tone=info]": { background: "bg.info.subtle", color: "fg.info", ...itemGroundOf("bg.info.subtle") },
             "&[data-tone=neutral]": { background: "bg.subtle", color: "fg.muted" },
         },
         meter: {

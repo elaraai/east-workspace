@@ -60,7 +60,8 @@ export const metricChipSlotRecipe = defineSlotRecipe({
             up:    { root: { color: "fg.success", background: "status.posSubtle" } },
             down:  { root: { color: "fg.danger", background: "status.negSubtle" } },
             flat:  { root: { color: "fg.muted" } },
-            brand: { root: { color: "brand.solid" } },
+            /* A note, in its own blue and never the brand's, which says selected and unsaved. */
+            info:  { root: { color: "fg.info" } },
         },
         // Density cascade — root sizing mirrors the chipRail `--cr-*` sets
         // (label tracks `--cr-lbl-fs`) so a metric chip lines up with tags

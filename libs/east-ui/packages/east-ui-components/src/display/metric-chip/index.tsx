@@ -28,7 +28,7 @@ const TONE_PALETTE: Record<string, { fg: string; outlineBg: string; outlineBorde
     positive: { fg: "fg.success", outlineBg: "success.subtle", outlineBorder: "status.pos",    solidBg: "status.pos",  solidFg: "white" },
     negative: { fg: "fg.danger",  outlineBg: "danger.subtle",  outlineBorder: "status.neg",    solidBg: "status.neg",  solidFg: "white" },
     neutral:  { fg: "fg.subtle",  outlineBg: "bg.panel",       outlineBorder: "border.strong", solidBg: "fg.muted",    solidFg: "white" },
-    info:     { fg: "brand.solid", outlineBg: "bg.panel",      outlineBorder: "border.strong", solidBg: "status.info", solidFg: "white" },
+    info:     { fg: "fg.info",    outlineBg: "bg.panel",      outlineBorder: "border.strong", solidBg: "status.info", solidFg: "white" },
 };
 
 /** The sizes around the default — `sm` is the recipe's own, the design system's 20px pill; each other is as tall as its line and padding make it. */
@@ -45,14 +45,14 @@ export interface EastChakraMetricChipProps {
 }
 
 /* Map the IR tone tag onto the metricChip slot recipe sentiment variant. */
-const TONE_TO_SENTIMENT: Record<string, "up" | "down" | "flat" | "brand"> = {
+const TONE_TO_SENTIMENT: Record<string, "up" | "down" | "flat" | "info"> = {
     positive: "up",
     negative: "down",
     neutral:  "flat",
-    info:     "brand",
+    info:     "info",
 };
 
-/** A chip's tone: a rising, a falling or a flat value, or the brand's. */
+/** A chip's tone: a rising, a falling or a flat value, or a note. */
 export type MetricChipTone = "positive" | "negative" | "neutral" | "info";
 
 /** Props of {@link MetricChipFrame}. */
