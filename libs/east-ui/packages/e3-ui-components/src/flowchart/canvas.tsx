@@ -1904,7 +1904,7 @@ export function FlowchartCanvasView({
                                         <Box css={styles.legendRow} data-legend-line="inPlace">
                                             {/* The ↻ badge in a mark's 28 × 16 box, as a read's mark is: its words start where every row's do. */}
                                             <Box as="span" css={styles.legendMark}>
-                                                <Box as="span" css={styles.nodeBadge}><FontAwesomeIcon icon={faRotateRight} style={{ fontSize: "8px" }} /> n</Box>
+                                                <Box as="span" css={styles.nodeBadge} data-legend-badge=""><FontAwesomeIcon icon={faRotateRight} style={{ fontSize: "8px" }} /> n</Box>
                                             </Box>
                                             <span>{words.m.legendLine({ line: "inPlace" })}</span>
                                         </Box>
