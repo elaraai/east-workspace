@@ -8,7 +8,7 @@
  * The shared check every builder runs (`../shared/color/color-by.test-utils.ts`)
  * over a batch's own row, its steps and the loose ones, read whole and a page
  * at a time; a batch's colour in the cell of its row that shows its field, and
- * beside its number where none does; a folded batch; a colouring both a batch
+ * beside its number where none does; a folded batch; a phone; a colouring both a batch
  * and its steps have under one name, and what pointing at one of its values
  * dims; and a draft's colours through a line added, moved, removed and not yet
  * whole, a line another session adds, and its other changes to a batch not
@@ -20,7 +20,9 @@ import { fireEvent, waitFor } from "@testing-library/react";
 import { layOut, pointAt, stubScrollIntoView } from "@elaraai/east-ui-components/testing";
 import { reloadPage } from "../e3-web-mount.test-utils.js";
 import { checkColorBy, colorControl, colorEntries, strengthOf, turnOn, type ColoredItem } from "../shared/color/color-by.test-utils.js";
+import { PHONE } from "../shared/toolbar-layout.test-utils.js";
 import { COLOR_BATCHES, colorBatchSheet, colorBatches, colorWork, type ColorBatchesOptions } from "./color.test-utils.js";
+import { frameScrolls, touchFrame } from "./frame.test-utils.js";
 import { act, settle, sheetHarness } from "./frame/harness.test-utils.js";
 import { setSheetRowRenderProbe } from "./Rows.js";
 
@@ -126,6 +128,29 @@ describe("a batch's own row", () => {
         await settle();
         expect([line(c, "Cut"), wears(band(c, "Benches"))]).toEqual([undefined, before]);
         expect(linesOf(gutterOf(band(c, "Benches"))).at(-1)).toBe("Status · Open");
+    });
+
+    test("on a phone, stands across the view as it is, its steps' colours going with the columns in view", async () => {
+        const restores = [touchFrame(PHONE, { builder: true }), frameScrolls()];
+        try {
+            const c = await open({ initialColor: "crew" });
+            // By its key: a colour shown before its name is said there too, out of sight.
+            const cut = line(c, "Cut")!.dataset.line!, row = () => c.querySelector<HTMLElement>(`[data-slot="row"][data-line="${cut}"]`)!;
+            const shows = () => [wears(band(c, "Benches")).swatch, wears(row()).swatch];
+            expect(shows()).toEqual(["crew", "crew"]);
+            await turnOn(c, "hours");
+            expect(shows()).toEqual([undefined, "step"]);
+            await act(async () => { fireEvent.click(c.querySelector<HTMLElement>('[data-slot="pagerNext"]')!); });
+            await settle();
+            expect([wears(row()).filled, shows()]).toEqual([["hours"], [undefined, undefined]]);
+            await turnOn(c, "first");
+            expect(shows()).toEqual([undefined, "crew"]);
+            await turnOn(c, "status");
+            // Nothing on the band shows its status: before its title, which stays.
+            expect(shows()).toEqual(["$title", undefined]);
+        } finally {
+            for (const restore of restores.reverse()) restore();
+        }
     });
 
     test("its colourings come first in the menu, one both have once", async () => {

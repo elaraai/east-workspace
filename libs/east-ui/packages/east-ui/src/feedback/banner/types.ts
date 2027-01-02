@@ -63,7 +63,7 @@ export function BannerVariant(v: BannerVariantLiteral): ExprType<BannerVariantTy
  * @property background - Background colour
  * @property borderColor - Border colour
  * @property iconColor - Colour of the leading paired icon
- * @property accentColor - Prominent left / top accent stripe
+ * @property accentColor - Not drawn: a Banner's `status` gives its edge and its wash
  */
 export const BannerStyleType = StructType({
     variant: OptionType(BannerVariantType),
@@ -93,6 +93,6 @@ export interface BannerStyle {
     borderColor?: SubtypeExprOrValue<StringType>;
     /** Colour of the leading paired icon */
     iconColor?: SubtypeExprOrValue<StringType>;
-    /** Prominent left / top accent stripe */
+    /** Not drawn: a Banner's `status` gives its edge and its wash, and `borderColor` and `background` change them. */
     accentColor?: SubtypeExprOrValue<StringType>;
 }

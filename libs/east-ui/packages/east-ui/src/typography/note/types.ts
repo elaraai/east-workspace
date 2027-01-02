@@ -22,9 +22,9 @@ import { PaddingType, MarginType } from "../../layout/style.js";
 /**
  * Semantic content preset for Note — it changes the meaning of the block.
  *
- * @property narrative - Dashed border-left accent, muted body — prose explainers
- * @property callout - Solid border-left accent in semantic-info palette — an important note
- * @property quote - Indented, italic — a direct quotation
+ * @property narrative - Muted words on no ground — prose explainers
+ * @property callout - A box with an edge all round — an important note
+ * @property quote - Muted words in a grey well — a direct quotation
  */
 export const NoteVariantType = VariantType({
     narrative: NullType,
@@ -98,7 +98,7 @@ export type NoteStyle = {
     background?: SubtypeExprOrValue<StringType>;
     /** Border colour */
     borderColor?: SubtypeExprOrValue<StringType>;
-    /** Accent-stripe colour (left / top edge) */
+    /** Accent colour: the block's edge, and a faint wash of it behind the words. A `borderColor` and a `background` win over it. */
     accentColor?: SubtypeExprOrValue<StringType>;
     /** Width */
     width?: SubtypeExprOrValue<StringType>;

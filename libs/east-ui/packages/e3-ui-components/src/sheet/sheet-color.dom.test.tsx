@@ -30,7 +30,7 @@ import { checkColorBy, colorControl, colorEntries, colorLegend, descriptionOf, t
 import { LOADED_REASON, LOCK_JOB_KEY, LOCK_JOB_TITLE, LockJob, lockFeed, lockJobs, refusedAt } from "../shared/lock.test-utils.js";
 import { PHONE, phone, shownOf } from "../shared/toolbar-layout.test-utils.js";
 import { COLOR_JOBS, ColorJob, JOB_COLOR, colorJobs, colorKeyedJobs, colorSheet, type ColorJobsOptions } from "./color.test-utils.js";
-import { touchFrame } from "./frame.test-utils.js";
+import { frameScrolls, touchFrame } from "./frame.test-utils.js";
 import { act, settle, sheetHarness, slot } from "./frame/harness.test-utils.js";
 import { setSheetRowRenderProbe } from "./Rows.js";
 
@@ -173,6 +173,81 @@ describe("where a row shows its colour", () => {
             restore();
         }
     });
+});
+
+describe("on a phone, whose columns page two at a time", () => {
+    /** A phone's frame, which scrolls as it is asked to, for as long as a test runs. */
+    async function onPhone(run: () => Promise<void>): Promise<void> {
+        const restores = [touchFrame(PHONE, { builder: true }), frameScrolls()];
+        try { await run(); } finally { for (const restore of restores.reverse()) restore(); }
+    }
+    const readout = (c: HTMLElement) => c.querySelector('[data-slot="pagerReadout"] b')!.textContent;
+    /** Steps the window a column. */
+    async function page(c: HTMLElement, to: "pagerNext" | "pagerPrevious"): Promise<void> {
+        await act(async () => { fireEvent.click(c.querySelector<HTMLElement>(`[data-slot="${to}"]`)!); });
+        await settle();
+    }
+
+    test("a row's colour is in its column while that is in view, else before the first words in view, which say it", () => onPhone(async () => {
+        const c = await open({ initialColor: "customer" });
+        const shows = () => { const { mark, filled, swatch } = wears(rowOf(c, "J-1")); return [readout(c), mark, filled, swatch]; };
+        const said = (key: string) => linesOf(cellOf(rowOf(c, "J-1"), key)).at(-1);
+        expect([shows(), said("customer")]).toEqual([["1–2", "value", [], "customer"], "Customer · Awl"]);
+        await page(c, "pagerNext");
+        expect([shows(), said("hours"), said("customer")]).toEqual([["2–3", "value", [], "hours"], "Customer · Awl", ""]);
+        expect(descriptionOf(cellOf(rowOf(c, "J-1"), "hours"))).toBe("Customer · Awl");
+        await page(c, "pagerNext");
+        expect([shows(), said("stage")]).toEqual([["3–4", "value", [], "stage"], "Customer · Awl"]);
+        // A number's step out of view is its square's; a colour no column shows goes with the window too.
+        await turnOn(c, "hours");
+        expect(shows()).toEqual(["3–4", "held", [], "stage"]);
+        expect(rowOf(c, "J-1")!.querySelector("[data-item-swatch]")!.hasAttribute("data-step")).toBe(true);
+        await turnOn(c, "zone");
+        expect([shows(), said("stage")]).toEqual([["3–4", "value", [], "stage"], "Zone · North"]);
+        await page(c, "pagerPrevious");
+        expect(shows()).toEqual(["2–3", "value", [], "hours"]);
+        await turnOn(c, "hours");
+        expect(shows()).toEqual(["2–3", "step", ["hours"], undefined]);
+        await turnOn(c, undefined);
+        expect(shows()).toEqual(["2–3", null, [], undefined]);
+    }));
+
+    test("a pinned column, always in view, holds it while its own is not", () => onPhone(async () => {
+        const c = await open({ initialColor: "hours", pin: "stage" });
+        const shows = () => { const { filled, swatch } = wears(rowOf(c, "J-1")); return [readout(c), filled, swatch]; };
+        expect([...rowOf(c, "J-1")!.querySelectorAll<HTMLElement>('[data-slot="cell"]')].map((cell) => cell.dataset.key)).toEqual(["stage", "customer", "hours", "code"]);
+        expect(shows()).toEqual(["1–2", ["hours"], undefined]);
+        await turnOn(c, "customer");
+        expect(shows()).toEqual(["1–2", [], "customer"]);
+        await page(c, "pagerNext");
+        expect(shows()).toEqual(["2–3", [], "stage"]);
+        await turnOn(c, "zone");
+        expect(shows()).toEqual(["2–3", [], "stage"]);
+    }));
+
+    test("beside its row numbers shown as a column, before the first words after them", () => onPhone(async () => {
+        const c = await open({ initialColor: "zone" });
+        await act(async () => { fireEvent.click(c.querySelector<HTMLElement>('[data-slot="pagerReadout"]')!); });
+        await act(async () => { fireEvent.click(await waitFor(() => { const item = document.querySelector<HTMLElement>('[data-slot="pagerRowNumber"]'); expect(item).not.toBeNull(); return item!; })); });
+        await settle();
+        expect([readout(c), wears(rowOf(c, "J-1")).swatch]).toEqual(["1–2", "customer"]);
+        await page(c, "pagerNext");
+        expect([readout(c), wears(rowOf(c, "J-1")).swatch]).toEqual(["2–3", "customer"]);
+        await page(c, "pagerNext");
+        expect([readout(c), wears(rowOf(c, "J-1")).swatch]).toEqual(["3–4", "hours"]);
+    }));
+
+    test("the window moving draws no row again while the colour stays where it was, nor with none on", () => onPhone(async () => {
+        const c = await open({ initialColor: "hours" });
+        let drawn = 0;
+        setSheetRowRenderProbe(() => { drawn += 1; });
+        const draws = async (to: "pagerNext" | "pagerPrevious") => { drawn = 0; await page(c, to); return drawn; };
+        expect([await draws("pagerNext"), await draws("pagerPrevious"), await draws("pagerNext")]).toEqual([0, 0, 0]);
+        // Hours leaves the window: each row once, its square before the stage.
+        expect(await draws("pagerNext")).toBeGreaterThan(0);
+        await turnOn(c, undefined);
+        expect([await draws("pagerPrevious"), await draws("pagerPrevious")]).toEqual([0, 0]);
+    }));
 });
 
 describe("what a row says of its colour", () => {

@@ -692,7 +692,7 @@ export const Card = {
          * @property borderColor - Explicit card border colour
          * @property headerBackground - Explicit header background override
          * @property footerBackground - Explicit footer background override
-         * @property accentColor - Left-edge accent stripe colour
+         * @property accentColor - Accent colour: the card's edge, and a faint wash of it on the header
          * @property bodyPadding - CSS padding shorthand for the body (default `"18px 20px"`)
          * @property flush - Removes body padding for full-bleed content (overrides `bodyPadding`)
          */

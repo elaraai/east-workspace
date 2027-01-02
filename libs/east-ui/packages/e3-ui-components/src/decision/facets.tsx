@@ -171,7 +171,7 @@ export const OptionsFacet = memo(function OptionsFacet({ decision, narrow }: Opt
             <Box display="flex" flexDirection="column" gap="10px">
                 <Text {...caption} color="fg">Options · {words.number(options.length)} evaluated</Text>
                 {options.map(o => (
-                    <Box key={o.rank} display="flex" flexDirection="column" gap="4px" pl="8px" {...(o.recommended ? { boxShadow: 'inset 2px 0 0 var(--chakra-colors-accent-brand)' } : {})}>
+                    <Box key={o.rank} display="flex" flexDirection="column" gap="4px" p="4px 8px" {...(o.recommended ? { bg: 'bg.brand.subtle' } : {})}>
                         <Text fontSize="12.5px"><Text as="span" fontFamily="mono" color="fg.subtle">{o.rank}</Text> <Text as="span" fontWeight={o.recommended ? 'semibold' : 'normal'}>{o.label}</Text></Text>
                         {meter(upLabel, o.value / maxUp, fmt(words, decision, o.value, signed), signed ? 'success' : 'neutral')}
                         {meter('If wrong', (o.downside ?? 0) / maxDown, o.downside !== undefined ? fmt(words, decision, o.downside, true) : '—', 'danger')}
@@ -183,7 +183,7 @@ export const OptionsFacet = memo(function OptionsFacet({ decision, narrow }: Opt
 
     return (
         <Box display="flex" flexDirection="column" gap="6px">
-            <Box display="grid" gridTemplateColumns="minmax(180px, 1.1fr) 1fr 1fr" alignItems="baseline" gap="8px">
+            <Box display="grid" gridTemplateColumns="minmax(180px, 1.1fr) 1fr 1fr" alignItems="baseline" gap="8px" px="6px">
                 <Text {...caption} color="fg">Options · {words.number(options.length)} evaluated</Text>
                 <Text {...caption} textAlign="center">If wrong</Text>
                 <Text {...caption} textAlign="right">{upLabel}</Text>
@@ -198,10 +198,10 @@ export const OptionsFacet = memo(function OptionsFacet({ decision, narrow }: Opt
                         gridTemplateColumns="minmax(180px, 1.1fr) 1fr 1fr"
                         alignItems="center"
                         gap="8px"
-                        py="4px"
-                        {...(o.recommended ? { bg: 'bg.brand.subtle', boxShadow: 'inset 2px 0 0 var(--chakra-colors-accent-brand)' } : {})}
+                        p="4px 6px"
+                        {...(o.recommended ? { bg: 'bg.brand.subtle' } : {})}
                     >
-                        <Box minW={0} pl={o.recommended ? '6px' : '0'} display="flex" alignItems="baseline" gap="6px">
+                        <Box minW={0} display="flex" alignItems="baseline" gap="6px">
                             <Text as="span" fontFamily="mono" fontSize="11px" color="fg.subtle" flexShrink={0}>{o.rank}</Text>
                             <Text as="span" fontSize="12.5px" fontWeight={o.recommended ? 'semibold' : 'normal'} flexShrink={0}>{o.label}</Text>
                             {metaLine(o, words) !== '' && (

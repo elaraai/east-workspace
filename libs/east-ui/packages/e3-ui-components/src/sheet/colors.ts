@@ -14,6 +14,12 @@
  * | drawn, its cells words | a value as its swatch before them; a number's step as the cell's fill |
  * | drawn, its cells numbers | as the cell's fill, a value's at 32% |
  * | drawn with colours or parts of its own, hidden, folded away, or none | as a swatch beside the row's number; on a grid with no numbers — a Record's, a phone's — before the row's first words |
+ * | drawn, and out of a phone's view | as a swatch before the first words in view, until it is paged back into view |
+ *
+ * A phone shows its columns a few at a time ({@link SheetColorWindow}): a row's
+ * first words are those of its pinned column, else of the first column in view
+ * that holds data. A group's own row stands across the view whichever columns
+ * it shows, so it is the same as on any other grid with no numbers.
  *
  * A group's own row is the same over its own cells: the one that shows the
  * field, else beside the group's number. A cell a state fills — its row picked
@@ -30,7 +36,7 @@ import type { ItemLook } from "../shared/color/look.js";
 import type { ColoringValue } from "../shared/color/join.js";
 import { calculatedKindOf, isCalculatedNumeric } from "./calculated.js";
 import type { SheetColumnIndex, SheetColumnMeta, SheetKind } from "./model.js";
-import { tagColumnOf } from "./RowSource.js";
+import { holdsData } from "./RowSource.js";
 import type { SheetGroupValue } from "./values.js";
 
 const stringEqual = equalFor(StringType);
@@ -52,6 +58,12 @@ export interface SheetColorPlace {
     /** Whether the cell holds a number, which a value fills in place of a swatch. */
     readonly number: boolean;
 }
+
+/**
+ * The columns a phone's frame shows, by their places among those drawn, in
+ * order: its pinned one, where it has one, and those its window rests on.
+ */
+export type SheetColorWindow = readonly number[];
 
 /** Beside the row's number. */
 const BY_NUMBER: SheetColorPlace = { c: undefined, own: false, number: false };
@@ -83,9 +95,11 @@ function holdsNumber(meta: SheetColumnMeta): boolean {
     return meta.kind === "quantity" || meta.kind === "integer" || (meta.kind === "calculated" && isCalculatedNumeric(calculatedKindOf(meta)));
 }
 
-/** Where a colour shows that no cell of its own takes: beside the number, or on a grid with none, before the first words. */
-function standsAlone(columns: SheetColumnIndex, numbered: boolean): SheetColorPlace {
-    return numbered ? BY_NUMBER : { c: Math.max(0, tagColumnOf(columns)), own: false, number: false };
+/** Where a colour shows that no cell of its own takes: beside the number, or on a grid with none, before the first words in view. */
+function standsAlone(columns: SheetColumnIndex, numbered: boolean, view: SheetColorWindow | undefined): SheetColorPlace {
+    if (numbered) return BY_NUMBER;
+    const seen = view ?? columns.list.map((_meta, c) => c);
+    return { c: seen.find((c) => holdsData(columns.list[c]!)) ?? seen[0] ?? 0, own: false, number: false };
 }
 
 /**
@@ -94,13 +108,25 @@ function standsAlone(columns: SheetColumnIndex, numbered: boolean): SheetColorPl
  * @param coloring - The colouring, as its rows list it
  * @param columns - The columns the grid draws
  * @param numbered - Whether the grid draws its rows' numbers
+ * @param view - The columns a phone's frame shows; `undefined` for a grid that shows them all, or scrolls them under numbers that stay
  * @returns The place
  */
-export function rowColorPlace(coloring: ColoringValue, columns: SheetColumnIndex, numbered: boolean): SheetColorPlace {
+export function rowColorPlace(coloring: ColoringValue, columns: SheetColumnIndex, numbered: boolean, view?: SheetColorWindow): SheetColorPlace {
     const key = getSomeorUndefined(coloring.column);
     const c = key === undefined ? -1 : columns.list.findIndex((meta) => meta.fold === undefined && stringEqual(meta.key, key));
     const meta = columns.list[c];
-    return meta !== undefined && TAKES_COLOR.has(meta.kind) ? { c, own: true, number: holdsNumber(meta) } : standsAlone(columns, numbered);
+    return meta !== undefined && TAKES_COLOR.has(meta.kind) && view?.includes(c) !== false ? { c, own: true, number: holdsNumber(meta) } : standsAlone(columns, numbered, view);
+}
+
+/**
+ * Whether two places are one: a phone's window that moves with a row's colour still where it was draws no row again.
+ *
+ * @param a - One
+ * @param b - The other
+ * @returns Whether they are
+ */
+export function sameColorPlace(a: SheetColorPlace | undefined, b: SheetColorPlace | undefined): boolean {
+    return a?.c === b?.c && a?.own === b?.own && a?.number === b?.number;
 }
 
 /**

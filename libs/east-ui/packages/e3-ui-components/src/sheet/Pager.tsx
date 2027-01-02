@@ -20,7 +20,7 @@
  * @packageDocumentation
  */
 
-import { memo, useEffect, useState } from "react";
+import { memo, useLayoutEffect, useState } from "react";
 import { Box, chakra, Menu as ChakraMenu } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown, faCaretUp, faCheck, faChevronLeft, faChevronRight } from "@fortawesome/free-solid-svg-icons";
@@ -80,7 +80,8 @@ export function pageWindow(frame: HTMLElement, slotPx: number, last: number, to:
 
 /**
  * Reads where the window rests (SH1): its first column, off the frame as it scrolls — what the pager's readout says,
- * and a host's header cuts its group labels to (#1536).
+ * and a host's header cuts its group labels to (#1536). One that begins to be read, or whose columns change, is read
+ * before it is painted.
  *
  * @param frame - The element the rows scroll in, sideways too; `null` reads nothing
  * @param slotPx - A column's slot, px
@@ -89,7 +90,7 @@ export function pageWindow(frame: HTMLElement, slotPx: number, last: number, to:
  */
 export function useWindowFirst(frame: HTMLElement | null, slotPx: number, last: number): [number, (first: number) => void] {
     const [first, setFirst] = useState(0);
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (frame === null || slotPx <= 0) return undefined;
         const read = () => setFirst(Math.min(last, Math.max(0, Math.round(frame.scrollLeft / slotPx))));
         read();

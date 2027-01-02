@@ -118,11 +118,7 @@ const EastChakraDecisionJournal = memo(function EastChakraDecisionJournal({ valu
                         {knowledge !== null && (
                             <Text
                                 fontSize="12.5px"
-                                fontStyle="italic"
                                 color="fg.muted"
-                                borderLeftWidth="2px"
-                                borderColor="border.strong"
-                                paddingLeft="10px"
                             >
                                 &ldquo;{knowledge}&rdquo;
                             </Text>

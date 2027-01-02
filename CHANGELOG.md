@@ -357,6 +357,37 @@ requests; this file is the record of behaviour. Changes land under
   before that Save was read back showed those rows as they were before, and its
   next Save wrote that.
 
+### Colour by (breaking: a page's package is exported again)
+
+- **Every builder can colour its items** by a field, a function of the row or
+  conditions (#2172): the Calendar, Plan, Roster, Allocation, Sheet, Record,
+  Schematic and Flowchart. An app lists the ways by name, as `color`, with
+  `Color.category`, `Color.range` and `Color.when`, and a person picks one in the
+  toolbar. A legend stands over the footer. `initialColor` says which a page opens
+  with, and `colorReadOnly` keeps the colours the app's own. What a person picks or
+  recolours is kept where the slice's `persist` keeps its filters, else until the
+  page reloads.
+- **A field's values, or its lowest and highest, need no list**: they are the
+  record's, and a record read a page at a time gives them from the index that
+  starts with the field. Six values take a colour in turn beside those given one of
+  their own, and any more are Others.
+- **On a phone** a Sheet and a Record show their columns a few at a time. While
+  the coloured column is out of view, a square of each row's colour stands before
+  the first words that are in view.
+- **A status of tone `info` is blue** on every builder, as in the design system.
+  The Sheet and a few others drew it teal.
+- **No part draws a coloured stripe down its left side.** A Note's and a Card's
+  `accentColor` is a thin edge all round and a faint wash, and a recommended
+  option's row is tinted. With no accent a Note looks different too: a `narrative`
+  is muted words on no ground, a `callout` a box with an edge all round, and a
+  `quote` a grey well, as a Markdown text's quotes now are. `strong` steps a Note's
+  words up, where it thickened the stripe.
+- *Wire:* each builder's payload and its kinds carry their colourings, and the
+  handle of a record's slice has two functions more
+  (`docs/conventions/WIRE_MIGRATION.md`).
+
+  *Migration:* export a package with such a page, or with any record slice, again.
+
 ### east-py
 
 - **What the bridge remembers by its address it holds until the value is made.**

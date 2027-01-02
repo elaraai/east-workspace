@@ -35,18 +35,23 @@
  * Each row is handed one object for as long as its colour holds, so a colour
  * that moves draws again the rows it is of, and no other.
  *
+ * **On a phone**, whose frame shows its columns a few at a time, the rows'
+ * colour goes with the window: in its own column while that is in view, else
+ * before the first words that are (`colors.ts`).
+ *
  * @packageDocumentation
  */
 
 import { useMemo, useState, type CSSProperties } from "react";
 import { decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Sheet, type SheetReadFromType } from "@elaraai/e3-ui/internal";
-import { getSomeorUndefined } from "@elaraai/east-ui-components";
+import { getSomeorUndefined, useDataStable } from "@elaraai/east-ui-components";
 import { baselineOf } from "@elaraai/east-ui-components/internal";
 import type { ItemColors, ItemLook } from "../shared/color/look.js";
 import { useColorBy, type ColorBy } from "../shared/color/use-color-by.js";
-import { COLOR_SWATCH_PX, groupColorPlace, rowColorPlace, type SheetColorPlace, type SheetRowColor } from "./colors.js";
+import { COLOR_SWATCH_PX, groupColorPlace, rowColorPlace, sameColorPlace, type SheetColorPlace, type SheetColorWindow, type SheetRowColor } from "./colors.js";
 import { storedRow, type DrawnRow, type DrawnRows } from "./drawn-drafts.js";
+import { useWindowFirst } from "./Pager.js";
 import { NULL_CELL, type LineGroup, type SheetColumnIndex, type SheetGroupIndex } from "./model.js";
 import type { SheetHost } from "./parts.js";
 import type { EntryVersion } from "./transactions.js";
@@ -82,6 +87,39 @@ export interface SheetColorBy {
     readonly gutterPx: number;
 }
 
+/** A phone's columns, as its frame pages them (`use-decode.ts`). */
+export interface SheetPhoneColumns {
+    /** The element the rows scroll in, sideways too; `null` until it is laid out. */
+    readonly frame: HTMLElement | null;
+    /** A paged column's slot, px. */
+    readonly slotPx: number;
+    /** How many columns it pages, the Row column among them while it shows. */
+    readonly paged: number;
+    /** How many of them it shows at once. */
+    readonly inView: number;
+    /** Whether the first column drawn is pinned, in view wherever the window rests. */
+    readonly pinned: boolean;
+    /** Whether the Row column, which is no column drawn, leads the paged ones. */
+    readonly rowNumbers: boolean;
+}
+
+/**
+ * Follows the columns a phone's frame shows.
+ *
+ * @param phone - Its columns as it pages them; `undefined` follows nothing
+ * @returns Their places among the columns drawn; `undefined` on any other frame, and on one not laid out yet
+ */
+function useColumnsInView(phone: SheetPhoneColumns | undefined): SheetColorWindow | undefined {
+    const { frame = null, slotPx = 0, paged = 0, inView = 0, pinned = false, rowNumbers = false } = phone ?? {};
+    const [first] = useWindowFirst(frame, slotPx, Math.max(0, paged - inView));
+    return useMemo(() => {
+        if (frame === null || slotPx <= 0) return undefined;
+        const lead = pinned ? 1 : 0, skipped = rowNumbers ? 1 : 0;
+        const shown = Array.from({ length: inView }, (_slot, i) => first + i - skipped).filter((i) => i >= 0 && i < paged - skipped).map((i) => i + lead);
+        return pinned ? [0, ...shown] : shown;
+    }, [frame, slotPx, paged, inView, pinned, rowNumbers, first]);
+}
+
 /**
  * Colour by over a sheet's kinds of row.
  *
@@ -91,9 +129,11 @@ export interface SheetColorBy {
  * @param columns - The columns the grid draws
  * @param group - The groups' band, on a grouped sheet
  * @param numbered - Whether the grid draws its rows' numbers
+ * @param phone - A phone's columns, as its frame pages them; `undefined` on any other frame
  * @returns The layer, and where each kind of row shows what is on
  */
-export function useSheetColorBy(value: SheetRootValue, host: SheetHost, storageKey: string, columns: SheetColumnIndex, group: SheetGroupIndex | undefined, numbered: boolean): SheetColorBy {
+export function useSheetColorBy(value: SheetRootValue, host: SheetHost, storageKey: string, columns: SheetColumnIndex, group: SheetGroupIndex | undefined, numbered: boolean,
+    phone: SheetPhoneColumns | undefined): SheetColorBy {
     const declared = useMemo(() => getSomeorUndefined(value.group), [value.group]);
     const chrome = useMemo(() => getSomeorUndefined(value.slice), [value.slice]);
     // A grouped sheet's groups are the record's own entries; its lines stand in no source of the slice.
@@ -102,15 +142,20 @@ export function useSheetColorBy(value: SheetRootValue, host: SheetHost, storageK
     const by = useColorBy({ kinds, initialColor: host.initialColor ?? none, readOnly: host.colorReadOnly === true, chrome, storageKey });
     // Where each kind shows it goes with the rows' colours, never ahead of them.
     const on = by.colored ? by.on : undefined;
+    const ofGroups = on?.at.get(GROUPS), ofRows = on?.at.get(ROWS);
+    // The rows' goes with a phone's window, followed while a colouring of them is on: the same place for as long as it is
+    // one, whichever columns beside it come into view.
+    const view = useColumnsInView(ofRows === undefined ? undefined : phone);
+    const rowsPlace = useDataStable(useMemo(() => (ofRows === undefined ? undefined : rowColorPlace(value.colorings[ofRows]!, columns, numbered, view)),
+        [ofRows, value.colorings, columns, numbered, view]), sameColorPlace);
     // Apart from the layer itself, which its menu opening and closing makes again: the rows are drawn by these.
     const shows = useMemo((): Omit<SheetColorBy, "by"> => {
-        const ofGroups = on?.at.get(GROUPS), ofRows = on?.at.get(ROWS);
         const groups = ofGroups === undefined || declared === undefined || group === undefined ? undefined
             : { key: GROUPS, place: groupColorPlace(declared.colorings[ofGroups]!, declared, group.cells, columns, numbered) };
-        const rows = ofRows === undefined ? undefined : { key: ROWS, place: rowColorPlace(value.colorings[ofRows]!, columns, numbered) };
+        const rows = rowsPlace === undefined ? undefined : { key: ROWS, place: rowsPlace };
         const beside = [groups, rows].some((kind) => kind !== undefined && kind.place.c === undefined);
         return { groups, rows, gutterPx: beside ? COLOR_SWATCH_PX : 0 };
-    }, [on, declared, group, columns, numbered, value.colorings]);
+    }, [ofGroups, declared, group, columns, numbered, rowsPlace]);
     return useMemo((): SheetColorBy => ({ by, ...shows }), [by, shows]);
 }
 

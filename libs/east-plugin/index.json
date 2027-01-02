@@ -41114,7 +41114,7 @@
       "package": "east-ui",
       "file": "east-ui/packages/east-ui/test/typography/note.examples.tsx",
       "suite": "",
-      "test": "Narrative prose block (dashed border accent + muted body)",
+      "test": "Narrative prose block: muted words on no ground",
       "keywords": [
         "Note",
         "Root",
@@ -41129,7 +41129,7 @@
       "languages": [
         "tsx"
       ],
-      "source": "// Narrative prose block (dashed border accent + muted body)\n// inputs: []\nEast.function([], UIComponentType, (_$) => {\n        return <Note variant=\"narrative\">A slow process rate combined with setpoint drift since 02:00 is delaying Stage 1 by ~6 hours.</Note>;\n    })"
+      "source": "// Narrative prose block: muted words on no ground\n// inputs: []\nEast.function([], UIComponentType, (_$) => {\n        return <Note variant=\"narrative\">A slow process rate combined with setpoint drift since 02:00 is delaying Stage 1 by ~6 hours.</Note>;\n    })"
     },
     {
       "id": "east-ui:note.examples.tsx:noteVariants",
@@ -41162,7 +41162,7 @@
       "languages": [
         "tsx"
       ],
-      "source": "// Note configurator — a variant axis (narrative / callout / quote) over one shared rich body\n// inputs: []\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const variants = $.const([\n                variant(\"narrative\", null), variant(\"callout\", null), variant(\"quote\", null),\n            ], ArrayType(Note.Types.Variant));\n\n            const variantBind = $.let(State.bind([StringType], \"note_variant\", \"narrative\"));\n\n            const vKey = $.let(variantBind.read());\n\n            const onVariant = $.const(East.function([StringType], NullType, ($, next) => { $(variantBind.write(next)); }));\n\n            // ONE note — the variant feeds as an expression over a shared\n            // rich body; the chrome (callout tint, quote rule, narrative\n            // face) is the whole demo.\n            const vSel = $.let(variants.filter((_$, v) => v.getTag().equal(vKey)).get(0n));\n            const preview = $.const(\n                <Note variant={vSel}>\n                    <VStack gap=\"1\" align=\"flex-start\">\n                        <Text fontWeight=\"semibold\">Service level slipped from 92% to 85% this week.</Text>\n                        <Text color=\"fg.muted\">Root cause: Stage 2 blender #3 downtime 07:00–11:30 on Wednesday.</Text>\n                    </VStack>\n                </Note>,\n            );\n\n            return (\n                <Configurator\n                    controls={[\n                        Configurator.Control(\"Variant\", vKey,\n                            <SegmentGroup value={vKey} onChange={onVariant} size=\"sm\"\n                                items={variants.map((_$, v) => SegmentGroup.Item(v.getTag(), <Text>{v.getTag().upperCase()}</Text>))} />),\n                    ]}\n                    preview={preview}\n                    spec={[\n                        Configurator.Spec(\"Variant\", vKey),\n                    ]}\n                />\n            );\n        }}</Reactive>\n    ))"
+      "source": "// Note configurator — a variant axis (narrative / callout / quote) over one shared rich body\n// inputs: []\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const variants = $.const([\n                variant(\"narrative\", null), variant(\"callout\", null), variant(\"quote\", null),\n            ], ArrayType(Note.Types.Variant));\n\n            const variantBind = $.let(State.bind([StringType], \"note_variant\", \"narrative\"));\n\n            const vKey = $.let(variantBind.read());\n\n            const onVariant = $.const(East.function([StringType], NullType, ($, next) => { $(variantBind.write(next)); }));\n\n            // ONE note — the variant feeds as an expression over a shared\n            // rich body; the chrome (a callout's box, a quote's well, a\n            // narrative's muted words) is the whole demo.\n            const vSel = $.let(variants.filter((_$, v) => v.getTag().equal(vKey)).get(0n));\n            const preview = $.const(\n                <Note variant={vSel}>\n                    <VStack gap=\"1\" align=\"flex-start\">\n                        <Text fontWeight=\"semibold\">Service level slipped from 92% to 85% this week.</Text>\n                        <Text color=\"fg.muted\">Root cause: Stage 2 blender #3 downtime 07:00–11:30 on Wednesday.</Text>\n                    </VStack>\n                </Note>,\n            );\n\n            return (\n                <Configurator\n                    controls={[\n                        Configurator.Control(\"Variant\", vKey,\n                            <SegmentGroup value={vKey} onChange={onVariant} size=\"sm\"\n                                items={variants.map((_$, v) => SegmentGroup.Item(v.getTag(), <Text>{v.getTag().upperCase()}</Text>))} />),\n                    ]}\n                    preview={preview}\n                    spec={[\n                        Configurator.Spec(\"Variant\", vKey),\n                    ]}\n                />\n            );\n        }}</Reactive>\n    ))"
     },
     {
       "id": "east-ui:numeric.examples.tsx:numericKpi",
