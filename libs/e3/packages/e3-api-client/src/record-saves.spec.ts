@@ -25,6 +25,9 @@
  *   it, until the person presses having been told. What the word says now is what was told last.
  * - The word counts every end that a caller is told: also of a Save that had ended before it was asked for, and of one of a
  *   page before that the line doesn't know.
+ * - A button's press that is not in is said until a button is pressed, whatever a table's editing session saves meanwhile:
+ *   the word never says that all is in. A session's next Save takes the place of its own before, and of nothing else. What a
+ *   page has said ends with it, and the next one says what had no outcome as it was left.
  * - The word is read by whoever made one of them. So where it says that one is not in, and some of the others are in, or
  *   may be, it says that too: nobody reads that their Save isn't in which is.
  * - Once requests get through, every Save has an outcome.
@@ -81,7 +84,9 @@ async function pass(ms: number): Promise<void> {
 type Outcome = MutationsResult['saves'][number];
 type Request = Pick<MutationsRequest, 'asks' | 'close' | 'from' | 'saves'>;
 interface Remembered { first: number; last: number; count: number; missing: Set<number> }
-/** A record by the rule of `record-pages.ts`. It takes a mutation `add n`, and refuses `refuse n`. */
+/** What a Save does: what it carries, or, where it carries nothing, its mutation. */
+const whatOf = ({ mutation, args: [what] }: Request['saves'][number]): string => (what === undefined ? mutation : new TextDecoder().decode(what));
+/** A record by the rule of `record-pages.ts`. It takes what says `add n`, and refuses `refuse n`. */
 class PlayedRecord {
   readonly rows: string[] = [];
   private readonly pages = new Map<string, Remembered>();
@@ -132,13 +137,13 @@ class PlayedRecord {
     const answer = (error: MutationsResult['error']): MutationsResult => ({ heard: this.heard, requestBytes: 1_000_000n, asks, saves, error });
     if (request.from.type === 'some') {
       const { page, since, first } = request.from.value;
-      for (const [i, { mutation }] of request.saves.entries()) {
+      for (const [i, what] of request.saves.map(whatOf).entries()) {
         const n = Number(first) + i, was = this.judge(page, Number(since.count), n);
         if (was !== 'new') { saves.push(said[was]); continue; }
         if (how === 'raced') break;
-        const takes = mutation.startsWith('add');
+        const takes = what.startsWith('add');
         this.settle(page, Number(first), n, takes);
-        if (takes) this.rows.push(mutation);
+        if (takes) this.rows.push(what);
         if (how === 'fails' && (i === 1 || request.saves.length === 1)) return answer(some(variant('internal', { message: 'the store is down' })));
         saves.push(takes ? said.in : variant('conflict', { attempts: 1n, detail: some('the list has changed') }));
       }
@@ -175,12 +180,12 @@ class Tab {
   readonly out: Going[] = [];
   /** How often it sent a request, and with how many Saves. */
   readonly sent: number[] = [];
-  /** Saves that may not go yet, by their mutation. */
+  /** What was in some request. */
+  readonly carried = new Set<string>();
+  /** Saves that may not go yet, by what they do. */
   readonly unchecked = new Set<string>();
   /** What its pages did that they should not have. */
   readonly wrong: string[] = [];
-  /** Hears each word of its pages, as it is said. */
-  hears: (page: Page) => void = () => undefined;
   private kept: Uint8Array | undefined;
   constructor() { this.load(); }
   get line(): RecordLine { return this.page.line; }
@@ -189,13 +194,7 @@ class Tab {
     let page: Page | undefined;
     const may = (what: string): void => { if (page?.isLeft === true) this.wrong.push(`a page that was left ${what}`); };
     const line = recordLine({
-      late: LATE, wait: WAIT,
-      changed: (word) => {
-        may('speaks');
-        if (page === undefined) return;
-        page.word = word;
-        this.hears(page);
-      },
+      late: LATE, wait: WAIT, changed: (word) => { may('speaks'); if (page !== undefined) page.word = word; },
       kept: {
         read: () => this.kept,
         write: (bytes) => { may('keeps'); this.kept = bytes; },
@@ -203,7 +202,10 @@ class Tab {
       },
       send: (request, leaving) => new Promise((answer, fail) => {
         may('sends');
-        for (const { mutation } of request.saves) if (!leaving && this.unchecked.has(mutation)) this.wrong.push(`${mutation} goes unchecked`);
+        for (const what of request.saves.map(whatOf)) {
+          if (!leaving && this.unchecked.has(what)) this.wrong.push(`${what} goes unchecked`);
+          this.carried.add(what);
+        }
         this.sent.push(request.saves.length);
         this.out.push({ page: () => page!, request, leaving, answer, fail });
       }),
@@ -285,19 +287,30 @@ const MOVES = [
 type Move = typeof MOVES[number];
 /** What a page knows of a Save: since when, and what it was told of it. */
 interface Known { readonly at: number; end?: SaveEnd }
+/**
+ * A Save that somebody makes: with a button, which hears of it by the page's word alone, or in a table, whose editing session
+ * makes it under an id, and asks for it again in the page that is loaded next.
+ */
+interface Press { readonly what: string; readonly isTable: boolean; readonly mutation: string; readonly known: Map<Page, Known> }
 
 /** One life of a tab: its presses, and what is held of each. */
 class Life {
   readonly tab = new Tab();
-  private readonly presses: { readonly mutation: string; readonly known: Map<Page, Known> }[] = [];
-  /** What each page should tell the person of: the first that is not in since they were last told. */
-  private readonly notIn = new Map<Page, string | null>();
+  private readonly presses: Press[] = [];
+  /** Those that the word is to say, where they are not in: until a button is pressed, and a table's until it saves again. */
+  private readonly standing = new Set<number>();
+  /** Those of them that may have ended in the page before, where nobody asked for them: what was said there isn't again. */
+  private readonly unsure = new Set<number>();
+  /** Those that this page told their makers are not in, in that order. */
+  private ended: number[] = [];
   /** The presses made, or handed in again, since the person was last told of all: the word is read for these, whoever made them. */
   private readonly since = new Set<number>();
   /** The next page opens its editing session late: nothing in it asks for what was handed in before, until it does. */
   private opensLate = false;
-  /** What was handed in before, and waits for an editing session that isn't open yet. */
-  private unopened: number[] = [];
+  /** What a page before made that nobody in this one has asked for: a button's, or a table's whose session isn't open yet. */
+  private unasked: number[] = [];
+  /** There was some as this page was loaded: in which order those ended it alone knows. */
+  private hadUnasked = false;
   /** e3 refused to say of some, or the tab forgot them: they are "not known", and nothing holds back those after them. */
   private untold = false;
   /** The record was closed to its person for a while: what may be in is "not known" too, and holds back those after it. */
@@ -311,14 +324,9 @@ class Life {
   /**
    * @param most - How many presses are made at most
    * @param described - Whether the page has the record's description before the first press
+   * @param isTable - Whether a press, by its number, is a table's
    */
-  constructor(private readonly most: number, private described: boolean) {
-    // What nobody has asked for yet ends too, and the word says so as it does
-    this.tab.hears = (page) => {
-      const said = page.word.notIn?.mutation;
-      if (said !== undefined && (this.notIn.get(page) ?? null) === null && this.unopened.some((k) => this.presses[k]!.mutation === said)) this.notIn.set(page, said);
-    };
-  }
+  constructor(private readonly most: number, private described: boolean, private readonly isTable: (k: number) => boolean) {}
 
   can(): Move[] {
     const last = this.tab.out.at(-1), saves = (last?.request.saves.length ?? 0) > 0;
@@ -332,45 +340,64 @@ class Life {
       'the clock is set an hour on': ahead === 0 && this.loads < 2, 'the clock is set back': ahead > 0,
       'loaded again': this.loads < 2, 'loaded again, and the tab has kept nothing': this.loads < 2,
       'an old one arrives': this.old.length > 0, 'back to the page before': back, 'back to the page before, which was answered meanwhile': back,
-      'the next page opens its editing session late': !this.opensLate && this.loads < 2, 'its editing session opens': this.unopened.length > 0,
+      'the next page opens its editing session late': !this.opensLate && this.loads < 2, 'its editing session opens': this.unasked.some(this.isTable),
     };
     return MOVES.filter((move) => may[move] ?? last !== undefined);
   }
   /** The page hands a Save to its line, and is told of it. */
   private async tell(k: number, before: boolean): Promise<void> {
-    const { mutation, known } = this.presses[k]!, { page } = this.tab, mine: Known = { at: now };
-    // As the page's runtime does: a press after the word was shown with nothing under way is one of a person who was told. Of
-    // what a session hands in again, nobody pressed anything
-    if (!before && !page.line.word.pending) { page.line.told(); this.notIn.set(page, null); this.since.clear(); }
-    this.since.add(k);
+    const { what, isTable, mutation, known } = this.presses[k]!, { page } = this.tab, mine: Known = { at: now };
+    // As the page's runtime does: a button that is pressed after the word was shown with nothing under way is pressed by a
+    // person who was told, and a table's Save takes the place of its own. Of what a session hands in again, nobody pressed
+    // anything
+    if (!before && !page.line.word.pending) {
+      page.line.told(isTable ? mutation : undefined);
+      for (const other of this.standing) if (!isTable || this.isOwn(other, mutation)) this.standing.delete(other);
+      if (page.line.word.notIn === null) this.since.clear();
+    }
+    this.since.add(k); this.standing.add(k); this.unsure.delete(k);
     known.set(page, mine);
     const check = before || this.described ? undefined : new Promise<NotInEnd | null>((ok) => {
-      this.tab.unchecked.add(mutation);
-      this.checks.push((end) => { this.tab.unchecked.delete(mutation); ok(end); });
+      this.tab.unchecked.add(what);
+      this.checks.push((end) => { this.tab.unchecked.delete(what); ok(end); });
     });
-    void page.line.save({ mutation, args: [], ...(check !== undefined && { check }) }, { id: `${k}`, before: before ? notKnown : undefined }).then((end) => {
-      if (mine.end !== undefined) this.tab.wrong.push(`${mutation} is told twice`);
-      if (page.isLeft) this.tab.wrong.push(`${mutation} is told in a page that was left`);
+    const save = { mutation, args: [new TextEncoder().encode(what)], ...(check !== undefined && { check }) };
+    void page.line.save(save, isTable ? { id: `${k}`, before: before ? notKnown : undefined } : undefined).then((end) => {
+      if (mine.end !== undefined) this.tab.wrong.push(`${what} is told twice`);
+      if (page.isLeft) this.tab.wrong.push(`${what} is told in a page that was left`);
       mine.end = end;
       if (end.type === 'not_saved' && end.value.type === 'no_connection' && now - mine.at < WAIT) {
-        const waits = this.presses.slice(0, k).find((earlier) => earlier.known.has(page) && earlier.known.get(page)!.end === undefined);
-        if (waits !== undefined) this.tab.wrong.push(`${mutation} is failed by the silence about ${waits.mutation}`);
+        const waits = this.presses.slice(0, k).find(this.openIn(page));
+        if (waits !== undefined) this.tab.wrong.push(`${what} is failed by the silence about ${waits.what}`);
       }
-      if (end.type !== 'committed' && (this.notIn.get(page) ?? null) === null) this.notIn.set(page, mutation);
+      if (end.type !== 'committed') this.ended.push(k);
     });
     await settled();
   }
+  /**
+   * Whether a table's next Save of a mutation takes the place of a press. Of one that a page was left with before it was sent
+   * the tab keeps the mutation alone, so there it takes a button's too that is of the table's mutation.
+   */
+  private isOwn(k: number, of: string): boolean {
+    const { what, isTable, mutation } = this.presses[k]!;
+    return mutation === of && (isTable || (this.unasked.includes(k) && !this.tab.carried.has(what)));
+  }
   /** The editing session of the page opens, and asks for what it had handed in, by its id. */
   private async open(): Promise<void> {
-    for (const k of this.unopened.splice(0)) await this.tell(k, true);
+    const handedIn = this.unasked.filter(this.isTable);
+    this.unasked = this.unasked.filter((k) => !this.isTable(k));
+    for (const k of handedIn) await this.tell(k, true);
   }
   async make(move: Move): Promise<void> {
     const { tab } = this;
     switch (move) {
-      case 'press add': case 'press refuse':
-        this.presses.push({ mutation: `${move.slice(6)} ${this.presses.length}`, known: new Map() });
-        await this.tell(this.presses.length - 1, false);
+      case 'press add': case 'press refuse': {
+        const k = this.presses.length, isTable = this.isTable(k);
+        // Some buttons make the table's own mutation
+        this.presses.push({ what: `${move.slice(6)} ${k}`, isTable, mutation: isTable || k % 3 === 2 ? 'patch' : 'press', known: new Map() });
+        await this.tell(k, false);
         break;
+      }
       case 'the next page opens its editing session late': this.opensLate = true; break;
       case 'its editing session opens': await this.open(); break;
       case 'the record is described': this.described = true; await this.check(null); break;
@@ -404,7 +431,7 @@ class Life {
         break;
       }
       case 'loaded again': case 'loaded again, and the tab has kept nothing': {
-        const forgets = move !== 'loaded again' && (this.unopened.length > 0 || this.presses.some(this.openIn(tab.page)));
+        const forgets = move !== 'loaded again' && (this.unasked.length > 0 || this.presses.some(this.openIn(tab.page)));
         this.untold ||= forgets;
         this.loads++;
         await this.leave(() => tab.reload(forgets), forgets);
@@ -421,10 +448,19 @@ class Life {
   }
   /** The page is left for another: one that is loaded, or the one before it, as it was. */
   private async leave(go: () => Promise<void>, forgets = false): Promise<void> {
-    const { tab } = this, isOpen = this.openIn(tab.page);
-    const handedIn = [...this.presses.keys()].filter((k) => this.unopened.includes(k) || isOpen(this.presses[k]!));
-    this.unopened = [];
+    const { tab } = this, isOpen = this.openIn(tab.page), { pending } = tab.line.word;
+    // A table's session asks for what it has no answer to. Of a button's, the next page says what this one hasn't
+    const goesOn = [...this.presses.keys()].filter((k) => {
+      if (forgets && !this.isTable(k)) return false;
+      return this.unasked.includes(k) ? pending || this.isTable(k) : isOpen(this.presses[k]!);
+    });
+    this.standing.clear(); this.unsure.clear(); this.ended = [];
     if (forgets) this.since.clear();
+    for (const k of forgets ? [] : goesOn) {
+      this.standing.add(k);
+      if (this.unasked.includes(k)) this.unsure.add(k);
+    }
+    this.unasked = goesOn;
     // What waits for the record's description waits no more: the page that asked for it is gone
     this.checks = [];
     tab.unchecked.clear();
@@ -433,9 +469,7 @@ class Life {
     await go();
     this.old.push(...tab.out.filter((going) => going.page() !== tab.page));
     tab.out.splice(0, tab.out.length, ...tab.out.filter((going) => going.page() === tab.page));
-    if (this.notIn.has(tab.page)) return;
-    this.notIn.set(tab.page, tab.line.word.notIn?.mutation ?? null);
-    this.unopened = handedIn;
+    this.hadUnasked = goesOn.some((k) => this.opensLate || !this.isTable(k));
     if (!this.opensLate) await this.open();
     this.opensLate = false;
   }
@@ -454,24 +488,33 @@ class Life {
     const isKnown = (k: number): boolean => isTold(k) && !ends(k).includes('unknown');
     const order = rows.map((row) => Number(row.split(' ')[1])).filter((k) => !this.untold || isKnown(k));
     assert.deepEqual(order, [...order].sort((a, b) => a - b), 'an older one after a newer one');
-    for (const { mutation, known } of this.presses) {
+    for (const { what, known } of this.presses) {
       for (const { end } of known.values()) {
         if (end === undefined) continue;
-        if (end.type === 'committed') assert.ok(rows.includes(mutation), `${mutation}: told that it is in, and it is not`);
-        else if (end.type === 'unknown') assert.ok(pages > REMEMBERED || this.untold || this.closed, `${mutation}: "not known", and the record knows`);
-        else assert.ok(!rows.includes(mutation), `${mutation}: told "${end.type}", and it is in`);
+        if (end.type === 'committed') assert.ok(rows.includes(what), `${what}: told that it is in, and it is not`);
+        else if (end.type === 'unknown') assert.ok(pages > REMEMBERED || this.untold || this.closed, `${what}: "not known", and the record knows`);
+        else assert.ok(!rows.includes(what), `${what}: told "${end.type}", and it is in`);
       }
     }
     const open = this.presses.some(this.openIn(page));
-    // One that nobody in the page has asked for yet may be without an outcome too
-    if (this.unopened.length === 0 || open) assert.equal(word.pending, open, 'the word, and whether a Save has no outcome');
-    assert.equal(word.notIn?.mutation ?? null, this.notIn.get(page) ?? null, 'what is not in since the person was told');
+    // One that nobody in the page has asked for may be without an outcome too
+    if (this.unasked.length === 0 || open) assert.equal(word.pending, open, 'the word, and whether a Save has no outcome');
     assert.deepEqual(this.tab.word, word, 'what was told last, and what the word says now');
-    if (word.pending || word.notIn === null) return;
-    if (word.notIn.end.type !== 'unknown') assert.ok(!rows.includes(word.notIn.mutation), `${word.notIn.mutation} is in, and the word says that it is not`);
-    const isIn = [...this.since].map((k) => this.presses[k]!.mutation).find((mutation) => rows.includes(mutation));
-    if (!word.notIn.someIn) assert.equal(isIn, undefined, `${isIn} is in, and who pressed it reads that ${word.notIn.mutation} is not, as if nothing were`);
-    else assert.ok(isIn !== undefined || [...this.since].some((k) => this.unopened.includes(k) || ends(k).includes('unknown')), 'some are in, it says, and none is');
+    const { notIn } = word, standing = [...this.standing], isIn = (k: number): boolean => rows.includes(this.presses[k]!.what);
+    const first = this.ended.find((k) => this.standing.has(k));
+    if (!this.hadUnasked) assert.equal(notIn?.mutation, first === undefined ? undefined : this.presses[first]!.mutation, 'the first that is not in since the person was told');
+    for (const k of standing) {
+      const { what, known } = this.presses[k]!, end = known.get(page)?.end;
+      const isOver = end === undefined ? !word.pending && !isIn(k) && !this.unsure.has(k) : end.type !== 'committed';
+      if (isOver) assert.notEqual(notIn, null, `${what} is not in, and the word says nothing of it`);
+    }
+    if (notIn === null) return;
+    const isSaid = standing.some((k) => this.presses[k]!.mutation === notIn.mutation && (notIn.end.type === 'unknown' || !isIn(k)));
+    assert.ok(isSaid, `the word says that ${notIn.mutation} is not in, and it is, or its person was told`);
+    if (word.pending) return;
+    const landed = [...this.since].find(isIn);
+    if (!notIn.someIn) assert.equal(landed, undefined, `press ${landed} is in, and who made it reads that ${notIn.mutation} is not, as if nothing were`);
+    else assert.ok(landed !== undefined || ![...this.since].every(isKnown), 'some are in, it says, and none is');
   }
   async rest(): Promise<void> {
     await this.check(null);
@@ -486,9 +529,9 @@ class Life {
 }
 
 /** A life with these moves made, brought to rest: `undefined` where one of them can't be made. */
-async function live(moves: readonly Move[], most: number, described: boolean): Promise<Move[] | undefined> {
+async function live(moves: readonly Move[], ...of: ConstructorParameters<typeof Life>): Promise<Move[] | undefined> {
   begin();
-  const life = new Life(most, described);
+  const life = new Life(...of);
   await settled();
   for (const move of moves) { if (!life.can().includes(move)) return undefined; await life.make(move); }
   const next = life.can();
@@ -504,14 +547,13 @@ describe('a page\'s line for one record', () => {
     it(`every order of what can meet there, to a depth, each brought to rest${described ? '' : ': pressed before the record is described'}`, async () => {
       const DEPTH = Number(process.env['RECORD_LINE_DEPTH'] ?? 5) - (described ? 0 : 1);
       let orders = 0;
-      const walk = async (moves: Move[]): Promise<void> => {
-        const next = await live(moves, 3, described).catch(failing(moves));
+      const walk = async (moves: Move[], tables: number): Promise<void> => {
+        const next = await live(moves, 3, described, (k) => k % 2 === tables).catch(failing(moves));
         orders++;
-        if (moves.length < DEPTH) for (const move of next ?? []) await walk([...moves, move]);
+        if (moves.length < DEPTH) for (const move of next ?? []) await walk([...moves, move], tables);
       };
-      // Nothing can go wrong before the first press
-      await walk(['press add']);
-      await walk(['press refuse']);
+      // Nothing can go wrong before the first press. It is a table's or a button's, and from there they take turns
+      for (const tables of [0, 1]) for (const first of ['press add', 'press refuse'] as const) await walk([first], tables);
       console.info(`  ${orders} orders of ${DEPTH} events`);
       assert.ok(orders > 1_000);
     });
@@ -522,7 +564,8 @@ describe('a page\'s line for one record', () => {
     const random = (): number => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
     for (let n = 0; n < Number(process.env['RECORD_LINE_LIVES'] ?? 3_000); n++) {
       begin();
-      const life = new Life(8, n % 2 === 0), moves: Move[] = [];
+      // Any of its presses is a table's
+      const tables = Math.floor(random() * 256), life = new Life(8, n % 2 === 0, (k) => ((tables >> k) & 1) === 1), moves: Move[] = [];
       await settled();
       try {
         for (let i = 0; i < 40; i++) {

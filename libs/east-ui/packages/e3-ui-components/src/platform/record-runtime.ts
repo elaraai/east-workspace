@@ -464,7 +464,7 @@ interface RecordEntry {
     /** Monotonic; a settling mutation whose seq is no longer current is
      *  discarded (latest-wins, and `cancel` orphans by bumping it). */
     launchSeq: number;
-    /** What of the last Saves is not in, until the next one; or, while one runs, that it has no answer yet. */
+    /** What of the Saves is not in, until its person was told ({@link RecordLine.told}); or, while one runs, that it has no answer yet. */
     error?: RecordError;
     /** The settle promise of the in-flight mutation, if one is running. `start()`
      *  awaits it so a commit lands before the dataflow run reads the record. */
@@ -1061,7 +1061,8 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
 
     /**
      * What a record's line says now, on the record's channel: a Save without an outcome runs, and says so once it has had
-     * none for long; and with none left, the first that is not in stands there until the next Save ({@link errorOfWord}).
+     * none for long; and with none left, the first that is not in stands there ({@link errorOfWord}) until a button is
+     * pressed, or, where it is a table's own, until that table saves again.
      */
     private said(workspace: string, record: string, word: LineWord): void {
         const key = recordChannelKey(workspace, record), entry = this.entry(key);
@@ -1107,7 +1108,9 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         const told = before === undefined && this.entry(key).status !== "running";
         const { entry } = this.beginLaunch(key, e => { delete e.error; });
         const line = this.line(workspace, record);
-        if (told) line.told();
+        // An editing session's Save, which comes with its request's id, takes the place of its own before, and nobody need
+        // have pressed it: what a button left is said until somebody presses one
+        if (told) line.told(request === undefined ? undefined : mutation);
 
         const run = (async (): Promise<RecordOutcome> => {
             // It has its place in the line from here on, and goes once the deployed record is known to take it

@@ -446,10 +446,12 @@ function Bar<W>({
     // and Save only while a Save could be sent, so one unresolved shows on it, off, with an editor open as with none.
     const commitEditor = editing && session.writable;
     const commitToSave = editing && session.canSend;
+    const unsettled = session.unsettled;
+    // A refusal's words point to why, below. While a conflict waits that is its banner's place, and choosing comes first.
     const message = session.stale ? m.historyStatus({ status: "stale" })
         : session.carrying ? m.historyStatus({ status: "carrying" })
-        : status !== "idle" ? m.historyStatus({ status })
-        : undefined;
+        : status === "idle" || (status === "rejected" && unsettled > 0) ? undefined
+        : m.historyStatus({ status });
     // A Save out, or its saved state being read back, until the page holds it (#1573): Save shows it, the live dot in its
     // place. A read back that failed, or has not moved for a while, is Retry refresh's to ask again — read from the
     // sessions that read back, not from another's error.
@@ -464,7 +466,6 @@ function Bar<W>({
     // What Undo or Redo left waits for one too (ruled 11 Nov 2026): no automatic Save sends a step back, and Save says so.
     const stepped = autosave?.on === true && session.autosaveStepped;
     const n = issues.length;
-    const unsettled = session.unsettled;
     // Save waits for the conflicts to be chosen aria-disabled, never disabled: it keeps the focus, and its Tooltip says why.
     // Only while nothing else can be saved: over several records a conflict holds back its own record's changes alone.
     const waiting = status !== "unknown" && unsettled > 0 && !session.canApply;

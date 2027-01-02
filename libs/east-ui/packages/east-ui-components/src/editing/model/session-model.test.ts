@@ -381,6 +381,26 @@ describe("what the harness found, each replayed", () => {
             await world.rest();
             expect([world.record.applied, world.record.now.has("k3")]).toEqual([3, true]);
         });
+
+        it(`why the last Save is not in is said on as the page is loaded again, also where an earlier one may be in, and is still to be looked for (${shape})`, async () => {
+            // The page that loaded said "not known" of the last Save, which the record had settled: it was the earlier one
+            // that may be in. So nothing tried the change again by itself, and its person was not told why it was not in.
+            // (Found by a random run at the proof depth, seed 7396, 2 Jan 2027.)
+            const ways: readonly (readonly [WorldOptions, readonly ModelOp[]])[] = [
+                // The earlier one lost, sent again, and refused over another session's write
+                [{ shape }, ["c0.edit(k1,b)", "c0.save", "c0.lose", "remote.edit(k1,b)", "c0.retry", "c0.edit(k1,b)", "c0.deliver", "c0.undo"]],
+                // The earlier one taken back while it was out, and the record can't tell of it
+                [{ shape, remembers: 1 }, ["c0.edit(k1,b)", "c0.save", "remote.edit(k2,a)", "remote.edit(k2,a)", "c0.undo", "c0.deliver", "c0.edit(k1,a)"]],
+            ];
+            for (const [options, earlier] of ways) {
+                const world = await worldAfter(options, [...earlier, "c0.save", "c0.notSaved(others_first)"]);
+                const client = world.clients[0]!, stands = () => [client.session.status, client.session.why.type, client.session.pending];
+                expect([stands(), client.session.keptRequest?.asked]).toEqual([["notSaved", "others_first", 1], "refused"]);
+                await world.run("c0.reload");
+                expect(stands(), "loaded again").toEqual(["notSaved", "others_first", 1]);
+                await world.rest();
+            }
+        });
     }
 });
 

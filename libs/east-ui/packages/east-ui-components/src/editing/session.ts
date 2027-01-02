@@ -1866,8 +1866,9 @@ export class EditSession<W> {
         if (judged) {
             // Its entries are read where the source is now, and each judged by what the source holds of it, as the
             // drafts are carried over; what the request did not land is a draft still, and its person's next Save's: no
-            // source can say any more whether it was in.
-            this.status = "unknown";
+            // source can say any more whether it was in. But a Save made after it that is not in was the last one: why is
+            // said on ({@link EditSession.restore}), as it was while the page before stood.
+            if (this.status !== "notSaved") this.status = "unknown";
             this.unconfirmed = { payload: request.payload, after, targets, read: true };
             this.moving = { base: this.cloneBase(observed), read: new Map() };
             if (observed.type === "snapshot") { this.merge(observed, (id) => this.inSnapshot(observed.value, id)); return; }

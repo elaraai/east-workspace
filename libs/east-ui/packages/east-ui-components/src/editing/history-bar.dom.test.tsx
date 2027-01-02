@@ -149,6 +149,35 @@ test("a refusal of the changes as a whole flags nothing, so the bar counts no is
     }
 });
 
+test("somebody else changes what a refused Save changes: while that conflict waits the bar leaves the refusal's words out, since why is said below no more, and Save waits for the choice; chosen, it can be saved — in both forms", async () => {
+    for (const phone of [false, true]) {
+        const session = new EditSession<string>({
+            sourceId: "runs", entryType: Run, draftType: Draft, idField: "id",
+            apply: () => variant("rejected", [{ entry: "a", row: none, field: none, message: "A day holds ten hours" }]), patch: undefined, refresh: undefined,
+        });
+        session.observeBase(variant("snapshot", [{ id: "a", end: 1n }]));
+        session.record([{ id: "a", before: version(1n), after: version(14n) }], "typed", "Edit a");
+        await act(async () => { await session.apply(); });
+        const bar = () => <ChakraProvider value={system}>
+            <HistoryBar session={session} words={WORDS} editing={false} onAction={() => undefined} onIssue={() => undefined} phone={phone} />
+        </ChakraProvider>;
+        const ui = render(bar());
+        /** Whether the bar says the refusal's words, and Save's two ways of being off. */
+        const looks = () => {
+            const save = ui.getByRole("button", { name: "⟦Save" }) as HTMLButtonElement;
+            return [session.unsettled, ui.container.textContent!.includes("see why below"), save.disabled, save.getAttribute("aria-disabled")];
+        };
+        expect(looks(), `refused, phone ${phone}`).toEqual([0, true, true, null]);
+        act(() => { session.observeBase(variant("snapshot", [{ id: "a", end: 7n }])); });
+        ui.rerender(bar());
+        expect([session.status, ...looks()], `a conflict waits, phone ${phone}`).toEqual(["rejected", 1, false, false, "true"]);
+        act(() => { session.settleAll("draft"); });
+        ui.rerender(bar());
+        expect(looks(), `chosen, phone ${phone}`).toEqual([0, false, false, null]);
+        cleanup();
+    }
+});
+
 test("a Save out, and its saved state read back, shows on Save until the page holds it (#1573): busy, the live dot in its tick's place; a read back that failed, or stalled, is Retry refresh's — in both forms", () => {
     vi.useFakeTimers();
     for (const phone of [false, true]) {

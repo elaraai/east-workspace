@@ -10,7 +10,7 @@
  */
 
 import { expect, test, vi } from "vitest";
-import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { ArrayType, East, NullType, StringType, VariantType, example, variant } from "@elaraai/east";
 import { Box, Button, HStack, Match, Reactive, Stat, State, Text, UIComponentType, VStack } from "@elaraai/east-ui";
 import { Data, Record } from "@elaraai/e3-ui";
@@ -476,8 +476,19 @@ test("the connection drops, the table's Save and then a button are pressed, and 
 
 const mountCrewOf = async (page: typeof besideButtons) => (await h.mount(page, { storageKey: "page-line" })).container;
 const crewShows = (c: HTMLElement) => waitFor(() => expect(ids(c)).toEqual(["C-001", "C-002", "C-003"]));
+const wait = (ms: number) => act(async () => { await new Promise((ok) => setTimeout(ok, ms)); });
 /** Two polls and more: what is said after them stands. */
-const polls = () => act(async () => { await new Promise((ok) => setTimeout(ok, 2_500)); });
+const polls = () => wait(2_500);
+/** Somebody turns Autosave on. */
+async function saveByItself(c: HTMLElement): Promise<void> {
+    const isOn = () => slot(c, "toolbar")!.querySelector("[data-history-autosave]")!;
+    await press(isOn());
+    await press(await screen.findByRole("switch", { name: editingMessages.autosave() }));
+    await waitFor(() => expect(isOn().hasAttribute("data-on")).toBe(true));
+}
+/** What the buttons say where one's press is not in, and what was saved since, or with it, is. */
+const notInBesides = `The buttons: failed. Not known whether this was saved. ${LOOK}`;
+const levelOf = async (id: string) => (await crew()).get(id)?.forklift;
 
 test("the page is left in the press of the table's Save, before it gets out: the page loaded next says that it is not saved, in the table and beside it, until it is pressed there. Then it is in, once", async () => {
     const net = pageNetwork(h), before = await commits(), first = await mountCrewOf(besideButtons);
@@ -499,6 +510,84 @@ test("the page is left in the press of the table's Save, before it gets out: the
     await atRest(c);
     expect([await commits() - before, (await crew()).get("C-002")?.forklift]).toEqual([1, "1"]);
 }, 60_000);
+
+test("a button's press is not in, and the table beside it, with Autosave on, saves one change after another by itself: what the button says stands, until a button is pressed", async () => {
+    const net = pageNetwork(h), c = await mountCrewOf(besideButtons);
+    await crewShows(c);
+    await saveByItself(c);
+    await click(c, "One leaves");
+    await says(c, "The buttons: committed.");
+    net.fate = async () => lost();
+    await click(c, "One joins");
+    await step(c);
+    await wait(4_000);
+    net.fate = (_going, go) => go();
+    await says(c, notInBesides);
+    await atRest(c);
+    expect([await levelOf("C-002"), (await crew()).has("C-004")]).toEqual(["1", false]);
+    // Nobody presses anything here but the table's next cell
+    await press(cell(c, "C-003", "forklift"));
+    await waitFor(async () => expect(await levelOf("C-003")).toBe("2"), { timeout: 10_000 });
+    await atRest(c);
+    await polls();
+    expect(c.textContent).toContain(notInBesides);
+    await click(c, "One joins");
+    await says(c, "The buttons: committed.");
+    expect((await crew()).has("C-004")).toBe(true);
+}, 60_000);
+
+test.each(["by itself, with Autosave on", "as Save is pressed"])("the connection is gone for longer than ten seconds, and a change in the table and then a button's press are not in, as both say. It comes back, and the table's goes in %s: the button never says that its own did", async (how) => {
+    const net = pageNetwork(h), c = await mountCrewOf(besideButtons), isPressed = how === "as Save is pressed";
+    await crewShows(c);
+    if (!isPressed) await saveByItself(c);
+    await click(c, "One leaves");
+    await says(c, "The buttons: committed.");
+    net.fate = async () => lost();
+    await wait(11_000);
+    await step(c);
+    if (isPressed) await press(save(c));
+    await waitFor(() => expect(banner(c)?.textContent).toContain("Not savedNo connection."), { timeout: 15_000 });
+    await click(c, "One joins");
+    await says(c, "The buttons: failed. Not saved. No connection.");
+    net.fate = (_going, go) => go();
+    if (isPressed) await press(save(c));
+    await waitFor(async () => expect(await levelOf("C-002")).toBe("1"), { timeout: 20_000 });
+    await atRest(c);
+    await polls();
+    expect([c.textContent?.includes(notInBesides), (await crew()).has("C-004")]).toEqual([true, false]);
+    await click(c, "One joins");
+    await says(c, "The buttons: committed.");
+    expect((await crew()).has("C-004")).toBe(true);
+}, 90_000);
+
+test("the page is left while a button's press is on its way, which never arrives: the page loaded next says that it is not in, and goes on saying it as its table saves. Loaded once more, a page says nothing of what was said before it", async () => {
+    const net = pageNetwork(h), today = Date.now, first = await mountCrewOf(besideButtons);
+    await crewShows(first);
+    net.fate = (going, go) => (going.saves > 0 ? new Promise(() => undefined) : go());
+    await click(first, "One joins");
+    await waitFor(() => expect(net.sent.some((going) => going.saves > 0)).toBe(true), { timeout: 10_000 });
+    await leave();
+    // Its time is over as the page is loaded, so the record is asked at once, and closes it
+    const later = vi.spyOn(Date, "now").mockImplementation(() => today.call(Date) + 90_000);
+    try {
+        net.reload();
+        net.fate = (_going, go) => go();
+        const next = await mountCrewOf(besideButtons);
+        await says(next, "The buttons: failed. Not saved.");
+        await crewShows(next);
+        await step(next);
+        await press(save(next));
+        await atRest(next);
+        await polls();
+        expect([next.textContent?.includes(notInBesides), await levelOf("C-002"), (await crew()).has("C-004")]).toEqual([true, "1", false]);
+        await leave();
+        net.reload();
+        const last = await mountCrewOf(besideButtons);
+        await crewShows(last);
+        await polls();
+        expect(last.textContent).toContain("The buttons: idle. ");
+    } finally { later.mockRestore(); }
+}, 90_000);
 
 const ViewType = VariantType({ closed: NullType, open: NullType });
 /** What the record says of its Saves, and the crew once it is opened. */

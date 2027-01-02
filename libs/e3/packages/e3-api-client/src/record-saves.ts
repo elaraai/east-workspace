@@ -33,7 +33,10 @@ const KeptType = StructType({
   })),
   /** The outcomes that no caller has heard, by the Save's id. */
   ended: DictType(StringType, SaveEndType),
-  /** The mutations that the page was left with before they could be sent. */
+  /**
+   * The mutations that the page was left with before they could be sent. What the page has said to its person ends with it:
+   * so beside a button whose press it said was not in, the next page can say that all is in, of what was saved since.
+   */
   left: ArrayType(StringType),
   /** Whether one made beside these is in, or may be, which its person hasn't been told ({@link LineWord.notIn}). */
   someIn: BooleanType,
@@ -75,6 +78,7 @@ export interface LineWord {
   readonly noAnswer: boolean;
   /**
    * The first that is not in, or not known, since the person was last told. One that lands later takes nothing of it away.
+   * With it gone, the next one stands here: the line holds the first of each mutation ({@link RecordLine.told}).
    * `someIn`: of those made since, some are in, or may be, and whoever made one of them reads this too.
    */
   readonly notIn: { readonly mutation: string; readonly end: NotInEnd; readonly someIn: boolean } | null;
@@ -94,8 +98,14 @@ export interface RecordLine {
   save(save: RecordSave, by?: { readonly id: string; readonly before?: NotInEnd | undefined }): Promise<SaveEnd>;
   /** Whether it was given a Save under an id, and has not told that it isn't in. */
   has(id: string): boolean;
-  /** The person presses again, and has been shown the word of the Saves before: it is said no longer. */
-  told(): void;
+  /**
+   * The word of the Saves before was shown, and is said no longer.
+   *
+   * @param mutation - Of this mutation's Saves that were made under an id alone: an editing session makes its next one,
+   *   which takes the place of its own before, and nobody need have pressed anything. What a button left stands. By
+   *   default a person presses again, and all of it is over
+   */
+  told(mutation?: string): void;
   /** A status answer got through, and said where the record is, or that nothing has changed. */
   hear(heard?: RecordHeard): void;
   /** A status request failed: what was heard isn't trusted, and the next Save asks first. */
@@ -129,6 +139,13 @@ interface Item {
   notIn: NotInEnd;
 }
 
+/** What the word holds of a mutation: the first end of its Saves that is not in, those made under an id apart from the others. */
+interface NotIn {
+  readonly mutation: string;
+  readonly named: boolean;
+  readonly end: NotInEnd;
+}
+
 /** A request of a line: a question, or Saves, or, with neither, where the record is. */
 interface Flight {
   readonly asks?: readonly Sent<Item>[];
@@ -146,6 +163,10 @@ const wire = ({ page, since: { begun, count }, first }: Sent<Item>) => ({ page, 
 const notSaved = (why: NotSaved['type']): Extract<SaveEnd, { type: 'not_saved' }> => variant('not_saved', variant(why, null));
 const notKnown: NotInEnd = variant('unknown', null);
 const isSignedOut = (end: SaveEnd): boolean => end.type === 'not_saved' && end.value.type === 'signed_out';
+/** What the word holds, and one more that is not in: the first of its mutation stands. */
+const beside = (held: readonly NotIn[], more: NotIn): readonly NotIn[] => (
+  held.some(({ mutation, named }) => mutation === more.mutation && named === more.named) ? held : [...held, more]
+);
 
 /**
  * Whether an error is e3's own no to a request, in its own words, or its host's to somebody who may not open the record.
@@ -184,7 +205,8 @@ export function recordLine(host: RecordLineHost): RecordLine {
   const ended = new Map<string, SaveEnd>();
   /** Those that one has, of what is in or may be: an id is never made a second time. */
   const heardOf = new Map<string, SaveEnd>();
-  let notIn: Omit<NonNullable<LineWord['notIn']>, 'someIn'> | null = null;
+  /** What is not in since its person was last told, in the order it came. */
+  let notIn: readonly NotIn[] = [];
   /** Of those made since the person was last told, one is in, or may be. */
   let someIn = false;
   let isLeft = false;
@@ -209,7 +231,10 @@ export function recordLine(host: RecordLineHost): RecordLine {
   const isLate = (): boolean => clock() - oldest() >= late;
   const isAway = (): boolean => clock() - awayAt < late;
   const isOver = (item: Item): boolean => clock() - item.at >= wait;
-  const word = (): LineWord => ({ pending: open.size > 0, noAnswer: isLate(), notIn: notIn === null ? null : { ...notIn, someIn } });
+  const word = (): LineWord => {
+    const [first] = notIn;
+    return { pending: open.size > 0, noAnswer: isLate(), notIn: first === undefined ? null : { mutation: first.mutation, end: first.end, someIn } };
+  };
 
   /** What the tab has kept of the page before. */
   function restored(): Sent<Item>[] {
@@ -221,7 +246,8 @@ export function recordLine(host: RecordLineHost): RecordLine {
     } catch { return []; }
     for (const [id, end] of kept.ended) ended.set(id, end);
     someIn = kept.someIn;
-    if (kept.left.length > 0) notIn = { mutation: kept.left[0]!, end: notSaved('page_left') };
+    // Whether an id was given isn't kept. As if it was, a session's next Save takes the place of what was left of its own
+    for (const mutation of kept.left) notIn = beside(notIn, { mutation, named: true, end: notSaved('page_left') });
     return kept.sent.map(({ page, first, since, told, saves }) => {
       const items = saves.map(({ id, mutation, sentAt }): Item => ({
         id: id.type === 'some' ? id.value : hex(16), named: id.type === 'some', mutation, args: undefined,
@@ -265,7 +291,7 @@ export function recordLine(host: RecordLineHost): RecordLine {
       ended.delete(id);
       if (mayBeIn) heardOf.set(id, as);
     }
-    if (as.type !== 'committed') notIn ??= { mutation, end: as };
+    if (as.type !== 'committed') notIn = beside(notIn, { mutation, named, end: as });
     someIn ||= mayBeIn;
     for (const tell of tells.splice(0)) tell(as);
   }
@@ -486,7 +512,10 @@ export function recordLine(host: RecordLineHost): RecordLine {
   return {
     save: (given, by) => new Promise((tell) => { save(given, by, tell); }),
     has: (id) => open.has(id) || ended.has(id) || heardOf.has(id),
-    told: () => { notIn = null; someIn = false; },
+    told: (mutation) => {
+      notIn = mutation === undefined ? [] : notIn.filter((one) => !one.named || one.mutation !== mutation);
+      if (notIn.length === 0) someIn = false;
+    },
     hear: (heard) => {
       const now = heard === undefined ? line.heard : { begun: heard.begun, count: heard.count };
       awayAt = -Infinity;

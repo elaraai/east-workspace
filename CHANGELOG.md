@@ -722,6 +722,9 @@ requests; this file is the record of behaviour. Changes land under
     was, and Save stayed off. Only what the mutation's own program refuses has to
     be changed first. An `onApply` answers the others with `not_saved`, whose
     `other` holds the reason in words, where it answered `rejected`.
+  - **What a button's press came to is said until a button is pressed.** A table
+    beside it whose own Save was in, also one that Autosave made, turned its
+    "Not saved" into `committed`.
   - **A host that switches over `recordMutate`'s answer** meets three kinds
     more in its type, `not_saved`, `unknown` and `cut`. Only a page's numbered
     Save (`from`) is answered so.
