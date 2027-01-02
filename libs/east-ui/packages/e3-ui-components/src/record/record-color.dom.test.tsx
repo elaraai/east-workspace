@@ -10,7 +10,7 @@
  * words or its checkbox, a number's step or a value as the fill of a number's
  * cell, and a swatch before the row's first words where no cell shows it. And
  * what is the Record's own: a chip keeps its register's tone; a phone shows
- * what a desktop does; its control and its strip; a Record with a colouring
+ * each colour in view, whichever of its columns are; its control and its strip; a Record with a colouring
  * alone has no day picker; and a colour draws again the rows it changes.
  */
 
@@ -19,7 +19,7 @@ import { fireEvent, waitFor } from "@testing-library/react";
 import { checkColorBy, colorControl, colorEntries, colorLegend, turnOn, type ColoredItem } from "../shared/color/color-by.test-utils.js";
 import { PHONE, phone, shownOf } from "../shared/toolbar-layout.test-utils.js";
 import { COLOR_JOBS, colorJobs, colorRecord, type ColorJobsOptions } from "../sheet/color.test-utils.js";
-import { touchFrame } from "../sheet/frame.test-utils.js";
+import { frameScrolls, touchFrame } from "../sheet/frame.test-utils.js";
 import { act, settle, sheetHarness, slot } from "../sheet/frame/harness.test-utils.js";
 import { setSheetRowRenderProbe } from "../sheet/Rows.js";
 // The Record is an extension: its renderer registers as it loads.
@@ -105,7 +105,7 @@ describe("the rows take their colours", () => {
 });
 
 describe("where a row shows its colour", () => {
-    test("in its colouring's column — a checkbox's swatch before it — and before its first words where no cell shows it, a chip keeping its tone; on a phone the same", async () => {
+    test("in its colouring's column — a checkbox's swatch before it — and before its first words where no cell shows it, a chip keeping its tone; on a phone, in view whichever columns are", async () => {
         const shows = async (c: HTMLElement) => {
             const at: Record<string, object> = {};
             for (const key of ["customer", "hours", "load", "urgent", "stage", "zone"]) {
@@ -131,14 +131,23 @@ describe("where a row shows its colour", () => {
         const on = chip();
         await turnOn(c, undefined);
         expect(chip()).toBe(on);
-        const restore = touchFrame(PHONE, { builder: true });
+        const restores = [touchFrame(PHONE, { builder: true }), frameScrolls()];
         try {
             const held = await open();
             expect([phone(held), colorControl(held) !== null]).toEqual([true, true]);
-            expect(await shows(held)).toEqual(everywhere);
+            // Two columns at a time beside the pinned title, which holds the colour of one out of view: a number's step as its square's.
+            const readout = () => held.querySelector('[data-slot="pagerReadout"] b')!.textContent;
+            const alone = (mark: string, swatch: string) => ({ mark, filled: [], swatch });
+            expect([readout(), await shows(held)]).toEqual(["1–2", { ...everywhere, urgent: alone("value", "code") }]);
+            for (let i = 0; i < 2; i++) await act(async () => { fireEvent.click(held.querySelector<HTMLElement>('[data-slot="pagerNext"]')!); });
+            await settle();
+            expect([readout(), await shows(held)]).toEqual(["3–4", {
+                ...everywhere, customer: alone("value", "code"), hours: alone("held", "code"), load: alone("value", "code"),
+            }]);
+            expect(linesOf(cellOf(rowOf(held, "J-1"), "code")).at(-1)).toBe("Zone · North");
             expect(colorLegend(held)).toBeNull();
         } finally {
-            restore();
+            for (const restore of restores.reverse()) restore();
         }
     });
 

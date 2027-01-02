@@ -17,17 +17,27 @@ import { memo } from "react";
 import { useSlotClass, type SlotStyle } from "@elaraai/east-ui-components/internal";
 import { lockOrigin } from "../shared/lock.js";
 import { SourceTag } from "../shared/source-tag.js";
-import { controlCellOf, type SheetColumnIndex } from "./model.js";
+import { controlCellOf, type SheetColumnIndex, type SheetColumnMeta } from "./model.js";
 
 /**
- * The column whose cell a loaded row's tag stands in: the first the grid draws that holds data — never a folded group's
- * stand-in, which counts the columns behind it, nor a column of controls.
+ * Whether a column's cells hold data: never a folded group's stand-in's, which counts the columns behind it, nor those
+ * of a column of controls.
+ *
+ * @param meta - The column
+ * @returns Whether they do
+ */
+export function holdsData(meta: SheetColumnMeta): boolean {
+    return meta.fold === undefined && controlCellOf(meta.kind) === undefined;
+}
+
+/**
+ * The column whose cell a loaded row's tag stands in: the first the grid draws that holds data.
  *
  * @param columns - The columns the grid draws
  * @returns Its place among them; `-1` with none
  */
 export function tagColumnOf(columns: SheetColumnIndex): number {
-    return columns.list.findIndex((meta) => meta.fold === undefined && controlCellOf(meta.kind) === undefined);
+    return columns.list.findIndex(holdsData);
 }
 
 /** Props of {@link RowSource}. */

@@ -253,20 +253,6 @@ export function useSheetDecode(value: SheetRootValue, storageKey: string, host: 
     // number's own face (measured in `use-scroll.tsx`, before the first paint), never
     // narrower than its least width — and every gutter grows by what it grows by.
     const [measuredPx, setNumberPx] = useState(NUMBER_PX);
-    // Colour by (east-workspace#2172): a colour no cell of the grid's shows stands as a swatch before its row's number, and
-    // the column is as much wider. A phone's frame and a host's grid draw no numbers.
-    const colorBy = useSheetColorBy(value, host, storageKey, columns, group, !phoneFrame && hostGrid === undefined);
-    const numberPx = measuredPx + colorBy.gutterPx;
-    const least = gutterWidths(numberPx);
-    // Touch targets fit in separate lanes; row heights include their seam borders.
-    const declaredPx = parseWidth(style !== undefined ? getSomeorUndefined(style.gutterWidth) : undefined) ?? DEFAULT_GUTTER_PX;
-    const fullGutterPx = Math.max(declaredPx + colorBy.gutterPx, least.fine, coarse ? least.coarse : 0);
-    // A frame too narrow for the touch gutter beside the first column folds it: one row-actions button holds each row's actions (#1215).
-    const folded = hostGrid === undefined && gutterFolds(framePx, coarse, fullGutterPx, columns.list[0]?.width);
-    // A phone's frame has no gutter (R5): its rows are picked by their pinned cell, and their actions are the Inspector's.
-    // A host's grid has none either (#1531): its lead stands there — a Record's select column — where it has one, and on
-    // a phone's frame goes as the gutter does (#1536).
-    const gutterPx = phoneFrame ? 0 : hostGrid !== undefined ? hostGrid.leadPx : folded ? least.folded : fullGutterPx;
     // The columns a phone's pager pages: every one but a pinned one; and what it pages, the Row column before them while it shows.
     const pagedColumns = useMemo(() => (pinned ? columns.list.slice(1) : columns.list), [columns, pinned]);
     const pagerColumns = useMemo((): readonly SheetPagerColumn[] => {
@@ -279,6 +265,22 @@ export function useSheetDecode(value: SheetRootValue, storageKey: string, host: 
     const narrowColumns = narrow === undefined ? undefined : getSomeorUndefined(narrow.columns);
     const phoneColumns = Math.max(1, Math.min(narrowColumns === undefined ? PHONE_COLUMNS : Number(narrowColumns), pagerColumns.length));
     const slotPx = phoneFrame && viewPx !== undefined ? Math.max(0, (viewPx - pinPx) / phoneColumns) : 0;
+    // Colour by (east-workspace#2172): a colour no cell of the grid's shows stands as a swatch before its row's number, and
+    // the column is as much wider. A phone's frame and a host's grid draw no numbers; and a phone's shows its columns a few
+    // at a time, so its rows' goes with its window.
+    const colorBy = useSheetColorBy(value, host, storageKey, columns, group, !phoneFrame && hostGrid === undefined,
+        phoneFrame ? { frame: viewport?.frame ?? null, slotPx, paged: pagerColumns.length, inView: phoneColumns, pinned, rowNumbers } : undefined);
+    const numberPx = measuredPx + colorBy.gutterPx;
+    const least = gutterWidths(numberPx);
+    // Touch targets fit in separate lanes; row heights include their seam borders.
+    const declaredPx = parseWidth(style !== undefined ? getSomeorUndefined(style.gutterWidth) : undefined) ?? DEFAULT_GUTTER_PX;
+    const fullGutterPx = Math.max(declaredPx + colorBy.gutterPx, least.fine, coarse ? least.coarse : 0);
+    // A frame too narrow for the touch gutter beside the first column folds it: one row-actions button holds each row's actions (#1215).
+    const folded = hostGrid === undefined && gutterFolds(framePx, coarse, fullGutterPx, columns.list[0]?.width);
+    // A phone's frame has no gutter (R5): its rows are picked by their pinned cell, and their actions are the Inspector's.
+    // A host's grid has none either (#1531): its lead stands there — a Record's select column — where it has one, and on
+    // a phone's frame goes as the gutter does (#1536).
+    const gutterPx = phoneFrame ? 0 : hostGrid !== undefined ? hostGrid.leadPx : folded ? least.folded : fullGutterPx;
     // The frame's slack goes to the TEXT columns, each capped at 2.5× its
     // width, and the last column takes the rest, out to the frame's edge: the
     // grid ends at its own last column, never at an empty track after it. A

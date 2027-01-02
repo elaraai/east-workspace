@@ -11,14 +11,16 @@
  * in the cell of the column it names, for the kinds of column whose cells take
  * a colour; and, for every other kind, a column folded away, one the
  * grid does not draw and a colouring of none, beside the row's number — or,
- * on a grid that draws no numbers, before the first words of the row. Then what
+ * on a grid that draws no numbers, before the first words of the row; and on a
+ * phone, over every window of its columns, in view. Then what
  * the cell wears: a value's swatch, a number's fill, and a state's own.
  */
 
 import { describe, expect, test } from "vitest";
 import type { ItemLook } from "../shared/color/look.js";
 import { category, range } from "../shared/color/color-slice.test-utils.js";
-import { cellColorOf, groupColorPlace, rowColorPlace, withColorWords, type SheetColorPlace } from "./colors.js";
+import { cellColorOf, groupColorPlace, rowColorPlace, sameColorPlace, withColorWords, type SheetColorPlace } from "./colors.js";
+import { holdsData } from "./RowSource.js";
 import type { SheetColumnIndex, SheetColumnMeta, SheetKind } from "./model.js";
 import type { SheetGroupValue } from "./values.js";
 
@@ -60,6 +62,32 @@ describe("where a row shows a colouring", () => {
         const columns = drawn(["button", "text", "quantity"]);
         expect(rowColorPlace(category("by"), columns, false)).toEqual({ c: 1, own: false, number: false });
         expect(rowColorPlace(category("by", { column: "quantity" }), columns, false)).toEqual(own(2, true));
+    });
+
+    test("on a phone, in its column while that is in view, else before the first words in view: over every window, each column pinned in turn and none", () => {
+        const columns = drawn(["button", "text", "quantity", "enum", "action", "date"]), all = columns.list.map((_meta, c) => c);
+        const colorings = [...columns.list.map((meta) => category("by", { column: meta.key })), category("by")];
+        let own = 0, alone = 0;
+        for (const pin of [undefined, 0]) for (const size of [1, 2, 3]) for (let first = pin === undefined ? 0 : 1; first + size <= all.length; first++) {
+            const view = [...(pin === undefined ? [] : [pin]), ...all.slice(first, first + size)];
+            for (const [at, coloring] of colorings.entries()) {
+                const place = rowColorPlace(coloring, columns, false, view), whole = rowColorPlace(coloring, columns, false);
+                const said = `${coloring.key} at ${String(at)} over ${view.join(", ")}`;
+                expect(view, said).toContain(place.c);
+                if (whole.own && view.includes(at)) { own += 1; expect(place, said).toEqual(whole); continue; }
+                alone += 1;
+                // The first in view that holds data; with none, the first in view.
+                expect(place, said).toEqual({ c: view.find((c) => holdsData(columns.list[c]!)) ?? view[0], own: false, number: false });
+            }
+        }
+        expect([own, alone].every((n) => n > 20)).toBe(true);
+        // A grid that draws its rows' numbers keeps them in view: its columns are in no window.
+        expect(rowColorPlace(category("by", { column: "date" }), columns, true)).toEqual({ c: 5, own: true, number: false });
+    });
+
+    test("one place is one, whatever object says it", () => {
+        const places = [undefined, BY_NUMBER, own(0), own(1), own(1, true), { c: 1, own: false, number: false }];
+        for (const [i, a] of places.entries()) for (const [j, b] of places.entries()) expect(sameColorPlace(a, b === undefined ? undefined : { ...b }), `${i}, ${j}`).toBe(i === j);
     });
 
     test("a group's own row: in the cell of its band that shows the field, else beside its number, or before its title", () => {

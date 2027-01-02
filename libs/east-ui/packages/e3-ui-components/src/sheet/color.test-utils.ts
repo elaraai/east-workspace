@@ -81,6 +81,8 @@ export interface ColorJobsOptions {
     readonly paged?: boolean | undefined;
     /** Whether it is read only. */
     readonly readOnly?: boolean | undefined;
+    /** The column a phone pins; none unless given. */
+    readonly pin?: "customer" | "hours" | "stage" | "code" | undefined;
 }
 
 /** Those of some colourings a board lists: every one, unless it says which. */
@@ -98,7 +100,7 @@ let boards = 0;
  * @param options - Whether it lists its colourings, which it opens with, and how it reads the jobs
  * @returns It, as an example the harness mounts
  */
-export function colorSheet({ listed = true, only, initialColor, paged = false, readOnly = false }: ColorJobsOptions = {}): Example {
+export function colorSheet({ listed = true, only, initialColor, paged = false, readOnly = false, pin }: ColorJobsOptions = {}): Example {
     const name = `sheet-color-${boards++}`, colors = listed ? { ...listing(JOB_COLOR, only), ...(initialColor !== undefined ? { initialColor } : {}) } : {};
     return { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const jobs = $.let(Record.bind(colorJobs));
@@ -117,6 +119,7 @@ export function colorSheet({ listed = true, only, initialColor, paged = false, r
             newRow,
             library: [Sheet.library.columns()],
             inspector: true,
+            ...(pin === undefined ? {} : { narrow: { pin } }),
             ...colors,
         });
     }))) };
