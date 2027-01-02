@@ -1101,8 +1101,10 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
     ): Promise<RecordOutcome> {
         const key = recordChannelKey(workspace, record);
         const encoded = mutationArgsEncoder(argTypes)(args);
+        // One that a page before this one made is handed in again by its session, and nobody pressed
+        const before = request === undefined ? undefined : endBefore(request);
         // While one runs nothing was said yet of those before: what of them is not in stands, also once this one lands
-        const told = this.entry(key).status !== "running";
+        const told = before === undefined && this.entry(key).status !== "running";
         const { entry } = this.beginLaunch(key, e => { delete e.error; });
         const line = this.line(workspace, record);
         if (told) line.told();
@@ -1111,7 +1113,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
             // It has its place in the line from here on, and goes once the deployed record is known to take it
             const outcome = await line.save(
                 { mutation, args: encoded, check: this.validate(workspace, record, mutation, argTypes) },
-                request === undefined ? undefined : { id: request, before: endBefore(request) },
+                request === undefined ? undefined : { id: request, before },
             );
             if (outcome.type === "committed" || outcome.type === "unknown") {
                 // What the cache holds of the record whole is the record's since

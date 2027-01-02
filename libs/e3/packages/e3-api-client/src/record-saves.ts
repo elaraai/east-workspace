@@ -236,12 +236,12 @@ export function recordLine(host: RecordLineHost): RecordLine {
   function keep(): void {
     // What still waits as the page is left can't be sent: the next page in the tab says so
     const left = isLeft ? line.waiting : [];
-    const now = [line.out, line.out?.saves[0]?.sentAt ?? null, ...line.asks, ...ended.values(), ...left];
+    const held = [line.out, line.out?.saves[0]?.sentAt ?? null, ...line.asks, ...ended.values(), ...left], now = [someIn, ...held];
     if (now.length === keptAs.length && now.every((x, i) => Object.is(x, keptAs[i]))) return;
     keptAs = now;
     const leftAs = left.filter((i) => i.named).map(({ id }): [string, SaveEnd] => [id, notSaved('page_left')]);
     try {
-      if (now.every((x) => x === null)) host.kept?.remove();
+      if (held.every((x) => x === null)) host.kept?.remove();
       else host.kept?.write(encodeKept({
         sent: sent().map(({ page, first, since, saves }) => ({
           page, first: BigInt(first), since, told: !saves.some(({ id }) => open.has(id)),
@@ -254,18 +254,24 @@ export function recordLine(host: RecordLineHost): RecordLine {
     } catch { /* a store that is full, or refused: the next page knows of nothing here, and says so */ }
   }
 
-  /** A caller has heard what became of its Save. */
-  function hearsEnd(id: string, as: SaveEnd): void {
-    if (as.type === 'committed' || as.type === 'unknown') heardOf.set(id, as);
+  /**
+   * What became of a Save: its callers are told, or, where it has none yet, whoever asks for it by its id will be. Every end
+   * that a caller is told comes this way, so the word counts each, also of one that had ended before it was asked for.
+   */
+  function comes(as: SaveEnd, { id, named, mutation, tells }: Pick<Item, 'id' | 'named' | 'mutation' | 'tells'>): void {
+    const mayBeIn = as.type === 'committed' || as.type === 'unknown';
+    if (named && tells.length === 0) ended.set(id, as);
+    else if (named) {
+      ended.delete(id);
+      if (mayBeIn) heardOf.set(id, as);
+    }
+    if (as.type !== 'committed') notIn ??= { mutation, end: as };
+    someIn ||= mayBeIn;
+    for (const tell of tells.splice(0)) tell(as);
   }
 
   function end(item: Item, as: SaveEnd): void {
-    if (!open.delete(item.id)) return; // told already, and asked about once more
-    if (item.named && item.tells.length === 0) ended.set(item.id, as);
-    if (item.named && item.tells.length > 0) hearsEnd(item.id, as);
-    if (as.type !== 'committed') notIn ??= { mutation: item.mutation, end: as };
-    if (as.type === 'committed' || as.type === 'unknown') someIn = true;
-    for (const tell of item.tells.splice(0)) tell(as);
+    if (open.delete(item.id)) comes(as, item); // else it is told already, and was asked about once more
   }
 
   /** What the record says of a Save. */
@@ -451,15 +457,10 @@ export function recordLine(host: RecordLineHost): RecordLine {
       same.tells.push(tell);
       return;
     }
-    const was = ended.get(id) ?? heardOf.get(id);
+    const was = ended.get(id) ?? heardOf.get(id) ?? by?.before;
     if (was !== undefined) {
-      hearsEnd(id, was);
-      if (ended.delete(id)) keep();
-      tell(was);
-      return;
-    }
-    if (by?.before !== undefined) {
-      tell(by.before);
+      comes(was, { id, named: true, mutation, tells: [tell] });
+      step();
       return;
     }
     const item: Item = {

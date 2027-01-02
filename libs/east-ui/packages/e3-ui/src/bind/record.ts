@@ -1045,8 +1045,8 @@ type RecordSaveOf<H, B extends EastType> =
     H extends { draft: unknown } ? ExprType<ReturnType<typeof RecordSaveTypeFor<B>>> : RecordApplyFunction<B>;
 
 /**
- * Whether a write was refused for what it changes: the mutation's program ran
- * to its end, and failed. Then the change has to be made another way before it
+ * Whether a program that failed refused what its write changes: it ran to its
+ * end, and failed there. Then the change has to be made another way before it
  * is saved.
  *
  * @remarks
@@ -1056,43 +1056,20 @@ type RecordSaveOf<H, B extends EastType> =
  * out of time, and a request that e3 refused (no access, a mutation deployed
  * anew) say nothing of the change: the same write may be made again.
  *
+ * It is the one place that says so. A Save writes it in place, for a page
+ * carries a Save for each record it writes ({@link saveOver}).
+ */
+const endedItself = (ended: { readonly exitCode: ExprType<IntegerType> }): ExprType<BooleanType> => ended.exitCode.equal(1n);
+
+/**
+ * Whether a write was refused for what it changes ({@link endedItself}), for a
+ * host that settles a write's outcome itself, as the Query builder does.
+ *
  * @internal
  */
 export const changeRefused = East.function(
     [RecordOutcomeType], BooleanType,
-    (_$, outcome) => outcome.match({ failed: (_$2, ended) => ended.exitCode.equal(1n) }, (_$2) => false),
-);
-
-/**
- * An awaited write's outcome as the editing session's answer. A commit is
- * applied at the record state it is answered with, which holds it and which a
- * pinned source installs; a conflict carries the issues naming what went stale;
- * a change that was refused ({@link changeRefused}) is rejected. Whatever else
- * kept it out is `not_saved`, in its own words, and so is one that is not in
- * though nobody refused it; one of which the record can't tell is handed on.
- */
-const settleWrite = East.function(
-    [RecordOutcomeType, ArrayType(Editing.Types.Issue)], Editing.Types.ApplyResult,
-    ($, outcome, conflicts) => {
-        const refuses = $.const(changeRefused);
-        const result = $.let(variant("conflict", conflicts), Editing.Types.ApplyResult);
-        $.match(outcome, {
-            committed: ($, done) => { $.assign(result, variant("applied", { revision: some(done.stateHash) })); },
-            invalid: ($, refused) => { $.assign(result, variant("not_saved", variant("other", refused.message))); },
-            failed: ($, ended) => {
-                const said = $.const(East.str`The write failed: ${ended.stderr}`);
-                $.if(refuses(outcome), ($) => {
-                    $.assign(result, variant("rejected", [{ entry: "", row: none, field: none, message: said }]));
-                }).else(($) => { $.assign(result, variant("not_saved", variant("other", said))); });
-            },
-            timed_out: ($, ended) => {
-                $.assign(result, variant("not_saved", variant("other", East.str`The write ran out of time after ${ended.ms} ms and wrote nothing`)));
-            },
-            not_saved: ($, why) => { $.assign(result, variant("not_saved", why)); },
-            unknown: ($) => { $.assign(result, variant("unknown", null)); },
-        });
-        return result;
-    },
+    (_$, outcome) => outcome.match({ failed: (_$2, ended) => endedItself(ended) }, (_$2) => false),
 );
 
 /**
@@ -1457,6 +1434,17 @@ type RecordDraftDoor = ExprType<FunctionType<[EastType], FuncDraftType>>;
  * The Save over a checked write: the plan's refusal, or its patch committed
  * through the record's door and the outcome settled.
  *
+ * @remarks
+ * A commit is applied at the record state it is answered with, which holds it
+ * and which a pinned source installs; a conflict carries the issues naming what
+ * went stale; a change that its program refused ({@link endedItself}) is
+ * rejected. Whatever else kept it out is `not_saved`, in its own words, and so
+ * is one that is not in though nobody refused it; one of which the record can't
+ * tell is handed on.
+ *
+ * A page holds a Save for each record it writes, so this is written out as
+ * often: the outcome is settled where it is matched, in no function of its own.
+ *
  * @param checked - The write, checked
  * @param parts - The write's parts, bound in the block it is built in
  * @param commit - The record's commit door, bound there too
@@ -1468,23 +1456,34 @@ function saveOver(checked: CheckedWrite, parts: WriteParts, commit: RecordCommit
     return East.asyncFunction([checked.batchType], Editing.Types.ApplyResult, ($, input) => {
         // Either form's batch: its id, its base and its changes are read alike.
         const batch = input as unknown as ExprType<ReturnType<typeof Editing.Types.ChangeSet<StructType<Record<never, never>>>>>;
-        const settle = $.const(settleWrite);
         const result = $.let(variant("conflict", []), Editing.Types.ApplyResult);
         $.match(plan(batch), {
             // Refused before any write, in the plan's words.
             rejected: ($, issues) => { $.assign(result, variant("rejected", issues)); },
             conflict: ($, issues) => { $.assign(result, variant("conflict", issues)); },
             write: ($, made) => {
-                const outcome = $.const(commit(batch.requestId, made.patch));
-                const conflicts = $.let([], ArrayType(Editing.Types.Issue));
-                $.match(outcome, {
+                $.match(commit(batch.requestId, made.patch), {
+                    committed: ($, done) => { $.assign(result, variant("applied", { revision: some(done.stateHash) })); },
+                    invalid: ($, refused) => { $.assign(result, variant("not_saved", variant("other", refused.message))); },
+                    failed: ($, ended) => {
+                        const said = $.const(East.str`The write failed: ${ended.stderr}`);
+                        $.if(endedItself(ended), ($) => {
+                            $.assign(result, variant("rejected", [{ entry: "", row: none, field: none, message: said }]));
+                        }).else(($) => { $.assign(result, variant("not_saved", variant("other", said))); });
+                    },
+                    timed_out: ($, ended) => {
+                        $.assign(result, variant("not_saved", variant("other", East.str`The write ran out of time after ${ended.ms} ms and wrote nothing`)));
+                    },
+                    not_saved: ($, why) => { $.assign(result, variant("not_saved", why)); },
+                    unknown: ($) => { $.assign(result, variant("unknown", null)); },
                     conflict: ($, lost) => {
                         const by = $.const(lastChange());
                         if (keyOf === undefined) {
                             // One entry's rows: the entry is what moved.
-                            $(conflicts.pushLast({ entry: "", row: none, field: none, message: East.str`The entry changed since this edit began${by}` }));
+                            $.assign(result, variant("conflict", [{ entry: "", row: none, field: none, message: East.str`The entry changed since this edit began${by}` }]));
                             return;
                         }
+                        const conflicts = $.let([], ArrayType(Editing.Types.Issue));
                         const keyFrom = $.const(keyOf);
                         // Either batch's base, a snapshot of the record or a revision of it: its arm alone is read.
                         const base = batch.base as unknown as ExprType<VariantType<{ revision: StringType; snapshot: EastType }>>;
@@ -1521,9 +1520,9 @@ function saveOver(checked: CheckedWrite, parts: WriteParts, commit: RecordCommit
                                 });
                             },
                         });
+                        $.assign(result, variant("conflict", conflicts));
                     },
                 });
-                $.assign(result, settle(outcome, conflicts));
             },
         });
         return result;

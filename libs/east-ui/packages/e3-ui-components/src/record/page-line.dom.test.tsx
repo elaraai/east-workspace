@@ -11,8 +11,8 @@
 
 import { expect, test, vi } from "vitest";
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
-import { ArrayType, East, NullType, StringType, example } from "@elaraai/east";
-import { Box, Button, HStack, Reactive, Stat, Text, UIComponentType, VStack } from "@elaraai/east-ui";
+import { ArrayType, East, NullType, StringType, VariantType, example, variant } from "@elaraai/east";
+import { Box, Button, HStack, Match, Reactive, Stat, State, Text, UIComponentType, VStack } from "@elaraai/east-ui";
 import { Data, Record } from "@elaraai/e3-ui";
 import { editingMessages } from "@elaraai/east-ui-components";
 import { flushAutosaves } from "@elaraai/east-ui-components/internal";
@@ -473,6 +473,129 @@ test("the connection drops, the table's Save and then a button are pressed, and 
     await atRest(c);
     expect((await crew()).get("C-002")?.forklift).toBe("1");
 }, 60_000);
+
+const mountCrewOf = async (page: typeof besideButtons) => (await h.mount(page, { storageKey: "page-line" })).container;
+const crewShows = (c: HTMLElement) => waitFor(() => expect(ids(c)).toEqual(["C-001", "C-002", "C-003"]));
+/** Two polls and more: what is said after them stands. */
+const polls = () => act(async () => { await new Promise((ok) => setTimeout(ok, 2_500)); });
+
+test("the page is left in the press of the table's Save, before it gets out: the page loaded next says that it is not saved, in the table and beside it, until it is pressed there. Then it is in, once", async () => {
+    const net = pageNetwork(h), before = await commits(), first = await mountCrewOf(besideButtons);
+    await crewShows(first);
+    await step(first);
+    await act(async () => {
+        const at = save(first);
+        fireEvent.mouseDown(at, { button: 0 }); fireEvent.mouseUp(at, { button: 0 }); fireEvent.click(at);
+        window.dispatchEvent(new Event("pagehide"));
+    });
+    net.reload();
+    const c = await mountCrewOf(besideButtons);
+    await waitFor(() => expect(banner(c)?.textContent).toBe("Not savedThe page was left before this was sent. Your changes are still here: press Save."), { timeout: 15_000 });
+    await polls();
+    expect(c.textContent).toContain("The buttons: failed. Not saved. The page was left before this was sent.");
+    expect(await commits() - before).toBe(0);
+    await press(save(c));
+    await says(c, "The buttons: committed.");
+    await atRest(c);
+    expect([await commits() - before, (await crew()).get("C-002")?.forklift]).toEqual([1, "1"]);
+}, 60_000);
+
+const ViewType = VariantType({ closed: NullType, open: NullType });
+/** What the record says of its Saves, and the crew once it is opened. */
+const crewOpened = example({
+    keywords: ["Record", "mutate", "Match"],
+    description: "What the Saves of the conflicts example's crew come to, and the crew itself once a button opens it",
+    fn: East.function([], UIComponentType, (_$) => (
+        <Reactive>{$ => {
+            const view = $.let(State.bind([ViewType], "crew_view", variant("closed", null)));
+            const open = $.const(East.function([], NullType, ($2) => { $2(view.write(East.value(variant("open", null), ViewType))); }));
+            const members = $.let(Record.bind(ex.recordConflictCrew, ["patch", "removes"]));
+            const detail = $.let(members.mutate.error().match({ some: (_$2, e) => e.message, none: (_$2) => East.value("") }));
+            const remove = $.const(East.function([], NullType, ($2) => { $2(members.mutate.removes()); }));
+            return (
+                <VStack gap="3" align="stretch">
+                    <HStack gap="2"><Button onClick={open}>Open the crew</Button><Button onClick={remove}>One leaves</Button></HStack>
+                    <Text>{East.str`The crew: ${members.mutate.status().getTag()}. ${detail}`}</Text>
+                    <Match on={view.read()} cases={{
+                        closed: (_$2) => <Text>Closed</Text>,
+                        open: (_$2) => (
+                            <Reactive>{$2 => {
+                                const shown = $2.let(Record.bind(ex.recordConflictCrew, ["patch", "removes"]));
+                                const levels = $2.let(["0", "1", "2"], ArrayType(StringType));
+                                return (
+                                    <Record
+                                        record={shown}
+                                        title="Crew"
+                                        edits={{ insertRows: false }}
+                                        registers={{ levels: Record.register.members(levels, { kind: "level", key: l => l, label: l => l }) }}
+                                        columns={{
+                                            name: Record.column.title(ex.Crew, { header: "Name" }),
+                                            forklift: Record.column.cycle(ex.Crew, "levels", { header: "Forklift" }),
+                                        }}
+                                        name="crewOpened"
+                                    />
+                                );
+                            }}</Reactive>
+                        ),
+                    }} />
+                </VStack>
+            );
+        }}</Reactive>
+    )),
+    inputs: [],
+});
+
+test("a Save of the table never arrives, and the page is loaded again, where the table is opened only once that is known: what the page says of it stays \"not saved\" as the table opens, until it is pressed there. Then it is in, once", async () => {
+    const net = pageNetwork(h), before = await commits(), today = Date.now, first = await mountCrewOf(crewOpened);
+    await click(first, "Open the crew");
+    await crewShows(first);
+    net.fate = (going, go) => (going.saves > 0 ? new Promise(() => undefined) : go());
+    await step(first);
+    await press(save(first));
+    await leave();
+    // Its time is over as the page is loaded, so the record is asked at once, and closes it
+    const later = vi.spyOn(Date, "now").mockImplementation(() => today.call(Date) + 90_000);
+    try {
+        net.reload();
+        const c = await mountCrewOf(crewOpened), said = "The crew: failed. Not saved.";
+        await says(c, said);
+        await click(c, "Open the crew");
+        await waitFor(() => expect(banner(c)?.textContent).toBe("Not savedYour changes are still here: press Save."), { timeout: 15_000 });
+        await polls();
+        expect(c.textContent).toContain(said);
+        net.fate = (_going, go) => go();
+        await press(save(c));
+        await says(c, "The crew: committed.");
+        await atRest(c);
+    } finally { later.mockRestore(); }
+    expect([await commits() - before, (await crew()).get("C-002")?.forklift]).toEqual([1, "1"]);
+}, 90_000);
+
+test("the table's Save is in, its answer lost, a button's after it never arrives, and the page is loaded again: what it says of the button's stands as the table opens and hears that its own is in, until somebody presses", async () => {
+    const net = pageNetwork(h), today = Date.now, first = await mountCrewOf(crewOpened);
+    await click(first, "Open the crew");
+    await crewShows(first);
+    net.fate = lostFromTheSave("saves");
+    await step(first);
+    await press(save(first));
+    await click(first, "One leaves");
+    await leave();
+    const later = vi.spyOn(Date, "now").mockImplementation(() => today.call(Date) + 90_000);
+    try {
+        net.fate = (_going, go) => go();
+        net.reload();
+        const c = await mountCrewOf(crewOpened), said = `The crew: failed. Not known whether this was saved. ${LOOK}`;
+        await says(c, said);
+        await click(c, "Open the crew");
+        await crewShows(c);
+        await atRest(c);
+        await polls();
+        expect([c.textContent?.includes(said), (await crew()).get("C-002")?.forklift]).toEqual([true, "1"]);
+        await click(c, "One leaves");
+        await says(c, "The crew: committed.");
+    } finally { later.mockRestore(); }
+    expect([...(await crew()).keys()]).toEqual(["C-002", "C-003"]);
+}, 90_000);
 
 test("a button's Save is in, its answer lost: it says to keep the page open, and then that it is saved; and two presses are two Saves, in their order", async () => {
     const net = pageNetwork(h), c = (await h.mount(buttons)).container;
