@@ -8,7 +8,8 @@
  * workspace makes, in another store, the workspace as it was — its package,
  * every dataset's ref and value, each record's history, and its tasks'
  * outputs read up to date by the executions they came from — and an object
- * larger than an entry carries travels in pieces. An object the receiving
+ * larger than an entry carries travels in pieces. A record is begun anew
+ * there, as in a copy (#2176). An object the receiving
  * repository holds need not travel, and one said to be held that it does not
  * hold refuses the import. A refused import makes no workspace: a name a
  * workspace has, bytes that are no bundle or are cut short, a ref its package
@@ -21,9 +22,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DictType, East, IntegerType, StringType, decodeBeast2ElementsFor, encodeBeast2For, equalFor, none, some, variant } from '@elaraai/east';
+import { East, IntegerType, StringType, decodeBeast2ElementsFor, encodeBeast2For, none, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import { DatasetRefType, WorkspaceBundleType, WorkspaceRecordType, type TreePath, type WorkspaceBundleEntry } from '@elaraai/e3-types';
+import { WorkspaceBundleType, WorkspaceRecordType, type TreePath, type WorkspaceBundleEntry } from '@elaraai/e3-types';
 import { PackageExistsError, WorkspaceBundleInvalidError, WorkspaceExistsError, WorkspaceNotDeployedError } from '../errors.js';
 import { MockTaskRunner } from '../execution/MockTaskRunner.js';
 import { inputsHash } from '../executions.js';
@@ -36,6 +37,7 @@ import { workspaceCreate, workspaceGetPackage, workspaceGetState, workspaceList 
 import { workspaceDeploy } from '../workspace-files.js';
 import { workspaceStatus } from '../workspaceStatus.js';
 import type { StorageBackend } from '../storage/interfaces.js';
+import { assertRefsCopied } from './copied-refs.js';
 import type { BackendSetup } from './setup.js';
 
 const PKG = 'bundle-pkg';
@@ -44,9 +46,6 @@ const MADE = 'made';
 
 /** An input's dataset path. */
 const input = (name: string): TreePath => [variant('field', 'inputs'), variant('field', name)];
-
-/** Whether two workspaces' refs are the same, by path. */
-const sameRefs = equalFor(DictType(StringType, DatasetRefType));
 
 /** Text no codec makes much smaller: `length` characters drawn by a fixed
  *  generator. */
@@ -189,8 +188,7 @@ export function workspaceBundleTests(setup: BackendSetup): void {
       const made = await workspaceBundleImport(target.storage, target.repo, MADE, [bytes]);
       assert.deepEqual(made, { package: { name: PKG, version: '1.0.0' }, objects: result.objects });
 
-      assert.ok(sameRefs(await target.storage.datasets.readAll(target.repo, MADE), await source.storage.datasets.readAll(source.repo, PROD)),
-        'every dataset\'s ref is the source\'s');
+      assertRefsCopied(await target.storage.datasets.readAll(target.repo, MADE), await source.storage.datasets.readAll(source.repo, PROD));
       assert.deepEqual(await workspaceGetPackage(target.storage, target.repo, MADE), await workspaceGetPackage(source.storage, source.repo, PROD));
       assert.equal(await workspaceGetDataset(target.storage, target.repo, MADE, input('note')), 'mine');
       assert.equal(await workspaceGetDataset(target.storage, target.repo, MADE, [variant('field', 'tasks'), variant('field', 'echo'), variant('field', 'output')]), 'mine');
@@ -240,7 +238,7 @@ export function workspaceBundleTests(setup: BackendSetup): void {
       assert.equal(result.objects, 0, 'the repository holds every object already');
       assert.deepEqual((await entriesOf(bytes)).map((entry) => entry.type), ['workspace']);
       await workspaceBundleImport(target.storage, target.repo, 'again', [bytes]);
-      assert.ok(sameRefs(await target.storage.datasets.readAll(target.repo, 'again'), await target.storage.datasets.readAll(target.repo, MADE)));
+      assertRefsCopied(await target.storage.datasets.readAll(target.repo, 'again'), await target.storage.datasets.readAll(target.repo, MADE));
     });
 
     it('refuses an object said to be held that the repository does not hold, and makes no workspace', async (t) => {

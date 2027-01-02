@@ -26,13 +26,13 @@ import e3 from '@elaraai/e3';
 import { WorkspaceRecordType, type TreePath } from '@elaraai/e3-types';
 import { InvalidNameError, WorkspaceConflictError, WorkspaceLockError, WorkspaceNotFoundError } from '../errors.js';
 import { packageImport } from '../package-files.js';
-import { pagesOf } from '../record-pages.js';
 import { workspaceGetDataset, workspaceSetDataset } from '../trees.js';
 import { workspaceCopy, workspaceCreate, workspaceGetPackage, workspaceGetState, workspaceList, workspaceRemove } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { TASKS_LOCK } from '../running-work.js';
 import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
+import { assertRefsCopied } from './copied-refs.js';
 import type { BackendSetup } from './setup.js';
 
 const PKG = 'copy-pkg';
@@ -103,27 +103,9 @@ export function workspaceCopyTests(setup: BackendSetup): void {
     const refs = ({ storage, repo }: Deployed, ws: string) => storage.datasets.readAll(repo, ws);
     const note = ({ storage, repo }: Deployed, ws: string): Promise<unknown> => workspaceGetDataset(storage, repo, ws, input('note'));
 
-    /** What a workspace's refs hold, and apart from that what its record
-     *  remembers of pages. */
-    const holds = async (at: Deployed, ws: string) => {
-      const held = new Map<string, unknown>();
-      let counts = pagesOf(undefined);
-      for (const [path, ref] of await refs(at, ws)) {
-        if (ref.type !== 'value') { held.set(path, ref.type); continue; }
-        const versions = new Map(ref.value.versions);
-        if (path === 'records/counts') counts = pagesOf(versions);
-        versions.delete('$pages');
-        held.set(path, { hash: ref.value.hash, versions });
-      }
-      return { held, counts };
-    };
-
-    /** The target holds what the source holds, and its record is begun there. */
+    /** The target holds what the source holds. */
     const isCopied = async (at: Deployed, message?: string): Promise<void> => {
-      const [copy, source] = [await holds(at, STAGING), await holds(at, PROD)];
-      assert.deepEqual(copy.held, source.held, message);
-      assert.notEqual(copy.counts.begun, source.counts.begun, 'the record is begun anew, under a name of its own');
-      assert.equal(copy.counts.pages.size, 0, 'and has taken no page\'s Save');
+      assertRefsCopied(await refs(at, STAGING), await refs(at, PROD), message);
     };
 
     it('makes the target the source as it is now: its package and every dataset ref, each record\'s head and each task\'s output among them', async (t) => {
