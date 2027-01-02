@@ -253,7 +253,7 @@ export function linkKindRecords(kinds: readonly PlanLinkKindValue[]): ScheduleEd
         ? [{
             key: kind.key, name: kind.name, editing: kind.editing.value, entries: kind.entries, newKey: kind.newKey,
             rowKey: kind.rowKey, ready: kind.ready, locked: kind.locked, externalSources: kind.externalSources,
-            solutionSource: kind.solutionSource, fields: kind.fields,
+            solutionSource: kind.solutionSource, fields: kind.fields, together: kind.together,
         }]
         : []));
 }

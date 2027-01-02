@@ -639,7 +639,7 @@ export function planLinks<R extends StructType, FF extends KeyEndField<R>, TF ex
                 ...(config.newKey === undefined ? {} : { newKey: config.newKey }),
                 ...(config.keyField === undefined ? {} : { keyField: config.keyField }),
                 ...(config.locked === undefined ? {} : { locked: config.locked }),
-            }, [from.field, to.field], where);
+            }, [from.field, to.field], where, [[from.field, to.field]]);
             return East.value({
                 ...side,
                 key: slot,

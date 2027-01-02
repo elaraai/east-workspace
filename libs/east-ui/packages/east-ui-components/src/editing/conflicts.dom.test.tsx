@@ -17,7 +17,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { ChakraProvider } from "@chakra-ui/react";
-import { ArrayType, DateTimeType, DictType, IntegerType, SortedMap, StringType, StructType, compareFor, equalFor, none, some, variant, type PatchPath, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, DateTimeType, DictType, IntegerType, SortedMap, StringType, StructType, VariantType, compareFor, equalFor, none, some, variant, type PatchPath, type ValueTypeOf } from "@elaraai/east";
 import { Editing, EditingDraftFieldType } from "@elaraai/east-ui/internal";
 import { system } from "../theme/index.js";
 import { formatters } from "../format/index.js";
@@ -473,7 +473,7 @@ test("the banner says how many of the person's changes conflict, and its Choose 
 
 const Booking = StructType({ id: StringType, start: DateTimeType, end: DateTimeType });
 const BookingDraft = Editing.Types.Draft(Booking);
-const day = (d: number) => new Date(Date.UTC(2026, 10, d, 6));
+const day = (d: number) => new Date(Date.UTC(2026, 10, d));
 const booking = (from: number, to: number): EntryVersion<string> => ({ draft: liftDraft(BookingDraft, { id: "B1", start: day(from), end: day(to) }), wire: "B1", place: start });
 
 test("an item moved both ways is one card — its dates whole on each side — and one choice settles both, one step Undo takes back", async () => {
@@ -483,10 +483,9 @@ test("an item moved both ways is one card — its dates whole on each side — a
     });
     session.observeBase(variant("snapshot", [{ id: "B1", start: day(16), end: day(20) }]));
     session.record([{ id: "B1", before: booking(16, 20), after: booking(17, 21) }], "drop", "Move B1");
-    // Another write moves it to the 23rd–27th: both its start and its end clash, and wait as one.
+    // Another write moves it to the 23rd–27th: its start and its end are one value, and wait as one.
     session.observeBase(variant("snapshot", [{ id: "B1", start: day(23), end: day(27) }]));
-    expect(session.conflicts.get("B1")!.points).toHaveLength(2);
-    expect(session.unsettled).toBe(1);
+    expect([session.conflicts.get("B1")!.points.length, session.unsettled]).toEqual([1, 1]);
     const ui = mount(session);
     expect(button()!.textContent).toBe("1");
     await opened(1);
@@ -499,9 +498,136 @@ test("an item moved both ways is one card — its dates whole on each side — a
     expect([session.unsettled, session.chosen]).toEqual([0, 1]);
     expect(session.entries.get("B1")!.draft).toEqual(booking(23, 27).draft);
     act(() => session.undo());
-    expect([session.unsettled, session.chosen, session.conflicts.get("B1")!.points.length]).toEqual([1, 0, 2]);
+    expect([session.unsettled, session.chosen, session.conflicts.get("B1")!.points.length]).toEqual([1, 0, 1]);
 });
 
+const Bay = StructType({ id: StringType, start: DateTimeType, end: DateTimeType, bay: StringType });
+const BayDraft = Editing.Types.Draft(Bay);
+const bayOf = (from: number, to: number, bay: string) => ({ id: "B1", start: day(from), end: day(to), bay });
+const held = (from: number, to: number, bay: string): EntryVersion<string> => ({ draft: liftDraft(BayDraft, bayOf(from, to, bay)), wire: "B1", place: start });
+/** A booking changed here and by another write, its dates and its bay one value: both began on the 16th–20th in bay A. */
+const bayed = (mine: [number, number, string], theirs: [number, number, string]): EditSession<string> => {
+    const session = new EditSession<string>({
+        sourceId: "bays", entryType: Bay, draftType: BayDraft, idField: "id", ranges: [{ start: "start", end: "end", with: ["bay"] }],
+        apply: () => variant("applied", { revision: none }), patch: undefined, refresh: undefined,
+    });
+    session.observeBase(variant("snapshot", [bayOf(16, 20, "A")]));
+    session.record([{ id: "B1", before: held(16, 20, "A"), after: held(...mine) }], "drop", "Move B1");
+    session.observeBase(variant("snapshot", [bayOf(...theirs)]));
+    return session;
+};
+const dates = (from: number, to: number) => WORDS.range(day(from), day(to));
+
+test("a card of several fields says each in which the two differ — its dates, its bay, or both — so a choice takes nothing unsaid", async () => {
+    for (const [mine, theirs, label, yours, other, was] of [
+        [[17, 21, "B"], [15, 20, "C"], "Dates", `${dates(17, 21)} · Bay: B`, `${dates(15, 20)} · Bay: C`, `${dates(16, 20)} · Bay: A`],
+        // One end each: today both went into one range that nobody made.
+        [[17, 20, "A"], [16, 21, "A"], "Dates", dates(17, 20), dates(16, 21), dates(16, 20)],
+        // The bay here, the day there.
+        [[16, 20, "B"], [17, 21, "A"], "Dates", `${dates(16, 20)} · Bay: B`, `${dates(17, 21)} · Bay: A`, `${dates(16, 20)} · Bay: A`],
+        [[16, 20, "B"], [16, 20, "C"], "Bay", "B", "C", "A"],
+    ] as [[number, number, string], [number, number, string], string, string, string, string][]) {
+        mount(bayed(mine, theirs));
+        await opened(1);
+        const [card] = cards();
+        expect(card!.querySelector("[data-conflict-label]")!.textContent).toBe(label);
+        const says = (["draft", "source"] as const).map((choice) => card!.querySelector(`[data-choice=${choice}] [data-form]`)!.textContent);
+        expect([says, card!.textContent!.includes(`was ${was}`)]).toEqual([[yours, other], true]);
+        cleanup();
+    }
+});
+
+test("a card of several fields is one choice: its dates and its bay are one side's whole, switched by its own buttons or by the foot's; any of them changed by hand since, it marks neither side, says what stands, and keeps its choices, while the foot's pass over it and the head counts it", async () => {
+    const session = bayed([17, 21, "B"], [15, 20, "C"]);
+    const ui = mount(session);
+    await opened(1);
+    const shows = (...at: [number, number, string]) => { expect(session.entries.get("B1")!.draft).toEqual(held(...at).draft); };
+    fireEvent.click(ui.getByRole("button", { name: "Keep all mine" }));
+    fireEvent.click(ui.getByRole("button", { name: /kept yours/ }));
+    for (const choice of ["source", "draft"] as const) {
+        fireEvent.click(radio(cards()[0]!, choice));
+        if (choice === "source") shows(15, 20, "C"); else shows(17, 21, "B");
+    }
+    fireEvent.click(ui.getByRole("button", { name: "Use all theirs" }));
+    shows(15, 20, "C");
+    fireEvent.click(ui.getByRole("button", { name: "Keep all mine" }));
+    shows(17, 21, "B");
+    const buttons = () => (["draft", "source"] as const).map((choice) => radio(cards()[0]!, choice)), marked = () => buttons().map(({ checked }) => checked);
+    const head = () => document.querySelector("[data-done]")!.textContent;
+    for (const [hand, says] of [[[17, 24, "B"], `Changed by hand: ${dates(17, 24)}`], [[17, 21, "D"], "Changed by hand: Bay: D"]] as [[number, number, string], string][]) {
+        act(() => { session.record([{ id: "B1", before: held(17, 21, "B"), after: held(...hand) }], "resize", "Resize B1"); });
+        expect([marked(), cards()[0]!.textContent!.includes(says), head()]).toEqual([[false, false], true, "The conflict is chosen. Save is on. 1 changed by hand, left as it is."]);
+        expect(buttons().map((input) => [input.getAttribute("aria-disabled"), input.getAttribute("aria-label")!.includes(says)])).toEqual([[null, true], [null, true]]);
+        fireEvent.click(ui.getByRole("button", { name: "Use all theirs" }));
+        fireEvent.click(ui.getByRole("button", { name: "Keep all mine" }));
+        shows(...hand);
+        // Its own takes that side's whole, and Undo returns what was typed.
+        for (const [choice, whole] of [["source", [15, 20, "C"]], ["draft", [17, 21, "B"]]] as ["draft" | "source", [number, number, string]][]) {
+            fireEvent.click(radio(cards()[0]!, choice));
+            shows(...whole);
+            expect([marked(), head()]).toEqual([[choice === "draft", choice === "source"], choice === "draft" ? "The conflict is chosen. Save is on." : "The conflict is chosen. Nothing is left to save."]);
+            act(() => session.undo());
+            shows(...hand);
+        }
+        act(() => session.undo());
+        expect([marked(), cards()[0]!.textContent!.includes("Changed by hand")]).toEqual([[true, false], false]);
+    }
+});
+
+test("a value typed over a choice is its person's: the card's line says that it was changed by hand, never that theirs was used", async () => {
+    const session = conflicted(["a"]);
+    const ui = mount(session);
+    await opened(1);
+    // Typed back to what both began with: theirs stands. And typed there again: that is mine.
+    act(() => { session.record([{ id: "a", before: version("a", 4n), after: version("a", 1n) }], "resize", "Resize a"); });
+    expect(ui.getByRole("button", { name: "End · used theirs: 7" })).toBeTruthy();
+    act(() => { session.record([{ id: "a", before: version("a", 7n), after: version("a", 1n) }], "resize", "Resize a"); });
+    expect(ui.getByRole("button", { name: "End · Changed by hand: 1" })).toBeTruthy();
+    fireEvent.click(ui.getByRole("button", { name: "Use all theirs" }));
+    expect(session.entries.get("a")!.draft).toEqual(liftDraft(Draft, { id: "a", end: 1n }));
+});
+
+test("a card whose place can't be found any more, a line of a list changed by hand since, is off, its place and the focus kept, and says why until that is undone", async () => {
+    const Order = StructType({ id: StringType, lines: ArrayType(IntegerType) }), OrderDraft = Editing.Types.Draft(Order);
+    const order = (...lines: bigint[]): EntryVersion<string> => ({ draft: liftDraft(OrderDraft, { id: "O1", lines }), wire: "O1", place: start });
+    const session = new EditSession<string>({
+        sourceId: "orders", entryType: Order, draftType: OrderDraft, idField: "id",
+        apply: () => variant("applied", { revision: none }), patch: undefined, refresh: undefined,
+    });
+    session.observeBase(variant("snapshot", [{ id: "O1", lines: [1n, 5n] }]));
+    session.record([{ id: "O1", before: order(1n, 5n), after: order(1n, 6n) }], "typed", "Set a line");
+    session.observeBase(variant("snapshot", [{ id: "O1", lines: [1n, 7n] }]));
+    const ui = mount(session);
+    await opened(1);
+    fireEvent.click(ui.getByRole("button", { name: "Keep all mine" }));
+    fireEvent.click(ui.getByRole("button", { name: /kept yours/ }));
+    const off = () => (["draft", "source"] as const).map((choice) => [radio(cards()[0]!, choice).disabled, radio(cards()[0]!, choice).getAttribute("aria-disabled")]);
+    const why = "Changed by hand: Undo to choose again";
+    act(() => { session.record([{ id: "O1", before: order(1n, 6n), after: order(9n, 1n, 6n) }], "typed", "Add a line"); });
+    expect([off(), cards()[0]!.textContent!.includes(why)]).toEqual([[[false, "true"], [false, "true"]], true]);
+    fireEvent.click(radio(cards()[0]!, "source"));
+    expect(session.entries.get("O1")!.draft).toEqual(order(9n, 1n, 6n).draft);
+    act(() => session.undo());
+    expect([off(), cards()[0]!.textContent!.includes(why)]).toEqual([[[false, null], [false, null]], false]);
+});
+
+test("a record whose rows are of several kinds reads a row's dates as any other's", async () => {
+    const Kinds = VariantType({ booking: StructType({ start: DateTimeType, end: DateTimeType }), closure: StringType });
+    const KindsDraft = EditingDraftFieldType(Kinds);
+    const row = (from: number, to: number) => variant("booking", { start: day(from), end: day(to) });
+    const of = (from: number, to: number): EntryVersion<string> => ({ draft: liftDraft(KindsDraft, row(from, to)), wire: "B1", place: some(variant("keyOrder", null)) });
+    const rows = (from: number, to: number) => variant("snapshot", new SortedMap([["B1", row(from, to)]], compareFor(StringType)));
+    const session = new EditSession<string>({
+        sourceId: "kinds", entryType: Kinds, draftType: KindsDraft, keyType: StringType, ranges: [{ start: "start", end: "end" }],
+        apply: () => variant("applied", { revision: none }), patch: undefined, refresh: undefined,
+    });
+    session.observeBase(rows(16, 20));
+    session.record([{ id: "B1", before: of(16, 20), after: of(17, 21) }], "drop", "Move B1");
+    session.observeBase(rows(23, 27));
+    const ui = mount(session);
+    await opened(1);
+    expect(ui.getByRole("radio", { name: `Yours, ${dates(17, 21)}` })).toBe(radio(cards()[0]!, "draft"));
+});
 
 test("an entry drafted whole, as a schedule's kinds draft their rows, reads its dates on one card all the same", async () => {
     const WholeDraft = EditingDraftFieldType(Booking);
@@ -536,22 +662,50 @@ test("a quantity changed both ways is one card under its own name — the split 
     });
     session.observeBase(variant("snapshot", [binOf(20n)]));
     session.record([{ id: "b1", before: bin(20n), after: bin(30n) }], "typed", "Set quantity");
-    // Another write sets it to 45: its quantity and its split both clash, and wait as one.
+    // Another write sets it to 45: its quantity and its split are one value, and wait as one.
     session.observeBase(variant("snapshot", [binOf(45n)]));
-    expect(session.conflicts.get("b1")!.points).toHaveLength(2);
-    expect(session.unsettled).toBe(1);
+    expect([session.conflicts.get("b1")!.points.length, session.unsettled]).toEqual([1, 1]);
     const ui = mount(session);
     expect(button()!.textContent).toBe("1");
     await opened(1);
     const [card] = cards();
     expect(card!.textContent).toContain("Quantity");
-    expect(ui.getByRole("radio", { name: "Yours, 30" })).toBe(radio(card!, "draft"));
+    expect(ui.getByRole("radio", { name: "Yours, 30 · K-209 30" })).toBe(radio(card!, "draft"));
 
     fireEvent.click(radio(card!, "source"));
     expect([session.unsettled, session.chosen]).toEqual([0, 1]);
     expect(sameBinDraft(session.entries.get("b1")!.draft as BinDraftValue, bin(45n).draft as BinDraftValue)).toBe(true);
     act(() => session.undo());
-    expect([session.unsettled, session.chosen, session.conflicts.get("b1")!.points.length]).toEqual([1, 0, 2]);
+    expect([session.unsettled, session.chosen, session.conflicts.get("b1")!.points.length]).toEqual([1, 0, 1]);
+});
+
+test("a split of more parts than a card reads says how many more there are, and Show all opens every one on both sides, in what it began as, and in what was changed by hand since; Show less closes it", async () => {
+    const split = (...kilns: [string, bigint][]) => ({ id: "b1", m3: 20n, kilns: new SortedMap(kilns, compareFor(StringType)) });
+    const shared = (...kilns: [string, bigint][]): EntryVersion<string> => ({ ...bin(20n), draft: liftDraft(BinDraft, split(...kilns)) });
+    const session = new EditSession<string>({
+        sourceId: "shares", entryType: Bin, draftType: BinDraft, idField: "id", together: [{ lead: "m3", with: ["kilns"], label: "Quantity" }],
+        apply: () => variant("applied", { revision: none }), patch: undefined, refresh: undefined,
+    });
+    session.observeBase(variant("snapshot", [split(["K-1", 5n], ["K-2", 5n], ["K-3", 5n], ["K-4", 5n])]));
+    session.record([{ id: "b1", before: shared(["K-1", 5n], ["K-2", 5n], ["K-3", 5n], ["K-4", 5n]), after: shared(["K-1", 15n], ["K-2", 5n]) }], "typed", "Split");
+    session.observeBase(variant("snapshot", [split(["K-1", 2n], ["K-2", 3n], ["K-3", 4n], ["K-4", 5n], ["K-5", 6n])]));
+    const ui = mount(session);
+    await opened(1);
+    const says = () => [cards()[0]!.querySelector("[data-conflict-label]")!.textContent, ...(["draft", "source"] as const).map((choice) => cards()[0]!.querySelector(`[data-choice=${choice}] [data-form]`)!.textContent)];
+    const closed = ["Kilns", "K-1 15 · K-2 5", "K-1 2 · K-2 3 · K-3 4 · … and 2 more"];
+    expect([says(), cards()[0]!.textContent!.includes("… and 1 more")]).toEqual([closed, true]);
+    fireEvent.click(ui.getByRole("button", { name: "Show all" }));
+    expect(says()).toEqual(["Kilns", "K-1 15 · K-2 5", "K-1 2 · K-2 3 · K-3 4 · K-4 5 · K-5 6"]);
+    expect(radio(cards()[0]!, "source").getAttribute("aria-label")).toBe("Theirs, K-1 2 · K-2 3 · K-3 4 · K-4 5 · K-5 6, Changed since you started editing · was K-1 5 · K-2 5 · K-3 5 · K-4 5");
+    expect(cards()[0]!.textContent).not.toContain("more");
+    fireEvent.click(ui.getByRole("button", { name: "Show less" }));
+    expect(says()).toEqual(closed);
+    // Taken, and changed by hand since: what stands is opened as well.
+    fireEvent.click(radio(cards()[0]!, "source"));
+    act(() => { session.record([{ id: "b1", before: shared(["K-1", 2n]), after: shared(["K-1", 1n], ["K-2", 1n], ["K-3", 1n], ["K-4", 1n]) }], "typed", "Split"); });
+    fireEvent.click(ui.getByRole("button", { name: /Changed by hand: K-1 1 · K-2 1 · K-3 1 · … and 1 more$/ }));
+    fireEvent.click(ui.getByRole("button", { name: "Show all" }));
+    expect(cards()[0]!.textContent).toContain("Changed by hand: K-1 1 · K-2 1 · K-3 1 · K-4 1");
 });
 
 test("a collection that says where a conflict is words its card — its label the collection's, what is not shown as it stands after it in a part of its own, its item the entry alone, Go to in the collection's words; one it does not place reads by its steps, as it did", async () => {

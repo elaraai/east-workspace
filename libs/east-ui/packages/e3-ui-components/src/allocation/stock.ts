@@ -31,8 +31,11 @@ export type StockMove = ValueTypeOf<typeof AllocationMoveType>;
 /** A move, with what its resource has before and after it. */
 export type StockStep = ValueTypeOf<typeof AllocationStepType>;
 
-/** When an allocation lands, or is drawn: its own landing, else its booking's start. */
-export const landsOn = (booking: Pick<Booking, "at" | "lands">, resource: string): Date => booking.lands.get(resource) ?? booking.at;
+/** When an allocation lands, or is drawn: its own landing, else its booking's start, which another session may have moved past it. */
+export function landsOn({ at, lands }: Pick<Booking, "at" | "lands">, resource: string): Date {
+    const own = lands.get(resource);
+    return own !== undefined && compareDate(own, at) > 0 ? own : at;
+}
 
 /**
  * A kind's bookings as moves: one for each allocation, at its landing, else at its booking's start.

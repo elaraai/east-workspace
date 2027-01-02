@@ -735,7 +735,7 @@ export function schematicItems<R extends StructType, X extends SchematicPlaceFie
             const { rows, byKey } = readsOf(bound, entries, slot, part, where, every);
             // Its form over the fields no role writes, and over its centre and its box, as an Allocation's over its quantity:
             // a hint on one holds it to its bounds as a form field's does, and Details leaves them out of the form (#1585).
-            const side = recordSide(bound, entries, byKey, config, [labelField, layerField, status?.field], where);
+            const side = recordSide(bound, entries, byKey, config, [labelField, layerField, status?.field], where, [[config.x, config.y]]);
             return East.value({
                 ...side,
                 key: slot,
@@ -890,7 +890,7 @@ export function schematicZones<R extends StructType, K extends EastType = String
         build(slot, part, every = false) {
             const { rows, byKey } = readsOf(bound, entries, slot, part, where, every);
             // Its form over the fields no role writes, and over its box, as an item's: a hint on one holds it to its bounds (#1585).
-            const side = recordSide(bound, entries, byKey, config, [labelField, layerField], where);
+            const side = recordSide(bound, entries, byKey, config, [labelField, layerField], where, [[xField, yField]]);
             return East.value({
                 ...side,
                 key: slot,
@@ -1112,7 +1112,7 @@ export function schematicLinks<R extends StructType, FF extends SchematicEndFiel
         build(slot, part, every = false) {
             const { rows, byKey } = readsOf(bound, entries, slot, part, where, every);
             const side = recordSide(bound, entries, byKey, config,
-                [from.field, to.field, edge.viaField, edge.layerField], where);
+                [from.field, to.field, edge.viaField, edge.layerField], where, [[from.field, to.field]]);
             return East.value({
                 ...side,
                 key: slot,

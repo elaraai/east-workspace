@@ -17,10 +17,9 @@
  * would cover the item; where neither side clears the item, and in a narrow
  * frame, it closes; the part's label; Yours and
  * Theirs, a radio group whose choice applies at once as one step of the
- * history, which Undo takes back; and what both began from. A conflict at an
- * item's start or end (the session's `ranges`) shows on its range's one card,
- * labelled Dates, the range whole on each side, its two chosen together. Keep all mine and
- * Use all theirs choose every one, chosen or not, in one step. Once every one
+ * history, which Undo takes back; and what both began from. Keep all mine and
+ * Use all theirs choose every one, chosen or not, in one step, but those
+ * changed by hand since, whose cards say what stands. Once every one
  * is chosen, each card folds to a line saying how, which opens it again, and
  * the button leaves as the popover closes. A host's banner opens it with its
  * Choose ({@link useConflictsOpener}).
@@ -48,12 +47,12 @@ import { faCheck, faNotEqual } from "@fortawesome/free-solid-svg-icons";
 import { SliceEditPopover } from "../slice/edit/index.js";
 import { POPOVER_OVERFLOW } from "../overlays/popover/frame-bounds.js";
 import { useSlotStyles } from "../theme/slot-styles.js";
-import { StringType, equalFor, type EastType, type PatchPath } from "@elaraai/east";
-import { conflictViewOf, rangeViewOf, wordRuns, type ConflictValueWords, type ConflictView, type RangeEnd } from "./conflict-view.js";
+import { StringType, equalFor, none, some, type EastType, type PatchPath } from "@elaraai/east";
+import { conflictViewOf, valueViewOf, wordRuns, type ConflictView } from "./conflict-view.js";
 import { EditHistory } from "./history.js";
 import type { ConflictPoint } from "./merge.js";
 import type { EditingWords } from "./messages.js";
-import { conflictFieldOf, conflictPartOf, type ConflictChoice, type ConflictRange, type ConflictTogether, type EditIssue, type EditSession, type EntryConflicts, type SettledConflict } from "./session.js";
+import { conflictFieldOf, type ConflictChoice, type EditIssue, type EditSession, type EntryConflicts, type SettledConflict } from "./session.js";
 
 /** Below this width the frame a history bar sits in is narrow: Go to closes the popover, which would cover the item. */
 const NARROW_PX = 480;
@@ -114,46 +113,29 @@ function heldSessions<W>(held: EditSession<W> | EditHistory<W>): (readonly [stri
 
 const textEqual = equalFor(StringType);
 
-/** A range's conflicts in one entry, gathered into the range's one card. */
-interface RangeGroup {
-    readonly id: string;
-    readonly key: unknown;
-    readonly range: ConflictRange;
-    /** Each conflict at its start or end: where, its entry's values, and how it is chosen — `undefined` while it waits. */
-    readonly points: { readonly point: ConflictPoint; readonly values: EntryConflicts | SettledConflict; readonly choice: ConflictChoice | undefined }[];
-}
-
-/** The conflicts at fields of one entry that change together, gathered for their one card. */
-interface TogetherGroup {
-    readonly id: string;
-    readonly key: unknown;
-    readonly together: ConflictTogether;
-    /** Each conflict at one of the fields: where, its entry's values, and how it is chosen — `undefined` while it waits. */
-    readonly points: { readonly point: ConflictPoint; readonly values: EntryConflicts | SettledConflict; readonly choice: ConflictChoice | undefined }[];
-}
-
-/** The entry's field a conflict is in, past the draft's own cases, if it is in one. */
-function fieldOf(point: ConflictPoint): string | undefined {
-    return conflictFieldOf(point);
-}
-
 /** One conflict, as the popover lists it — and a phone's Issues tab. */
 export interface ConflictCard {
-    /** Its session's key, its entry and its path — or its range: what it is known by while the popover is open. */
+    /** Its session's key, its entry and its path: what it is known by while the popover is open. */
     readonly key: string;
     /** The conflict as an issue of its entry: what Go to goes to, and what names its item. */
     readonly issue: EditIssue;
-    /** Where it is in its entry: the steps from the entry to the part — for a range, to its first end. */
+    /** Where it is in its entry: the steps from the entry to the part — for a value of several fields, to its first. */
     readonly at: PatchPath;
     /**
      * Its item: the entry, as the collection names it, then the steps down to the part's label — or the entry alone,
      * where its collection says where the conflict is ({@link ConflictPlaceWords}): the label then says all of it.
      */
     readonly item: string;
-    /** It, in words. */
+    /** It, in words, a list in it by its first few parts and how many more there are. */
     readonly view: ConflictView;
+    /** How it reads whole, every part of a list said: what Show all opens. */
+    readonly whole: Pick<ConflictCard, "view" | "byHand">;
     /** How it is chosen; `undefined` while it waits. */
     readonly choice: ConflictChoice | undefined;
+    /** What stands, changed by hand since it was chosen ({@link EditSession.byHand}), in words; `undefined` where a side does. */
+    readonly byHand: string | undefined;
+    /** Whether it is chosen and cannot be chosen again: what it asks about is gone ({@link EditSession.turns}). */
+    readonly fixed: boolean;
     /** Where the newer value came from, as the source said it when it refused a Save; `undefined` where it said nothing. */
     readonly said: string | undefined;
     /** Choose it — one step of the history. */
@@ -210,82 +192,42 @@ export function conflictCards<W>(
             const named = where?.(issue);
             return [named === undefined || named.length === 0 ? view.name : named, ...view.path].join(" / ");
         };
-        // A choice is one step of the history, whichever conflicts it chooses.
-        const settleAt = (id: string, paths: readonly string[]) => (to: ConflictChoice) =>
-            (history !== undefined ? history.settleConflicts(sessionKey, id, paths, to) : session.settleTogether(id, paths, to));
-        // A value in the collection's words, where it gives them for the conflict's issue.
-        const valueOf = (issue: EditIssue): ConflictValueWords | undefined =>
-            (value === undefined ? undefined : (at, held, type) => value(issue, at, held, type));
-        const card = (id: string, key: unknown, point: ConflictPoint, values: EntryConflicts | SettledConflict, choice: ConflictChoice | undefined): ConflictCard => {
+        const viewOf = (issue: EditIssue, point: ConflictPoint, values: Pick<EntryConflicts, "id" | "key" | "was" | "draft" | "source">, all: boolean): ConflictView => {
+            const conflict = { ...values, keyType: session.keyType, at: point.at };
+            const valueWords = value === undefined ? undefined : (at: PatchPath, held: unknown, type: EastType | undefined) => value(issue, at, held, type);
+            const field = point.places.length === 1 ? undefined : conflictFieldOf(point);
+            const fields = field === undefined ? undefined : [...session.ranges, ...session.together].find((one) => textEqual("start" in one ? one.start : one.lead, field));
+            return fields === undefined ? conflictViewOf(session.draftType, conflict, words, valueWords, all) : valueViewOf(session.draftType, conflict, fields, words, valueWords, all);
+        };
+        /** What was changed by hand, under its name where the card's label is another's. */
+        const standing = (issue: EditIssue, view: ConflictView, one: SettledConflict, all: boolean): string => {
+            const now = session.entries.get(one.id)?.draft;
+            const hand = viewOf(issue, one.point, { ...one, was: none, draft: now === undefined ? none : some(now), source: one.left }, all);
+            return [...(textEqual(hand.label.join(" "), view.label.join(" ")) ? [] : [hand.label.join(" ")]), hand.yours].join(": ");
+        };
+        const card = (id: string, point: ConflictPoint, values: EntryConflicts | SettledConflict, choice: ConflictChoice | undefined): ConflictCard => {
             const issue = session.conflictIssue(id, point);
-            const view = conflictViewOf(session.draftType, {
-                id, key, keyType: session.keyType, at: point.at, was: values.was, draft: values.draft, source: values.source,
-            }, words, valueOf(issue));
+            const fixed = choice !== undefined && !session.turns(id, point.path);
             // Where its collection says it is, the label is the collection's words and the item its entry alone: the steps
             // down to the part — an item of a list by its place — say nothing the label does not.
             const placed = place?.(issue, point.at);
-            const shown: ConflictView = placed === undefined ? view : { ...view, path: [], label: placed.label };
+            const read = (all: boolean): ConflictCard["whole"] => {
+                const view = viewOf(issue, point, values, all);
+                return {
+                    view: placed === undefined ? view : { ...view, path: [], label: placed.label },
+                    byHand: fixed ? words.m.conflictFixed() : "left" in values && session.byHand(id, point.path) ? words.m.conflictByHand({ value: standing(issue, view, values, all) }) : undefined,
+                };
+            };
+            const short = read(false);
             return {
-                key: `${sessionKey}\u0000${id}\u0000${point.path}`, issue, at: point.at, item: itemOf(issue, shown, point.at),
-                view: shown, choice, said: values.said, settle: settleAt(id, [point.path]),
+                key: `${sessionKey}\u0000${id}\u0000${point.path}`, issue, at: point.at, item: itemOf(issue, short.view, point.at),
+                ...short, whole: read(true), said: values.said, choice, fixed,
+                settle: (to) => (history !== undefined ? history.settleConflict(sessionKey, id, point.path, to) : session.settle(id, point.path, to)),
                 notShown: placed?.notShown, goTo: placed?.goTo,
             };
         };
-        // A range's card: each end read from its own conflict — as it read before it was chosen — else from the draft as
-        // it stands, which a choice leaves there; chosen once every one of its conflicts is chosen alike.
-        const rangeCard = ({ id, key, range, points }: RangeGroup): ConflictCard => {
-            const current = points.find((at) => at.choice === undefined)?.values ?? points[0]!.values;
-            const endAt = (field: string): RangeEnd => {
-                const at = points.find((p) => { const name = fieldOf(p.point); return name !== undefined && textEqual(name, field); });
-                return at === undefined ? { was: current.was, yours: current.draft, theirs: current.draft } : { was: at.values.was, yours: at.values.draft, theirs: at.values.source };
-            };
-            const view = rangeViewOf(session.draftType, range, { id, key, keyType: session.keyType, start: endAt(range.start), end: endAt(range.end) }, words);
-            const issue = session.conflictIssue(id, points[0]!.point);
-            const first = points[0]!.choice;
-            const choice = points.every((at) => at.choice !== undefined && at.choice === first) ? first : undefined;
-            const at = points[0]!.point.at;
-            return {
-                key: `${sessionKey}\u0000${id}\u0000${range.start}\u0000${range.end}`, issue, at, item: itemOf(issue, view, at), view, choice, said: current.said,
-                settle: settleAt(id, points.map((at) => at.point.path)),
-            };
-        };
-        // Fields that change together: one card, the lead's conflict as it reads — or, the lead not in conflict, the first
-        // one's — under the value's own name; chosen once every one of its conflicts is chosen alike.
-        const togetherCard = ({ id, key, together, points }: TogetherGroup): ConflictCard => {
-            const shown = points.find((p) => { const name = fieldOf(p.point); return name !== undefined && textEqual(name, together.lead); }) ?? points[0]!;
-            const issue = session.conflictIssue(id, shown.point);
-            const read = conflictViewOf(session.draftType, {
-                id, key, keyType: session.keyType, at: shown.point.at, was: shown.values.was, draft: shown.values.draft, source: shown.values.source,
-            }, words, valueOf(issue));
-            const shownField = fieldOf(shown.point);
-            const lead = shownField !== undefined && textEqual(shownField, together.lead);
-            const view = lead && together.label !== undefined ? { ...read, label: [together.label] } : read;
-            const first = points[0]!.choice;
-            const choice = points.every((at) => at.choice !== undefined && at.choice === first) ? first : undefined;
-            return {
-                key: `${sessionKey}\u0000${id}\u0000together\u0000${together.lead}`, issue, at: shown.point.at, item: itemOf(issue, view, shown.point.at), view, choice,
-                said: shown.values.said, settle: settleAt(id, points.map((at) => at.point.path)),
-            };
-        };
-        // Each conflict in turn, one at an item's start or end gathered into its range's card, and one at fields that change
-        // together into theirs, where the first of them shows.
-        const items: (ConflictCard | RangeGroup | TogetherGroup)[] = [];
-        const groups = new Map<string, RangeGroup | TogetherGroup>();
-        const add = (id: string, key: unknown, point: ConflictPoint, values: EntryConflicts | SettledConflict, choice: ConflictChoice | undefined) => {
-            const part = conflictPartOf(point, session.ranges, session.together);
-            if (part === undefined) { items.push(card(id, key, point, values, choice)); return; }
-            const at = `${id}\u0000${part.key}`;
-            let group = groups.get(at);
-            if (group === undefined) {
-                group = "range" in part ? { id, key, range: part.range, points: [] } : { id, key, together: part.together, points: [] };
-                groups.set(at, group);
-                items.push(group);
-            }
-            group.points.push({ point, values, choice });
-        };
-        for (const entry of session.conflicts.values()) for (const point of entry.points) add(entry.id, entry.key, point, entry, undefined);
-        for (const settled of session.settled) add(settled.id, settled.key, settled.point, settled, settled.choice);
-        for (const item of items) cards.push("view" in item ? item : "range" in item ? rangeCard(item) : togetherCard(item));
+        for (const entry of session.conflicts.values()) for (const point of entry.points) cards.push(card(entry.id, point, entry, undefined));
+        for (const settled of session.settled) cards.push(card(settled.id, settled.point, settled, settled.choice));
     }
     return cards;
 }
@@ -549,6 +491,8 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
     }, [cards, bodyId]);
 
     const n = cards.length;
+    const hand = cards.filter((card) => card.byHand !== undefined).length;
+    const left = hand === 0 ? "" : ` ${m.conflictsByHand({ n: hand, count: words.number(hand) })}`;
     const count = waiting > MOST_COUNTED ? `${words.number(MOST_COUNTED)}+` : words.number(waiting);
     // Every one chosen: Save is on only where something is left to save — each choice of the newer value leaves nothing.
     const tip = waiting > 0
@@ -651,12 +595,14 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
     };
     // Where the newer value came from — what the source said, else that it changed — then what both began from.
     const sourceOf = (card: ConflictCard): string => (card.said === undefined ? m.conflictChangedSince() : issueText?.(card.said) ?? card.said);
-    const contextOf = (card: ConflictCard): string => [sourceOf(card), ...(card.view.was === undefined ? [] : [m.conflictWas({ value: card.view.was })])].join(" · ");
-    // A value longer than its two lines opens in place with Show all, never in a second popover.
-    const long = (card: ConflictCard) => [[card.view.yours, card.view.yoursForm], [card.view.theirs, card.view.theirsForm]]
+    const byHand = (card: ConflictCard): string[] => (card.byHand === undefined ? [] : [card.byHand]);
+    const contextOf = (card: ConflictCard): string => [sourceOf(card), ...(card.view.was === undefined ? [] : [m.conflictWas({ value: card.view.was })]), ...byHand(card)].join(" · ");
+    // A value longer than its two lines, or a list of more parts than it says, opens in place with Show all, never in a second popover.
+    const textsOf = ({ view, byHand }: ConflictCard["whole"]): string => [view.yours, view.theirs, view.was, byHand].join("\n");
+    const long = (card: ConflictCard) => !textEqual(textsOf(card), textsOf(card.whole)) || [[card.view.yours, card.view.yoursForm], [card.view.theirs, card.view.theirsForm]]
         .some(([value, form]) => form === "text" && (value!.length > LONG_TEXT || value!.includes("\n")));
     const choiceRow = (card: ConflictCard, seq: number, choice: ConflictChoice) => {
-        const checked = card.choice === choice;
+        const checked = card.choice === choice && card.byHand === undefined;
         const name = choice === "draft" ? m.conflictYours() : m.conflictTheirs();
         const value = choice === "draft" ? card.view.yours : card.view.theirs;
         const form = choice === "draft" ? card.view.yoursForm : card.view.theirsForm;
@@ -666,12 +612,13 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
         const shown = runs === undefined ? value
             : (choice === "draft" ? runs.a : runs.b).map((run, i) => (run.differs ? <mark key={i}>{run.text}</mark> : <Fragment key={i}>{run.text}</Fragment>));
         // Theirs reads with where it came from and what both began from, as the line under it shows them.
-        const said = choice === "draft" ? [name, value] : [name, value, contextOf(card)];
+        const said = choice === "draft" ? [name, value, ...byHand(card)] : [name, value, contextOf(card)];
+        const fixed = off || card.fixed;
         return (
-            // Off while a run is out: aria-disabled, never disabled, so it keeps its place and the focus.
-            <chakra.label css={styles.choice} data-checked={checked ? "" : undefined} data-disabled={off ? "" : undefined} data-choice={choice}>
-                <chakra.input type="radio" css={styles.radio} name={`${bodyId}-${seq}`} value={choice} checked={checked} aria-disabled={off ? true : undefined}
-                    aria-label={said.join(", ")} onChange={() => { if (!off) card.settle(choice); }} />
+            // Off while a run is out, or the card cannot be switched: aria-disabled, never disabled, so it keeps its place and the focus.
+            <chakra.label css={styles.choice} data-checked={checked ? "" : undefined} data-disabled={fixed ? "" : undefined} data-choice={choice}>
+                <chakra.input type="radio" css={styles.radio} name={`${bodyId}-${seq}`} value={choice} checked={checked} aria-disabled={fixed ? true : undefined}
+                    aria-label={said.join(", ")} onChange={() => { if (!fixed) card.settle(choice); }} />
                 <Box as="span" css={styles.radioMark} aria-hidden />
                 <Box as="span" css={styles.choiceName}>{name}</Box>
                 <Box as="span" css={styles.choiceValue} data-form={form} data-open={isOpen ? "" : undefined}>{shown}</Box>
@@ -692,7 +639,7 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
         const track = { onFocus: () => { focused.current = { key: card.key, index }; } };
         const label = card.view.label;
         if (done && !reopened.has(card.key)) {
-            const how = card.choice === "source" ? m.conflictTaken({ value: card.view.theirs }) : m.conflictKept({ value: card.view.yours });
+            const how = card.byHand ?? (card.choice === "source" ? m.conflictTaken({ value: card.view.theirs }) : m.conflictKept({ value: card.view.yours }));
             return (
                 <Box key={card.key} css={styles.card} data-conflict-card="" data-conflict-seq={seq} {...track}>
                     {head(card)}
@@ -704,6 +651,7 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
         }
         const labelId = `${bodyId}-${seq}-label`;
         const itemId = `${bodyId}-${seq}-item`;
+        const read = opened.has(card.key) ? { ...card, ...card.whole } : card;
         return (
             <Box key={card.key} css={styles.card} data-conflict-card="" data-conflict-seq={seq} data-waiting={card.choice === undefined ? "" : undefined} {...track}>
                 {head(card, itemId)}
@@ -715,10 +663,10 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
                     </Box>
                 )}
                 <Box role="radiogroup" aria-labelledby={label.length > 0 ? `${itemId} ${labelId}` : itemId} css={styles.choices}>
-                    {choiceRow(card, seq, "draft")}
-                    {choiceRow(card, seq, "source")}
+                    {choiceRow(read, seq, "draft")}
+                    {choiceRow(read, seq, "source")}
                 </Box>
-                <Box css={styles.context} aria-hidden>{contextOf(card)}</Box>
+                <Box css={styles.context} aria-hidden>{contextOf(read)}</Box>
                 {long(card) && (
                     <chakra.button type="button" css={styles.showAll} aria-expanded={opened.has(card.key)} data-conflict-show=""
                         onClick={() => setOpened((was) => { const next = new Set(was); if (next.has(card.key)) next.delete(card.key); else next.add(card.key); return next; })}>
@@ -752,8 +700,8 @@ export function ConflictsControl<W>({ session, words, onIssue, where, item, issu
                 <>
                     {done
                         ? <Box css={styles.intro} data-done=""><FontAwesomeIcon icon={faCheck} />
-                            {(session.pending > 0 ? m.conflictsSettled : m.conflictsSettledNothing)({ n, count: words.number(n) })}</Box>
-                        : <Box css={styles.intro}>{m.conflictsIntro()}</Box>}
+                            {(session.pending > 0 ? m.conflictsSettled : m.conflictsSettledNothing)({ n, count: words.number(n) })}{left}</Box>
+                        : <Box css={styles.intro}>{m.conflictsIntro()}{left}</Box>}
                     {locked && <Box css={styles.notice} data-conflicts-notice="locked"><Box as="span" css={styles.live} aria-hidden />{m.conflictsLocked()}</Box>}
                     {cards.map(cardOf)}
                 </>

@@ -489,24 +489,15 @@ describe("what the harness found of a conflict chosen again", () => {
     /** Two conflicts in one row, read and waiting: the person's 100 at `a` and 101 at `b` against another session's 900 and 901. */
     const parts: readonly ModelOp[] = ["c0.edit(k1,a)", "c0.edit(k1,b)", "remote.edit(k1,a)", "remote.edit(k1,b)", "c0.see", "c0.read"];
 
-    it("the other side taken of a part, then the part changed again: keeping the draft keeps the change made since, never the value from before the first choice", async () => {
-        const world = await worldAfter({ shape: "fields" }, [...parts, "c0.settle1(source)", "c0.edit(k1,a)", "c0.settle1(draft)"]);
-        const client = world.clients[0]!;
-        // The edit made since, 102: put back as it stood before the first choice it would be 100.
-        expect([client.shown("k1")?.a, client.session.unsettled]).toEqual([102n, 1]);
-        await world.rest();
-        expect(world.record.now.get("k1")).toEqual({ a: 102n, b: 101n });
-    });
-
-    it("the other side taken of a part, then the part changed again: taking the other side again takes it", async () => {
-        const world = await worldAfter({ shape: "fields" }, [...parts, "c0.settle1(source)", "c0.edit(k1,a)", "c0.settle1(source)"]);
-        const client = world.clients[0]!;
-        expect([client.shown("k1")?.a, client.session.unsettled]).toEqual([900n, 1]);
-        // Coming to rest keeps every conflict as drafted, the one just chosen for the other side among them: the draft
-        // there is put back as it stood before that choice — the change made since, 102.
-        await world.rest();
-        expect(world.record.now.get("k1")).toEqual({ a: 102n, b: 101n });
-    });
+    for (const [choice, b] of [["draft", 101n], ["source", 901n]] as const) {
+        it(`the other side taken of a part, then the part changed again: it is a change of theirs, asked of no more, and a choice of the other part for the ${choice} leaves it`, async () => {
+            const world = await worldAfter({ shape: "fields" }, [...parts, "c0.settle1(source)", "c0.edit(k1,a)", `c0.settle1(${choice})`]);
+            const client = world.clients[0]!;
+            expect([client.shown("k1"), client.session.unsettled]).toEqual([{ a: 102n, b }, 0]);
+            await world.rest();
+            expect(world.record.now.get("k1")).toEqual({ a: 102n, b });
+        });
+    }
 
     it("a row removed after its draft was kept at a part of it stays removed when the other side is taken of every conflict", async () => {
         const rows: readonly ModelOp[] = ["c0.edit(k1,a)", "c0.edit(k2,a)", "remote.edit(k1,a)", "remote.edit(k2,a)", "c0.see", "c0.read"];

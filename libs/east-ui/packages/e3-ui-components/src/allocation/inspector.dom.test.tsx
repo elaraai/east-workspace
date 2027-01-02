@@ -464,7 +464,8 @@ describe("the conflicts example (allocationConflicts)", () => {
         const [conflict, ...more] = await conflictCards(c);
         expect(more).toEqual([]);
         expect(document.querySelector("[data-conflict-card]")!.textContent).toContain("QTY");
-        expect([conflict!.yours, conflict!.theirs?.split(",").slice(0, 2).join(",")]).toEqual(["Yours, 30", `Theirs, ${before.m3 + before.kilns.size}`]);
+        const theirs = [before.m3 + before.kilns.size, ...[...before.kilns].map(([kiln, m3]) => `${kiln} ${m3 + 1}`)].join(" · ");
+        expect([conflict!.yours, conflict!.theirs?.split(", Changed")[0]]).toEqual([`Yours, 30 · ${[...before.kilns.keys()][0]} 30`, `Theirs, ${theirs}`]);
         expect(card(c, "3113").hasAttribute("data-conflict")).toBe(true);
     });
 

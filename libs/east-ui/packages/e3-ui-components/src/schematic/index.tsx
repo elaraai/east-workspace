@@ -157,7 +157,7 @@
 
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Box, Button, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
-import { ArrayType, StringType, compareFor, equalFor, equivalentFor, none, printFor, some, type EastType, type PatchPath, type option } from "@elaraai/east";
+import { ArrayType, StringType, compareFor, equalFor, equivalentFor, none, printFor, some, variant, type EastType, type PatchPath, type option } from "@elaraai/east";
 import { RecordSliceWhereType, recordSliceChosen, recordSliceScoped } from "@elaraai/east-ui/internal";
 import { Schematic, schematicAreaIndexes, schematicKeys } from "@elaraai/e3-ui/internal";
 import {
@@ -742,11 +742,23 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         return part === undefined ? issue.entry : nameOfEntity(namesNow.current, entityId({ kind: recordSlot(part.kind), key: issue.entry }), keyOf);
     }, [history, sessions, keyOf]);
     // A conflict's value as Details writes it: an item's box — its x, its y, its width or its height — to the centimetre,
-    // in the drawing's unit.
+    // in the drawing's unit; and a link's end by its item's name, the item its kind reads off the link's row with that end
+    // in it, which tells two kinds' items of one key apart. An item the drawing doesn't hold is named by its key.
     const unit = getSomeorUndefined(value.scaleUnit);
+    const heldRow = editing.schedule.held;
     const conflictValue = useCallback((issue: EditIssue, path: PatchPath, held: unknown, type: EastType | undefined) => {
         const key = history.sourceOf(issue);
         const part = key === undefined ? undefined : sessions.find((s) => stringEqual(s.key, key));
+        const link = part === undefined ? undefined : value.links.find((k) => stringEqual(k.key, part.kind));
+        if (link !== undefined) {
+            const at = path.findIndex((step) => step.kind === "field"), end = path[at], row = heldRow(link.key, issue.entry) as Record<string, unknown> | undefined;
+            const side = end?.kind !== "field" ? undefined : link.together[0]?.findIndex((name) => stringEqual(name, end.name));
+            if (row === undefined || end?.kind !== "field" || side === undefined || side < 0) return undefined;
+            // The end whole: the cases the path goes down in it, put back around the value.
+            const whole = path.slice(at + 1).reduceRight((inner, step) => (step.kind === "variant" ? variant(step.tag, inner) : inner), held);
+            const ends = link.read(rowCodec(link.rowType).encode({ ...row, [end.name]: whole }), issue.entry);
+            return namesNow.current.get(entityId(side === 0 ? ends.from : ends.to));
+        }
         const kind = part === undefined ? undefined : value.items.find((k) => stringEqual(k.key, recordSlot(part.kind)));
         if (kind === undefined || type?.type !== "Float") return undefined;
         let field: string | undefined;
@@ -759,7 +771,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         if (field === undefined || !box.some((name) => name !== undefined && stringEqual(name, field))) return undefined;
         const text = coordinate(held as number, words);
         return unit === undefined ? text : `${text} ${unit}`;
-    }, [history, sessions, value.items, unit, words]);
+    }, [history, sessions, value.items, value.links, heldRow, unit, words]);
     const historyItem = editing.edits
         ? historyToolbarItem({ session: history, words: editingWords, editing: false, onIssue, onConflict: onIssue, where, conflictValue, onAction })
         : undefined;
@@ -1123,7 +1135,6 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     ], [value.items, value.zones, areas]);
     const layerHidden = useMemo(() => layersNow.some((layer) => getSomeorUndefined(layer.visible) === false), [layersNow]);
     // Whether the row a deleted draft's session began from had a position: an item kind's, as its kind reads it; a zone's, always.
-    const heldRow = editing.schedule.held;
     const deletedPlaced = useCallback((ref: SchematicRef): boolean | undefined => {
         const row = heldRow(ref.kind, ref.key);
         if (row === undefined) return undefined;

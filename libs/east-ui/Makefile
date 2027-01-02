@@ -138,7 +138,7 @@ endif
 ## run one after another. It reads east's build and east-ui's
 ## (`build-js-east-ui`), as the package's tests do.
 PROOF_EDITING_PARTS := orderings keys states-fields states-whole
-PROOF_EDITING_orderings := src/editing/model/session-model.test.ts src/editing/model/history-model.test.ts
+PROOF_EDITING_orderings := $(patsubst %,src/editing/model/%.test.ts,session-model history-model choices-model choices-lives)
 PROOF_EDITING_keys := src/editing/model/keys-model.test.ts
 PROOF_EDITING_states-fields := src/editing/model/states-model.test.ts -t "drafting a field at a time"
 PROOF_EDITING_states-whole := src/editing/model/states-model.test.ts -t "drafting a row whole"

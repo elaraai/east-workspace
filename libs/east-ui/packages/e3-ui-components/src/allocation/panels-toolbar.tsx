@@ -15,6 +15,7 @@
 
 import { useMemo, type ReactElement } from "react";
 import type { EditIssue, HistoryAction, ToolbarItem } from "@elaraai/east-ui-components";
+import type { scheduleConflictValue } from "../shared/schedule/conflict-names.js";
 import type { AllocationData } from "./data.js";
 import { lower, other } from "./nouns.js";
 import { focusText, type PanelsBoard } from "./panels-board.js";
@@ -38,6 +39,8 @@ export interface PanelsToolbarArgs {
     readonly onIssue: (issue: EditIssue) => void;
     readonly onConflict: (issue: EditIssue) => void;
     readonly where: (issue: EditIssue) => string;
+    /** A conflict's value in the board's words; `undefined` for a board that takes no edit. */
+    readonly conflictValue?: ReturnType<typeof scheduleConflictValue> | undefined;
     readonly onClearFocus: () => void;
     /** A run of the app's optimiser (#1409): the eye, and its entry in the View where the row's floor folds it; whether one is out, which locks the history; and whether its highlight flashes the issues chip. */
     readonly optimise: ToolbarItem | undefined;
@@ -87,7 +90,7 @@ export function usePanelsToolbar(board: PanelsBoard, args: PanelsToolbarArgs): R
         commands: { canEdit: () => editable, publish: args.onPublish },
         status: args.status, published: args.published, unread: !board.current, publishing: args.publishing, picker: args.picker, onPickerWeeks: args.onPickerWeeks,
         issues: board.issues.map(({ issue }) => issue), refused: board.refusals.length, onIssues: args.onIssues,
-        onIssue: args.onIssue, onConflict: args.onConflict, where: args.where, onAction: args.onAction,
+        onIssue: args.onIssue, onConflict: args.onConflict, where: args.where, conflictValue: args.conflictValue, onAction: args.onAction,
         focus: focusText(board, hidden), onClearFocus: args.onClearFocus,
         optimise: args.optimise, optimiseEntry: args.optimiseEntry, locked: args.locked, issuesFlash: args.issuesFlash,
     });

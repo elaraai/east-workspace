@@ -11,8 +11,8 @@
  */
 
 import { describe, test, expect } from "vitest";
-import { DictType, FloatType, NullType, SortedMap, StringType, StructType, VariantType, compareFor, none, some, variant, type ValueTypeOf, type option } from "@elaraai/east";
-import { EditingDraftTypeFor } from "@elaraai/east-ui/internal";
+import { DictType, FloatType, IntegerType, NullType, SortedMap, StringType, StructType, VariantType, compareFor, equalFor, none, some, variant, type ValueTypeOf, type option } from "@elaraai/east";
+import { EditingDraftFieldType, EditingDraftTypeFor } from "@elaraai/east-ui/internal";
 import { liftDraft } from "./draft.js";
 import { EntryMerger, conflictSteps } from "./merge.js";
 
@@ -95,7 +95,7 @@ describe("one entry's three-way merge", () => {
     test("taking the source's value at a conflict writes it into the draft, and the conflict reads no more", () => {
         const source = draft(row({ hours: 450 }));
         const merged = merger.merge(draft(row()), draft(row({ hours: 500, name: "Mine" })), source);
-        const taken = merger.takeSource(merged.draft, source, merged.points[0]!.path);
+        const taken = merger.takeSourceAt(merged.draft, source, merged.points[0]!.places);
         expect(merger.equal(taken, draft(row({ hours: 450, name: "Mine" })))).toBe(true);
         expect(merger.conflicts(merged.ancestor!, taken, source)).toEqual([]);
     });
@@ -103,7 +103,7 @@ describe("one entry's three-way merge", () => {
     test("keeping the draft's value moves what both began from to the source's there, and the conflict reads no more", () => {
         const source = draft(row({ hours: 450 }));
         const merged = merger.merge(draft(row()), draft(row({ hours: 500 })), source);
-        const was = merger.keepDraft(merged.ancestor!, source, merged.points[0]!.path);
+        const was = merger.keepDraftAt(merged.ancestor!, source, merged.points[0]!.places);
         expect(merger.conflicts(was, merged.draft, source)).toEqual([]);
         expect(merger.equal(was, source)).toBe(true);
     });
@@ -149,6 +149,73 @@ describe("one entry's three-way merge", () => {
         expect(began.type).toBe("none");
         const added = draft(row({ hours: 7 }));
         expect(merger.merge(began, none, added).points).toEqual([]);
+    });
+});
+
+describe("fields that are one value", () => {
+    const Duty = StructType({ person: StringType, shift: IntegerType, start: IntegerType, end: IntegerType });
+    type DutyValue = ValueTypeOf<typeof Duty>;
+    /** Every duty of a start, an end and a shift of 0, 1 or 2. */
+    const ALL = [0n, 1n, 2n].flatMap((start) => [0n, 1n, 2n].flatMap((end) => [0n, 1n, 2n].map((shift) => ({ person: "w1", shift, start, end }))));
+    const sameField = equalFor(IntegerType), FIELDS = ["start", "end", "shift"] as const;
+    /** Whether one side's value holds all the other changed of it, both begun from one. */
+    const holds = (from: DutyValue, whole: DutyValue, changed: DutyValue) =>
+        FIELDS.every((field) => sameField(changed[field], from[field]) || sameField(changed[field], whole[field]));
+    for (const [name, type] of [["a field at a time", EditingDraftTypeFor(Duty)], ["the entry whole", EditingDraftFieldType(Duty)]] as const) {
+        const of = new EntryMerger(type, () => [["start", "end", "shift"]]), held = (value: DutyValue) => some(liftDraft(type, value));
+        const was = ALL[0]!, reads = (draft: option<unknown>, value: DutyValue) => of.equal(draft, held(value));
+
+        test(`are asked of unless one side's whole holds all the other changed, which then stands, and hold one side's whole whatever is chosen: every two changes, drafted ${name}`, () => {
+            let asked = 0;
+            for (const mine of ALL) for (const source of ALL) {
+                // The person, no part of the value, was changed by the other alone: it combines.
+                const theirs = { ...source, person: "w2" }, takesTheirs = holds(was, source, mine), asks = !takesTheirs && !holds(was, mine, source);
+                const merged = of.merge(held(was), held(mine), held(theirs));
+                expect(merged.points.map(({ kind, at, places }) => [kind, conflictSteps(type, at), places.length])).toEqual(asks ? [["changed", [{ kind: "field", name: "start" }], 3]] : []);
+                expect(reads(merged.draft, { ...takesTheirs ? source : mine, person: "w2" })).toBe(true);
+                if (!asks) continue;
+                asked++;
+                const [point] = merged.points;
+                expect(of.conflicts(merged.ancestor!, merged.draft, held(theirs))).toEqual(merged.points);
+                expect(of.equal(of.began(merged.ancestor!, merged.draft, held(theirs)), merged.ancestor!)).toBe(true);
+                expect(reads(of.takeSourceAt(merged.draft, held(theirs), point!.places), theirs)).toBe(true);
+                expect(of.equal(of.keepDraftAt(merged.ancestor!, held(theirs), point!.places), held(theirs))).toBe(true);
+            }
+            // Of 729, 125 where mine is held by theirs, 125 where theirs is by mine, 27 where the two are the same.
+            expect(asked).toBe(729 - 125 - 125 + 27);
+        });
+
+        test(`began field by field where a request may have landed, so that no change is given up unasked: every start and end, request, draft and source, drafted ${name}`, () => {
+            const times = ALL.filter(({ shift }) => sameField(shift, 0n)).map((value) => ({ value, draft: held(value) }));
+            const wrong: string[] = [];
+            let tried = 0;
+            for (const before of times) for (const sent of times) for (const mine of times) for (const theirs of times) {
+                if (Object.is(sent, before)) continue;
+                tried++;
+                const began = of.eitherBegan(before.draft, sent.draft, mine.draft, theirs.draft), merged = of.merge(began, mine.draft, theirs.draft);
+                // As the request left it, or as neither and changed since: from what was sent. Else as the edit began.
+                const from = (field: typeof FIELDS[number]) => {
+                    const [b, s, m, t] = [before.value[field], sent.value[field], mine.value[field], theirs.value[field]];
+                    return sameField(t, s) || (!sameField(t, b) && !sameField(m, s)) ? s : b;
+                };
+                // Theirs stands unasked only where it holds what I changed: since the edit began, or since a request that landed.
+                const landed = FIELDS.some((field) => !sameField(sent.value[field], before.value[field]) && sameField(theirs.value[field], sent.value[field]));
+                const kept = holds(before.value, theirs.value, mine.value) || (landed && holds(sent.value, theirs.value, mine.value));
+                const right = merged.points.length > 0 || of.equal(merged.draft, mine.draft) || (kept && of.equal(merged.draft, theirs.draft));
+                if (!right || !reads(began, { ...before.value, start: from("start"), end: from("end") })) wrong.push([before, sent, mine, theirs].map(({ value }) => `${value.start}–${value.end}`).join(", "));
+            }
+            expect([tried, wrong]).toEqual([5832, []]);
+        });
+    }
+
+    test("are one side's whole where it holds the other's change, also a split none of whose lines stayed, which East says is changed as a whole", () => {
+        const of = new EntryMerger(Draft, () => [["hours", "crew"]]), split = (...hours: [string, number][]) => draft(row({ crew: crewOf(hours) }));
+        // One puts c in place of a; the other takes b out too.
+        const was = split(["a", 2], ["b", 1]), part = split(["b", 1], ["c", 1]), all = split(["c", 1]);
+        for (const [mine, theirs] of [[part, all], [all, part]] as const) {
+            const merged = of.merge(was, mine, theirs);
+            expect([merged.points, of.equal(merged.draft, all)]).toEqual([[], true]);
+        }
     });
 });
 

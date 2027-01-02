@@ -166,6 +166,9 @@ function sameField(a: Field | undefined, b: Field | undefined): boolean {
     return a === undefined || b === undefined ? a === b : textEqual(a, b);
 }
 
+/** How a session is bound where a row's two fields are one value ({@link WorldOptions.together}). */
+const TOGETHER = [{ lead: "a", with: ["b"] }] as const;
+
 /** A fault the harness found: what failed, in words. The world adds the operations that led to it. */
 export class ModelFault extends Error {}
 
@@ -191,6 +194,11 @@ interface Step {
     readonly shifts: readonly Shift[];
     /** For a choice of the draft: each conflict it settled, by its field and the write it stood against. */
     readonly chosen: readonly Chosen[];
+    /**
+     * What it left at each field of the conflicts it settled — a choice, or a gesture that went back to what both began
+     * from — and what was its person's own there ({@link ModelClient.mine}).
+     */
+    readonly settles?: readonly { readonly key: string; readonly field: Field; readonly value: Value; readonly mine: Value }[] | undefined;
     /** How many of its person's Saves the record had taken as it was made: a choice a Save has taken since is no conflict to bring back. */
     readonly saves: number;
     /** Whether a Save of theirs was unresolved as it was made: a conflict read then — its choice undone under the Save that took it — goes as that Save is read back. */
@@ -355,10 +363,11 @@ export class ModelClient {
      * @param prepares - Whether its Saves are prepared before they are sent
      * @param inline - Whether its source is read whole: the session's base the whole collection, never a revision
      * @param says - Read whole, whether its host says what its source holds once it has read it since a Save was answered
+     * @param together - Whether a row's two fields are one value ({@link WorldOptions.together}): two, by default
      */
     constructor(
         readonly name: string, index: number, private readonly record: ModelRecord, private readonly shape: DraftShape,
-        private readonly prepares = false, private readonly inline = false, private readonly says = true,
+        private readonly prepares = false, private readonly inline = false, private readonly says = true, private readonly together = false,
     ) {
         this.next = BigInt(100 * (index + 1));
         this.known = { revision: record.revision, asked: new Set(), landed: new Set() };
@@ -373,6 +382,7 @@ export class ModelClient {
     private open(): EditSession<undefined> {
         return new EditSession<undefined>({
             sourceId: "rows", entryType: Row, draftType: this.draftType, keyType: StringType, patch: undefined, drawsLanded: !this.inline,
+            ...(this.together && { together: TOGETHER }),
             // The Save installs the revision it committed: the source reads there from then on, its reads still to land.
             // A source read whole installs none: its next collection comes as its host reads it again.
             refresh: this.inline ? undefined : (revision) => {
@@ -577,7 +587,8 @@ export class ModelClient {
      * A row as a gesture leaves it on its person's screen. A gesture that puts a row back, at a conflict that waits,
      * to what both sides began from — a field typed back, a new row removed again, a removed one put back as it was —
      * leaves its person no change there, and makes no choice: the other side's value stands there, as it would once
-     * the drafts were next carried over. Left as the gesture had it, the next Save wrote it over the other side's.
+     * the drafts were next carried over. Left as the gesture had it, the next Save wrote it over the other side's. Two
+     * fields that are one value are put back once both are.
      */
     private leftAs(key: string, next: RowValue | undefined): RowValue | undefined {
         const entry = this.session.conflicts.get(key);
@@ -590,10 +601,13 @@ export class ModelClient {
             (a === undefined || b === undefined ? a === undefined && b === undefined : FIELDS.every((field) => sameValue(a[field], b[field])));
         // A conflict of the row itself — one side removed it, or both added it — reads no more once the row is as both began it.
         if (entry.points.some((point) => conflictFieldOf(point) === undefined)) return same(next, began) ? theirs : next;
-        // Each field in conflict that is put back at what both began from takes the other side's.
+        // Each conflict that is put back at what both began from takes the other side's.
         if (next === undefined || theirs === undefined || began === undefined) return next;
         const row = { ...next };
-        for (const field of this.fieldsAt(entry.points)) if (sameValue(next[field], began[field])) row[field] = theirs[field];
+        for (const point of entry.points) {
+            const fields = this.fieldsAt([point]);
+            if (fields.every((field) => sameValue(next[field], began[field]))) for (const field of fields) row[field] = theirs[field];
+        }
         return row;
     }
 
@@ -604,7 +618,7 @@ export class ModelClient {
         const before = this.shownRows();
         // What their screen shows of the row once the gesture is made, and how many conflicts waited as it was.
         const shows = this.leftAs(key, next);
-        const waited = this.session.unsettled;
+        const waited = this.session.unsettled, had = this.session.settled, mine = this.mine();
         // Nothing drafted any more of what waited for a person's Save: this change waits for none.
         if (this.allWait && this.session.pending === 0) this.allWait = false;
         const took = this.session.record([{ id: key, before: start, after: next === undefined ? ABSENT : this.versionOf(next) }], optimise ? "optimise" : "typed", label);
@@ -617,9 +631,12 @@ export class ModelClient {
         this.acted(shifts, before, label);
         // Put back where its conflict waited, a field is no change of theirs any more: the other side's stands there.
         for (const field of FIELDS) if (!sameValue(shows?.[field], next?.[field])) this.claims.get(key)?.delete(field);
-        // A gesture that left a conflict made no choice of the draft: a step over which no automatic Save sends, as over a choice.
-        const left = this.session.unsettled < waited;
-        this.push({ kind: "edit", optimise, left: 0, shifts, chosen: [], saves: this.saves, unresolved: this.session.locked, moved: left, claims: { at, before: claimsBefore, after: this.claimsAt(at) } });
+        // A gesture that left a conflict made no choice of the draft: a step over which no automatic Save sends, as over a
+        // choice — also where another waits in its place, as where a removed row is added again with a value of its own.
+        const left = this.session.unsettled < waited || this.session.settled.some((one) => !had.includes(one));
+        // What the gesture puts there is its person's own, and what was so before it, where it names nothing.
+        const own = (at: string, field: Field): Value => (sameValue(was?.[field], next?.[field]) ? mine(at, field) : next?.[field]);
+        this.push({ kind: "edit", optimise, left: 0, shifts, chosen: [], settles: this.settledSince(had, own), saves: this.saves, unresolved: this.session.locked, moved: left, claims: { at, before: claimsBefore, after: this.claimsAt(at) } });
     }
 
     /** Undo: the last step taken back. */
@@ -683,6 +700,7 @@ export class ModelClient {
         const base = this.sessionRevision;
         const shifts: Shift[] = [];
         const chosen: Chosen[] = [];
+        const own = this.mine();
         const open = [...this.session.conflicts].slice(0, one ? 1 : undefined).map(([key, entry]) => [key, entry, one ? entry.points.slice(0, 1) : entry.points] as const);
         const theirs = new Map<string, { row: RowValue | undefined; fields: Field[] }>();
         for (const [key, entry, points] of open) {
@@ -691,23 +709,23 @@ export class ModelClient {
             const fields = this.fieldsAt(points);
             theirs.set(key, { row, fields });
             if (choice === "draft") chosen.push(...this.partsAt(key, points, base));
-            else for (const field of fields) if (!sameValue(mine?.[field], row?.[field])) shifts.push({ key, field, before: mine?.[field], after: row?.[field] });
+            for (const field of fields) {
+                const to = choice === "source" ? row?.[field] : own(key, field);
+                if (!sameValue(mine?.[field], to)) shifts.push({ key, field, before: mine?.[field], after: to });
+            }
         }
         // Every conflict one way is those chosen the other way too: the other side taken where the draft was kept, and
-        // the draft put back as it stood before its choice where the other side was taken.
+        // what its person had there put back where the other side was taken.
         const unchosen: Chosen[] = [];
-        for (const flip of one ? [] : this.session.settled.filter((settled) => settled.choice !== choice)) {
+        for (const flip of one ? [] : this.flips(choice, before)) {
             const key = flip.id;
             const fields = this.fieldsAt([flip.point]);
             const row = flip.source.type === "some" ? this.rowOfDraft(key, flip.source.value) : undefined;
-            const to = choice === "source" ? row : flip.draft.type === "some" ? this.rowOfDraft(key, flip.draft.value) : undefined;
             const mine = before.get(key);
-            // The draft put back only while it holds the other side there, as its choice left it: changed since by a
-            // gesture, it is its person's as it stands.
-            if (choice === "draft" && !fields.every((field) => sameValue(mine?.[field], row?.[field]))) continue;
-            // And the other side taken at a part of a row only while the row is there: removed since, it stays removed.
-            if (choice === "source" && mine === undefined && flip.point.at.length > 0) continue;
-            for (const field of fields) if (!sameValue(mine?.[field], to?.[field])) shifts.push({ key, field, before: mine?.[field], after: to?.[field] });
+            for (const field of fields) {
+                const to = choice === "source" ? row?.[field] : own(key, field);
+                if (!sameValue(mine?.[field], to) && !shifts.some((shift) => textEqual(shift.key, key) && textEqual(shift.field, field))) shifts.push({ key, field, before: mine?.[field], after: to });
+            }
             if (choice === "draft") chosen.push(...this.partsAt(key, [flip.point], base));
             else unchosen.push(...this.partsAt(key, [flip.point], base));
             const held = theirs.get(key);
@@ -716,7 +734,7 @@ export class ModelClient {
         const unresolved = this.session.locked;
         const at = [...theirs].flatMap(([key, { fields }]) => fields.map((field) => [key, field] as const));
         const claimsBefore = this.claimsAt(at);
-        const unsettled = this.session.unsettled;
+        const unsettled = this.session.unsettled, had = this.session.settled;
         const took = one ? this.session.settle(open[0]![0], open[0]![2][0]!.path, choice) : this.session.settleAll(choice);
         if (!took) throw new ModelFault(`${this.name}'s choice was not taken`);
         this.acts++;
@@ -738,31 +756,82 @@ export class ModelClient {
         }
         this.chosen = this.chosen.filter((choice) => !unchosen.some((part) => textEqual(part.key, choice.key) && sameField(part.field, choice.field)));
         this.chosen.push(...chosen);
-        this.push({ kind: "settle", optimise: false, left: this.session.unsettled, waited: unsettled, shifts, chosen, saves: this.saves, unresolved, claims: { at, before: claimsBefore, after: this.claimsAt(at) } });
+        this.push({ kind: "settle", optimise: false, left: this.session.unsettled, waited: unsettled, shifts, chosen, settles: this.settledSince(had, own), saves: this.saves, unresolved, claims: { at, before: claimsBefore, after: this.claimsAt(at) } });
     }
 
     /**
-     * Whether a conflict settled before may be settled the other way now, with none left to choose: the draft put back
-     * only while it holds the other side there, as its choice left it — changed since by a gesture, it is its person's
-     * as it stands — and the other side taken at a part of a row only while the row is there.
+     * Whether a conflict settled before may be settled the other way now, with none left to choose.
      *
      * @param choice - Which side would stand
      * @returns Whether some settled conflict takes it
      */
     canFlip(choice: ConflictChoice): boolean {
         if (!this.session.writable || this.session.carrying || this.session.unsettled > 0) return false;
-        const rows = this.shownRows();
-        return this.session.settled.some((flip) => {
-            if (flip.choice === choice) return false;
-            const mine = rows.get(flip.id);
-            if (choice === "source") return !(mine === undefined && flip.point.at.length > 0);
-            const theirs = flip.source.type === "some" ? this.rowOfDraft(flip.id, flip.source.value) : undefined;
-            return this.fieldsAt([flip.point]).every((field) => sameValue(mine?.[field], theirs?.[field]));
+        return this.flips(choice, this.shownRows()).length > 0;
+    }
+
+    /**
+     * The conflicts settled the other way before that a choice of every conflict settles this way now: each while its
+     * person's screen shows, at every field of its card, what the last step that settled one there left — no gesture of
+     * theirs has changed it by hand since.
+     *
+     * The world follows what each choice left by itself ({@link ModelClient.stands}), and holds the session's own word
+     * to it ({@link EditSession.byHand}).
+     */
+    private flips(choice: ConflictChoice, rows: Screen): EditSession<undefined>["settled"] {
+        return this.session.settled.filter((flip) => {
+            const stands = this.stands(flip, rows.get(flip.id));
+            if (stands === this.session.byHand(flip.id, flip.point.path)) {
+                throw new ModelFault(`${this.name}'s choice at ${flip.point.path} of ${flip.id} ${stands ? "stands as it was left, and is said to be changed by hand" : "was changed by hand since, and is not said to be"}`);
+            }
+            return stands && !textEqual(flip.choice, choice);
         });
+    }
+
+    /**
+     * What "mine" is at each field now: where a choice stands, what its person had there as it was made — before any
+     * other — and everywhere else what their screen shows.
+     */
+    private mine(): (key: string, field: Field) => Value {
+        const rows = this.shownRows(), made = this.steps.slice(0, this.cursor);
+        const stood = new Map<string, Value>();
+        for (const one of this.session.settled) {
+            if (!this.stands(one, rows.get(one.id))) continue;
+            for (const field of this.fieldsAt([one.point])) {
+                const at = (put: { readonly key: string; readonly field: Field }): boolean => textEqual(put.key, one.id) && textEqual(put.field, field);
+                stood.set(`${one.id}.${field}`, made.findLast((step) => step.settles?.some(at) === true)!.settles!.find(at)!.mine);
+            }
+        }
+        return (key, field) => (stood.has(`${key}.${field}`) ? stood.get(`${key}.${field}`) : rows.get(key)?.[field]);
+    }
+
+    /**
+     * Whether a settled conflict stands as the choices left it: each field of its card shows what the last step that made
+     * a choice there put it at — a choice, or a gesture that went back to what both began from — and a row taken out since
+     * has no field to choose at.
+     */
+    private stands(flip: EditSession<undefined>["settled"][number], row: RowValue | undefined): boolean {
+        const made = this.steps.slice(0, this.cursor);
+        return this.fieldsAt([flip.point]).every((field) => {
+            const last = made.findLast((step) => step.settles?.some((at) => textEqual(at.key, flip.id) && textEqual(at.field, field)) === true);
+            return last !== undefined && sameValue(row?.[field], last.settles!.find((at) => textEqual(at.key, flip.id) && textEqual(at.field, field))!.value);
+        });
+    }
+
+    /** What the screen shows at each field of the choices a session has made since it held those given: what those choices left, and what was its person's own there. */
+    private settledSince(had: EditSession<undefined>["settled"], own: (key: string, field: Field) => Value): Step["settles"] {
+        return this.session.settled.filter((one) => !had.includes(one))
+            .flatMap((one) => this.fieldsAt([one.point]).map((field) => ({ key: one.id, field, value: this.shown(one.id)?.[field], mine: own(one.id, field) })));
     }
 
     /** A step made: what Redo could replay goes, with what a person's Save had taken of it, and the steps stand where it leaves them. */
     private push(step: Step): void {
+        // A choice for a row takes the place of those made before at its fields: none of them stands beside it.
+        for (const one of this.session.settled) for (const other of this.session.settled) {
+            if (textEqual(one.id, other.id) && one.step < other.step && conflictFieldOf(other.point) === undefined) {
+                throw new ModelFault(`${this.name}'s choice at ${one.point.path} of ${one.id} stands beside one made for the row after it`);
+            }
+        }
         if (this.taken > this.cursor) this.taken = this.cursor;
         this.steps.splice(this.cursor);
         this.steps.push(step);
@@ -783,22 +852,22 @@ export class ModelClient {
         return new Map([...rows].map(([key, { a, b }]) => [key, a === undefined || b === undefined ? undefined : { a, b }]));
     }
 
-    /** The fields some conflicts of a row are in: a conflict of the row itself is one of its every field. */
+    /** The fields some conflicts of a row are in: a conflict of the row itself, or of two fields that are one value, is one of both. */
     private fieldsAt(points: Iterable<Parameters<typeof conflictFieldOf>[0]>): Field[] {
         const fields = new Set<Field>();
         for (const point of points) {
             const at = conflictFieldOf(point);
-            for (const field of FIELDS) if (at === undefined || textEqual(at, field)) fields.add(field);
+            for (const field of FIELDS) if (at === undefined || this.together || textEqual(at, field)) fields.add(field);
         }
         return [...fields];
     }
 
-    /** Some conflicts of a row, each as what a choice of the draft settles: its field — none for the row itself — and the write it stands against. */
+    /** Some conflicts of a row, each as what a choice of the draft settles: its field — none for the row's both — and the write it stands against. */
     private partsAt(key: string, points: Iterable<Parameters<typeof conflictFieldOf>[0]>, base: string): Chosen[] {
         const parts: Chosen[] = [];
         for (const point of points) {
             const at = conflictFieldOf(point);
-            const field = at === undefined ? undefined : FIELDS.find((name) => textEqual(at, name));
+            const field = at === undefined || this.together ? undefined : FIELDS.find((name) => textEqual(at, name));
             if (!parts.some((part) => sameField(part.field, field))) parts.push({ key, field, stamp: this.record.stampOf(key, field, base) });
         }
         return parts;
@@ -1352,6 +1421,8 @@ export interface WorldOptions {
     readonly says?: boolean | undefined;
     /** Whether a person settles the other way a conflict settled before while none is left to choose, as the conflicts popover lets them: off by default. */
     readonly flips?: boolean | undefined;
+    /** Whether a row's two fields are one value, as a duty's times are, or a quantity and its split: two values, by default. */
+    readonly together?: boolean | undefined;
     /** The most gestures and choices each person makes: unbounded by default. With `sends`, what makes the world's states finite. */
     readonly acts?: number | undefined;
     /** The most requests each session's person starts — a Save, an automatic Save: unbounded by default. */
@@ -1425,7 +1496,7 @@ export class ModelWorld {
     constructor(private readonly options: WorldOptions) {
         this.record = new ModelRecord(START, options.remembers);
         this.clients = Array.from({ length: options.clients ?? 1 }, (_, i) =>
-            new ModelClient(`c${i}`, i, this.record, options.shape, options.prepares === true, options.inline === true, options.says !== false));
+            new ModelClient(`c${i}`, i, this.record, options.shape, options.prepares === true, options.inline === true, options.says !== false, options.together === true));
         this.remotes = options.remotes ?? 2;
     }
 

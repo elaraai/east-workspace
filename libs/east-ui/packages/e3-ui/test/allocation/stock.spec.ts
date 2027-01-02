@@ -236,6 +236,12 @@ describe("the warehouse's month", () => {
     });
     const moveOf = (booking: string) => moves.find((move) => sameKey(move.booking, booking))!;
 
+    test("a shelf's own time counts where it is later than the booking's start; one before it, as a booking moved later leaves it, counts from the start", () => {
+        const row = warehouseDeliveryRows.get("3102")!;
+        const landing = (lands: [string, Date][]) => movesOf(LANDS, "3102", { ...row, lands: new SortedMap(lands, byString) }).map(({ at }) => at);
+        assert.deepEqual([landing([]), landing([["S-A2", on(11, "14:00")]]), landing([["S-A2", on(11, "08:00")]])], [[on(11, "09:30")], [on(11, "14:00")], [on(11, "09:30")]]);
+    });
+
     test("Tue 11 on two shelves, in 4 hour bins", () => {
         const bins = [0, 4, 8, 12, 16, 20].map((hour) => ({ from: new Date(warehouseDay.getTime() + hour * 3_600_000), to: new Date(warehouseDay.getTime() + (hour + 4) * 3_600_000) }));
         const drawnOn = (shelf: string) => {

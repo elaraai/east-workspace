@@ -14,7 +14,7 @@ import { describe, expect, test } from "vitest";
 import { OptionType, StringType, applyFor, decodeBeast2For, none, some, variant, type option } from "@elaraai/east";
 import { Editing, EditingDraftTypeFor } from "@elaraai/east-ui/internal";
 import { formatters } from "../format/index.js";
-import { conflictViewOf } from "./conflict-view.js";
+import { conflictViewOf, valueViewOf } from "./conflict-view.js";
 import { liftDraft } from "./draft.js";
 import { Ruled, ruled } from "./functions.test-utils.js";
 import { EntryMerger, conflictSteps } from "./merge.js";
@@ -24,10 +24,13 @@ import { EditSession, type EntryVersion } from "./session.js";
 const Draft = EditingDraftTypeFor(Ruled);
 const draft = (n: bigint): option<unknown> => some(liftDraft(Draft, ruled(n)));
 
+const WORDS: EditingWords = { ...formatters("en-US"), m: editingMessages };
+
 /** What a session's drafts are against: a revision, or the rows whole. */
 type Base = Parameters<EditSession<undefined>["observeBase"]>[0];
 
 describe("a change of a row's function alone", () => {
+    const rows = (n: bigint): Base => variant("snapshot", new Map([["Press 1", ruled(n)]]));
     const version = (n: bigint): EntryVersion<undefined> => ({ draft: liftDraft(Draft, ruled(n)), wire: undefined, place: some(variant("keyOrder", null)) });
     /** A session over the rows by name, at a base, and each batch it has sent. */
     const open = (base: Base = variant("revision", "r1")) => {
@@ -41,7 +44,6 @@ describe("a change of a row's function alone", () => {
     };
 
     test("by another write is carried under a draft of the row's name", () => {
-        const rows = (n: bigint): Base => variant("snapshot", new Map([["Press 1", ruled(n)]]));
         const renamed = (n: bigint) => liftDraft(Draft, { ...ruled(n), name: "Press 2" });
         const { session } = open(rows(1n));
         session.record([{ id: "Press 1", before: version(1n), after: { ...version(1n), draft: renamed(1n) } }], "typed", "Another name");
@@ -65,6 +67,25 @@ describe("a change of a row's function alone", () => {
         session.record([{ id: "Press 1", before: version(1n), after: version(1n) }], "typed", "The same rule");
         expect([session.pending, session.canApply]).toEqual([0, false]);
     });
+
+    test("here and by another write waits for a choice, which takes one side's; another given by hand since is its person's, and a choice for every conflict leaves it", () => {
+        const { session } = open(rows(1n));
+        const give = (from: bigint, to: bigint) => session.record([{ id: "Press 1", before: version(from), after: version(to) }], "typed", "Another rule");
+        give(1n, 2n);
+        session.observeBase(rows(3n));
+        const [point] = session.conflicts.get("Press 1")!.points, same = new EntryMerger(Draft);
+        const stands = (n: bigint) => same.equal(some(session.entries.get("Press 1")?.draft), draft(n));
+        expect([session.unsettled, stands(2n)]).toEqual([1, true]);
+        expect([session.settle("Press 1", point!.path, "source"), session.unsettled, stands(3n), session.pending]).toEqual([true, 0, true, 0]);
+        expect([session.settle("Press 1", point!.path, "draft"), stands(2n), session.pending]).toEqual([true, true, 1]);
+        // The same one made again is no change by hand; another is.
+        give(2n, 2n);
+        expect(session.byHand("Press 1", point!.path)).toBe(false);
+        give(2n, 4n);
+        expect([session.byHand("Press 1", point!.path), session.settleAll("source"), stands(4n)]).toEqual([true, false, true]);
+        session.undo();
+        expect([session.byHand("Press 1", point!.path), stands(2n)]).toEqual([false, true]);
+    });
 });
 
 describe("a row's function changed by another write too", () => {
@@ -82,8 +103,31 @@ describe("a row's function changed by another write too", () => {
     });
 });
 
+describe("a value of two fields, one of them a function", () => {
+    const merger = new EntryMerger(Draft, () => [["name", "rule"]]);
+    const row = (name: string, n: bigint): option<unknown> => some(liftDraft(Draft, { ...ruled(n), name }));
+    /** How many conflicts two changes of one row make, and whose value then stands. */
+    const met = (mine: option<unknown>, theirs: option<unknown>) => {
+        const { draft: stands, points } = merger.merge(row("A", 1n), mine, theirs);
+        return [points.length, merger.equal(stands, mine) ? "mine" : merger.equal(stands, theirs) ? "theirs" : "a mix"];
+    };
+
+    test("the function changed here and the name there is one conflict, mine standing whole", () => {
+        expect(met(row("A", 2n), row("B", 1n))).toEqual([1, "mine"]);
+    });
+
+    test("theirs, which holds the function given here too, stands with nothing to choose; with another function it is a conflict", () => {
+        expect([met(row("A", 2n), row("B", 2n)), met(row("B", 2n), row("B", 3n))]).toEqual([[0, "theirs"], [1, "mine"]]);
+    });
+
+    test("its card names the function where that alone differs", () => {
+        const [mine, theirs] = [row("B", 2n), row("B", 3n)], [point] = merger.merge(row("A", 1n), mine, theirs).points;
+        const card = valueViewOf(Draft, { id: "r", key: "r", keyType: StringType, at: point!.at, was: row("A", 1n), draft: mine, source: theirs }, { lead: "name", with: ["rule"] }, WORDS);
+        expect([card.path, card.label]).toEqual([[], ["Rule"]]);
+    });
+});
+
 describe("a whole row's conflict in words", () => {
-    const WORDS: EditingWords = { ...formatters("en-US"), m: editingMessages };
     const viewOf = (was: option<unknown>, mine: option<unknown>, theirs: option<unknown>) =>
         conflictViewOf(Draft, { id: "Press 1", key: "Press 1", keyType: StringType, at: [], was, draft: mine, source: theirs }, WORDS);
 
