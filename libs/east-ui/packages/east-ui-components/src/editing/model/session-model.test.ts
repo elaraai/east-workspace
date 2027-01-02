@@ -17,7 +17,7 @@
  *
  * `EDITING_MODEL_DEPTH` deepens every exploration by that many operations, and
  * `EDITING_MODEL_RUNS` multiplies the random runs: a proof run
- * (`EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20`, some twenty minutes — the
+ * (`EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20`, some forty minutes — the
  * `orderings` part of `make proof-editing` in libs/east-ui, which CI runs for
  * a pull request labelled `proof:editing`). The unit suite runs the depths
  * below, with no clock and no retry.

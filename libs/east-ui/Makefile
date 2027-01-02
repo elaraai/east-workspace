@@ -135,27 +135,46 @@ endif
 ## `proof:editing`, nightly on main and by hand
 ## (.github/workflows/proof-editing.yml), and holds a pull request that
 ## changes what the harness loads to it. PART names one part; with none they
-## run one after another. It reads east's build and east-ui's
-## (`build-js-east-ui`), as the package's tests do.
-PROOF_EDITING_PARTS := orderings keys states-fields states-whole
+## run one after another. LIST=1 says which tests a part runs, and runs none.
+## It reads east's build and east-ui's (`build-js-east-ui`), as the package's
+## tests do.
+##
+## This list is the only one: CI reads its jobs from it (`proof-editing-parts`).
+## A numbered part is a share of its group's tests, `states-fields-2` the
+## second of as many as the list has of `states-fields`, and the harness deals
+## the tests out by their places (`share.test-utils.ts`). So a group runs whole
+## in however many parts the list gives it, numbered from 1 with no gap, and
+## the package's `test/editing/proof-parts.spec.ts` fails where the parts do
+## not run each test of the harness once.
+PROOF_EDITING_PARTS := orderings keys-1 keys-2 \
+	states-fields-1 states-fields-2 states-fields-3 states-fields-4 states-fields-5 states-fields-6 \
+	states-whole-1 states-whole-2 states-whole-3 states-whole-4 states-whole-5 states-whole-6
 PROOF_EDITING_orderings := $(patsubst %,src/editing/model/%.test.ts,session-model history-model choices-model choices-lives)
 PROOF_EDITING_keys := src/editing/model/keys-model.test.ts
 PROOF_EDITING_states-fields := src/editing/model/states-model.test.ts -t "drafting a field at a time"
 PROOF_EDITING_states-whole := src/editing/model/states-model.test.ts -t "drafting a row whole"
 
+# A part's group, its name without its number, and its share of it, as 2/6.
+proof-editing-group = $(patsubst %-$(lastword $(subst -, ,$1)),%,$1)
+proof-editing-share = $(lastword $(subst -, ,$1))/$(words $(filter $(call proof-editing-group,$1)-%,$(PROOF_EDITING_PARTS)))
+
 ifneq ($(filter proof-editing,$(MAKECMDGOALS)),)
 ifneq ($(filter-out $(PROOF_EDITING_PARTS),$(PART)),)
-$(error proof-editing takes PART=orderings, keys, states-fields or states-whole)
+$(error proof-editing takes PART as one of: $(PROOF_EDITING_PARTS))
 endif
 endif
 
-.PHONY: proof-editing $(PROOF_EDITING_PARTS:%=proof-editing-%)
+.PHONY: proof-editing proof-editing-parts $(PROOF_EDITING_PARTS:%=proof-editing-%)
 
 proof-editing: $(addprefix proof-editing-,$(or $(PART),$(PROOF_EDITING_PARTS)))
 
 $(PROOF_EDITING_PARTS:%=proof-editing-%): proof-editing-%:
-	EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20 EDITING_MODEL_STATES=1 \
-		pnpm --filter @elaraai/east-ui-components exec vitest run $(PROOF_EDITING_$*) --maxWorkers 2 --silent=false --reporter=verbose
+	EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20 EDITING_MODEL_STATES=1 $(if $(filter-out orderings,$*),EDITING_MODEL_SHARE=$(call proof-editing-share,$*)) \
+		pnpm --filter @elaraai/east-ui-components exec vitest $(if $(LIST),list,run) $(PROOF_EDITING_$(call proof-editing-group,$*)) --maxWorkers 2 --silent=false --reporter=verbose
+
+## The proof's parts, in a line: the jobs CI runs it in.
+proof-editing-parts:
+	@echo $(PROOF_EDITING_PARTS)
 
 ## Export east-ui's suites as IR to EAST_UI_TEST_IR, this checkout's
 ## tmp/east-ui-tests
@@ -297,7 +316,8 @@ help:
 	@echo "  build-showcase-js - The showcase's bundle alone, over build-js (CI's browser shards)"
 	@echo "  test              - Run tests"
 	@echo "  test-group GROUP=components|ir|node|showcase|e3-components|rest - Run a CI group over what is built (e3-components takes SHARD=n/count and REPORT=file)"
-	@echo "  proof-editing [PART=orderings|keys|states-fields|states-whole] - The editing core's proof: its harness past the unit budgets, some hours (CI: the proof:editing label)"
+	@echo "  proof-editing [PART=name] [LIST=1] - The editing core's proof: its harness past the unit budgets, some hours (CI: the proof:editing label); LIST=1 says what a part runs, and runs nothing"
+	@echo "  proof-editing-parts - The names of its parts, each a job in CI"
 	@echo "  test-export       - Export east-ui's suites as IR to this checkout's tmp/east-ui-tests"
 	@echo "  lint              - Run linters"
 	@echo "  showcase          - Run showcase dev server"

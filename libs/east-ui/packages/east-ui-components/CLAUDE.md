@@ -1155,12 +1155,19 @@ component, nothing in east-ui.
   - **Using it.** A change to what the harness loads — `session.ts`, `history.ts`, `merge.ts`, `keys.ts`, `landed.ts`,
     `draft.ts`, the harness itself: `model/proof.json`'s `reads`, which `test/editing/proof-reads.spec.ts` holds to
     the harness's own imports — is proved before it lands. The proof is `make proof-editing` from `libs/east-ui`: the
-    harness past the budgets the unit suite runs it at, some hours of a core's time, in four parts (`PART=` runs one).
+    harness past the budgets the unit suite runs it at, some hours of a core's time, in the parts that
+    `PROOF_EDITING_PARTS` lists in `libs/east-ui/Makefile` (`PART=` runs one, `LIST=1` says which tests it runs).
     `orderings` is every ordering an operation deeper with twenty times the random runs, of one session, of one history
-    over two records and of the choices (`EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20`, some 25 minutes); `keys` that of
-    new rows' keys, with their every-state walks; `states-fields` and `states-whole` every state under each family's
-    larger budgets, a draft shape each (`EDITING_MODEL_STATES=1`). It runs with `--silent=false --reporter=verbose`,
-    which shows what each exploration covered. CI runs it, a part a job, for a pull request labelled `proof:editing`,
+    over two records and of the choices (`EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20`, some 40 minutes); `keys-1` … that
+    of new rows' keys, with their every-state walks; `states-fields-1` … and `states-whole-1` … every state under each
+    family's larger budgets, a draft shape each (`EDITING_MODEL_STATES=1`). A numbered part is a share of its group's
+    tests, dealt out by their places (`share.test-utils.ts`, `EDITING_MODEL_SHARE=2/6`), so how many parts there are is
+    that list's alone to say: a group runs whole in however many it has. A test of a file dealt out is registered by its
+    dealer, never by Vitest's own `it`, and `test/editing/proof-parts.spec.ts` fails where the parts together do not run
+    each test of the harness once. The longest walks come first in `states-model.test.ts`, which brings the shares
+    nearest to one length; no share is shorter than its longest walk. It runs with
+    `--silent=false --reporter=verbose`, which shows what each exploration covered, and the walks left to another share
+    as skipped. CI runs it, a part a job, for a pull request labelled `proof:editing`,
     nightly on main and by hand (`.github/workflows/proof-editing.yml`), never at every push: a proof that passed is
     recorded against the content it read — the git ids of the paths `proof.json` names, what the harness loads and
     what it is run on — so the same content is proved once, and the workflow's `editing proof` check, seconds on every

@@ -20,10 +20,17 @@
  *   `session-model.test.ts`).
  * - **Every state** a budgeted world can reach (`EDITING_MODEL_STATES`, as
  *   `states-model.test.ts`).
+ *
+ * A proof run deals the whole file out to shares (`share.test-utils.ts`): the
+ * `keys-1`, `keys-2` … parts of `make proof-editing` in libs/east-ui.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect } from "vitest";
 import { everyOrdering, everyState, seeded, type StatesWalked } from "./explore.test-utils.js";
 import { KeysWorld, keysIndependent, keysWorldAfter, type KeysOp, type KeysOptions } from "./keys-world.test-utils.js";
+import { dealt } from "./share.test-utils.js";
+
+/** Registers each test of this file in the share its place falls to. */
+const it = dealt();
 
 const DEEPER = Number(process.env["EDITING_MODEL_DEPTH"] ?? 0);
 const RUNS = Number(process.env["EDITING_MODEL_RUNS"] ?? 1);

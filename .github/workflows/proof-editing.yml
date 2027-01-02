@@ -41,11 +41,13 @@ permissions:
 
 jobs:
   # Seconds: the content the proof reads here, whether a proof has passed on
-  # it, whether a pull request changes it, and whether the proof is asked for.
+  # it, whether a pull request changes it, whether the proof is asked for, and
+  # its parts, the jobs it runs in.
   scope:
     name: what to prove
     runs-on: ubuntu-latest
     outputs:
+      parts: ${{ steps.parts.outputs.parts }}
       key: ${{ steps.reads.outputs.key }}
       changed: ${{ steps.reads.outputs.changed }}
       asked: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'proof:editing') }}
@@ -81,6 +83,16 @@ jobs:
           if [ "$COMPARED" = true ] && [ "$reads" != "$(ids 'HEAD^1' '.reads[]')" ]; then changed=true; fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
+      # The one list of them, libs/east-ui/Makefile's.
+      - name: The proof's parts
+        id: parts
+        shell: bash
+        working-directory: libs/east-ui
+        run: |
+          set -euo pipefail
+          parts=$(make --silent proof-editing-parts | jq -ceR 'split(" ")')
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
+
       # A proof that passed on this content, in a run this one may read: this
       # pull request's own, its base's, main's. A run by hand looks for none.
       - name: Proved already
@@ -101,8 +113,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The parts `make proof-editing` runs (libs/east-ui/Makefile).
-        part: [orderings, keys, states-fields, states-whole]
+        # The parts `make proof-editing` runs, each of the harness's tests in
+        # one of them (the package's `test/editing/proof-parts.spec.ts`).
+        part: ${{ fromJSON(needs.scope.outputs.parts) }}
     env:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
