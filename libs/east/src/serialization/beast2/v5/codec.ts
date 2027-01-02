@@ -465,6 +465,16 @@ function irDecoderFor(typeCtx: Map<bigint, V5Decoder>): V5Decoder {
 }
 
 /**
+ * The codecs of what functions captured, each held for as long as its type is.
+ *
+ * A captured value's type is its function's own, read with its IR: a new
+ * object at every decode. A codec is kept for its root type
+ * ({@link cachedRootDecoder}), so held strongly these never went — a page
+ * decoding a builder's payload again and again kept some 70 MB each time.
+ */
+type CaptureCodecs<Codec> = WeakMap<EastTypeValue, Codec>;
+
+/**
  * Builds a v5 value encoder closure tree for the given type.
  *
  * @param type - the type to encode
@@ -613,7 +623,7 @@ export function buildV5Encoder(type: EastTypeValue, typeCtx: Map<bigint, V5Encod
     case "Function":
     case "AsyncFunction": {
       const fnIrEncoder = irEncoderFor(typeCtx);
-      const captureEncoderCache = new Map<EastTypeValue, V5Encoder>();
+      const captureEncoderCache: CaptureCodecs<V5Encoder> = new WeakMap();
 
       return (value: any, writer: BufferWriter, ctx: V5EncodeContext) => {
         const ir = value[EAST_IR_SYMBOL] as FunctionIR | AsyncFunctionIR | undefined;
@@ -907,7 +917,7 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
       const isAsync = type.type === "AsyncFunction";
       const fnType = type;
       const fnIrDecoder = irDecoderFor(typeCtx);
-      const captureDecoderCache = new Map<EastTypeValue, V5Decoder>();
+      const captureDecoderCache: CaptureCodecs<V5Decoder> = new WeakMap();
 
       return (reader: BufferReader, ctx: V5DecodeContext) => {
         // Inline source-map delta, which a function's key holds (#1353).
