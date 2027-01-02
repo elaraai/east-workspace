@@ -30,6 +30,8 @@ describe("moves", () => {
         const kind = { kind: { key: "ins" }, flow: variant("in", null) } as unknown as Parameters<typeof movesOf>[0];
         const held = booking(9.5, [["S1", 16], ["S2", 8], ["S3", 0]], [["S2", at(12)]]);
         expect(landsOn(held, "S1")).toEqual(at(9.5));
+        // Its booking moved past it by another session: nothing lands before it comes.
+        expect([9.5, 12, 13].map((from) => landsOn(booking(from, [["S2", 8]], [["S2", at(12)]]), "S2"))).toEqual([at(12), at(12), at(13)]);
         expect(movesOf(kind, [["7", held]], (_, id) => `D-${id}`)).toEqual([
             { resource: "S1", at: at(9.5), quantity: 16, flow: variant("in", null), kind: "ins", booking: "7", label: "D-7" },
             { resource: "S2", at: at(12), quantity: 8, flow: variant("in", null), kind: "ins", booking: "7", label: "D-7" },

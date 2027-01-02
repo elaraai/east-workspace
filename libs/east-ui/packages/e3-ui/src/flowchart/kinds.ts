@@ -795,7 +795,7 @@ export function flowchartStates<R extends StructType, L extends FlowchartKeyFiel
         color: spec.color,
         build(part, every) {
             const { rows, byKey } = readsOf(bound, entries, part, where, "states", every);
-            const side = recordSide(bound, entries, byKey, spec, [label.field, laneField, orderField], where);
+            const side = recordSide(bound, entries, byKey, spec, [label.field, laneField, orderField], where, [[laneField, orderField]]);
             return Expr.block(($) => {
                 // The ways the states may be coloured (east-workspace#2172): what their record, read whole, holds of a field
                 // is every state's, read once, for a colouring that needs it; read through their source, the slice says it.
@@ -1076,7 +1076,7 @@ export function flowchartTransitions<R extends StructType, F extends FlowchartKe
         templatesSource: templates?.source,
         build(part, every) {
             const { rows, byKey } = readsOf(bound, entries, part, where, "transitions", every);
-            const side = recordSide(bound, entries, byKey, spec, [fromField, toField, decision?.field], where);
+            const side = recordSide(bound, entries, byKey, spec, [fromField, toField, decision?.field], where, [[fromField, toField]]);
             return East.value({
                 ...side,
                 name,

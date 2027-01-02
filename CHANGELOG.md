@@ -328,6 +328,35 @@ requests; this file is the record of behaviour. Changes land under
   a program was written. So a deploy gives a `source.loadDiff` no delivery again
   where its body only names them otherwise.
 
+### Two people's changes of one row (breaking: a page's package is exported again)
+
+- **A conflict's choice is one person's whole** (#2185). Fields that belong
+  together are asked as one: an item's dates with its lane, press, bay or shift,
+  a quantity with its split and when each part lands, a place on a drawing, the
+  two ends of a link. That holds too where each person changed another of them,
+  which the page joined into a value that neither had made. Nothing is asked
+  where one person's holds all of the other's change. What is typed after a choice
+  stays: the card says "Changed by hand", and a button for all the conflicts
+  passes over it. The card's own buttons take one person's whole in its place, and
+  Undo brings it back.
+- **A conflict's card says by name all that its choice takes** (#2185). A row
+  stands there by its name and not by its key, a time of day by its hour, and a
+  field that one side leaves empty by the field's name, `Lands: None`. "Show all"
+  shows every line of a long split.
+- *Wire:* the kinds of a Flowchart, a Plan's links and a Schematic carry
+  `together`, an event's roles carry `parts` as a list, and a Roster's duties
+  carry the names of the fields of their `position` and `activity`, where they
+  said whether there is one.
+
+  *Migration:* export a package with such a page again. In
+  `@elaraai/east-ui-components`, `EditSession.settleTogether` and
+  `EditHistory.settleConflicts` are gone: `settle` and `settleConflict` take the
+  whole.
+- **A saved change stays saved** (#2186). Where a Save that got no answer was
+  refused on Retry, and the next Save saved some of its rows, a page loaded again
+  before that Save was read back showed those rows as they were before, and its
+  next Save wrote that.
+
 ### east-py
 
 - **What the bridge remembers by its address it holds until the value is made.**
@@ -358,8 +387,8 @@ requests; this file is the record of behaviour. Changes land under
   a child. So does one whose structs are plain dicts on its way to east-c, since a
   sequence may give one dict for every row, filled again for each. But where the
   rows are of a recursive type, one `variant()` or `struct()` given for every row,
-  over a dict that is filled again, arrives as the first row each time: make it
-  anew for each row. *Wire:* none.
+  over a dict, a numpy buffer or an object that is filled again, arrives as the
+  first row each time: make it anew for each row. *Wire:* none.
 
 ### east-py-std (breaking: text files keep their line endings)
 
@@ -641,6 +670,11 @@ requests; this file is the record of behaviour. Changes land under
   other changes of this release, a Save of 10,000 rows spread over 10,000,000
   takes 295 s where it took 327, and e3's own process 297 s of processor time
   where it took 509, on a machine with four cores. *Wire:* none.
+- **Such a Save needs less memory of e3's own at its end** (#2045). It leaves
+  some 285,000 files in its scratch directory, and e3 began to remove all of them
+  at once. It removes 16 of a directory at a time now: 100,000 files take it 28
+  MiB, where they took 96. The same goes for the scratch directory of a call, of
+  an intake, and of a process that died. *Wire:* none.
 - **A deploy that stops part way no longer loses the workspace's records**
   (#1998). A deploy removed every dataset ref and then wrote them again, so
   one whose process was killed, whose host ran out of time, or whose store

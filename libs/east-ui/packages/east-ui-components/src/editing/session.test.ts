@@ -1335,7 +1335,7 @@ test("settling every conflict one way is one step of the history", () => {
     expect(session.unsettled).toBe(2);
 });
 
-// ── The fields that go with a range: a duty's shift with its times ──────────
+// ── Fields that are one value: a duty's times and its shift ─────────────────
 
 const Duty = StructType({ start: IntegerType, end: IntegerType, shift: StringType, person: StringType });
 const DutyDraft = Editing.Types.Draft(Duty);
@@ -1362,22 +1362,23 @@ const carriedDuty = (mine: DutyValue, theirs: DutyValue) => {
     session.merge(variant("revision", "r2"), () => some(theirs));
     return session;
 };
-const paths = (session: EditSession<Bar>) => session.conflicts.get("d1")!.points.map((point) => point.path);
+/** The path of the duty's one conflict: its times and its shift, one value. */
+const path = (session: EditSession<Bar>) => session.conflicts.get("d1")!.points[0]!.path;
 
-test("a duty moved to another shift here, and later there: its times one conflict, Theirs takes their shift with their times — nothing left to save — and Yours keeps mine whole", () => {
+test("a duty moved to another shift here, and later there: one conflict, Theirs takes their shift with their times — nothing left to save — and Yours keeps mine whole", () => {
     const early: DutyValue = { start: 6n, end: 14n, shift: "early", person: "w1" };
     const theirs: DutyValue = { ...late, start: 15n, end: 23n };
     const session = carriedDuty(early, theirs);
-    // One to choose: its times, start and end.
-    expect([session.unsettled, paths(session).length]).toEqual([1, 2]);
+    // One to choose: its times, start and end, and its shift.
+    expect([session.unsettled, session.conflicts.get("d1")!.points.length]).toEqual([1, 1]);
     // While it waits, the draft is mine whole.
     expect(holds(session.entries.get("d1"), early)).toBe(true);
-    expect(session.settleTogether("d1", paths(session), "source")).toBe(true);
+    expect(session.settle("d1", path(session), "source")).toBe(true);
     // Their times, and their shift with them: the duty is theirs whole, and nothing is left to save.
     expect([session.unsettled, session.pending]).toEqual([0, 0]);
     session.undo();
     expect(holds(session.entries.get("d1"), early)).toBe(true);
-    expect(session.settleTogether("d1", paths(session), "draft")).toBe(true);
+    expect(session.settle("d1", path(session), "draft")).toBe(true);
     expect([session.unsettled, session.canApply]).toEqual([0, true]);
     const drafted = session.drafts.entries.get("d1")!;
     expect((equalFor(OptionType(Duty)) as (a: unknown, b: unknown) => boolean)(drafted.before, some(theirs))).toBe(true);
@@ -1390,20 +1391,20 @@ test("a duty moved to another shift there, and later here: while its times wait,
     const session = carriedDuty(later, theirs);
     // Mine whole: my times, and the shift both began from — never their early shift with my late times.
     expect(holds(session.entries.get("d1"), later)).toBe(true);
-    expect(session.settleTogether("d1", paths(session), "draft")).toBe(true);
+    expect(session.settle("d1", path(session), "draft")).toBe(true);
     const drafted = session.drafts.entries.get("d1")!;
     expect((equalFor(OptionType(Duty)) as (a: unknown, b: unknown) => boolean)(drafted.before, some(theirs))).toBe(true);
     expect(holds(drafted.draft, later)).toBe(true);
     session.undo();
-    expect(session.settleTogether("d1", paths(session), "source")).toBe(true);
+    expect(session.settle("d1", path(session), "source")).toBe(true);
     expect([session.unsettled, session.pending]).toEqual([0, 0]);
 });
 
-test("a change to a field that goes with the times, with no conflict at the times, combines as any other", () => {
-    // Moved to the early shift here with its times as they were; a later time there.
-    const session = carriedDuty({ ...late, shift: "early" }, { ...late, start: 15n, end: 23n });
-    expect(session.unsettled).toBe(0);
-    expect(holds(session.entries.get("d1"), { ...late, start: 15n, end: 23n, shift: "early" })).toBe(true);
+test("a duty's shift changed here and its times there are two changes of one value: it is asked, mine whole while it waits — never their later times on my early shift, which nobody made", () => {
+    const early: DutyValue = { ...late, shift: "early" };
+    const session = carriedDuty(early, { ...late, start: 15n, end: 23n, person: "w2" });
+    // (The person, no part of the value, combines.)
+    expect([session.unsettled, holds(session.entries.get("d1"), { ...early, person: "w2" })]).toEqual([1, true]);
 });
 
 test("an inline source that moved under the drafts carries them over at once: a change apart combines, one of the same field conflicts", () => {
@@ -1517,15 +1518,23 @@ test("an entry changed here that the other side removed, its change typed back, 
 });
 
 test("times put at the other side's by hand take the other side's shift with them: nothing of theirs is written over, and nothing is left to save", () => {
-    // Moved to the early shift there, and later here: its times one conflict, the shift both began from standing with
-    // mine while it waits. Typed to their times, the conflict is left — and the shift, never changed here, read as a
-    // change of their early shift still to save.
+    // Moved to the early shift there, and later here: one conflict, the shift both began from standing with mine while it
+    // waits. Typed to their times, all that changed here is theirs, and theirs stands whole — the shift, never changed
+    // here, with it.
     const later: DutyValue = { ...late, start: 16n, end: 23n };
     const theirs: DutyValue = { start: 6n, end: 14n, shift: "early", person: "w1" };
     const session = carriedDuty(later, theirs);
     expect([session.unsettled, holds(session.entries.get("d1"), later)]).toEqual([1, true]);
     session.record([{ id: "d1", before: dutyVersion(later), after: dutyVersion({ ...later, start: 6n, end: 14n }) }], "move", "Move");
     expect([session.unsettled, session.pending, holds(session.entries.get("d1"), theirs)]).toEqual([0, 0, true]);
+});
+
+test("two changes of one value of which one holds all of the other are not asked of: the one that holds the other stands, whichever side it is", () => {
+    const early: DutyValue = { ...late, start: 6n, end: 14n }, whole: DutyValue = { ...early, shift: "early" };
+    const theirs = carriedDuty(early, whole);
+    expect([theirs.unsettled, theirs.entries.size]).toEqual([0, 0]);
+    const mine = carriedDuty(whole, { ...early, person: "w2" });
+    expect([mine.unsettled, holds(mine.entries.get("d1"), { ...whole, person: "w2" })]).toEqual([0, true]);
 });
 
 // ── The history through another write of other entries ────────────────────────

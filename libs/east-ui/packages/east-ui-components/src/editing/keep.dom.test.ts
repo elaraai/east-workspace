@@ -216,6 +216,42 @@ describe("drafts kept through a reload", () => {
         expect([after.status, after.pending, sameDraft(after.entries.get("J1")!.draft as JobDraftValue, draftOf(cut))]).toEqual(["idle", 1, true]);
     });
 
+    test("what a later Save landed is kept as it left it, whatever an earlier one of the same entries was refused for: reloaded before it is read back, none of it is a draft again, and what was changed since is", async () => {
+        const answered = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+        for (const since of [false, true]) {
+            resetKept();
+            window.sessionStorage.clear();
+            // Three changes in one Save: it has no answer, and sent again it is refused for J2. J2 put back, the next Save is taken.
+            const answers: NonNullable<EditSessionBinding<WireValue>["apply"]>[] = [
+                () => { throw new Error("offline"); },
+                () => variant("rejected", [{ entry: "J2", row: none, field: none, message: "J2 is booked" }]),
+                () => variant("applied", { revision: some("r2") }),
+            ];
+            const before = session(Job, JobDraft, (bytes) => answers.shift()!(bytes));
+            before.observeBase(variant("revision", "r1"));
+            const copy = before.mint("J1")!;
+            before.record([
+                { id: "J1", before: version("J1", cut), after: version("J1", { ...cut, qty: 5n }) },
+                { id: "J2", before: version("J2", band), after: version("J2", { ...band, qty: 6n }) },
+                { id: copy, before: { draft: undefined, wire: undefined, place: none }, after: version(copy, { ...cut, qty: 9n }) },
+            ], "typed", "Set quantities");
+            for (let i = 0; i < 2; i++) { void before.apply(); await answered(); }
+            before.record([{ id: "J2", before: version("J2", { ...band, qty: 6n }), after: version("J2", band) }], "typed", "Set quantity");
+            void before.apply();
+            await answered();
+            if (since) before.record([{ id: "J1", before: version("J1", { ...cut, qty: 5n }), after: version("J1", { ...cut, qty: 7n }) }], "typed", "Set quantity");
+            // J2, which the next Save held nothing of, is still the first one's to judge.
+            expect([before.status, before.keptRequest?.targets.map(({ id }) => id)]).toEqual(["reconciling", ["J2"]]);
+            reload();
+            const after = session();
+            const held = new Map([["J1", { ...cut, qty: 5n }], ["J2", band], [copy, { ...cut, qty: 9n }]]);
+            after.observeBase(variant("revision", "r2"));
+            after.merge(variant("revision", "r2"), (id) => { const job = held.get(id); return job === undefined ? none : some(job); });
+            expect([after.pending, after.unsettled, asked()]).toEqual([since ? 1 : 0, 0, null]);
+            expect([...after.entries].map(([id, entry]) => [id, sameDraft(entry.draft as JobDraftValue, draftOf({ ...cut, qty: 7n }))])).toEqual(since ? [["J1", true]] : []);
+        }
+    });
+
     test("a kept request this version does not read is forgotten, and the drafts are restored as they are", async () => {
         const before = await undoneAfterNoAnswer(jobs());
         before.record([{ id: "J2", before: version("J2", band), after: version("J2", { ...band, qty: 6n }) }], "typed", "Set quantity");

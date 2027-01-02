@@ -43,6 +43,7 @@ import { useOptimiseMarks } from "../shared/func/use-optimise-marks.js";
 import { useOptimise, type OptimiseSessions } from "../shared/func/use-optimise.js";
 import { periodLoading, periodLoadingLine, periodRead, retryPeriod } from "../shared/loading.js";
 import { refuseRow } from "../shared/refuse-row.js";
+import { scheduleConflictValue } from "../shared/schedule/conflict-names.js";
 import { EachSource } from "../shared/schedule/each-source.js";
 import type { SchedulePoint } from "../shared/schedule/editing.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
@@ -668,6 +669,12 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
         const source = history?.sourceOf(issue);
         return source === undefined ? undefined : editing?.schedule.sessions.find(held => keyEqual(held.key, source));
     };
+    // A conflict's value as the panels write it: a booking's lane by its label, and each resource its split, or a landing, is keyed by.
+    const conflictValue = editing === undefined ? undefined : scheduleConflictValue(editing.schedule, payload.kinds.map(({ booking }) => booking.kind), (booked, field, id, slot) => {
+        const kind = board.kindOf(booked.key);
+        if (slot !== undefined) return kind?.value.lanes.find(lane => keyEqual(lane.key, id))?.label;
+        return kind !== undefined && booked.schedule.parts.some(part => keyEqual(part, field)) ? board.holderOf(kind.holder)?.byKey.get(id)?.label : undefined;
+    });
     const onIssues = () => { setInspectorTab({ tab: "issues" }); panes.current?.open("end"); };
     const fieldAsks = useFieldAsks();
     // A Go to onto a time not in view: its booking, selected once that time's bookings are read.
@@ -690,7 +697,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
         setLayout: next => change(was => ({ ...was, layout: next, panels: panelsAcross(was.panels, next) })), publishing, onPublish: publish, onIssues, onAction, onPickerWeeks, picker: data.picker,
         status: payload.periods.type === "some" ? statusText(heldPeriod) : undefined, published: heldPeriod.status.type === "published",
         onIssue: issue => goTo(sessionOf(issue)?.kind, issue.entry, issue.field), onConflict: issue => goTo(sessionOf(issue)?.kind, issue.entry),
-        where: issue => { const held = sessionOf(issue); return held === undefined ? issue.entry : where(held.kind)(issue); },
+        where: issue => { const held = sessionOf(issue); return held === undefined ? issue.entry : where(held.kind)(issue); }, conflictValue,
         onClearFocus: () => select(undefined),
         optimise: optimiseParts.toolbarItem, optimiseEntry: optimiseParts.entry, locked, issuesFlash: landing.lit && optimised !== undefined,
     });

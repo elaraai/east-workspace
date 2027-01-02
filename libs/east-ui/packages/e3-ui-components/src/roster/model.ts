@@ -1102,7 +1102,7 @@ export function ownTimes(value: Pick<RosterPayload, "shifts">, a: Assignment, st
  * with no `position` role.
  */
 export function positionFor(value: RosterPayload, who: Who): option<string> {
-    if (!value.duty.roles.position || value.positions.length === 0) return none;
+    if (value.duty.roles.position.type === "none" || value.positions.length === 0) return none;
     const person = who.type === "person" ? value.people.find(p => p.key === who.value) : undefined;
     if (person !== undefined && value.positions.some(p => p.key === person.position)) return some(person.position);
     return some((value.positions.find(p => !p.lead) ?? value.positions[0]!).key);

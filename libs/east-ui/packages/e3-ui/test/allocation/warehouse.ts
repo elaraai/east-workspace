@@ -222,11 +222,11 @@ export const Kind = StructType({ slot: StringType, flow: Allocation.Types.Flow }
 export const LANDS: ValueTypeOf<typeof Kind> = { slot: "deliveries", flow: variant("in", null) };
 /** What is drawn: the runs. */
 export const DRAWN: ValueTypeOf<typeof Kind> = { slot: "runs", flow: variant("out", null) };
-/** One booking as stock moving, by its kind, its key and its row: a move for each allocation, which lands when `lands` says, else at the booking's start. */
+/** One booking as stock moving, by its kind, its key and its row: a move for each allocation, which lands when `lands` says, and never before the booking's start. */
 export const warehouseMoves = East.function([Kind, StringType, WarehouseBooking], Moves, (_$, kind, key, booking) =>
     booking.shelves.toArray((_$2, quantity, shelf) => ({
-        resource: shelf, at: booking.lands.get(shelf, () => booking.start), quantity, flow: kind.flow, kind: kind.slot, booking: key,
-        label: booking.order.unwrap("some", () => key),
+        resource: shelf, at: East.max(booking.start, booking.lands.get(shelf, () => booking.start)), quantity, flow: kind.flow, kind: kind.slot,
+        booking: key, label: booking.order.unwrap("some", () => key),
     })));
 
 /**

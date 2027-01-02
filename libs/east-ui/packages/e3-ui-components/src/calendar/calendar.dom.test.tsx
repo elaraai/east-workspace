@@ -7,7 +7,7 @@
 import { describe, expect, test } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { East, OptionType, StringType, some, variant } from "@elaraai/east";
+import { East, OptionType, SortedMap, StringType, compareFor, some, variant } from "@elaraai/east";
 import { Slice } from "@elaraai/east-ui";
 import { editingMessages } from "@elaraai/east-ui-components";
 import { Calendar, Data, Record } from "@elaraai/e3-ui";
@@ -400,6 +400,22 @@ describe("Calendar explicit action forms", () => {
         expect(event(container, "job", "job1").hasAttribute("data-conflict")).toBe(true);
         await act(async () => { fireEvent.click(conflict!.radio("draft")); });
         expect(event(container, "job", "job1").hasAttribute("data-conflict")).toBe(false);
+    });
+    test("a job put on another machine here and an hour later by another session is one conflict, of when and where, each machine by its name: theirs leaves nothing of mine", async () => {
+        const { container } = await h.mount(ex.calendarOperations);
+        const was = (await jobs()).get("job1")!;
+        await press(event(container, "job", "job1"));
+        await press(slot(container, "end").querySelector('[data-field="resource"] [data-scope=select][data-part=trigger]')!);
+        await press(within(within(document.body).getByRole("listbox")).getByRole("option", { name: /^Lathe 2/ }));
+        const later = (at: typeof was.start) => (at.type === "some" ? some(new Date(at.value.getTime() + 3_600_000)) : at);
+        await h.patch(ex.calendarJobs, new SortedMap([...await jobs(), ["job1", { ...was, start: later(was.start), end: later(was.end) }] as const], compareFor(StringType)));
+        await waitFor(() => expect(container.querySelector('[data-session-banner="conflicts"]')).not.toBeNull());
+        const [conflict, ...more] = await conflictCards(container);
+        expect([document.querySelector("[data-conflict-label]")!.textContent, more]).toEqual([editingMessages.conflictDates(), []]);
+        expect(conflict!.yours).toContain(" · Machine: Lathe 2");
+        expect(conflict!.theirs).toContain(" · Machine: Press 1");
+        await press(conflict!.radio("source"));
+        expect(document.body.textContent).toContain(editingMessages.conflictsSettledNothing({ n: 1, count: "1" }));
     });
     test("a conflict's Go to shows its event's day and selects it, wherever the view stood", async () => {
         const { container } = await h.mount(ex.calendarOperations);

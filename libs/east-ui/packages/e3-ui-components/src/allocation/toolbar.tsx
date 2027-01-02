@@ -39,6 +39,7 @@ import {
     ChipMenu, OPTIMISE_RANK, historyToolbarItem, useKeySearchToolbarItem, type EditIssue, type HistoryAction, type KeySearchSource, type ToolbarItem,
 } from "@elaraai/east-ui-components";
 import { HOST_RANK, PlaceholderShape, coarseHitArea, useRecordSlicesToolbarItems } from "@elaraai/east-ui-components/internal";
+import type { scheduleConflictValue } from "../shared/schedule/conflict-names.js";
 import { useRailSources } from "../shared/schedule/reference.js";
 import { SEARCH_BOX_RANK } from "../shared/schedule/search-rank.js";
 import { Seg } from "../shared/schedule/segments.js";
@@ -153,6 +154,8 @@ interface ToolbarArgs {
     onIssue: (issue: EditIssue) => void;
     /** Where an issue of the history's is, in the board's words — its banners' — what the history item's conflicts name their items by. */
     where?: ((issue: EditIssue) => string) | undefined;
+    /** A conflict's value in the board's words: a lane, and each resource of a split, by its name. */
+    conflictValue?: ReturnType<typeof scheduleConflictValue> | undefined;
     /** A conflict's Go to: its item shown and selected. */
     onConflict?: ((issue: EditIssue) => void) | undefined;
     onAction: (action: HistoryAction) => void;
@@ -310,7 +313,7 @@ export function useAllocationToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarIt
         // The Elara eye (#1409), immediately before the history item, whose actions a run out locks (R2): in the row at every
         // width the ladder and the rail's caret leave it room, and else the View's entry, never out of the toolbar.
         eye === undefined ? args.optimise : { ...eye.item, forms: [...eye.item.forms, null], rank: OPTIMISE_RANK, bundle: EYE_INTO_VIEW },
-        showHistory && historyToolbarItem({ session: history, words, editing: false, onIssue: args.onIssue, onConflict: args.onConflict, where: args.where, onAction: args.onAction, locked: args.locked === true }),
+        showHistory && historyToolbarItem({ session: history, words, editing: false, onIssue: args.onIssue, onConflict: args.onConflict, where: args.where, conflictValue: args.conflictValue, onAction: args.onAction, locked: args.locked === true }),
         // As tall as every control in the row (`sm`, 28px, ruled 23 Oct 2026), its slot held while the day can't publish, and
         // its spinner while it publishes, until every record reads back as saved (#1573) — named as it is, `aria-busy`: the
         // spinner hides its words.

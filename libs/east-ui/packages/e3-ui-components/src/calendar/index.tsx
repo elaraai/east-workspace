@@ -108,6 +108,7 @@ import { scheduleOptimiseSessions } from "../shared/func/optimise-sessions.js";
 import { optimiseSlice } from "../shared/func/optimise-slice.js";
 import { pagedLoadingLine, pagedLoadingMessages, periodLoading, periodLoadingLine, periodRead, retryPeriod, type PagedLoading } from "../shared/loading.js";
 import type { ScheduleCellNotice, ScheduleCellResources } from "../shared/schedule/cells.js";
+import { scheduleConflictValue } from "../shared/schedule/conflict-names.js";
 import {
     scheduleIssueName, useScheduleEditing, type ScheduleEditing, type ScheduleEventDraftsValue, type ScheduleHeldRows, type SchedulePoint, type ScheduleRowRead,
 } from "../shared/schedule/editing.js";
@@ -147,7 +148,7 @@ import { useCalendarToolbar } from "./toolbar.js";
 import { useCalendarWindow, type CalendarWindow } from "./window.js";
 import { CalendarViews, calendarHour, readCalendarAnchor, type CalendarAnchor, type CalendarLook } from "./views.js";
 import {
-    NOTHING_UNCOUNTED, calendarRange, chronological, dayStart, eventKey, inWindow, itemStart, NARROW_WIDTH, navigate, periodWords,
+    NOTHING_UNCOUNTED, calendarRange, chronological, dayStart, eventKey, inWindow, itemStart, NARROW_WIDTH, navigate, periodWords, sameResource,
     type CalendarItem, type CalendarRange, type CalendarRef, type CalendarRow, type CalendarStyles, type CalendarUncounted, type CalendarValue,
 } from "./model.js";
 
@@ -740,13 +741,16 @@ function CalendarFrame(props: HostProps) {
     // The field an issue or a warning gone to names, asked of its event's form: it takes the keyboard as the form draws it,
     // and so comes into view (`../shared/schedule/field-ask.tsx`).
     const { asks: fieldAsks, request: askField } = useFieldAsks();
+    // A conflict's value as the views write it: the resource an event is on by its row's label.
+    const conflictValue = editing === undefined ? undefined : scheduleConflictValue(editing, value.events, (_kind, _field, key, slot) =>
+        (slot === undefined ? undefined : rows.find(row => row.resource.type === "some" && sameResource(row.resource.value, { kind: slot, key }))?.label));
     // The window's own count: "…" while the period is read, never a count of another period's (#1398, CL13).
     const toolbar = useCalendarToolbar({ view, setView, resourcesWord: value.vocabulary.resources.other, layouts: dates.layouts, periods: dates.periods, onNavigate, navigationDate, rangeLabel, sunday: value.settings.weekStart.type === "sunday", now,
         count: current ? items.filter(item => inWindow(item, displayRange.from, displayRange.to)).length : undefined, uncounted,
         chrome: dates.chrome, affordances: dates.affordances, colorBy: color.item, nouns, windowParts: dates.windowParts,
         onToday, search, optimise: parts.toolbarItem, locked,
         styles, words, commands, onAction, overlaps, overlapsShown, select: refs => { select(refs); setReveal(refs[0]); }, paged: value.events.some(kind => kind.entries.type === "some"),
-        warnings: breaches.warnings, askField });
+        warnings: breaches.warnings, askField, conflictValue });
     // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
     // end item stands before the eye and the history. The Calendar's own items themselves while the app gives none.
     const row = useAppToolbar(toolbar, value.toolbarItems, `${storageKey}.frame`);

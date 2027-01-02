@@ -3081,6 +3081,21 @@ Each wire changed under this rule, with the kind it is.
   where the program never comes, or under a `catch`: `This runner has no builtin
   'ArraySortDefault': export the package again with the release that runs it`.
   Exported again, it runs. No repository upgrade step ships.
+- **e3-ui's kinds say which of a row's fields are one value (#2185)** —
+  package-borne. The fields that the Flowchart's and the Schematic's kinds and
+  the Plan's link kinds share (`KindSideFields`) gain `together`
+  (`Array<Array<String>>`), after `fields`: a list for each value that several
+  fields hold, such as a state's lane and order, or a link's two ends. An
+  event's roles (`ScheduleRolesType`) hold `parts` as an `Array<String>`, the
+  fields that change with its quantity, where it was an `Option<String>`, its
+  split alone. And a Roster's duty kind (`ScheduleRosterKindType`) names in its
+  `roles` the field of `position` and the one of `activity`, each an
+  `Option<String>` where it was a Boolean. They travel in the `Flowchart`,
+  `Schematic`, `Plan`, `Calendar`, `Roster` and `Allocation` extensions'
+  payloads, so a UI value encoded under either type does not decode under the
+  other: packages are re-exported, and the dataflow computes each UI task's
+  output again under the new type. A UI task's output is not stored state, so no
+  repository upgrade step ships with it.
 - **Every builder with items carries the ways they may be coloured (#2172)** —
   package-borne: a Calendar, a Plan, a Roster, an Allocation, a Schematic, a
   Flowchart, a Sheet and a Record. Two types are new, in e3-ui's

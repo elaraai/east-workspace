@@ -37,7 +37,7 @@
  *
  * @packageDocumentation
  */
-import { ArrayType, BlobType, ConflictError, DictType, East, EastTypeType, OptionType, StringType, StructType, applyFor, decodeBeast2For, diffFor, encodeBeast2For, equalFor, none, parseFor, pathFromString, printFor, some, toEastTypeValue, unchangedFor, variant, type EastType, type PatchPath, type ValueTypeOf, type option } from "@elaraai/east";
+import { ArrayType, BlobType, ConflictError, DictType, East, EastTypeType, OptionType, StringType, StructType, applyFor, decodeBeast2For, diffFor, encodeBeast2For, equalFor, none, parseFor, pathFromString, pathToString, printFor, some, toEastTypeValue, unchangedFor, variant, type EastType, type PatchPath, type ValueTypeOf, type option } from "@elaraai/east";
 import {
     applyEditing, EditingAppliedTypeFor, EditingApplyResultType, EditingBaseTypeFor, EditingChangeSetTypeFor,
     EditingChangeTypeFor, EditingPlacementType, EditingIssueType, EditingOriginType, EditingPatchEventTypeWith,
@@ -46,7 +46,7 @@ import {
 import { liftDraft, normalizeDraft, type BatchReadiness } from "./draft.js";
 import { NO_MOVES, composeMoves, followFrom, inverseMoves, movesThrough, pointAt, type EditPoint, type FollowStep, type Trail } from "./follow.js";
 import type { EntryKeys, KnownKeys } from "./keys.js";
-import { EntryMerger, type ConflictPoint } from "./merge.js";
+import { EntryMerger, readAt, type ConflictPoint } from "./merge.js";
 import { SESSION_TEXT } from "./messages.js";
 import type { AutosaveState } from "./autosave.js";
 
@@ -181,32 +181,24 @@ export interface EntryConflicts {
 /** How a conflict is settled: the draft's value kept, or the source's taken. */
 export type ConflictChoice = "draft" | "source";
 /**
- * Two fields of an entry that read as one value: its start and its end — an
- * item's dates. The conflicts popover shows a conflict at either as one card,
- * the range whole, and settles the two together — and the fields that go with
- * them ({@link ConflictRange.with}).
+ * Fields of an entry that are one value: an item's start and its end, its
+ * dates, and the fields that go with them ({@link ConflictRange.with}).
+ * Changed here and by another write, in the same field or not, it is one
+ * conflict, on one card, and a choice takes one side's whole.
  */
 export interface ConflictRange {
     /** The field of its start. */
     readonly start: string;
     /** The field of its end. */
     readonly end: string;
-    /**
-     * The fields a move writes with its times, which place it with them — a
-     * duty's shift and group, a bin's bay at its own minute. While a conflict
-     * at the times waits, the draft's own values stand there too, and choosing
-     * settles them with the times: Theirs takes theirs back, Yours keeps the
-     * draft's. A change there with no conflict at the times combines as any
-     * other. None by default.
-     */
+    /** The fields a move writes with its times, which place it with them — a duty's shift and group, a bin's bay at its own minute. None by default. */
     readonly with?: readonly string[] | undefined;
 }
 
 /**
- * Fields of an entry that change together: a value, and the fields that
- * follow it — a quantity, and its split across resources. The conflicts
- * popover shows a conflict at any of them as one card, the value's, and
- * settles them together.
+ * Fields of an entry that change together, and are one value as a range is: a
+ * value, and the fields that follow it — a quantity, and its split across
+ * resources.
  */
 export interface ConflictTogether {
     /** The field of the value the card shows. */
@@ -224,37 +216,12 @@ export interface ConflictTogether {
  * @param point - The conflict
  * @returns The field's name; `undefined` for a conflict of the entry as a whole
  */
-export function conflictFieldOf(point: ConflictPoint): string | undefined {
+export function conflictFieldOf(point: Pick<ConflictPoint, "at">): string | undefined {
     for (const step of point.at) {
         if (step.kind === "field") return step.name;
         if (step.kind !== "variant") return undefined;
     }
     return undefined;
-}
-
-/** The card a conflict shares with others of its entry ({@link conflictPartOf}): its key within the entry, and why. */
-export type ConflictPart =
-    | { readonly key: string; readonly range: ConflictRange }
-    | { readonly key: string; readonly together: ConflictTogether };
-
-/**
- * The card a conflict shows on, where it shares one: its range's — an item's
- * start or end ({@link ConflictRange}) — or the fields' that change together
- * ({@link ConflictTogether}), by its first field; `undefined` for a conflict
- * on a card of its own.
- *
- * @param point - The conflict
- * @param ranges - The entry's ranges
- * @param together - The entry's fields that change together
- * @returns The shared card, or `undefined`
- */
-export function conflictPartOf(point: ConflictPoint, ranges: readonly ConflictRange[], together: readonly ConflictTogether[]): ConflictPart | undefined {
-    const first = conflictFieldOf(point);
-    if (first === undefined) return undefined;
-    const range = ranges.find((r) => stringEqual(r.start, first) || stringEqual(r.end, first));
-    if (range !== undefined) return { key: `range\u0000${range.start}\u0000${range.end}`, range };
-    const joined = together.find((t) => stringEqual(t.lead, first) || t.with.some((field) => stringEqual(field, first)));
-    return joined === undefined ? undefined : { key: `together\u0000${joined.lead}`, together: joined };
 }
 
 /**
@@ -332,6 +299,10 @@ export interface SettledConflict {
     readonly was: option<unknown>;
     /** What the source said of the entry when it refused a Save for a conflict ({@link EntryConflicts.said}). */
     readonly said: string | undefined;
+    /** The entry's draft as this choice left it: what tells a change made by hand since ({@link EditSession.byHand}). */
+    readonly left: option<unknown>;
+    /** The step of the history that made it, by its place there: a choice made at a later one stands over it. */
+    readonly step: number;
 }
 
 /** One step of a session's history: a transaction, as Undo takes it back and Redo replays it — and as following reads it (`follow.ts`). */
@@ -951,7 +922,9 @@ export class EditSession<W> {
         this.baseEqual = unchangedFor(baseType) as (a: Base, b: Base) => boolean;
         this.encodeCollection = encodeBeast2For(keyType !== undefined ? DictType(keyType, entry) : ArrayType(entry)) as (value: unknown) => Uint8Array;
         this.encodeEntry = encodeBeast2For(entry) as (value: unknown) => Uint8Array;
-        this.merger = new EntryMerger(binding.draftType);
+        this.merger = new EntryMerger(binding.draftType, () => [
+            ...this.ranges.map((range) => [range.start, range.end, ...range.with ?? []]), ...this.together.map((together) => [together.lead, ...together.with]),
+        ]);
     }
 
     /**
@@ -1244,49 +1217,57 @@ export class EditSession<W> {
     get settled(): readonly SettledConflict[] { return [...this.settledPoints.values()]; }
 
     /**
-     * How many conflicts are still to settle — a range's start and end in one
-     * entry counting once, as the conflicts popover shows them on one card
-     * ({@link ConflictRange}): Save waits until none is.
+     * Whether what a settled conflict was chosen at was changed by hand since. It is its person's as it stands: a choice
+     * for every conflict leaves it, and one made at it takes that side's whole, which Undo takes back.
+     *
+     * @param id - The entry
+     * @param path - The conflict's patch path ({@link ConflictPoint.path})
+     * @returns Whether it was
      */
+    byHand(id: string, path: string): boolean {
+        const one = this.settledPoints.get(settledKey(id, path));
+        return one !== undefined && !this.stands(one, draftOf(this.current.get(id)));
+    }
+
+    /**
+     * Whether a settled conflict can be settled again: while the entry still holds what it asks about. Undo alone takes
+     * back a choice at a line of a list changed by hand since, or in an entry removed since.
+     *
+     * @param id - The entry
+     * @param path - The conflict's patch path ({@link ConflictPoint.path})
+     * @returns Whether it can
+     */
+    turns(id: string, path: string): boolean {
+        const one = this.settledPoints.get(settledKey(id, path)), draft = draftOf(this.current.get(id));
+        return one !== undefined && (this.stands(one, draft) || this.merger.finds(one.left, draft, one.point.places));
+    }
+
+    /** Whether a choice stands, its entry's draft as given: as its step left it, with what each choice made since left laid over that. */
+    private stands(one: SettledConflict, draft: option<unknown>): boolean {
+        const left = this.settledOf(one.id).reduce((entry, other) => (other.step > one.step ? this.merger.takeSourceAt(entry, other.left, other.point.places) : entry), one.left);
+        return this.merger.equal(this.merger.takeSourceAt(draft, left, one.point.places.map(readAt)), draft);
+    }
+
+    /** An entry's settled conflicts, in the order they were chosen in. */
+    private settledOf(id: string): SettledConflict[] {
+        return [...this.settledPoints.values()].filter((one) => stringEqual(one.id, id)).sort((a, b) => a.step - b.step);
+    }
+
+    /** An entry's draft as its person had it before some choices that stand: what "mine" is, of a whole as of a part. */
+    private mineOf(standing: readonly SettledConflict[], draft: option<unknown>): option<unknown> {
+        return standing.reduce((entry, one) => this.merger.takeSourceAt(entry, one.draft, one.point.places), draft);
+    }
+
+    /** How many conflicts are still to settle: Save waits until none is. */
     get unsettled(): number {
         let n = 0;
-        for (const entry of this.conflicts.values()) n += this.cardsOf(entry.points);
+        for (const entry of this.conflicts.values()) n += entry.points.length;
         return n;
     }
 
-    /**
-     * How many settled conflicts the conflicts popover shows: a range's in
-     * one entry counting once.
-     */
-    get chosen(): number {
-        const byEntry = new Map<string, ConflictPoint[]>();
-        for (const settled of this.settledPoints.values()) {
-            const points = byEntry.get(settled.id);
-            if (points === undefined) byEntry.set(settled.id, [settled.point]);
-            else points.push(settled.point);
-        }
-        let n = 0;
-        for (const points of byEntry.values()) n += this.cardsOf(points);
-        return n;
-    }
+    /** How many settled conflicts the conflicts popover shows. */
+    get chosen(): number { return this.settledPoints.size; }
 
-    /**
-     * How many cards one entry's conflicts make: each on its own, but those at
-     * one range's start and end, or at fields that change together, one.
-     */
-    private cardsOf(points: readonly ConflictPoint[]): number {
-        const ranges = this.binding.ranges ?? [];
-        const together = this.binding.together ?? [];
-        if (ranges.length === 0 && together.length === 0) return points.length;
-        const hit = new Set<string>();
-        let n = 0;
-        for (const point of points) {
-            const part = conflictPartOf(point, ranges, together);
-            if (part === undefined) n++;
-            else if (!hit.has(part.key)) { hit.add(part.key); n++; }
-        }
-        return n;
-    }
     /** Every entry the session holds a version of, as it stands. */
     get entries(): ReadonlyMap<string, EntryVersion<W>> { return this.current; }
     /** The same entries as the source last acknowledged them. */
@@ -1618,23 +1599,36 @@ export class EditSession<W> {
     /** The entry's fields that change together ({@link ConflictTogether}). */
     get together(): readonly ConflictTogether[] { return this.binding.together ?? []; }
 
+    /** Which of some choices a conflict goes with: the one made at its place, or at a whole that holds it — a row its fields, a list its lines. */
+    private chosenWith<T extends { readonly point: ConflictPoint }>(chosen: readonly T[]): (point: ConflictPoint) => T | undefined {
+        const by = new Map(chosen.map((one) => [one.point.path, one] as const));
+        return (point) => {
+            const at = pathFromString(point.path);
+            for (let n = 0; n <= at.length; n++) {
+                const one = by.get(pathToString(at.slice(0, n)));
+                if (one !== undefined) return one;
+            }
+            return undefined;
+        };
+    }
+
     /**
-     * The places that go with a conflict's place: where it is at a range's
-     * start or end, the fields the range names to go with it ({@link
-     * ConflictRange.with}), under the same cases of the draft's own; none
-     * elsewhere.
-     *
-     * @param at - The conflict's place
-     * @returns The places
+     * Writes down the choices a step makes of an entry, each in the place of those made before within what it is made at.
+     * One made at a part of a whole's since stands over the whole's until the whole is chosen again; Undo brings each back.
      */
-    private readonly joined = (at: PatchPath): PatchPath[] => {
-        // Its first field, past the cases of the draft's own, as {@link conflictFieldOf} reads it.
-        const first = at.findIndex((step) => step.kind !== "variant");
-        const step = first < 0 ? undefined : at[first];
-        if (step === undefined || step.kind !== "field") return [];
-        const range = this.ranges.find((r) => r.with !== undefined && (stringEqual(r.start, step.name) || stringEqual(r.end, step.name)));
-        return (range?.with ?? []).map((name): PatchPath => [...at.slice(0, first), { kind: "field", name }]);
-    };
+    private choose(id: string, chosen: readonly SettledConflict[], before: Map<string, SettledConflict | undefined>, after: Map<string, SettledConflict | undefined>): void {
+        const chosenWith = this.chosenWith(chosen);
+        for (const [key, one] of this.settledPoints) {
+            if (!stringEqual(one.id, id) || chosenWith(one.point) === undefined) continue;
+            before.set(key, one);
+            after.set(key, undefined);
+        }
+        for (const one of chosen) {
+            const key = settledKey(id, one.point.path);
+            before.set(key, this.settledPoints.get(key));
+            after.set(key, one);
+        }
+    }
 
     /**
      * The drafts as a reload keeps them (keep.ts): each entry drafted away
@@ -1706,21 +1700,25 @@ export class EditSession<W> {
      * one sent again after no answer and refused, whose entries are still to
      * be read for what its first sending left ({@link EditSession.merge}).
      * `undefined` for any other: a request the source acknowledged is saved,
-     * and what it left is what {@link EditSession.keptEntries} are kept from.
-     * The same object while the request and where it stands hold.
+     * and what it left is what {@link EditSession.keptEntries} are kept from —
+     * also of an entry that an earlier request, refused, changed: that one is
+     * kept without it. The same object while the request and where it stands
+     * hold.
      */
     get keptRequest(): KeptRequest<W> | undefined {
         const out = this.submission !== undefined && (this.status === "applying" || this.status === "unknown") ? this.submission : undefined;
         const held = out ?? this.unconfirmed;
-        if (held === undefined) { this.keptRequestCache = undefined; return undefined; }
+        const saved = this.status === "reconciling" ? this.submission?.targets : undefined;
+        const ids = [...held?.targets.keys() ?? []].filter((id) => saved?.has(id) !== true);
+        if (held === undefined || ids.length === 0) { this.keptRequestCache = undefined; return undefined; }
         const asked = out !== undefined ? "unanswered" : "refused";
         const cached = this.keptRequestCache;
-        if (cached !== undefined && Object.is(cached.of, held) && cached.asked === asked) return cached.value;
+        if (cached !== undefined && Object.is(cached.of, held) && cached.asked === asked && cached.value.targets.length === ids.length) return cached.value;
         const minted = new Map<string, string | undefined>();
-        for (const [id, from] of this.minted) if (held.targets.has(id)) minted.set(id, from);
+        for (const id of ids) if (this.minted.has(id)) minted.set(id, this.minted.get(id));
         const value: KeptRequest<W> = {
             payload: held.payload, automatic: this.automatic, asked, minted,
-            targets: [...held.targets.keys()].map((id) => ({ id, before: this.baseline.get(id) ?? ABSENT, after: held.after.get(id) ?? ABSENT })),
+            targets: ids.map((id) => ({ id, before: this.baseline.get(id) ?? ABSENT, after: held.after.get(id) ?? ABSENT })),
         };
         this.keptRequestCache = { of: held, asked, value };
         return value;
@@ -2151,7 +2149,7 @@ export class EditSession<W> {
             // its draft the source's now — would show as they last held it: a row removed on both sides, back on the
             // grid; and so would one whose draft is taken back later.
             if (lands) this.landedEntries.set(id, { before: original, after: held, from });
-            const merged = this.merger.merge(either ?? this.beganOf(id, mine, original), draftOf(mine), source, this.joined);
+            const merged = this.merger.merge(either ?? this.beganOf(id, mine, original), draftOf(mine), source);
             // A draft the source's value holds whole is a draft no more.
             if (this.merger.equal(merged.draft, source)) continue;
             baseline.set(id, held);
@@ -2229,26 +2227,13 @@ export class EditSession<W> {
      * @returns Whether anything moved
      */
     settle(id: string, path: string, choice: ConflictChoice): boolean {
-        return this.settleTogether(id, [path], choice);
-    }
-
-    /**
-     * Settle several conflicts of an entry one way — a range's start and end
-     * ({@link ConflictRange}) — as one step of the history, which Undo takes
-     * back.
-     *
-     * @param id - The entry
-     * @param paths - The conflicts' patch paths
-     * @param choice - Which value stands
-     * @returns Whether anything moved
-     */
-    settleTogether(id: string, paths: readonly string[], choice: ConflictChoice): boolean {
-        return this.settleEach(new Map([[id, paths]]), choice);
+        return this.settleEach(new Map([[id, [path]]]), choice);
     }
 
     /**
      * Settle every conflict one way — those still open, and those settled the
-     * other way — in one step of the history.
+     * other way, but one changed by hand since ({@link EditSession.byHand}) —
+     * in one step of the history.
      *
      * @param choice - Which value stands
      * @returns Whether anything moved
@@ -2257,10 +2242,7 @@ export class EditSession<W> {
         const targets = new Map<string, string[]>();
         const add = (id: string, path: string) => { const paths = targets.get(id); if (paths === undefined) targets.set(id, [path]); else paths.push(path); };
         for (const [id, entry] of this.conflicts) for (const point of entry.points) add(id, point.path);
-        // One that reads again is among the open ones already.
-        for (const settled of this.settledPoints.values()) {
-            if (settled.choice !== choice && targets.get(settled.id)?.some((path) => stringEqual(path, settled.point.path)) !== true) add(settled.id, settled.point.path);
-        }
+        for (const { id, point, choice: chosen } of this.settledPoints.values()) if (chosen !== choice && !this.byHand(id, point.path)) add(id, point.path);
         return this.settleEach(targets, choice);
     }
 
@@ -2275,51 +2257,33 @@ export class EditSession<W> {
         const settledBefore = new Map<string, SettledConflict | undefined>();
         const settledAfter = new Map<string, SettledConflict | undefined>();
         for (const [id, paths] of targets) {
-            const mine = this.current.get(id) ?? ABSENT;
+            const version = this.current.get(id) ?? ABSENT, held = draftOf(version);
             const source = draftOf(this.baseline.get(id));
             const was = this.ancestors.get(id);
-            let draft = draftOf(mine);
+            // Those asked for: each still open, and each settled that the choice moves — settled the other way, or changed
+            // by hand since — but one that goes with another of these.
+            const asked = new Set(paths), waiting = (open.get(id)?.points ?? []).filter((point) => asked.delete(point.path));
+            const settled = this.settledOf(id), turned = settled.filter((one) => asked.has(one.point.path)
+                && (this.stands(one, held) ? one.choice !== choice : this.turns(id, one.point.path))), turnedWith = this.chosenWith(turned);
+            const mine = this.mineOf(settled.filter((one) => turned.includes(one) || this.stands(one, held)), held);
+            const chosen = [
+                ...was === undefined ? [] : waiting.map((point) => ({ id, key: this.keyOf?.(id), point, choice, draft: mine, source, was, said: this.said.get(id) })),
+                ...turned.filter((one) => Object.is(turnedWith(one.point), one)).map((one) => ({ ...one, choice, draft: mine })),
+            ];
+            if (chosen.length === 0) continue;
+            let draft = held;
             let next = was;
-            for (const path of paths) {
-                const key = settledKey(id, path);
-                const prior = this.settledPoints.get(key);
-                // The conflict's place, and those that go with it: a range's, settled with its times.
-                const at = pathFromString(path);
-                const places = [at, ...this.joined(at)];
-                const point = open.get(id)?.points.find((candidate) => stringEqual(candidate.path, path));
-                // Settled before, and still so. One that reads again — the other side taken, then the part changed again
-                // by a gesture — is chosen as an open one is, over the draft as it stands: put back as it stood before
-                // its first choice, the draft would lose the change made since.
-                if (prior !== undefined && point === undefined) {
-                    // Settled the other way before: settled this way now.
-                    if (prior.choice === choice) continue;
-                    if (choice === "source") {
-                        // A part of an entry removed since its choice is no part to take: the other side's value
-                        // there would bring the whole entry back, its person's removal undone.
-                        if (draft.type === "none" && prior.point.at.length > 0) continue;
-                        draft = this.merger.takeSourceAt(draft, source, places);
-                    } else {
-                        // Only while the draft holds the other side there, as its choice left it. Changed since by a
-                        // gesture that leaves no conflict — the entry removed, as the other side has it or not — the
-                        // draft is its person's as it stands: put back as it stood before the choice, a row removed
-                        // since would be back.
-                        if (!this.merger.equal(this.merger.takeSourceAt(draft, source, places), draft)) continue;
-                        draft = this.merger.takeSourceAt(draft, prior.draft, places);
-                        if (next !== undefined) next = this.merger.keepDraftAt(next, source, places);
-                    }
-                    settledBefore.set(key, prior);
-                    settledAfter.set(key, { ...prior, choice });
-                    continue;
-                }
-                if (point === undefined || was === undefined || next === undefined) continue;
-                settledBefore.set(key, prior);
-                settledAfter.set(key, { id, key: this.keyOf?.(id), point, choice, draft: draftOf(mine), source, was, said: this.said.get(id) });
-                if (choice === "source") draft = this.merger.takeSourceAt(draft, source, places);
-                else next = this.merger.keepDraftAt(next, source, places);
+            for (const { point: { places } } of chosen) {
+                draft = this.merger.takeSourceAt(draft, choice === "source" ? source : mine, places);
+                // Chosen either way, what both began from is the source's value there, so what is changed by hand since is a
+                // change of that. (But not at a line the source's is taken at: moved there, the list's other lines would shift.)
+                const moved = choice === "draft" ? places : places.filter((place) => Object.is(readAt(place), place));
+                if (next !== undefined && moved.length > 0) next = this.merger.keepDraftAt(next, source, moved);
             }
-            if (!this.merger.equal(draft, draftOf(mine))) {
-                before.set(id, mine);
-                after.set(id, this.versionOf(id, draft, mine));
+            this.choose(id, chosen.map((one) => ({ ...one, left: draft, step: this.cursor })), settledBefore, settledAfter);
+            if (!this.merger.equal(draft, held)) {
+                before.set(id, version);
+                after.set(id, this.versionOf(id, draft, version));
             }
             // What both began from goes with the entry's last open conflict.
             if (was !== undefined) {
@@ -2360,7 +2324,7 @@ export class EditSession<W> {
      */
     private beganOf(id: string, mine: EntryVersion<W>, original: EntryVersion<W>): option<unknown> {
         const kept = this.ancestors.get(id);
-        return kept === undefined ? draftOf(original) : this.merger.began(kept, draftOf(mine), draftOf(original), this.joined);
+        return kept === undefined ? draftOf(original) : this.merger.began(kept, draftOf(mine), draftOf(original));
     }
 
     /** The conflicts settled, what the source said of them, and their issues, forgotten: the drafts are carried over afresh, or gone. */
@@ -2527,8 +2491,8 @@ export class EditSession<W> {
      * no conflict, yet the draft differs from the source's still. Left so, it read as a change from the source's value
      * with nothing to hold it, and Save wrote it over the other side's: a value its person was never asked about, a
      * row they never saw. The draft is carried over again instead, as it is whenever its source moves
-     * ({@link EntryMerger.merge}): the other side's value stands wherever the draft holds what both began from — at
-     * the conflict, and at each place that goes with it — and each conflict left so is settled for the other side,
+     * ({@link EntryMerger.merge}): the other side's value stands wherever the draft holds what both began from,
+     * and each conflict left so is settled for the other side,
      * which its person may still settle the other way. What both began from follows the conflicts the entry still
      * reads, so a later change where one was left is a change of the value shown there.
      *
@@ -2546,19 +2510,18 @@ export class EditSession<W> {
             if (was === undefined) continue;
             const source = draftOf(this.baseline.get(id));
             const draft = draftOf(next);
-            const merged = this.merger.merge(was, draft, source, this.joined);
+            const merged = this.merger.merge(was, draft, source);
             if (!this.merger.equal(merged.draft, draft)) {
                 // Each conflict the entry read as the gesture found it, and reads no more, the draft not at the other
                 // side's value there: left by going back.
-                for (const point of this.merger.conflicts(was, draftOf(before.get(id) ?? ABSENT), source)) {
-                    if (merged.points.some((still) => stringEqual(still.path, point.path))) continue;
-                    const at = pathFromString(point.path);
-                    const places = [at, ...this.joined(at)];
-                    if (this.merger.equal(this.merger.takeSourceAt(draft, source, places), draft)) continue;
-                    const key = settledKey(id, point.path);
-                    settledBefore.set(key, this.settledPoints.get(key));
-                    settledAfter.set(key, { id, key: this.keyOf?.(id), point, choice: "source", draft, source, was, said: this.said.get(id) });
-                }
+                const still = new Set(merged.points.map((point) => point.path));
+                const gone = this.merger.conflicts(was, draftOf(before.get(id) ?? ABSENT), source)
+                    .filter((point) => !still.has(point.path) && !this.merger.equal(this.merger.takeSourceAt(draft, source, point.places), draft));
+                // (A choice that the gesture made over by hand is none of it: a row put back is mine as it was put back.)
+                const mine = this.mineOf(this.settledOf(id).filter((one) => !this.byHand(id, one.point.path) && this.stands(one, draft)), draft);
+                this.choose(id, gone.map((point) => ({
+                    id, key: this.keyOf?.(id), point, choice: "source" as const, draft: mine, source, was, said: this.said.get(id), left: merged.draft, step: this.cursor,
+                })), settledBefore, settledAfter);
                 after.set(id, this.versionOf(id, merged.draft, next));
             }
             if (merged.ancestor === undefined || !this.merger.equal(merged.ancestor, was)) {
@@ -3169,7 +3132,7 @@ export class EditSession<W> {
                 continue;
             }
             const source: option<unknown> = otherwise.type === "some" ? some(liftDraft(this.binding.draftType, otherwise.value)) : none;
-            const merged = this.merger.merge(draftOf(sent), draftOf(mine), source, this.joined);
+            const merged = this.merger.merge(draftOf(sent), draftOf(mine), source);
             // A draft the source's value holds whole is a draft no more.
             if (this.merger.equal(merged.draft, source)) continue;
             baseline.set(id, this.versionOf(id, source, sent));

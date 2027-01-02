@@ -19,7 +19,8 @@
  * `planPressUtilisation` gives a resource's own row a summary (#1827): each
  * press's row is a group's row, folded, its strip its utilisation a day and
  * its meta the rows it holds; open, its steps' rows draw the jobs landing on
- * them, and the press's own row draws none.
+ * them, and the press's own row draws none. A job that two people change is a
+ * conflict whose card says each step by its row's name.
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
@@ -27,7 +28,9 @@ import { fireEvent, waitFor } from "@testing-library/react";
 import type { TreePath } from "@elaraai/e3-types";
 import { formatters } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/plan/plan-utilisation";
+import { conflictCards } from "../../e3-web-mount.test-utils.js";
 import { boundFrame, frameScrolls } from "../../sheet/frame.test-utils.js";
+import { carryRun } from "../plan-move.test-utils.js";
 import { el as eventAt, entry, planHarness, rowAt, settle, slot } from "./harness.test-utils.js";
 
 const h = planHarness({ "plan/plan-utilisation": ex });
@@ -175,5 +178,26 @@ describe("a press's own row is its utilisation, its jobs on its steps beneath it
         await settle();
         expect(printed(bandOf(main, "Press A1")).slice(0, 7)).toEqual(percents("P1"));
         expect(main.querySelector(rowAt(entry("press_steps", "P1", "printing")))).toBeNull();
+    });
+
+    test("planPressUtilisation: a job carried to its press's next step here, then a day later by someone else, is one conflict, each step by its row's name, never its key", async () => {
+        const { container: c } = await h.mount(ex.planPressUtilisation, { drag: true });
+        await settle();
+        const main = slot(c, "main") ?? c;
+        await waitFor(() => expect(bandOf(main, "Press A1")).toBeDefined(), { timeout: 10_000 });
+        fireEvent.click(bandOf(main, "Press A1")!);
+        await settle();
+        const on = (step: string) => main.querySelector<HTMLElement>(`${rowAt(entry("press_steps", "P1", step))} ${eventAt("data-run", "job", "J-4")}`);
+        await waitFor(() => expect(on("printing")).not.toBeNull(), { timeout: 10_000 });
+        await carryRun(on("printing")!, { key: "ArrowDown" });
+        await waitFor(() => expect(on("wash-up")).not.toBeNull());
+        const jobs = await h.read(ex.planPressStepJobs), was = jobs.get("J-4")!;
+        const later = (at: Date) => new Date(at.getTime() + 86_400_000);
+        await h.commit(ex.planPressStepJobs, new Map([...jobs, ["J-4", { ...was, start: later(was.start), end: later(was.end) }] as const]));
+        await waitFor(() => expect(c.querySelector('[data-session-banner="conflicts"]')).not.toBeNull());
+        const [card, ...more] = await conflictCards(c);
+        expect(more).toEqual([]);
+        expect(card!.yours).toContain(" · Step: Wash-up");
+        expect(card!.theirs).toContain(" · Step: Printing");
     });
 });

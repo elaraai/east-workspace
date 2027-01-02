@@ -47,6 +47,7 @@ import {
 } from "./editing-types.js";
 import { rangeForAxis } from "./instant.js";
 import { editedKeysOf, type EditedKind } from "./kind-keys.js";
+import { eventRoles, wholeValuesOf, type FieldRoles } from "./whole-values.js";
 
 // The editing's contract — what a builder hands it and what it hands back — in a module of its own (`editing-types.ts`).
 export * from "./editing-types.js";
@@ -78,6 +79,8 @@ interface EditedPart<I extends Item> {
     readonly solutionSource: option<string>;
     /** Its row's form: its numbers held to bounds (#1585). */
     readonly fields: readonly FieldSpecValue[];
+    /** What its fields are: which of them are one value together. */
+    readonly roles: FieldRoles;
     /** The event kind; `undefined` for a record a builder writes beside its kinds. */
     readonly kind: ScheduleEditingKind<I> | undefined;
     /** Its rows as its builder's own reads hold them. */
@@ -201,14 +204,14 @@ export function useScheduleEditing<I extends Item = Item>({
         ...kinds.map((kind) => ({
             key: kind.key, name: kind.name, editing: kind.editing, entries: kind.entries, newKey: kind.newKey, rowKey: kind.rowKey, ready: kind.ready,
             locked: kind.locked, externalSources: kind.externalSources, solutionSource: kind.solutionSource,
-            fields: kind.fields, kind, read: reads?.[kind.key],
+            fields: kind.fields, roles: eventRoles(kind), kind, read: reads?.[kind.key],
             // A key its row builds is the row's identity: where another Save takes it, the two are a conflict, never re-made.
             drawsLanded: drawsLanded?.has(kind.key) === true ? true : undefined, rekeys: rekeys?.has(kind.key) === true && kind.rowKey.type !== "some",
         })),
         ...records.map((record) => ({ key: record.key, name: record.name, editing: record.editing, entries: record.entries, newKey: record.newKey ?? none,
             rowKey: record.rowKey ?? none, ready: record.ready ?? none,
             locked: record.locked ?? none, externalSources: record.externalSources ?? NO_STRINGS, solutionSource: record.solutionSource ?? none,
-            fields: record.fields ?? NO_FIELDS, kind: undefined, read: reads?.[record.key], drawsLanded: record.drawsLanded, rekeys: false })),
+            fields: record.fields ?? NO_FIELDS, roles: { together: record.together }, kind: undefined, read: reads?.[record.key], drawsLanded: record.drawsLanded, rekeys: false })),
     ], [kinds, records, reads, drawsLanded, rekeys]);
     const codecs = useMemo(() => parts.map((kind): KindCodecs => {
         const entryType = fromEastTypeValue(kind.editing.entryType) as EastType;
@@ -296,15 +299,8 @@ export function useScheduleEditing<I extends Item = Item>({
         const check = kind.ready.type === "some" ? kind.ready.value : undefined;
         const key = historyKeyOf(storageKey, editing);
         const entryType = fromEastTypeValue(kind.editing.entryType) as EastType;
-        // An event's start and end read as one, its dates: a conflict at either is one card of the popover, settled with the
-        // fields that place it with them — a duty's shift and group, a booking's bay. So do a quantity and its split across
-        // resources, which change together. A record whose kinds are its cases' reads them as a kind of it that runs from
-        // a start to an end does, where one does (#1769).
-        const roles = (group.find((part) => part.kind !== undefined && !stringEqual(part.kind.schedule.start, part.kind.schedule.end)) ?? kind).kind?.schedule;
-        const ranges = roles === undefined ? undefined
-            : [{ start: roles.start, end: roles.end, ...(roles.withTimes.length === 0 ? {} : { with: roles.withTimes }) }];
-        const together = roles !== undefined && roles.quantity.type === "some" && roles.parts.type === "some"
-            ? [{ lead: roles.quantity.value, with: [roles.parts.value], label: quantityLabel }] : undefined;
+        // Its fields that are one value together, which a conflict asks about as one: of every kind over the record (#1769).
+        const { ranges, together } = wholeValuesOf(group.map(({ roles }) => roles), quantityLabel);
         const originals = () => historyRef.current?.session(key)?.originals;
         const app = check === undefined ? undefined : wholeEntryReadiness(check, originals, kind.editing.entryType);
         // A changed row's number outside its field's bounds holds Save as the app's check does, naming the row and the

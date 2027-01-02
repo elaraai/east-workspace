@@ -2706,7 +2706,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 resource: resource === undefined ? none : some(resource.field),
                 status: config.status === undefined ? none : some(config.status.field),
                 quantity: quantityField === undefined ? none : some(quantityField),
-                parts: allocationsField !== undefined ? some(allocationsField) : amountsField !== undefined ? some(amountsField) : none,
+                parts: [allocationsField ?? amountsField, landsField].filter((field) => field !== undefined),
                 // A duty's shift and group, which place it on the Roster; a booking's bay, each at its own minute.
                 withTimes: shiftField !== undefined && groupField !== undefined ? [shiftField, groupField]
                     : allocationGiven.length > 0 && resource !== undefined ? [resource.field] : [] },
@@ -2979,7 +2979,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     read,
                     write,
                     create,
-                    roles: { position: positionField !== undefined, activity: activityField !== undefined, noGroup: groupOptional },
+                    roles: { position: positionField === undefined ? none : some(positionField), activity: activityField === undefined ? none : some(activityField), noGroup: groupOptional },
                     rowType: toEastTypeValue(rowType),
                 } as never, ScheduleRosterKindType);
             });

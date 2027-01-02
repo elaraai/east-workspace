@@ -826,15 +826,15 @@ component, nothing in east-ui.
   session reads no entry and starts the history over still.) A keyed source's entry
   stands in its key's order whatever version the session makes of it, so the
   other side taken of a row both sessions added is no change of its place
-  still to save. A conflict chosen before that reads again — the other side
-  taken at one part of an entry that still holds another conflict, then the
-  part changed again by a gesture — is chosen as an open one is, over the
-  draft as it stands (`settleEach`): put back as it stood before its first
-  choice, the draft would lose the change made since. Every conflict chosen
-  one way (`settleAll`) turns the earlier choices too, and never brings back
-  a row its person removed since: the draft is put back at a part only while
-  it still holds the other side there, as its choice left it, and the other
-  side is taken at a part of an entry only while the entry is there. A
+  still to save. Fields that are one value (the binding's `ranges` and
+  `together`: a shift's times with the shift, a quantity with its split) are
+  one conflict, also where each side changed another of them, and a choice
+  leaves one side's whole, the person's as it stood before any choice. What is
+  changed by hand at a conflict after its choice is the person's (`byHand`):
+  every conflict chosen one way (`settleAll`) turns the earlier choices but
+  that one, and a choice made at it takes that side's whole, which Undo takes
+  back. A choice turns while the entry holds what it asks about (`turns`): at a
+  line of a list changed since, or in a row removed since, only Undo does. A
   conflict of a whole entry — one side removed it while the other changed it,
   or both added it — reads on its card as what was changed
   (`conflict-view.ts`): the side that holds the entry, each field it changed
@@ -1144,15 +1144,15 @@ component, nothing in east-ui.
     and put back by Undo finds its key taken — and a world where someone was is held to this alone: no row is saved
     twice, and it converges.
   - **What it does not model yet:** a source that is an ordered list (an Array with an identity field, its entries
-    placed before and after one another), ranges settled together, and revisions that name content — its record's
+    placed before and after one another), and revisions that name content — its record's
     are a count, where an e3 record's is its state's hash, so a record put back exactly is at the revision it was at
     before: held by `session.test.ts` and on e3 itself (e3-ui-components' `record/remote-edits.dom.test.tsx`).
   - **Using it.** A change to what the harness loads — `session.ts`, `history.ts`, `merge.ts`, `keys.ts`, `landed.ts`,
     `draft.ts`, the harness itself: `model/proof.json`'s `reads`, which `test/editing/proof-reads.spec.ts` holds to
     the harness's own imports — is proved before it lands. The proof is `make proof-editing` from `libs/east-ui`: the
     harness past the budgets the unit suite runs it at, some hours of a core's time, in four parts (`PART=` runs one).
-    `orderings` is every ordering an operation deeper with twenty times the random runs, of one session and of one
-    history over two records (`EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20`, some twenty minutes); `keys` the same of
+    `orderings` is every ordering an operation deeper with twenty times the random runs, of one session, of one history
+    over two records and of the choices (`EDITING_MODEL_DEPTH=1 EDITING_MODEL_RUNS=20`, some 25 minutes); `keys` that of
     new rows' keys, with their every-state walks; `states-fields` and `states-whole` every state under each family's
     larger budgets, a draft shape each (`EDITING_MODEL_STATES=1`). It runs with `--silent=false --reporter=verbose`,
     which shows what each exploration covered. CI runs it, a part a job, for a pull request labelled `proof:editing`,

@@ -150,8 +150,8 @@ describe("a new row's key another Save took (#1583)", () => {
         const [card, ...more] = await conflictCards(container);
         expect(more).toEqual([]);
         expect([card!.item, card!.yours, card!.theirs]).toEqual([
-            "Bookshelf", "Yours, Name: Bookshelf · Room: Study · Bench: 1 · …",
-            "Theirs, Name: Pantry shelf · Room: Kitchen · Bench: 2 · …, Changed since this edit began — last changed by another session",
+            "Bookshelf", "Yours, Name: Bookshelf · Room: Study · Bench: 1 · … and 1 more",
+            "Theirs, Name: Pantry shelf · Room: Kitchen · Bench: 2 · … and 1 more, Changed since this edit began — last changed by another session",
         ]);
         const pieces = await h.read(ex.recordPieces);
         expect([...pieces.keys()]).toEqual(["J-101", "J-102", "J-103", "J-104"]);

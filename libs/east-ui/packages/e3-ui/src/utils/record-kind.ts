@@ -261,6 +261,7 @@ export function colorsEvalOf(
  * @property newKey - The app's rule for a new row's key (`newKey`): given the keys taken, each as its text, one that is not; `none` for a kind given none, or whose builder adds no row
  * @property history - The record's commits, newest first; `none` for a record bound with `Data.bind` or `Data.bindPaged`
  * @property fields - The inspector's form over the fields no role writes (`Fields`) — and over a Schematic item's centre and box and a zone's box, which a hint holds to their bounds (#1585)
+ * @property together - Its fields that are one value, a list for each value: an item's x and y, a state's lane and order, a link's two ends, the one it leads from first. Changed by two people, such a value is one conflict
  * @property inspector - The kind's own Details in place of its form, over bytes
  * @property ready - The app's check on drafted rows, one result each
  * @property set - The row with each field write applied in order — a field at any depth, its value as bytes at the field's type — and every other field as it was: what an author's card dropped on a row sets (#1390); `none` for a write naming no field of the row
@@ -273,6 +274,7 @@ export const KindSideFields = {
     newKey: OptionType(ScheduleNewKeyType),
     history: OptionType(KindHistoryType),
     fields: ArrayType(FieldSpecType),
+    together: ArrayType(ArrayType(StringType)),
     inspector: OptionType(RowInspectorType),
     ready: OptionType(KindReadyType),
     locked: OptionType(KindLockedType),
@@ -1067,13 +1069,15 @@ export interface KindRowKeys<R extends StructType = StructType, K extends EastTy
  * @param config - Its form's hints, its check, its own Details, and how its new rows are keyed
  * @param omitted - The fields its form leaves out: those its roles write, but any a hint holds to its bounds (#1585)
  * @param where - The kind, as a refusal names it
+ * @param together - Its fields that are one value, a list for each value; none unless given
  * @returns The fields every kind carries
  * @throws {Error} As `Fields.specs`, `rowInspector` and the patch door's check refuse; for a `keyField` that is no
  *   field of the rows of the record's key type, or that one of the kind's roles writes; for a `newKey` that is no East
  *   function from a Set of the record's keys to one; and for `newKey` beside `rowKey`, naming both
  */
 export function recordSide<R extends StructType, K extends EastType>(bound: KindBinding, entries: ExprType<EastType> | undefined, byKey: ExprType<EastType> | undefined,
-    config: RecordSide<R, K> & KindRowKeys<R, K>, omitted: readonly (string | undefined)[], where: string): Record<string, unknown> {
+    config: RecordSide<R, K> & KindRowKeys<R, K>, omitted: readonly (string | undefined)[], where: string,
+    together: readonly (readonly (string | undefined)[])[] = []): Record<string, unknown> {
     const rowType = bound.rowType;
     // A new row's key is decided one way: built from the row, or made from the keys taken.
     checkOneKeyRule(where, config);
@@ -1127,6 +1131,7 @@ export function recordSide<R extends StructType, K extends EastType>(bound: Kind
         newKey: newKey === undefined ? none : some(newKey),
         history,
         fields: East.value(form, ArrayType(FieldSpecType)),
+        together: East.value(together.map((fields) => fields.filter((name) => name !== undefined)), ArrayType(ArrayType(StringType))),
         inspector: inspector === undefined ? East.value(none, OptionType(RowInspectorType)) : some(inspector),
         ready: ready === undefined ? none : some(ready),
         locked: locked === undefined ? none : some(locked),

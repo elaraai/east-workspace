@@ -168,7 +168,7 @@ export function AssignmentFields({ assignment, form, baseline, value, onChange, 
     // stored activity the rail hides can be picked again after choosing another (#1342).
     const own = [form.activity, baseline?.activity].flatMap(activity => activity?.type === "some" ? [activity.value] : []);
     const activities = activityChoices(value, groupOf(assignment), own);
-    const specs = DUTY_FIELDS.filter(field => field.path[0] === "position" ? value.duty.roles.position : value.duty.roles.activity && assignment.who.type === "person");
+    const specs = DUTY_FIELDS.filter(field => field.path[0] === "position" ? value.duty.roles.position.type === "some" : value.duty.roles.activity.type === "some" && assignment.who.type === "person");
     if (specs.length === 0) return null;
     const shown = { position: form.position.type === "some" ? form.position.value : "", activity: form.activity };
     const held = baseline === undefined ? undefined : { position: baseline.position.type === "some" ? baseline.position.value : "", activity: baseline.activity };
@@ -208,8 +208,8 @@ export function AssignmentActions({ id, assignment, value, start, commands, styl
         <SliceEditPopover open={open} onOpenChange={next => { setOpen(next); if (next) { setForm(dutyForm(assignment)); setError(undefined); } }} label="Edit duty"
             trigger={<Button size="xs" variant="outline" disabled={locked} title={lockReason}>Edit</Button>}
             footActions={<><Button size="xs" variant="outline" onClick={() => setOpen(false)}>Cancel</Button><Button size="xs" variant="outline" onClick={() => {
-                const refused = commands.update(id, { start: form.start, end: form.end, ...(value.duty.roles.position ? { position: form.position } : {}),
-                    ...(value.duty.roles.activity ? { activity: form.activity } : {}) });
+                const refused = commands.update(id, { start: form.start, end: form.end, ...(value.duty.roles.position.type === "some" ? { position: form.position } : {}),
+                    ...(value.duty.roles.activity.type === "some" ? { activity: form.activity } : {}) });
                 setError(refused); if (refused === undefined) setOpen(false);
             }}>Update</Button></>}>
             <AssignmentFields assignment={assignment} form={form} baseline={dutyForm(assignment)} value={value} onChange={change} />

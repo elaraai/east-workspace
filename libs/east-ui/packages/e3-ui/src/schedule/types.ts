@@ -394,7 +394,7 @@ export type ScheduleCellReadType = typeof ScheduleCellReadType;
  * @property resource - The field naming its resource, if it is on one
  * @property status - The field of its status, if it has one
  * @property quantity - The field of the quantity it books, if it books one
- * @property parts - The field of its quantity's split across resources, if it splits one: what changes with its quantity
+ * @property parts - The fields that change with its quantity, if it splits one: its split across resources, and when each part lands
  * @property withTimes - The fields a move writes with its times, which place it with them: a duty's shift and group (the
  *   Roster's), a booking's bay, each at its own minute (the Allocation's); none for a kind whose times stand alone. A conflict
  *   at its times is settled with them: one side's place whole, never one side's times with the other's shift
@@ -402,7 +402,7 @@ export type ScheduleCellReadType = typeof ScheduleCellReadType;
 export const ScheduleRolesType = StructType({
     title: StringType, start: StringType, end: StringType,
     resource: OptionType(StringType), status: OptionType(StringType),
-    quantity: OptionType(StringType), parts: OptionType(StringType),
+    quantity: OptionType(StringType), parts: ArrayType(StringType),
     withTimes: ArrayType(StringType),
 });
 
@@ -721,7 +721,7 @@ export type ScheduleRosterReadType = typeof ScheduleRosterReadType;
  * @property read - A drafted row's roles and its colours, from its bytes and its key: what `rows` gives a stored one
  * @property write - The row with every mapped field written from the roles and every other field as it was; `none` for a resource of a kind it does not take, or a duty in no group of a kind whose `group` is a String field
  * @property create - A new row from a new duty: its roles written, every other field the kind's `values` of it (#1526), or its type's default; `none` as `write` refuses
- * @property roles - Which of the optional roles the kind maps, and whether a duty may stand in no group: its `group` an `Option<String>` field (#1548)
+ * @property roles - The name of the field that holds a duty's position and of the one that holds its activity, each `none` for a kind that maps none, and whether a duty may stand in no group: its `group` an `Option<String>` field (#1548)
  * @property rowType - The row type
  */
 export const ScheduleRosterKindType = StructType({
@@ -730,7 +730,7 @@ export const ScheduleRosterKindType = StructType({
     read: FunctionType([BlobType, StringType], ScheduleRosterReadType),
     write: FunctionType([BlobType, ScheduleRosterRolesType], OptionType(BlobType)),
     create: FunctionType([ScheduleRosterNewDutyType], OptionType(BlobType)),
-    roles: StructType({ position: BooleanType, activity: BooleanType, noGroup: BooleanType }),
+    roles: StructType({ position: OptionType(StringType), activity: OptionType(StringType), noGroup: BooleanType }),
     rowType: EastTypeType,
 });
 

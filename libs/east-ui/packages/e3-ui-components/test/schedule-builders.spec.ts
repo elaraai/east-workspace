@@ -186,7 +186,7 @@ describe("Schedule.events — the Roster's roles (buildRoster)", () => {
         const agency = dutyKind.read(encodeDuty(D2), "d2").roles;
         assert.ok(equalFor(OptionType(Schedule.Types.ResourceRef))(agency.resource, some({ kind: "agencies", key: "a-1" })), "an agency's request, by the variant's case");
         assert.equal(agency.hours, 8, "the hours accessor reads the row");
-        assert.deepEqual([dutyKind.roles.position, dutyKind.roles.activity], [true, true]);
+        assert.deepEqual([dutyKind.roles.position, dutyKind.roles.activity], [some("role"), some("task")]);
     });
 
     test("writes a duty's roles, and every other field of the row reads back as it was (B1)", async () => {
@@ -292,7 +292,7 @@ describe("Schedule.events — the Roster's roles (buildRoster)", () => {
         if (rows.type !== "some") assert.fail("expected the rows");
         const roles = rows.value.get("p1")!.roles;
         assert.deepEqual([roles.position.type, roles.activity.type, roles.hours], ["none", "none", 8]);
-        assert.deepEqual([plainKind.roles.position, plainKind.roles.activity], [false, false]);
+        assert.deepEqual([plainKind.roles.position, plainKind.roles.activity], [none, none]);
     });
 
     test("reads the rows overlapping [from, to) by key, each its roles beside its row, from a record no source narrows", async () => {

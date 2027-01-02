@@ -59,6 +59,7 @@ import { optimiseSlice } from "../shared/func/optimise-slice.js";
 import { useOptimiseMarks } from "../shared/func/use-optimise-marks.js";
 import { periodLoading, periodLoadingLine, periodRead, retryPeriod } from "../shared/loading.js";
 import { refuseRow } from "../shared/refuse-row.js";
+import { scheduleConflictValue } from "../shared/schedule/conflict-names.js";
 import type { SchedulePoint } from "../shared/schedule/editing.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
 import { useSourceHidden } from "../shared/schedule/hidden.js";
@@ -81,8 +82,8 @@ import { useRosterInspector, type RosterRefusal } from "./inspector.js";
 import { useRosterLibrary } from "./library.js";
 import { rosterMessages, type RosterWords } from "./messages.js";
 import {
-    DAY, NARROW_WIDTH, NO_PAY, NO_PERIOD, RosterPayCache, RosterSpanCoverage, availableProposals, byDay, compareDate, configError, dayOfSlot, editableStatus, groupOf, NO_GROUP, periodOn, periodsText,
-    placeDrafted, placeStored, placeTargets, rosterContext, rosterDomain, rosterReferenceCheckEncoder, selectionWeek, slotOfPlace, spanWindow, spanWords, started, takesEdits, weekBefore, weekKey, weekNumber, weekOf,
+    DAY, NARROW_WIDTH, NO_PAY, NO_PERIOD, RosterPayCache, RosterSpanCoverage, activityOf, availableProposals, byDay, compareDate, configError, dayOfSlot, editableStatus, groupOf, NO_GROUP, periodOn, periodsText,
+    placeDrafted, placeStored, placeTargets, rosterContext, rosterDomain, rosterReferenceCheckEncoder, selectionWeek, shiftOf, slotOfPlace, spanWindow, spanWords, started, takesEdits, weekBefore, weekKey, weekNumber, weekOf,
     weekPeriods, weekSpan, weekStart, type Assignment, type Coverage, type DraftedDuty, type Issue, type PlacedDuties, type PlacedPeriod, type RosterPayload, type RosterStyles,
     type RosterValue, type Selection, type Slot, type StoredDuty, type StoredTarget, type WeekPeriod, type WeekState,
 } from "./model.js";
@@ -660,6 +661,15 @@ function RosterFrame(props: FrameProps) {
         const part = key === undefined ? undefined : editing?.schedule.sessions.find((held) => keyEqual(held.key, key));
         return part === undefined ? issue.entry : where(part.kind)(issue);
     };
+    // A conflict's value as the views write it: whose the duty is by their name, its shift, its group, its position and its activity by their labels.
+    const conflictValue = editing === undefined ? undefined : scheduleConflictValue(editing.schedule, [source.duty.kind], (kind, field, id, slot) => {
+        if (slot !== undefined) return (keyEqual(slot, "people") ? personOf(value, id) : value.agencies.find(a => keyEqual(a.key, id)))?.name;
+        const [shift, group] = kind.schedule.withTimes, { position, activity } = value.duty.roles;
+        if (shift !== undefined && keyEqual(shift, field)) return shiftOf(value, id)?.label;
+        if (position.type === "some" && keyEqual(position.value, field)) return value.positions.find(p => keyEqual(p.key, id))?.label;
+        if (activity.type === "some" && keyEqual(activity.value, field)) return activityOf(value, id)?.label;
+        return group !== undefined && keyEqual(group, field) ? value.groups.find(g => keyEqual(g.key, id))?.label : undefined;
+    });
     // A Go to into another week: its duty, selected once that week's duties are read — another week clears a selection.
     // The reader moving to a span without its week drops it.
     const [going, setGoing] = useState<{ readonly key: string; readonly week: Date }>();
@@ -740,7 +750,7 @@ function RosterFrame(props: FrameProps) {
         duties: draftedDuties, heldDuties: storedDuties, targets, refusals, onRefusal: refusal => goTo(refusal.kind, refusal.issue.entry, refusal.issue.field),
         peopleShown: visibility });
     const toolbar = useRosterToolbar({ ...window, value, styles, commands, editing, words, issues, refused: refusals.length, onIssues, onIssue, onConflict,
-        where: historyWhere, onAction, onPickerDates: setPickerDates, narrow,
+        where: historyWhere, conflictValue, onAction, onPickerDates: setPickerDates, narrow,
         optimise: optimiseParts.toolbarItem, optimiseEntry: optimiseParts.entry, locked, issuesFlash: landing.lit && optimised !== undefined,
         selectedWeek: pickedStart === undefined ? undefined : new Date(pickedStart),
         status: source.periods.type === "some" ? periodsText(viewed.map(p => p.held)) : undefined, unread: !current, publishing, publishUnit: unit, picker: data.picker,

@@ -251,7 +251,7 @@ function refusingFields(slot: string): () => void {
 }
 
 describe("every gesture is one transaction (PB43)", () => {
-    test("each kind's session reads its events' start and end as one range, its dates: a conflict at either is one card of the popover", async () => {
+    test("each kind's session reads its events' start and end as one range, its dates, and the resource they are on with them: a conflict at any is one card of the popover", async () => {
         await h.install({ fn: printKindsFn });
         const payload = printKinds();
         const { result } = renderHook(() => usePlanEventEditing({ kinds: payload.events, storageKey: "plan-ranges", joined: NO_JOINED, autosave: false }));
@@ -259,7 +259,10 @@ describe("every gesture is one transaction (PB43)", () => {
         const roles = new Map(payload.events.map((kind) => [kind.key, kind.schedule] as const));
         const ranges = result.current.sessions.map((held) => [held.kind, held.session.ranges] as const);
         expect(ranges.length).toBeGreaterThan(0);
-        for (const [kind, held] of ranges) expect(held).toEqual([{ start: roles.get(kind)!.start, end: roles.get(kind)!.end }]);
+        for (const [kind, held] of ranges) {
+            const { start, end, resource } = roles.get(kind)!;
+            expect(held).toEqual([{ start, end, with: expect.arrayContaining(resource.type === "some" ? [resource.value] : []) }]);
+        }
     });
 
     test("a move, a resize, a drop, a schedule and an unschedule — each the kind's own write, one transaction — undone one at a time, in the order they were made, across kinds", async () => {
@@ -1051,6 +1054,24 @@ describe("the conflicts example (planConflicts)", () => {
         expect(card!.item).toBe("Spring catalogue");
         expect(document.querySelector("[data-conflict-card]")!.textContent).toContain(editingMessages.conflictDates());
         expect(job()!.hasAttribute("data-conflict")).toBe(true);
+    });
+
+    test("a bar carried to another press here, then a day later by someone else, is one conflict, of when and where, each press by its name: theirs puts it back on its own press a day later, never on mine", async () => {
+        const { container: c } = await h.mount(ex.planConflicts, { drag: true });
+        await settle();
+        const on = (press: string) => bar(c, "J-3001", entry("presses", press));
+        await carryRun(on("a1")!, { key: "ArrowDown" });
+        expect(on("a1")).toBeNull();
+        await act(async () => { fireEvent.click(within(c).getByRole("button", { name: "Someone else saves" })); });
+        await settle();
+        await waitFor(() => expect(banners(c).map((b) => b.kind)).toEqual(["conflicts"]));
+        const [card, ...more] = await conflictCards(c);
+        expect([card!.item, document.querySelector("[data-conflict-label]")!.textContent, more]).toEqual(["Spring catalogue", editingMessages.conflictDates(), []]);
+        expect(card!.yours).toContain(" · Press: Press A2");
+        expect(card!.theirs).toContain(" · Press: Press A1");
+        await act(async () => { fireEvent.click(card!.radio("source")); });
+        await settle();
+        expect([on("a1")?.hasAttribute("data-draft"), pending(c)]).toEqual([false, "0 pending"]);
     });
 
     test("a job of eight hours carried by the keyboard where it began is not moved: its end out a day and back, its end in or its start on with no room in it — nothing waits to save", async () => {
