@@ -42,6 +42,15 @@
  * Resources view places each column it draws at its own offset in a content box
  * as wide as all of them (`--calendar-column-at`), drawing those around the
  * view alone: no grid holds a track a column.
+ *
+ * While Colour by is on (east-workspace#2172) an event wears its colour in
+ * every layout (`look`): a block, a month's chip and a timeline's bar its
+ * swatch before its kind's icon and a light fill, an agenda card its swatch
+ * before its title, each a number's step its step's fill. Its marks — the
+ * overlap's ring, a conflict's, the selection's, a refusal's — stand round it
+ * as they do with none on; an unsaved event keeps its own fill and line, its
+ * swatch alone showing the colour; and its tooltip ends by saying it. A run's
+ * ghosts take none.
  */
 import {
     Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent,
@@ -58,8 +67,10 @@ import { tileNext } from "@elaraai/east-ui/internal";
 import { optimiseMessages, takeKey, useDragEventChip, useDragEventEdge, useDragMessages, useDropCell, type CellCoord, type DragPayload, type Formatters } from "@elaraai/east-ui-components";
 import {
     LoadingFailedBox, LoadingFailedLine, LoadingRowBar, LoadingWash, PlaceholderShape, UnloadedRun, VirtualRows, devicePixels, loadingLineText, useRowsTop, useSlotClass,
-    useRefusedDrag, useSurfaceGestures, type RowRuns, type RunCell, type RunFailure, keptRead
+    useRefusedDrag, useSlotStyles, useSurfaceGestures, type RowRuns, type RunCell, type RunFailure, keptRead
 } from "@elaraai/east-ui-components/internal";
+import { useItemDescription } from "../shared/color/describe.js";
+import type { ItemLook } from "../shared/color/look.js";
 import { pagedLoadingMessages, type PeriodRead } from "../shared/loading.js";
 import { scheduleCellId, type ScheduleCellShade, type ScheduleCellShading } from "../shared/schedule/cells.js";
 import { eventsNotCounted, lowerWord } from "../shared/schedule/words.js";
@@ -168,7 +179,18 @@ export interface CalendarViewsProps {
      * withheld meanwhile, so an event draws the same through a read and as it lands.
      */
     grips?: boolean | undefined;
+    /** An event's look while Colour by is on, by whether its own state fills it (east-workspace#2172); `undefined` for one drawn as with none on. */
+    look: CalendarLook;
 }
+
+/**
+ * An event's look while Colour by is on (east-workspace#2172): one object for every event that shares it.
+ *
+ * @param item - The event
+ * @param filled - Whether its own state fills it — an unsaved event, a card chosen — which keeps that fill, its swatch alone showing the colour
+ * @returns Its look; `undefined` with nothing on, until its values are known, and for a kind past the cap
+ */
+export type CalendarLook = (item: CalendarItem, filled: boolean) => ItemLook | undefined;
 
 /** A ghost a run left (R15): an event removed, struck through where it stood, or moved, dashed where it was — and the run that did it. */
 interface CalendarGhost {
@@ -442,7 +464,7 @@ function ShadeMarks({ shades, bucket, from, to, along, styles, format }: {
  * CL9) — so a scroll draws none of them again.
  */
 type EventView = Pick<CalendarViewsProps, "styles" | "drag" | "selected" | "overlaps" | "commands" | "range" | "view" | "value" | "format" | "rows" | "select" | "clear"
-    | "reveal" | "onRevealed" | "onOpen" | "optimised" | "lit" | "editing" | "bounded" | "grips">;
+    | "reveal" | "onRevealed" | "onOpen" | "optimised" | "lit" | "editing" | "bounded" | "grips" | "look">;
 
 /**
  * Test-only render probe — lets "a scroll of the timeline draws no event again, and a step draws each event of the period
@@ -552,6 +574,8 @@ interface EventFacts {
     readonly conflict: boolean;
     /** Whether its row breaks its kind's bounds (#1585): the warn ring too. */
     readonly bounds: boolean;
+    /** Its look while Colour by is on (east-workspace#2172); `undefined` for one drawn as with none on. */
+    readonly look: ItemLook | undefined;
     /** What a run of the optimiser did to it while it is the run's draft (#1409, R7, R17): its mark, and its provenance on hover. */
     readonly op: "add" | "chg" | undefined;
     readonly provenance: string | undefined;
@@ -600,6 +624,7 @@ function eventFacts(view: EventView, item: CalendarItem, window: { readonly from
         origin: eventOrigin(kind, item), refuses: drags ? locked : undefined,
         selected: view.selected.has(id), overlap: view.overlaps.peers.has(id), drafted, op: marked,
         conflict: view.editing?.conflicted(item.kind, item.key) === true, bounds: view.bounded?.has(id) === true,
+        look: view.look(item, drafted),
         provenance: marked === "add" ? optimiseMessages.entryAdded({ run })
             : marked === "chg" && was !== undefined ? optimiseMessages.entryChanged({ previous: previousWords(was, view), run }) : undefined,
         revealing: view.reveal !== undefined && view.reveal === id, onRevealed: view.onRevealed,
@@ -734,9 +759,11 @@ function sameEventFace(a: EventFaceProps, b: EventFaceProps): boolean {
 const EventBlockFace = memo(function EventBlockFace({ item, facts, fits, timeText, resourceText, coord, along, chip, enabled, time, title, resource }: EventFaceProps) {
     const { styles, kind, id } = facts;
     eventFaceRenderProbe?.(id);
-    const slot = useSlotClass();
+    const slot = useSlotClass(), worn = useSlotStyles("itemColor");
+    const swatch = facts.look?.swatch;
     return <>
         <div className={slot(styles.eventTop)}>
+            {swatch !== undefined && <span className={slot(worn.swatch)} {...swatch} />}
             {fits.icon && kind !== undefined && <span className={slot(styles.eventIcon)} data-calendar-event-icon=""><FontAwesomeIcon icon={["fas", kind.icon as IconName]} /></span>}
             <div ref={time} className={slot(styles.eventDetail)} data-calendar-event-detail="" data-calendar-event-time="" data-measure={!fits.time ? "" : undefined}>{timeText}</div>
             {fits.tag && <SourceTag origin={facts.origin} says={facts.locked} size="item" />}
@@ -766,6 +793,8 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
     const handle = useDragEventChip(enabled ? coord : null, ghost, !enabled, item.title);
     const refused = useRefusedDrag(facts.refuses);
     const tagged = facts.origin !== undefined;
+    const { look } = facts;
+    const swatched = look?.swatch !== undefined;
     const block = useRef<HTMLDivElement>(null);
     // It takes the keyboard a pick in Search Records gives its event (#1398): where its ring is drawn.
     useEventFocus(id, block);
@@ -781,16 +810,16 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
     const [fits, setFits] = useState((): EventFits => {
         const chrome = size === undefined ? undefined : chromeOf.get(styles);
         return size === undefined || chrome === undefined
-            ? { title: true, tag: size === undefined ? tagged : fitsIn(size.width, size.height, chip, along, tagged, UNMEASURED).tag,
+            ? { title: true, tag: size === undefined ? tagged : fitsIn(size.width, size.height, chip, along, tagged, UNMEASURED, swatched).tag,
                 time: false, resource: false, icon: true, wrap: false, compact: chip || along === "x" }
-            : fitsIn(Math.round(size.width) - chrome.width, size.height - chrome.height, chip, along, tagged, UNMEASURED);
+            : fitsIn(Math.round(size.width) - chrome.width, size.height - chrome.height, chip, along, tagged, UNMEASURED, swatched);
     });
     const endAt = itemEnd(item);
     const timeText = `${facts.continued ? "↳ " : ""}${format.time(start)}${endAt !== undefined ? `–${format.time(endAt)}` : ""}`;
     const resourceText = facts.layout === "resources" ? facts.kind?.name ?? item.kind : facts.resource;
-    // Measure whole secondary lines — again as they or the block's size move — as the browser hands its box over, once it
-    // has laid the frame out (CL9): never in the commit that mounts it. Hidden measurement spans never change the event's
-    // geometry.
+    // Measure whole secondary lines — again as they, its swatch or the block's size move — as the browser hands its box
+    // over, once it has laid the frame out (CL9): never in the commit that mounts it. Hidden measurement spans never
+    // change the event's geometry.
     const boxes = useContext(BlockBoxesContext);
     useLayoutEffect(() => {
         const element = block.current; if (element === null || boxes === undefined) return;
@@ -801,12 +830,12 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
             if (bar && element.offsetWidth > 0) chromeOf.set(styles, { width: element.offsetWidth - width, height: element.offsetHeight - height });
             const next = fitsIn(width, height, chip, along, tagged, {
                 time: time.current?.scrollWidth ?? Infinity, title: title.current?.scrollWidth ?? 0, resource: resource.current?.scrollWidth ?? Infinity,
-            });
+            }, swatched);
             setFits(before => sameFits(before, next) ? before : next);
         };
         boxes.observe(element, measure);
         return () => boxes.unobserve(element);
-    }, [boxes, id, item.title, timeText, resourceText, along, chip, bar, tagged, styles]);
+    }, [boxes, id, item.title, timeText, resourceText, along, chip, bar, tagged, swatched, styles]);
     // The event a pick asks to be shown (#1398): drawn — as a timeline brings it into its view — it tells the frame.
     const { revealing, onRevealed } = facts;
     useLayoutEffect(() => { if (revealing && block.current !== null) onRevealed?.(block.current); }, [revealing, onRevealed]);
@@ -816,10 +845,13 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
     const choose = (event: MouseEvent) => { event.stopPropagation(); select(item, event.shiftKey || event.metaKey || event.ctrlKey); };
     // Plain elements of its slots' classes, each made once a theme (#1398, CL9): a month of a busy timeline mounts a
     // thousand blocks, and Chakra's styled element works its styles out again at each element it draws.
-    const slot = useSlotClass();
-    // Its hover text leads with what a run did to it, else with why it takes no edit: said once, never again after the event.
-    const tip = provenance !== undefined ? `${provenance} · ${label}` : facts.locked !== undefined ? `${facts.locked} · ${said}` : said;
-    return <div {...handle} ref={attachEvent} className={slot(styles.event)} style={geometry} data-along={along} data-chip={chip ? "" : undefined} data-compact={fits.compact ? "" : undefined}
+    const slot = useSlotClass(), worn = useSlotStyles("itemColor");
+    // Its hover text leads with what a run did to it, else with why it takes no edit: said once, never again after the
+    // event; and ends, on a line of its own, with its colour in words.
+    const says = provenance !== undefined ? `${provenance} · ${label}` : facts.locked !== undefined ? `${facts.locked} · ${said}` : said;
+    const tip = look?.said === undefined ? says : `${says}\n${look.said}`, described = useItemDescription(look?.said, handle, tip);
+    return <div {...handle} aria-describedby={described.describedBy} ref={attachEvent} className={look === undefined ? slot(styles.event) : slot(styles.event, worn.card)} {...look?.props}
+        style={look === undefined ? geometry : { ...geometry, ...look.props.style }} data-along={along} data-chip={chip ? "" : undefined} data-compact={fits.compact ? "" : undefined}
         tabIndex={0} role="button" aria-label={provenance === undefined ? label : `${label}. ${provenance}`} title={tip} aria-pressed={selected}
         data-calendar-event={id} data-selected={selected ? "" : undefined} data-overlap={facts.overlap ? "" : undefined} data-op={facts.op}
         data-locked={facts.locked !== undefined ? "" : undefined}
@@ -853,6 +885,7 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
             }
         }}>
         <EventBlockFace item={item} facts={facts} fits={fits} timeText={timeText} resourceText={resourceText} coord={coord} along={along} chip={chip} enabled={enabled} time={time} title={title} resource={resource} />
+        {described.words}
     </div>;
 }, sameEventBlock);
 function EventEdge({ coord, edge, label, styles, along }: { coord: Required<CellCoord>; edge: "start" | "end"; label: string; styles: CalendarStyles; along: "x" | "y" }) {
@@ -1601,10 +1634,10 @@ function Timeline(props: CalendarViewsProps) {
     const shades = useMemo(() => shadeBands({ min: range.from, max: range.to }, { hours: view.period === "day" ? { from: Number(props.value.settings.hours.from), to: Number(props.value.settings.hours.to) } : undefined }),
         [range.from, range.to, view.period, props.value.settings.hours]);
     // What an event and a cell read, held while it holds.
-    const { drag, selected, overlaps, commands, value, format, rows, select, clear, reveal, onRevealed, onOpen, optimised, lit, editing, bounded, grips } = props;
+    const { drag, selected, overlaps, commands, value, format, rows, select, clear, reveal, onRevealed, onOpen, optimised, lit, editing, bounded, grips, look } = props;
     const eventView = useMemo((): EventView => ({ styles, drag, selected, overlaps, commands, range, view, value, format, rows, select, clear, reveal, onRevealed, onOpen,
-        optimised, lit, editing, bounded, grips }),
-    [styles, drag, selected, overlaps, commands, range, view, value, format, rows, select, clear, reveal, onRevealed, onOpen, optimised, lit, editing, bounded, grips]);
+        optimised, lit, editing, bounded, grips, look }),
+    [styles, drag, selected, overlaps, commands, range, view, value, format, rows, select, clear, reveal, onRevealed, onOpen, optimised, lit, editing, bounded, grips, look]);
     // Each event's facts, made once while what they read holds: a row drawn again makes none again (CL9).
     const facts = useMemo(() => timelineFacts(eventView), [eventView]);
     const uncounted = props.uncounted ?? NOTHING_UNCOUNTED;
@@ -1874,17 +1907,23 @@ function AgendaCard({ props, item, day }: { props: CalendarViewsProps; item: Cal
     const start = itemStart(item);
     const end = itemEnd(item);
     const kind = props.value.events.find(kind => kind.key === item.kind);
-    return <Box css={props.styles.card} data-calendar-card={id} data-selected={props.selected.has(id) ? "" : undefined} data-op={marked} title={provenance}
+    const look = props.look(item, drafted), worn = useSlotStyles("itemColor");
+    // What a run did to it, then its colour in words; which its head says too, the one part of it a screen reader stops at.
+    const tip = [provenance, look?.said].filter(line => line !== undefined).join("\n"), described = useItemDescription(look?.said, undefined, undefined);
+    return <Box css={look === undefined ? props.styles.card : [props.styles.card, worn.card]} {...look?.props}
+        data-calendar-card={id} data-selected={props.selected.has(id) ? "" : undefined} data-op={marked} title={tip === "" ? undefined : tip}
         data-draft={drafted ? "" : undefined} data-drafted={drafted ? "" : undefined} data-overlap={props.overlaps.peers.has(id) ? "" : undefined}
         data-conflict={props.editing?.conflicted(item.kind, item.key) === true ? "" : undefined} data-bounds={props.bounded?.has(id) === true ? "" : undefined}>
-        <chakra.button ref={head} type="button" css={props.styles.cardHead} onClick={event => props.select(item, event.shiftKey || event.metaKey || event.ctrlKey)} aria-pressed={props.selected.has(id)}>
-            <Box css={props.styles.cardTitle}>{item.title}</Box>
+        <chakra.button ref={head} type="button" css={props.styles.cardHead} onClick={event => props.select(item, event.shiftKey || event.metaKey || event.ctrlKey)} aria-pressed={props.selected.has(id)} aria-describedby={described.describedBy}>
+            {look?.swatch === undefined ? <Box css={props.styles.cardTitle}>{item.title}</Box>
+                : <Box css={props.styles.cardTitleRow}><Box as="span" css={worn.swatch} {...look.swatch} /><Box css={props.styles.cardTitle}>{item.title}</Box></Box>}
             <SourceTag origin={eventOrigin(kind, item)} says={eventLock(kind, item)} size="item" />
             <Box css={props.styles.detail}>{start !== undefined && props.format.time(start)}–{end !== undefined && props.format.time(end)} · {resourceLabel(item, props.rows)}</Box>
             <Box css={props.styles.detail}>{kind?.name}{item.status.type === "some" && ` · ${item.status.value.label}`}{props.overlaps.peers.has(id) && " · Overlap"}</Box>
+            {described.words}
         </chakra.button>
         <Button size="xs" variant="ghost" aria-pressed={props.selected.has(id)} onClick={() => props.select(item, true)}>{props.selected.has(id) ? "Remove from selection" : "Add to selection"}</Button>
-        {props.commands !== undefined && <EventActions item={item} value={props.value} shown={props.shown} commands={props.commands} day={day} styles={props.styles} />}
+        {props.commands !== undefined && <EventActions item={item} value={props.value} shown={props.shown} commands={props.commands} day={day} styles={props.styles} colored={look !== undefined} />}
     </Box>;
 }
 /** Calendar's main view; the narrow branch contains no drag hooks. Its event blocks are measured by one observer of its own. */

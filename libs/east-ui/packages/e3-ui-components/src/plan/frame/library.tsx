@@ -23,7 +23,9 @@
  *   this week, Due next week, Later, No date — counted from the week the
  *   axis's now is in, or today's (PB28). A card's resource is named by its
  *   landing row on the canvas (#1541), its key standing in for one the canvas
- *   does not hold — over rows read a page at a time, one not read.
+ *   does not hold — over rows read a page at a time, one not read. While a
+ *   colouring is on, a card wears its event's colour, as the event would, but
+ *   for a kind past the cap (east-workspace#2172).
  * - **Series** (`Plan.library.series()`) — `Pick.Panel`'s list, frameless in
  *   the pane: the event kinds, `data`'s picked series and the Plan's `rows`,
  *   each with its kind's icon, its title
@@ -81,7 +83,8 @@ import {
     type BuilderFrameDock, type LibraryEmpty, type LibraryItemValue, type LibraryNarrowing, type LibraryValue,
 } from "@elaraai/east-ui-components";
 import { PlaceholderCard, SliceDensityContext, narrowedCount, useSlotStyles } from "@elaraai/east-ui-components/internal";
-import { scheduleLibraryCard as card, scheduleLibrary as libraryOf } from "../../shared/schedule/library.js";
+import type { ColorBy } from "../../shared/color/use-color-by.js";
+import { scheduleCardColor, scheduleLibraryCard as card, scheduleLibrary as libraryOf } from "../../shared/schedule/library.js";
 import { DUE_GROUPS, dueGroupOf, durationMinutes, durationUnits, type DueGroup } from "../../shared/schedule/due.js";
 import type { BacklogNarrowing } from "../../shared/schedule/backlog.js";
 import type { FollowedSources } from "../../shared/schedule/follow-sources.js";
@@ -184,6 +187,10 @@ export interface PlanLibraryProps {
     backlogRetained?: boolean | undefined;
     /** Whether a run of the optimiser moved an event into or out of the backlog (#1409): the Backlog tab's count flashes as it lands. */
     backlogFlash?: boolean | undefined;
+    /** Each event's look while a colouring is on (east-workspace#2172), which a backlog card wears; `undefined` with none. */
+    look?: ColorBy["look"] | undefined;
+    /** The event kinds past the cap, which draw no event one by one: their cards are as with no colouring on. */
+    capped?: ReadonlySet<string> | undefined;
 }
 
 /** A pane whose cards stand in for a read in flight (#1398, CL8): busy, and retained. */
@@ -191,6 +198,9 @@ const RETAINED_PANE = { "aria-busy": true, "aria-disabled": true } as const;
 
 /** A pane whose cards are as read. */
 const READ_PANE = {} as const;
+
+/** No event kind past the cap. */
+const NONE_CAPPED: ReadonlySet<string> = new Set();
 
 /** No event kind has an event on the canvas. */
 const NO_PATCH_KINDS: ReadonlySet<string> = new Set();
@@ -331,7 +341,7 @@ function tabBody(styles: Record<string, Record<string, unknown>>, tab: string, p
 export function usePlanLibrary({
     library, kinds, tools, landings, inspect, pick, keys, hidden, onHidden, now, words, takesCards,
     unscheduled: read, takesEvents = false, patchKinds = NO_PATCH_KINDS, followed = NONE_FOLLOWED, backlogNarrowing = NO_BACKLOG_NARROWING,
-    backlogRetained = false, backlogFlash = false,
+    backlogRetained = false, backlogFlash = false, look, capped = NONE_CAPPED,
 }: PlanLibraryProps): BuilderFrameDock | undefined {
     const { m } = words;
     // The kinds' unscheduled events once their first read lands (#1398, CL13): until then the tab knows nothing.
@@ -484,6 +494,17 @@ export function usePlanLibrary({
         };
     }, [backlogNarrowing, backlog, listed, words, m]);
 
+    // Each card's colour while a colouring is on (east-workspace#2172), by the card's key: a card takes no state, so its
+    // event's own. The same function while the colouring and the cards hold, so a card is drawn again only as they move.
+    const backlogColors = useMemo(() => {
+        if (look === undefined) return undefined;
+        const items = new Map(listed.filter(({ kind }) => !capped.has(kind.key)).map(({ kind, item }) => [printEventRef({ kind: kind.key, key: item.key }), item] as const));
+        return (shown: LibraryItemValue) => {
+            const item = items.get(shown.key);
+            return item === undefined ? undefined : scheduleCardColor(look(item.kind, item.colors));
+        };
+    }, [look, listed, capped]);
+
     // ── Series: what the canvas shows that the viewer can hide (PB29) ──
     // A new set is a new pick, so the panel draws its eyes again.
     const seriesLines = useMemo(() => {
@@ -576,7 +597,7 @@ export function usePlanLibrary({
                     return { key: "backlog", label: m.libraryTab({ tab: "backlog" }), count: backlogFollow.count, shown: backlog.items.length,
                         ...(backlogFlash ? { flash: true } : {}),
                         body: tabBody(styles, "backlog", backlogRetained ? RETAINED_PANE : READ_PANE, (
-                            <EastChakraLibrary value={backlog} storageKey={`${keys.library}.backlog`} empty={empty("backlog", "")} narrowing={backlogFollow.narrowing} />
+                            <EastChakraLibrary value={backlog} storageKey={`${keys.library}.backlog`} empty={empty("backlog", "")} narrowing={backlogFollow.narrowing} extras={backlogColors} />
                         )) };
                 case "series": {
                     const lines = seriesPick?.items.length ?? 0;
@@ -614,5 +635,5 @@ export function usePlanLibrary({
             persist: "local",
             tabs: tabs.map(({ shown: _shown, ...pane }) => pane),
         };
-    }, [library, m, words, templates, templatesFollow, linkTemplates.length, linkTemplateCard, backlog, backlogFollow, backlogRead, backlogRetained, seriesPick, authorLibraries, authorFollows, keys, empty, listsBacklog, styles, backlogFlash]);
+    }, [library, m, words, templates, templatesFollow, linkTemplates.length, linkTemplateCard, backlog, backlogColors, backlogFollow, backlogRead, backlogRetained, seriesPick, authorLibraries, authorFollows, keys, empty, listsBacklog, styles, backlogFlash]);
 }

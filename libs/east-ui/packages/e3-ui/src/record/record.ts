@@ -93,11 +93,12 @@ import type { RecordKeyField } from "../bind/record.js";
 import type { KindKeyBuilder } from "../utils/record-kind.js";
 import { groupMembers } from "../sheet/registers.js";
 import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
+import type { Coloring } from "../color/helpers.js";
 
 /** The Sheet's payload, as the Record reads the parts it keeps. */
 type SheetPayloadParts = ExprType<StructType<{
     sheet: SheetRootType; inspector: OptionType<SheetInspectorPaneType>; history: OptionType<SheetHistoryType>;
-    missing: OptionType<StringType>; autosave: BooleanType; name: OptionType<StringType>;
+    missing: OptionType<StringType>; autosave: BooleanType; initialColor: OptionType<StringType>; colorReadOnly: BooleanType; name: OptionType<StringType>;
 }>>;
 
 // ============================================================================
@@ -136,6 +137,8 @@ export type RecordColumnGroupType = typeof RecordColumnGroupType;
  * @property columnsPane - Where its Columns pane stands: `start`, the frame's start pane, where a viewer hides columns from the grid and shows them again; `none`, no pane, every column shown
  * @property hold - The columns held as the grid scrolls sideways, each side's by their keys in the grid's order: `start`, at the left beside the select column, the title among them; `end`, at the right
  * @property toolbarItems - The app's own items in its toolbar, in the order given; none, the Record's own alone
+ * @property initialColor - The colouring it starts with, by its name among its rows' `colorings` (east-workspace#2172); `none`, none of them
+ * @property colorReadOnly - Whether its colours are the app's alone: a person picks what to colour by, and changes none of them (east-workspace#2172)
  * @property name - Names the Record, when a surface holds two
  */
 export const RecordPayloadType = StructType({
@@ -152,6 +155,8 @@ export const RecordPayloadType = StructType({
     columnsPane: VariantType({ start: NullType, none: NullType }),
     hold: StructType({ start: ArrayType(StringType), end: ArrayType(StringType) }),
     toolbarItems: ToolbarItemsType,
+    initialColor: OptionType(StringType),
+    colorReadOnly: BooleanType,
     name: OptionType(StringType),
 });
 
@@ -246,8 +251,9 @@ type RecordSheetOptions = "registers" | "newRow" | "newKey" | "edits" | "owned" 
  *
  * @typeParam R - The record's row type
  * @typeParam C - The columns given
+ * @typeParam N - The names of its colourings
  */
-export interface RecordCommon<R extends StructTypeOf, C> {
+export interface RecordCommon<R extends StructTypeOf, C, N extends string = never> {
     /** The toolbar's lead: the title, then the count of the record's rows. */
     title?: string;
     /** What a row is called; left out, the renderer's own word. */
@@ -337,6 +343,27 @@ export interface RecordCommon<R extends StructTypeOf, C> {
      * widens; a phone's row holds them in More, before Filters and Add. Left out, the toolbar is the Record's own.
      */
     toolbarItems?: readonly ToolbarItemDeclaration[];
+    /**
+     * The ways its Colour by control may colour its rows, by name (`Color.category`, `Color.range`, `Color.when`), each
+     * over the row's type: what a person picks from, in this order — one column shows the colour of the one that is on.
+     *
+     * The column of the field it colours by takes the colour, or the one `column` names. Where that column is hidden,
+     * folded away or of a kind that draws colours of its own, and for a function or conditions naming none, a swatch
+     * stands before the row's first words. A field an index of the page's slice starts with needs no values and no ends:
+     * they are the index's. Rows read whole have their own, and a column drawn from a register its members, with their
+     * words and their tones.
+     */
+    color?: { readonly [X in N]: Coloring<R> };
+    /**
+     * The colouring it starts with, by its name in `color`. Left out, its rows are drawn with none until a person picks
+     * one; a person's own pick, once made, stands over it.
+     */
+    initialColor?: NoInfer<N>;
+    /**
+     * Whether its colours are the app's alone; off by default. On, a person still picks what to colour by, and changes no
+     * colour and no end: the menu lists the colourings and opens nothing under them, and what they changed before is not used.
+     */
+    colorReadOnly?: SubtypeExprOrValue<BooleanType>;
     /** Names the Record — needed only when one surface holds two. */
     name?: string;
 }
@@ -481,7 +508,7 @@ function heldColumns(given: unknown, columns: readonly [string, SheetColumn<Stru
  *
  * @param props - The Record's props, as `<Record>` takes them
  * @returns An East expression of {@link RecordPayloadType}
- * @throws Error naming the prop and the remedy: a Sheet's prop a Record has no use for; an `onDayChange` without `day`; a `columnsPane` other than `"start"` or `"none"`; a `hold` that is not `{ start?, end? }` of column keys, or that names a key that is no column, a column made from a register's members, a key twice on a side or a column at both ends; `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key; an `onTick` over anything but a Set of the record's keys; a `keyField` on a Record handed no record, or that is no field of its rows of its key's type; a `rowKey` on a Record handed no record, beside `newKey`, that builds no key of its key's type, or that reads the field `keyField` names; a column group naming a key that is not a column or a column made from a register's members, holding no columns, or columns that are not adjacent, a column in two groups, and a column group whose `foldable` is not `true` or `false`; and everything the Sheet's root refuses of the rows, the columns and the registers
+ * @throws Error naming the prop and the remedy: a Sheet's prop a Record has no use for; an `onDayChange` without `day`; a `columnsPane` other than `"start"` or `"none"`; a `hold` that is not `{ start?, end? }` of column keys, or that names a key that is no column, a column made from a register's members, a key twice on a side or a column at both ends; `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key; an `onTick` over anything but a Set of the record's keys; a `keyField` on a Record handed no record, or that is no field of its rows of its key's type; a `rowKey` on a Record handed no record, beside `newKey`, that builds no key of its key's type, or that reads the field `keyField` names; a column group naming a key that is not a column or a column made from a register's members, holding no columns, or columns that are not adjacent, a column in two groups, and a column group whose `foldable` is not `true` or `false`; and everything the Sheet's root refuses of the rows, the columns, the registers and the colourings
  * @internal
  */
 export function createRecordPayload(props: { columns: unknown } & { [prop: string]: unknown }): ExprType<RecordPayloadType> {
@@ -585,7 +612,8 @@ export function createRecordPayload(props: { columns: unknown } & { [prop: strin
         return $.const({
             sheet: payload.sheet, ...own,
             columnGroups: parts.slice(1).reduce((all, part) => all.concat(part), parts[0]!),
-            inspector: payload.inspector, history: payload.history, missing: payload.missing, autosave: payload.autosave, name: payload.name,
+            inspector: payload.inspector, history: payload.history, missing: payload.missing, autosave: payload.autosave,
+            initialColor: payload.initialColor, colorReadOnly: payload.colorReadOnly, name: payload.name,
         }, RecordPayloadType);
     }) as ExprType<RecordPayloadType>;
 }
@@ -608,7 +636,7 @@ export function createRecordPayload(props: { columns: unknown } & { [prop: strin
  * stands under the key it builds. `onTick` hears the keys of the rows its select
  * column ticks, after each change of the ticks.
  */
-export function RecordTag<K extends EastType, R extends StructTypeOf, C extends RecordColumnSpec<R, C>>(
+export function RecordTag<K extends EastType, R extends StructTypeOf, C extends RecordColumnSpec<R, C>, N extends string = never>(
     props: {
         record: SheetRecordHandle<K, R>;
         window?: unknown;
@@ -631,7 +659,7 @@ export function RecordTag<K extends EastType, R extends StructTypeOf, C extends 
         rowKey?: KindKeyBuilder<R, K>;
         slice?: RecordSlicesChromeOptions;
         columns: C & RecordColumnsOf<R>;
-    } & RecordCommon<R, C> & RecordTickOptions<K> & Pick<SheetOptions<R, K>, RecordSheetOptions>,
+    } & RecordCommon<R, C, N> & RecordTickOptions<K> & Pick<SheetOptions<R, K>, RecordSheetOptions>,
 ): UIElement;
 /**
  * `<Record slice={{ slice }} columns={{ … }} />`
@@ -643,11 +671,11 @@ export function RecordTag<K extends EastType, R extends StructTypeOf, C extends 
  * source's key type, `East.function([SetType(K)], NullType, …)`: a bare
  * lambda would hear a Set of no key type.
  */
-export function RecordTag<K extends EastType, R extends StructTypeOf, C extends RecordColumnSpec<R, C>>(
+export function RecordTag<K extends EastType, R extends StructTypeOf, C extends RecordColumnSpec<R, C>, N extends string = never>(
     props: {
         slice: RecordSlicesChromeOptions;
         columns: C & RecordColumnsOf<R>;
-    } & RecordCommon<R, C> & RecordTickOptions<K> & Pick<SheetOptions<R, K>, RecordSheetOptions>,
+    } & RecordCommon<R, C, N> & RecordTickOptions<K> & Pick<SheetOptions<R, K>, RecordSheetOptions>,
 ): UIElement;
 export function RecordTag(props: { columns: unknown }): UIElement {
     return RecordComponent.Root(createRecordPayload(props as { columns: unknown } & { [prop: string]: unknown }));

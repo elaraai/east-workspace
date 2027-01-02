@@ -728,7 +728,7 @@ export function useGestures({
         if (was !== null && Object.is(was.snap, snap) && was.placeholders === placeholders) return was.plan;
         const plan = planMarkers({
             visibleItems: snap.visibleItems, tiers: snap.tiers, selected: snap.renderSelected, tints: snap.tints, layerAlpha: snap.layerAlpha,
-            placeholders, colours: THEME_COLOURS, cam: { ppu: 1, tx: 0, ty: 0 }, palette: snap.palette,
+            placeholders, colours: THEME_COLOURS, ...(snap.colored !== undefined ? { colored: snap.colored } : {}), cam: { ppu: 1, tx: 0, ty: 0 }, palette: snap.palette,
             ...(snap.dropMark !== undefined ? { dropMark: snap.dropMark } : {}),
             ...(snap.paintEffect !== undefined ? { effect: { ...snap.paintEffect, pulsePhase: 0 } } : {}),
         });
@@ -782,7 +782,10 @@ export function useGestures({
         // each is drawn in, a pin over the dots and what is selected over all. Else the nearest hit against the full
         // rendered extent, its touch slop among it (P11).
         const ctx = drawRef.current?.getContext("2d") ?? null;
-        const labelFont = renderSnapRef.current.palette?.labelFont;
+        const { palette, colored } = renderSnapRef.current;
+        const labelFont = palette?.labelFont;
+        // What the painter drew the dots by: nothing, before the theme is first read.
+        const drawnBy = palette === null ? undefined : { palette, colours: THEME_COLOURS, ...(colored !== undefined ? { colored } : {}) };
         // Measure label widths with the painter's font, its letters unjoined as the
         // painter draws them, so the hitbox matches the drawn pill; save/restore so
         // the pick never leaks font state.
@@ -801,7 +804,7 @@ export function useGestures({
             const d = Math.hypot(it.x * ppuLive + cam.tx - sx, it.y * ppuLive + cam.ty - sy);
             if (d < bestD) { best = it; bestD = d; }
             // On what it draws: a pin's pill is its hitbox; a dot's shape its colour and its ring, inside its slop.
-            if (box.kind === "rect" || d <= dotDrawnRadius(it)) drawnUnder.add(it.key);
+            if (box.kind === "rect" || (drawnBy !== undefined && d <= dotDrawnRadius(it, drawnBy))) drawnUnder.add(it.key);
         }
         if (measuring) ctx.restore();
         if (drawnUnder.size > 1) {

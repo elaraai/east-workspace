@@ -10,10 +10,13 @@
  * alone — through its source's part of the rail, by a prefix of a field the
  * source lists in `search`, within the rail's choices — its text the tab's own,
  * never the rail's state; what it hides counted in its footer with Show all; a
- * search that finds nothing, or one the rail's choices block, saying so.
+ * search that finds nothing, or one the rail's choices block, saying so. And
+ * what its host draws on a card (`extras`), a builder's Colour by's colour
+ * among it, a card given none as it was.
  */
+import type { CSSProperties } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { East, StringType, decodeBeast2For, encodeBeast2For, none, printFor, some, variant, type option, type ValueTypeOf } from "@elaraai/east";
 import {
@@ -23,9 +26,11 @@ import {
 import { getRegisteredPlatformImplementations } from "../../platform/registry.js";
 import { getStore, initializeStore, trackKey } from "../../platform/state-runtime.js";
 import { UIStore } from "../../platform/state-store.js";
+import { DragLayerProvider } from "../../dnd/drag-layer.js";
 import { useSliceReactivity } from "../../slice/use-slice-reactivity.js";
+import { pointAt, stubScrollIntoView, tick } from "../../testing/drag-layer.js";
 import { system } from "../../theme/index.js";
-import type { LibraryItemValue, LibraryValue } from "./index.js";
+import { setLibraryFaceRenderProbe, type LibraryCardExtras, type LibraryItemValue, type LibraryValue } from "./index.js";
 import { PagedLibrary, type LibraryPageSource, type PagedLibrarySearch } from "./paged.js";
 class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
@@ -44,7 +49,7 @@ beforeEach(() => { initializeStore(new UIStore()); });
 afterEach(() => { cleanup(); localStorage.clear(); });
 
 const program = East.compile(East.function([], UIComponentType, _$ => Library.Root([
-    { key: "a", name: "Alder" }, { key: "b", name: "Birch" },
+    { key: "a", name: "Adze" }, { key: "b", name: "Bolt" },
 ], { id: "trees", item: t => ({ key: t.key, label: t.name }) })), getRegisteredPlatformImplementations());
 function cards(): LibraryItemValue[] {
     const component = program() as ValueTypeOf<typeof UIComponentType>;
@@ -91,6 +96,60 @@ describe("a paged palette with no row (#1341)", () => {
     });
 });
 
+// ── What its host draws on a card (east-workspace#2172) ─────────────────────
+
+describe("what a host draws on a paged palette's compact card", () => {
+    const card = (key: string) => document.querySelector<HTMLElement>(`[data-library-paged] [data-library-item="${key}"]`)!;
+    const COLOR: NonNullable<LibraryCardExtras["color"]> = {
+        props: { "data-item-color": "value", "data-item-line": "own", style: { "--item-hue": "purple" } as CSSProperties }, swatch: { "data-item-swatch": "", "aria-hidden": "true" }, said: "Customer · Adze",
+    };
+    const extras = (row: LibraryItemValue): LibraryCardExtras | undefined => (row.key === "a" ? { title: "Customer · Adze", figure: "21 m³", color: COLOR } : undefined);
+
+    test("its colour, its swatch before its name, and the rest of what a whole Library's card takes", () => {
+        render(paged(cards(), { extras }));
+        const adze = card("a");
+        expect([adze.getAttribute("data-item-color"), adze.style.getPropertyValue("--item-hue"), adze.title, adze.querySelector("[data-library-figure]")!.textContent]).toEqual(["value", "purple", "Customer · Adze", "21 m³"]);
+        expect(adze.querySelector("[data-item-swatch]")!.nextElementSibling!.textContent).toBe("Adze");
+    });
+
+    test("a card given none is, to the letter, as in a palette whose host gives none", () => {
+        render(paged(cards(), { extras }));
+        const beside = card("b").outerHTML;
+        cleanup();
+        render(paged(cards()));
+        expect(card("b").outerHTML).toBe(beside);
+        expect(document.querySelector("[data-item-color], [data-item-swatch], [data-item-ground]")).toBeNull();
+    });
+
+    describe("as a card is carried", () => {
+        stubScrollIntoView();
+        beforeEach(() => { pointAt(null); });
+        test("no face is drawn again, a coloured one's among them, and no row is asked again", async () => {
+            const asked = vi.fn(extras);
+            render(<ChakraProvider value={system}><DragLayerProvider>
+                <PagedLibrary source={source(cards().map((row) => ({ ...row, draggable: true })))} id="trees" item={row => row} onOpen={() => {}} extras={asked} />
+            </DragLayerProvider></ChakraProvider>);
+            await tick();
+            // It is described by how it is picked up, then by its colour's words.
+            expect(screen.getByRole("button", { description: /\S Customer · Adze$/ })).toBe(card("a"));
+            asked.mockClear();
+            let faces = 0;
+            setLibraryFaceRenderProbe(() => { faces += 1; });
+            try {
+                await act(async () => {
+                    fireEvent.pointerDown(card("a"), { clientX: 0, clientY: 0 });
+                    fireEvent.pointerMove(document, { clientX: 10, clientY: 10 });
+                });
+                expect([card("a").hasAttribute("data-dragging"), faces, asked.mock.calls.length]).toEqual([true, 0, 0]);
+                await act(async () => { fireEvent.pointerUp(document, { clientX: 10, clientY: 10 }); });
+                expect([card("a").hasAttribute("data-dragging"), faces, asked.mock.calls.length]).toEqual([false, 0, 0]);
+            } finally {
+                setLibraryFaceRenderProbe(undefined);
+            }
+        });
+    });
+});
+
 // ── A new narrowing on its way (#1398, CL8; #1424) ──────────────────────────
 
 describe("a new narrowing on its way never blinks (#1398, CL8; #1424)", () => {
@@ -120,12 +179,12 @@ describe("a new narrowing on its way never blinks (#1398, CL8; #1424)", () => {
         const { rerender } = render(view(live("all", trees, () => true)));
         await waitFor(() => expect(keys()).toEqual(["a", "b"]));
         expect(busy()).toBeNull();
-        // The rail chooses Birch: its count and its rows on their way, Alder and Birch stand in, retained.
-        rerender(view(live("birch", [trees[1]!], () => open)));
+        // The rail chooses Bolt: its count and its rows on their way, Adze and Bolt stand in, retained.
+        rerender(view(live("bolt", [trees[1]!], () => open)));
         expect(keys()).toEqual(["a", "b"]);
         expect([busy()?.getAttribute("aria-busy"), busy()?.getAttribute("aria-disabled")]).toEqual(["true", "true"]);
         expect(skeletons()).toBe(0);
-        // Landed: Birch alone, its own, nothing retained.
+        // Landed: Bolt alone, its own, nothing retained.
         open = true;
         await act(async () => { getStore().write(GATE, gate("open")); });
         await waitFor(() => expect(keys()).toEqual(["b"]));
@@ -139,7 +198,7 @@ describe("a new narrowing on its way never blinks (#1398, CL8; #1424)", () => {
         const view = (source: LibraryPageSource<LibraryItemValue>) => <ChakraProvider value={system}><PagedLibrary source={source} id="trees" item={row => row} onOpen={() => {}} /></ChakraProvider>;
         const { rerender } = render(view(live("all", trees, () => true)));
         await waitFor(() => expect(keys()).toEqual(["a", "b"]));
-        // A commit: the same narrowing at a new revision, Alder gone, its rows on their way.
+        // A commit: the same narrowing at a new revision, Adze gone, its rows on their way.
         rerender(view(live("all", [trees[1]!], () => open, "r2")));
         expect(keys()).toEqual(["a", "b"]);
         expect([busy()?.getAttribute("aria-busy"), busy()?.getAttribute("aria-disabled"), skeletons()]).toEqual(["true", "true", 0]);
@@ -169,12 +228,12 @@ describe("a new narrowing on its way never blinks (#1398, CL8; #1424)", () => {
         getStore().write(GATE, gate("shut"));
         let open = false;
         const trees = cards();
-        const cedar: LibraryItemValue = { ...trees[0]!, key: "c", label: "Cedar" };
+        const chuck: LibraryItemValue = { ...trees[0]!, key: "c", label: "Chuck" };
         const view = (source: LibraryPageSource<LibraryItemValue>) => <ChakraProvider value={system}><PagedLibrary source={source} id="trees" item={row => row} onOpen={() => {}} /></ChakraProvider>;
         const { rerender } = render(view(live("all", trees, () => true)));
         await waitFor(() => expect(keys()).toEqual(["a", "b"]));
-        // A draft puts Cedar first: the same narrowing at the same revision, counted at once, its rows on their way.
-        const moved = [cedar, ...trees];
+        // A draft puts Chuck first: the same narrowing at the same revision, counted at once, its rows on their way.
+        const moved = [chuck, ...trees];
         rerender(view({ ...live("all", moved, () => open), total: () => some(BigInt(moved.length)) }));
         expect([keys(), skeletons()]).toEqual([["a", "b"], 0]);
         expect([busy()?.getAttribute("aria-busy"), busy()?.getAttribute("aria-disabled")]).toEqual(["true", "true"]);
@@ -259,7 +318,7 @@ function flowsPart(): Bind & { countWhere: ReturnType<typeof vi.fn<Bind["countWh
         range: (id, from, to) => choose(id, variant("range", { from, to })), prefix: (id, value) => choose(id, variant("prefix", value)),
         clear: id => choose(id, undefined), clearAll,
         count: () => some(BigInt(served(read().where).length)), countWhere, total: () => some(BigInt(FLOWS.length)),
-        domain: () => none, values: () => [], suggest: () => none, replaces: () => [], togglePreset: () => null,
+        domain: () => none, ends: () => none, firstValues: () => none, values: () => [], suggest: () => none, replaces: () => [], togglePreset: () => null,
         setResolution: resolution => write({ ...read(), resolution }), retry: () => null,
         readEntry: () => some(none), contains: () => some(false), containsRow: () => some(false),
     };

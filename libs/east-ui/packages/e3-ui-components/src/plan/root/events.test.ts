@@ -247,7 +247,7 @@ describe("the event kinds' events over the range the canvas draws (#1192)", () =
             expect(result.current.placed).toBe(first);
             expect(result.current.version).toBe(1);
             const failure = result.current.error;
-            expect(failure).toEqual({ reason: "a press with no load", kinds: [] });
+            expect(failure).toMatchObject({ reason: "a press with no load", kinds: [] });
             // Failing the same way again, it is the same failure: nothing new for the canvas to draw.
             rerender({ rows: events() });
             expect(result.current.error).toBe(failure);

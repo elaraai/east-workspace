@@ -28,6 +28,7 @@ import {
     rosterShiftStart, rosterSpanWindow, rosterWeekHours, rosterWindow,
 } from "@elaraai/e3-ui/internal";
 import type { Formatters } from "@elaraai/east-ui-components";
+import type { ItemColors } from "../shared/color/look.js";
 import { DAY, weekStart } from "../shared/schedule/window.js";
 import { isoWeekUTC, shiftCalendar } from "../shared/time/scale.js";
 import { shownViews } from "../shared/views.js";
@@ -490,19 +491,24 @@ export function rosterTimes() {
 // The week, assembled from the records' rows
 // ============================================================================
 
-/** One stored duty as the duty kind's `rows` gives it: its roles, its row's bytes, and its row, decoded once. */
-export interface StoredDuty { readonly roles: Roles; readonly bytes: Uint8Array; readonly row: unknown }
+/**
+ * One stored duty as the duty kind's `rows` gives it: its roles, its row's bytes, its row, decoded once, and its value in
+ * each colouring its kind lists (east-workspace#2172).
+ */
+export interface StoredDuty { readonly roles: Roles; readonly bytes: Uint8Array; readonly row: unknown; readonly colors: ItemColors }
 /** One stored target as the targets' `rows` give it: its roles and its row's bytes. */
 export interface StoredTarget { readonly roles: TargetRoles; readonly bytes: Uint8Array }
-/** A duty's row as a draft holds it: its bytes and roles, or `undefined` for one the draft removes. */
-export interface DraftedDuty { readonly bytes: Uint8Array; readonly roles: Roles; readonly row: unknown }
+/** A duty's row as a draft holds it: its bytes, its roles and its colourings' values, as the duty kind reads them from it. */
+export interface DraftedDuty { readonly bytes: Uint8Array; readonly roles: Roles; readonly row: unknown; readonly colors: ItemColors }
+/** A placed duty's row: its bytes and its roles, which a write starts from, and its colourings' values, which it is drawn by. */
+export interface PlacedRow { readonly bytes: Uint8Array; readonly roles: Roles; readonly colors: ItemColors }
 
 /** The week's duties as one reading holds them: each placed duty, each one's row, and what the Roster cannot place. */
 export interface PlacedDuties {
     /** Each duty placed in the week, by key. */
     readonly assignments: SortedMap<string, Assignment>;
-    /** Each placed duty's row's bytes and roles, by key: what a write starts from. */
-    readonly rows: ReadonlyMap<string, { readonly bytes: Uint8Array; readonly roles: Roles }>;
+    /** Each placed duty's row, by key. */
+    readonly rows: ReadonlyMap<string, PlacedRow>;
     /** The issues listing the week's duties the Roster cannot place (§5.5, rule 8). */
     readonly unplaced: readonly Issue[];
 }
@@ -519,11 +525,11 @@ export interface PlacedDuties {
  */
 export function placeStored(domain: RosterDomain, stored: ReadonlyMap<string, StoredDuty>, start: Date, context: Context): PlacedDuties {
     const assignments = new SortedMap<string, Assignment>([], compareString);
-    const rows = new Map<string, { bytes: Uint8Array; roles: Roles }>();
+    const rows = new Map<string, PlacedRow>();
     const unplaced: Issue[] = [];
     for (const [key, duty] of stored) {
         const placement = domain.placement(duty.roles, duty.row, key, start, context);
-        if (placement.type === "placed") { assignments.set(key, placement.value); rows.set(key, { bytes: duty.bytes, roles: duty.roles }); }
+        if (placement.type === "placed") { assignments.set(key, placement.value); rows.set(key, { bytes: duty.bytes, roles: duty.roles, colors: duty.colors }); }
         else if (placement.type === "unplaced") unplaced.push(placement.value);
     }
     return { assignments, rows, unplaced };
@@ -551,7 +557,7 @@ export function placeDrafted(domain: RosterDomain, stored: PlacedDuties, drafts:
         rows.delete(key);
         if (draft === undefined) continue;
         const placement = domain.placement(draft.roles, draft.row, key, start, context);
-        if (placement.type === "placed") { assignments.set(key, placement.value); rows.set(key, { bytes: draft.bytes, roles: draft.roles }); }
+        if (placement.type === "placed") { assignments.set(key, placement.value); rows.set(key, { bytes: draft.bytes, roles: draft.roles, colors: draft.colors }); }
         else if (placement.type === "unplaced") unplaced.push(placement.value);
     }
     return { assignments, rows, unplaced };

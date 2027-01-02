@@ -88,6 +88,7 @@ import {
     TickFormatType,
     ValueFormatType,
 } from "@elaraai/east-ui/internal";
+import { ItemColorsType } from "../color/types.js";
 import { StatusLookType } from "../utils/status.js";
 
 // ============================================================================
@@ -1563,6 +1564,9 @@ export type PlanStatusType = typeof PlanStatusType;
  * `hover` functions with the `run` arm of {@link PlanElementRefType}.
  * `locked` holds it where it is (#1541, U9): drawn as any other, its reason
  * said on hover, and not moved, resized or removed.
+ * `colors` is an event's answer to each of its kind's colourings, in their order
+ * (east-workspace#2172): empty for a run of the Plan's own `series`, which take
+ * none.
  */
 export const PlanRunType = StructType({
     key: StringType,
@@ -1575,6 +1579,7 @@ export const PlanRunType = StructType({
     moved: OptionType(IntegerType),
     icon: OptionType(IconType),
     locked: OptionType(StringType),
+    colors: ItemColorsType,
 });
 /** Type alias for {@link PlanRunType}. */
 export type PlanRunType = typeof PlanRunType;
@@ -1605,6 +1610,9 @@ export type PlanDecisionMarkType = typeof PlanDecisionMarkType;
  * the full cell across lanes. `status` rings the tile in its tone
  * ({@link PlanStatusType}). Rich surfaces resolve through the root's
  * `popover` / `hover` with the `event` arm of {@link PlanElementRefType}.
+ * `colors` is an event's answer to each of its kind's colourings, in their order
+ * (east-workspace#2172): empty for a tile of the Plan's own `series`, whose
+ * `colorPalette` colours it.
  */
 export const PlanBucketEventType = StructType({
     key: StringType,
@@ -1621,6 +1629,7 @@ export const PlanBucketEventType = StructType({
     animation: OptionType(PlanAnimationType),
     // Held where it is (#1541, U9): drawn as any other, its reason said on hover, and not moved or removed.
     locked: OptionType(StringType),
+    colors: ItemColorsType,
 });
 /** Type alias for {@link PlanBucketEventType}. */
 export type PlanBucketEventType = typeof PlanBucketEventType;
@@ -1634,6 +1643,8 @@ export type PlanBucketEventType = typeof PlanBucketEventType;
  * with the `chip` arm of {@link PlanElementRefType}.
  * `locked` holds it where it is (#1541, U9): drawn as any other, its reason
  * said on hover, and not moved, resized or removed.
+ * `colors` is an event's answer to each of its kind's colourings, in their order
+ * (east-workspace#2172): empty for a chip of the Plan's own `series`.
  */
 export const PlanChipType = StructType({
     key: StringType,
@@ -1644,6 +1655,7 @@ export const PlanChipType = StructType({
     status: OptionType(PlanStatusType),
     icon: OptionType(IconType),
     locked: OptionType(StringType),
+    colors: ItemColorsType,
 });
 /** Type alias for {@link PlanChipType}. */
 export type PlanChipType = typeof PlanChipType;
@@ -1658,6 +1670,8 @@ export type PlanChipType = typeof PlanChipType;
  * `popover` with the `mark` arm of {@link PlanElementRefType}.
  * `locked` holds it where it is (#1541, U9): drawn as any other, its reason
  * said on hover, and not moved, resized or removed.
+ * `colors` is an event's answer to each of its kind's colourings, in their order
+ * (east-workspace#2172): empty for a mark of the Plan's own `series`.
  */
 export const PlanEventMarkType = StructType({
     key: StringType,
@@ -1667,6 +1681,7 @@ export const PlanEventMarkType = StructType({
     icon: OptionType(IconType),
     label: OptionType(StringType),
     locked: OptionType(StringType),
+    colors: ItemColorsType,
 });
 /** Type alias for {@link PlanEventMarkType}. */
 export type PlanEventMarkType = typeof PlanEventMarkType;

@@ -69,7 +69,9 @@ describe("the conflict ring", () => {
     test("a cell wears it inside, where cells sit edge to edge: the Sheet's, its bands', the Record's and the Plan's table cells, hovered too", () => {
         expect(shadow(slot(sheetSlotRecipe, "cell"), "&[data-conflict]")).toBe(CONFLICT_RING_INSET);
         expect(shadow(slot(sheetSlotRecipe, "groupCell"), "&[data-conflict]")).toBe(CONFLICT_RING_INSET);
-        expect(shadow(slot(recordSlotRecipe, "cell"), "&[data-conflict]")).toBe(CONFLICT_RING_INSET);
+        // The Record's is a layer over what its cell holds.
+        const record = slot(recordSlotRecipe, "cell");
+        expect(shadow(record["&[data-conflict]:not([data-edit-refused])"] as Styles, "_after")).toBe(CONFLICT_RING_INSET);
         const cell = slot(planSlotRecipe, "tableCellText");
         expect(shadow(cell, "&[data-conflict]")).toBe(CONFLICT_RING_INSET);
         expect(shadow(cell, "&[data-conflict][data-typed]:hover:not(:focus-visible)")).toBe(CONFLICT_RING_INSET);
@@ -79,13 +81,24 @@ describe("the conflict ring", () => {
         expect((slot(planSlotRecipe, "tableCellText")["&[data-conflict]"] as Styles).background).toBe("bg.surface");
     });
 
+    test("a Record's cell draws its ring over what it holds, and under nothing but the parts that stick over it: never as its own shadow, which a control with a fill of its own there covers", () => {
+        const cell = slot(recordSlotRecipe, "cell");
+        const states = Object.entries(cell).filter(([key]) => /\[data-(active|conflict)\]/.test(key)) as [string, Styles][];
+        expect(states.length).toBeGreaterThan(0);
+        expect(states.filter(([, styles]) => "boxShadow" in styles).map(([key]) => key)).toEqual([]);
+        expect((cell["&:is([data-active], [data-conflict]):not([data-edit-refused])"] as Styles)["_after"]).toEqual({ content: '""', position: "absolute", inset: "0", pointerEvents: "none", zIndex: "3" });
+        expect(shadow(cell["&[data-active]:not([data-edit-refused])"] as Styles, "_after")).toBe("{shadows.focusInset}");
+        expect(shadow(cell["&[data-active][data-in-range]:not([data-edit-refused])"] as Styles, "_after"), "a range is ringed once, by the grid's layer").toBe("none");
+    });
+
     test("beside a selection or a keyboard focus, never under it: a cell's 2px of brand at its edge, the warn just inside it; a ring a part draws at its own edge just outside the warn", () => {
         expect(CONFLICT_RING_INSIDE_FOCUS).toBe("inset 0 0 0 3px {colors.status.warn}, inset 0 0 8px 2px color-mix(in oklch, {colors.status.warn} 45%, transparent)");
         // The Sheet's selection is a layer of its own over the cell, 2px of brand inside its edge.
         for (const name of ["cell", "groupCell"]) expect(shadow(slot(sheetSlotRecipe, name), "&[data-conflict][data-selected]"), name).toBe(CONFLICT_RING_INSIDE_FOCUS);
         expect(shadow(slot(planSlotRecipe, "tableCellText"), "&[data-conflict]:focus-visible")).toBe(`inset 0 0 0 2px {colors.brand.solid}, ${CONFLICT_RING_INSIDE_FOCUS}`);
         // The Record's active cell rings itself: the brand at its edge, as the Plan's focused cell's.
-        expect(shadow(slot(recordSlotRecipe, "cell"), "&[data-conflict][data-active]")).toBe(`inset 0 0 0 2px {colors.brand.solid}, ${CONFLICT_RING_INSIDE_FOCUS}`);
+        const record = slot(recordSlotRecipe, "cell");
+        expect(shadow(record["&[data-conflict][data-active]:not([data-edit-refused])"] as Styles, "_after")).toBe(`inset 0 0 0 2px {colors.brand.solid}, ${CONFLICT_RING_INSIDE_FOCUS}`);
         expect(outlineOffset(slot(rosterBuilderSlotRecipe, "tile"), "&[data-selected]:is([data-conflict], [data-bounds])")).toBe("1px");
         expect(outlineOffset(slot(schematicSlotRecipe, "item"), "&[data-selected]:is([data-conflict], [data-bounds])")).toBe("1px");
         // The grid's selected tile is outlined 4px out (#1672): past the warn its frame wears at its own edge.

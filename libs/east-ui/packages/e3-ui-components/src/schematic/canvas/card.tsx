@@ -15,6 +15,11 @@
  * camera does (#1393): a pan where the items draw as cards works out no
  * card's styles again.
  *
+ * While Colour by is on (east-workspace#2172) it wears its item's colour, as a
+ * library card does: a value's light fill, its swatch before its label, or a
+ * number's step; and says it in words, its hover's last line. Its dot, which
+ * says warm, hot and tentative, and its bar are its own.
+ *
  * @packageDocumentation
  */
 
@@ -24,11 +29,13 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { findIconDefinition, library, type IconName } from "@fortawesome/fontawesome-svg-core";
 import { fas } from "@fortawesome/free-solid-svg-icons";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
-import { PlaceholderShape } from "@elaraai/east-ui-components/internal";
+import { PlaceholderShape, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { cardTranslateCss, cardWidthCss } from "./camera";
 import { statusUnread, type DrawnItem } from "./drawn";
 import { itemTint, tintAttributes } from "./tints";
 import type { RowOrigin } from "../../shared/lock.js";
+import { ColorWords } from "../../shared/color/describe.js";
+import type { ItemLook } from "../../shared/color/look.js";
 import { SourceTag } from "../../shared/source-tag.js";
 import type { SchematicTagLine } from "./model";
 import type { SchematicNarrowedLook } from "../narrowing.js";
@@ -92,6 +99,18 @@ export interface SchematicCardProps {
     readonly forbidden: boolean;
     /** Whether a library card's drop lands on it (#1390). */
     readonly dropTarget: boolean;
+    /** Its colour by Colour by (east-workspace#2172): one object for every card that shares it; `undefined` with nothing on, and drained as context. */
+    readonly color?: ItemLook | undefined;
+}
+
+let cardRenderProbe: ((key: string) => void) | undefined;
+/**
+ * Test hook: called with an item's id each time its card is drawn.
+ *
+ * @param fn - What hears it; `undefined` for nothing
+ */
+export function setSchematicCardRenderProbe(fn: ((key: string) => void) | undefined): void {
+    cardRenderProbe = fn;
 }
 
 /**
@@ -99,8 +118,10 @@ export interface SchematicCardProps {
  * the canvas resolves a tap on it as it lets go.
  */
 export const SchematicCard = memo(function SchematicCard({
-    item, styles, observe, selected, conflict, bounds, locked, rowLock, origin, tagLine, layerOpacity, contextOpacity, desaturate, emphasis, forbidden, dropTarget,
+    item, styles, observe, selected, conflict, bounds, locked, rowLock, origin, tagLine, layerOpacity, contextOpacity, desaturate, emphasis, forbidden, dropTarget, color,
 }: SchematicCardProps) {
+    cardRenderProbe?.(item.key);
+    const worn = useSlotStyles("itemColor");
     const sublabel = getSomeorUndefined(item.sublabel);
     const icon = getSomeorUndefined(item.icon);
     const meter = getSomeorUndefined(item.meter);
@@ -111,23 +132,28 @@ export const SchematicCard = memo(function SchematicCard({
     const shape = pending === undefined ? 0 : placeholderIndex(item.key);
     const iconDef = icon !== undefined ? findIconDefinition({ prefix: "fas", iconName: icon as IconName }) : undefined;
     const context = contextOpacity !== undefined;
+    // Its hover's words: why its row takes no edit, then its colour's, the last line.
+    const title = [rowLock, color?.said].filter((line) => line !== undefined).join("\n");
     return (
         <Box
             ref={observe}
-            css={styles.item}
+            css={color === undefined ? styles.item : [styles.item, worn.card]}
             data-card-key={item.key}
+            {...color?.props}
             // At its item's own width, a box in the world: the recipe holds it to no widest card (#1393).
             {...(width !== undefined ? { "data-boxed": "" } : {})}
             {...(selected ? { "data-selected": "" } : {})}
             {...(conflict ? { "data-conflict": "" } : {})}
             {...(bounds ? { "data-bounds": "" } : {})}
             {...(locked ? { "data-locked": "" } : {})}
-            {...(rowLock !== undefined ? { "data-row-locked": "", title: rowLock } : {})}
+            {...(rowLock !== undefined ? { "data-row-locked": "" } : {})}
+            {...(title !== "" ? { title } : {})}
             {...(context ? { "data-context": "", ...(desaturate ? { "data-desaturate": "" } : {}) } : {})}
             {...(emphasis !== undefined ? { "data-emphasis": emphasis } : {})}
             {...(forbidden ? { "data-forbidden": "" } : {})}
             {...(dropTarget ? { "data-drop-target": "" } : {})}
             style={{
+                ...color?.props.style,
                 left: 0, top: 0,
                 transform: `${cardTranslateCss(item.x, item.y)} translate(-50%, -50%)`,
                 ...(width !== undefined ? { width: cardWidthCss(width) } : {}),
@@ -139,6 +165,7 @@ export const SchematicCard = memo(function SchematicCard({
                 {iconDef !== undefined && (
                     <Box as="span" css={styles.itemIcon}><FontAwesomeIcon icon={iconDef} /></Box>
                 )}
+                {color?.swatch !== undefined && <Box as="span" css={worn.swatch} {...color.swatch} />}
                 <Box as="span" css={styles.itemLabel} data-card-label="">{item.label}</Box>
                 {tagLine === "label" && <SourceTag origin={origin} says={rowLock} size="item" />}
                 {/* Its colour: its colour token, else its tone, else its status's — its markers' on the canvas (D14, SC26);
@@ -162,6 +189,8 @@ export const SchematicCard = memo(function SchematicCard({
             {pending?.metric === true
                 ? <Box css={styles.itemMetric} data-pending=""><PlaceholderShape kind="number" index={shape} /></Box>
                 : metric !== undefined && <Box css={styles.itemMetric}>{metric}</Box>}
+            {/* A plain box is read by its text: its colour's words are the last of that, out of sight. */}
+            <ColorWords said={color?.said} />
         </Box>
     );
 });

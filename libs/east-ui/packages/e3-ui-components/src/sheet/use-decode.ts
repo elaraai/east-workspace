@@ -6,7 +6,7 @@
 /**
  * The Sheet's decoded value as the parts read it: the columns the grid draws — those the viewer hides left out, those a
  * host folds away behind their stand-in, a phone's pinned one first, those a host holds at its two ends drawn there — the registers, the group declaration, the pitches and the gutter, the tracks, the app's callbacks and
- * its new keys, the narrowing and the views, the copilot's declaration and the row source.
+ * its new keys, the narrowing and the views, Colour by and where it shows (east-workspace#2172), the copilot's declaration and the row source.
  *
  * @packageDocumentation
  */
@@ -30,6 +30,7 @@ import { useSheetWords } from "./words.js";
 import { SuggestMemo, type FillColumn } from "./suggest.js";
 import { InFlight } from "./suggest-async.js";
 import { NUMBER_PX, gutterFolds, gutterWidths } from "./gutter.js";
+import { useSheetColorBy } from "./use-colors.js";
 import { NO_HOLDS, heldLayout, heldOrder, holdsInForce, sameHolds, type SheetHeldLayout } from "./held.js";
 import type { SheetPagerColumn } from "./Pager.js";
 import type { SheetNarrowing, SheetNounValue, SheetProposerValue, SheetRowValue, SheetSavedView, SheetDriverValue, SheetPagedSourceValue, SheetRootValue, SheetSelectionValue } from "./values.js";
@@ -103,10 +104,11 @@ interface SheetDecodeValues {
  * Decodes the Sheet's value into what every part reads (see the module docs).
  *
  * @param value - The Sheet root value
+ * @param storageKey - Storage key prefix for persisting component state
  * @param host - What the frame hands the parts
  * @returns The columns, the layout, the callbacks, the narrowing, the views and the row source
  */
-export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
+export function useSheetDecode(value: SheetRootValue, storageKey: string, host: SheetHost) {
     // Changes identity on a DATA change only — what owns local state keys on
     // it; callbacks come from `value` (#809).
     const data = useDataStable(value, sheetRootDataEqual);
@@ -250,10 +252,15 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     // The number column: as wide as the widest number the sheet shows, in the
     // number's own face (measured in `use-scroll.tsx`, before the first paint), never
     // narrower than its least width — and every gutter grows by what it grows by.
-    const [numberPx, setNumberPx] = useState(NUMBER_PX);
+    const [measuredPx, setNumberPx] = useState(NUMBER_PX);
+    // Colour by (east-workspace#2172): a colour no cell of the grid's shows stands as a swatch before its row's number, and
+    // the column is as much wider. A phone's frame and a host's grid draw no numbers.
+    const colorBy = useSheetColorBy(value, host, storageKey, columns, group, !phoneFrame && hostGrid === undefined);
+    const numberPx = measuredPx + colorBy.gutterPx;
     const least = gutterWidths(numberPx);
     // Touch targets fit in separate lanes; row heights include their seam borders.
-    const fullGutterPx = Math.max(parseWidth(style !== undefined ? getSomeorUndefined(style.gutterWidth) : undefined) ?? DEFAULT_GUTTER_PX, least.fine, coarse ? least.coarse : 0);
+    const declaredPx = parseWidth(style !== undefined ? getSomeorUndefined(style.gutterWidth) : undefined) ?? DEFAULT_GUTTER_PX;
+    const fullGutterPx = Math.max(declaredPx + colorBy.gutterPx, least.fine, coarse ? least.coarse : 0);
     // A frame too narrow for the touch gutter beside the first column folds it: one row-actions button holds each row's actions (#1215).
     const folded = hostGrid === undefined && gutterFolds(framePx, coarse, fullGutterPx, columns.list[0]?.width);
     // A phone's frame has no gutter (R5): its rows are picked by their pinned cell, and their actions are the Inspector's.
@@ -413,7 +420,7 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
         proposers, rowsPart, rowsWhere, selection, views, viewsRef,
     };
     return {
-        activeView, ahead, allColumns, bandPx, blanks, canInsertGroups, canInsertRows, columnWords, columns, copilotOn, declaredNoun,
+        activeView, ahead, allColumns, bandPx, blanks, canInsertGroups, canInsertRows, colorBy, columnWords, columns, copilotOn, declaredNoun,
         driverColumn, fillColumns, folded, framePx, gridId, gridTemplate, group, gutterPx, holds, hostGrid, hostLayout,
         inflight, keyOrder, keyed, lensWanted, loose, makeKey, minWidth, noun, numberPx, pagedColumns,
         pagerColumns, pagerRef, phoneColumns, phoneFrame, pinPx, pinned, railExtras, readOnly, recordRows, registers, rowKeys, rowNumbers,

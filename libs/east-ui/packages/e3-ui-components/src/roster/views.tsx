@@ -41,6 +41,17 @@
  * Shifts by week counts its duties and People by month marks them a day each:
  * neither draws a duty with room for a tag, and the inspector says it there.
  *
+ * While Colour by is on (east-workspace#2172, `color.ts`) a duty wears its
+ * colour in each view but Shifts by week, which draws none: a chip and a
+ * phone's card its swatch before its name and a light fill, a People tile and
+ * a month's mark a stronger fill and no swatch, each a number's step its
+ * step's fill. Its dash, its rings, its glow and its strike stand as they do
+ * with none on; a duty its state fills — refused, or removed — keeps that
+ * fill; and its tooltip ends by saying its colour. No tile or mark then shows
+ * its shift's own colour: one with no value is plain, a mark hollow. Where a
+ * shift's colour names the shift alone — the Assign menu, the work
+ * requirement's lanes — it stands back to slate.
+ *
  * @packageDocumentation
  */
 import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
@@ -49,9 +60,10 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faAngleRight, faCheck, faGripVertical, faRotateLeft, faTriangleExclamation, faUsersSlash, faXmark } from "@fortawesome/free-solid-svg-icons";
 import { ArrayType, SortedMap, StringType, none, printFor, some, variant } from "@elaraai/east";
 import {
-    FrameMenuLayer, LoadingFailedLine, PlaceholderShape, VirtualRows, devicePixels, useRefusedDrag, useRevealed, useRowsTop, keptRead, type RefusedDragHandle, type StickySection,
+    FrameMenuLayer, LoadingFailedLine, PlaceholderShape, VirtualRows, devicePixels, useRefusedDrag, useRevealed, useRowsTop, useSlotStyles, keptRead, type RefusedDragHandle, type StickySection,
 } from "@elaraai/east-ui-components/internal";
 import { takeKey, tickFormatOf, useDragEventChip, useDropCell, type CellCoord, type DragEventValue, type DragPayload, type Formatters } from "@elaraai/east-ui-components";
+import { useItemDescription } from "../shared/color/describe.js";
 import type { PeriodRead } from "../shared/loading.js";
 import type { RowOrigin } from "../shared/lock.js";
 import { SourceTag } from "../shared/source-tag.js";
@@ -59,6 +71,7 @@ import { MoveGhost, useClassesAhead, useMoveGhostClasses } from "../shared/sched
 import { GroupHeading, useGroupCollapse, useKeptKeys } from "../shared/schedule/group-heading.js";
 import { readRowAnchor, useRowAnchor, type RowAnchor } from "../shared/schedule/row-anchor.js";
 import { Seg } from "../shared/schedule/segments.js";
+import { colorSaid, type DrawnDuty, type RosterColor } from "./color.js";
 import { ApplyPatternAction, AssignmentActions, PlaceAction, PlacePopover, RequirementAction } from "./controls.js";
 import { readRosterSource } from "./identity.js";
 import { isPatternCard, rosterCoord, rosterPersonWeekCoord, type RosterDrag } from "./drag.js";
@@ -118,6 +131,8 @@ export interface RosterViewsProps {
     lit?: boolean | undefined;
     /** The person the last pick in Search Records gives the keyboard to (#1398): their name in the People view, once. */
     picked?: PeoplePick | undefined;
+    /** Each duty's look while Colour by is on, and whether it is (east-workspace#2172). */
+    color: RosterColor;
 }
 
 /** A pick in Search Records, handing its person the keyboard (#1398): their key, and which pick it is. */
@@ -184,6 +199,8 @@ interface ViewContext {
     readonly optimised: RosterOptimised | undefined; readonly lit: boolean;
     /** Whether a duty of the day in view draws a grip: one that draws none keeps its room then ({@link dayGrips}). */
     readonly grips: boolean;
+    /** Each duty's look while Colour by is on (east-workspace#2172), and the week in view, whose rows it is read from. */
+    readonly color: RosterColor; readonly shown: WeekState;
 }
 /** The views' selection, read by what it marks. */
 const SelectionContext = createContext<Selection | undefined>(undefined);
@@ -229,12 +246,14 @@ function dayGrips({ week, held, day, drag, commands }: Pick<RosterViewsProps, "w
 }
 /** The views' props a chip and a People row read, the same object while each of them holds. */
 function useViewContext(props: RosterViewsProps): ViewContext {
-    const { value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, optimised } = props;
+    const { value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, optimised, color } = props;
     const tileTimes = value.settings.tileTimes.type, letters = value.settings.letters, lit = props.lit === true;
     const conflicted = props.conflicted ?? NO_CONFLICT, bounded = props.bounded ?? NO_BREACH;
     const grips = useMemo(() => dayGrips({ week, held, day, drag, commands }), [week, held, day, drag, commands]);
-    return useMemo(() => ({ value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, tileTimes, letters, optimised, lit, conflicted, bounded, grips }),
-        [value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, tileTimes, letters, optimised, lit, conflicted, bounded, grips]);
+    // The week in view is always one of the span's.
+    const shown = weeks.find(one => compareDate(one.start, start) === 0)!;
+    return useMemo(() => ({ value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, tileTimes, letters, optimised, lit, conflicted, bounded, grips, color, shown }),
+        [value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, tileTimes, letters, optimised, lit, conflicted, bounded, grips, color, shown]);
 }
 
 /**
@@ -339,8 +358,8 @@ function assignments(props: RosterViewsProps, place: Place) {
     return rows.sort((a, b) => rank(a.a) - rank(b.a));
 }
 
-/** A duty in a person's day, or a group's requests' day: the week's, or one the draft removed. */
-interface DayDuty { readonly id: string; readonly a: Assignment; readonly removed: boolean }
+/** A duty in a person's day, or a group's requests' day. */
+type DayDuty = DrawnDuty;
 /** A person's week, or a group's requests': each day's duties, the week's first, then those the draft removed. */
 type WeekDays = readonly (readonly DayDuty[])[];
 const NO_DUTIES: readonly DayDuty[] = [];
@@ -492,13 +511,20 @@ const AssignmentChipBody = memo(function AssignmentChipBody({ ctx, id, assignmen
     const mark = dutyMark(ctx, id, removed, drafted);
     const actionLocked = commands.locked !== undefined || dutyLock !== undefined;
     const actionLockTitle = commands.locked ?? dutyLock;
-    return <Box {...handle} {...refused} ref={attach} css={styles.assignment} tabIndex={0} role="button" aria-label={label} title={mark === undefined ? label : `${mark.provenance} · ${label}`} aria-pressed={selected}
+    const danger = issues.some(i => i.tone.type === "danger");
+    // Refused, or removed, it keeps the fill that says so, its swatch alone showing its colour.
+    const look = ctx.color.look(ctx.shown, { id, a, removed }, removed || danger), worn = useSlotStyles("itemColor");
+    const title = colorSaid(mark === undefined ? label : `${mark.provenance} · ${label}`, look), described = useItemDescription(look?.said, handle, title);
+    return <Box {...handle} {...refused} aria-describedby={described.describedBy} ref={attach} css={look === undefined ? styles.assignment : [styles.assignment, worn["card"]]} {...look?.props} tabIndex={0} role="button" aria-label={label}
+        title={title} aria-pressed={selected}
         data-roster-assignment={id} data-layout={short ? "people" : "shifts"} data-added={baseline === undefined ? "" : undefined} data-moved={baseline !== undefined && !samePlace(baseline.place, a.place) ? "" : undefined} data-density={value.settings.density.type} data-selected={selected ? "" : undefined}
         data-locked={says !== undefined ? "" : undefined}
         data-drafted={drafted ? "" : undefined} data-conflict={ctx.conflicted(id) ? "" : undefined} data-bounds={ctx.bounded(id) ? "" : undefined} data-removed={removed ? "" : undefined} data-request={a.who.type === "request" ? "" : undefined} data-agency={person?.agency ? "" : undefined}
         data-op={mark?.op} data-fill={mark === undefined ? undefined : "own"}
-        data-tone={issues.some(i => i.tone.type === "danger") ? "danger" : issues.some(i => i.kind.type === "breach") ? "warning" : undefined} data-draggable={enabled ? "" : undefined}
+        data-tone={danger ? "danger" : issues.some(i => i.kind.type === "breach") ? "warning" : undefined} data-draggable={enabled ? "" : undefined}
         onClick={event => { event.stopPropagation(); ctx.select({ type: "assignment", key: id }); }} onKeyDown={event => { if (event.key === "Enter") { takeKey(event); ctx.select({ type: "assignment", key: id }); } else handle?.onKeyDown?.(event); }}>
+        {/* Its colour's swatch stands in its grip's room, and gives it back as the grip shows (the recipe's). */}
+        {look?.swatch !== undefined && <Box as="span" css={worn["swatch"]} {...look.swatch} />}
         {/* Its grip, or the room of one where the day draws them: the names in a cell share an edge. */}
         {enabled ? <Box as="span" css={styles.grip} data-roster-grip=""><FontAwesomeIcon icon={faGripVertical} /></Box>
             : ctx.grips && <Box as="span" css={styles.grip} data-roster-grip-room="" aria-hidden="true" />}
@@ -513,6 +539,7 @@ const AssignmentChipBody = memo(function AssignmentChipBody({ ctx, id, assignmen
             : (commands.availableOn(a.place.day) || actionLocked) && <chakra.button type="button" css={styles.chipAction} data-roster-chip-action="" aria-label={removed ? `Restore ${name}` : `Remove ${name}`}
             disabled={actionLocked} title={actionLockTitle}
             onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); if (removed) commands.restore(id); else commands.remove(id); }}><FontAwesomeIcon icon={removed ? faRotateLeft : faXmark} /></chakra.button>}
+        {described.words}
     </Box>;
 });
 /**
@@ -877,6 +904,10 @@ function fillOf(shift: Shift | undefined): CSSProperties | undefined {
     const color = shiftColor(shift);
     return color === undefined ? undefined : { "--roster-fill": color.fill, "--roster-ink": color.ink } as CSSProperties;
 }
+/** A shift's own swatch, beside its name: its colour, which stands back to slate while Colour by is on (east-workspace#2172). */
+function swatchOf(ctx: ViewContext, shift: Shift): { "data-slate"?: string; style?: CSSProperties | undefined } {
+    return ctx.color.on ? { "data-slate": "" } : { style: fillOf(shift) };
+}
 
 interface TileProps {
     ctx: ViewContext; id: string; assignment: Assignment; removed: boolean; person: Person | undefined;
@@ -945,7 +976,7 @@ function NoGroupBadge({ styles, text }: { styles: RosterStyles; text: string }) 
  * times where they differ from the shift's, else the group where it is not the row's — the person's home group, a
  * group's requests' group, none in the one row of every group's requests (#1567) — else the shift's hours where
  * `tileTimes` is always; a warning mark where an issue names it; its fill the shift's colour token, its words in the ink
- * the shade takes. Tile state comes from the held week and the domain issues, never from a second draft store.
+ * the shade takes — or, while Colour by is on, its own colour (east-workspace#2172). Tile state comes from the held week and the domain issues, never from a second draft store.
  */
 const TileBody = memo(function TileBody({ ctx, id, assignment: a, removed, person, home, selected, handle, refused, attach }: TileProps & {
     selected: boolean; handle: ReturnType<typeof useDragEventChip>; refused: RefusedDragHandle | undefined; attach: (element: HTMLDivElement | null) => void;
@@ -970,8 +1001,12 @@ const TileBody = memo(function TileBody({ ctx, id, assignment: a, removed, perso
     const words = issues.length > 0 ? `${label} · ${issues.map(i => i.title).join(" · ")}` : label;
     const actionLocked = commands.locked !== undefined || dutyLock !== undefined;
     const actionLockTitle = commands.locked ?? dutyLock;
-    return <Box {...handle} {...refused} ref={attach} css={styles.tile} style={removed ? undefined : fillOf(shift)} tabIndex={0} role="button" aria-label={label} aria-pressed={selected}
-        title={mark === undefined ? words : `${mark.provenance} · ${words}`} data-op={mark?.op} data-fill={mark === undefined ? undefined : "own"}
+    // Once its colouring's values are known it never shows its shift's own colour: one with no value is plain.
+    const look = ctx.color.look(ctx.shown, { id, a, removed }, removed), worn = useSlotStyles("itemColor");
+    const title = colorSaid(mark === undefined ? words : `${mark.provenance} · ${words}`, look), described = useItemDescription(look?.said, handle, title);
+    return <Box {...handle} {...refused} aria-describedby={described.describedBy} ref={attach} css={look === undefined ? styles.tile : [styles.tile, worn["tile"]]} style={removed ? undefined : fillOf(shift)} {...look?.props}
+        tabIndex={0} role="button" aria-label={label} aria-pressed={selected}
+        title={title} data-op={mark?.op} data-fill={mark === undefined ? undefined : "own"}
         data-roster-assignment={id} data-roster-tile="" data-layout="people" data-added={baseline === undefined ? "" : undefined} data-moved={baseline !== undefined && !samePlace(baseline.place, a.place) ? "" : undefined}
         data-locked={says !== undefined ? "" : undefined}
         data-density={value.settings.density.type} data-selected={selected ? "" : undefined} data-drafted={drafted ? "" : undefined} data-removed={removed ? "" : undefined}
@@ -988,6 +1023,7 @@ const TileBody = memo(function TileBody({ ctx, id, assignment: a, removed, perso
             : (commands.availableOn(a.place.day) || actionLocked) && <chakra.button type="button" css={styles.chipAction} data-roster-chip-action="" aria-label={removed ? `Restore ${name}` : `Remove ${name}`}
             disabled={actionLocked} title={actionLockTitle}
             onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); if (removed) commands.restore(id); else commands.remove(id); }}><FontAwesomeIcon icon={removed ? faRotateLeft : faXmark} /></chakra.button>}
+        {described.words}
     </Box>;
 });
 /** A day's tile as a pattern hovering the row would leave it (P19): the pattern's shift dashed in the brand tone, or the day off. */
@@ -1026,7 +1062,7 @@ function AssignMenu({ ctx, person, group, day }: { ctx: ViewContext; person: Per
         <FrameMenuLayer label={`Assign · ${format.weekday(date)} ${format.number(date.getUTCDate())}`} data-roster-assign-menu="">
                     <Box css={styles.assignMenuHead}>Assign · {format.weekday(date)} {format.number(date.getUTCDate())}</Box>
                     {value.shifts.map(shift => <ChakraMenu.Item key={shift.key} value={shift.key} css={styles.assignItem} data-roster-assign-shift={shift.key}>
-                        <Box as="span" css={styles.swatch} style={fillOf(shift)} aria-hidden="true" /><span>{shift.label}</span><Box as="span" data-roster-shift-times="">{shiftHoursText(shift)}</Box>
+                        <Box as="span" css={styles.swatch} {...swatchOf(ctx, shift)} aria-hidden="true" /><span>{shift.label}</span><Box as="span" data-roster-shift-times="">{shiftHoursText(shift)}</Box>
                     </ChakraMenu.Item>)}
                     <ChakraMenu.Separator />
                     <ChakraMenu.Item value="elsewhere">Elsewhere…</ChakraMenu.Item>
@@ -1534,7 +1570,7 @@ const LaneRow = memo(function LaneRow({ ctx, row, toggle, measure }: {
     return <Box ref={measure} css={styles.peopleRow} data-roster-lane={row.key} data-roster-lane-group={row.group?.key} data-roster-lane-shift={lane.shift.key} data-density={value.settings.density.type}>
         <chakra.button type="button" css={[styles.laneName, styles.laneToggle]} aria-expanded={row.open} data-roster-lane-head="" onClick={() => toggle(row.key)}>
             <FontAwesomeIcon icon={faAngleRight} />
-            <Box as="span" css={styles.laneSwatch} style={fillOf(lane.shift)} />
+            <Box as="span" css={styles.laneSwatch} {...swatchOf(ctx, lane.shift)} />
             <Box as="span" css={styles.laneLabel}>{lane.shift.label}</Box>
             <Box as="span" css={styles.laneHours}>{shiftHoursText(lane.shift)}</Box>
             <Box as="span" css={styles.laneWeek} data-roster-lane-week="">{read.state !== "held" ? <Unread read={read} kind="number" index={0} /> : <>
@@ -1762,9 +1798,11 @@ function useMonthHeadFit(head: RefObject<HTMLElement | null>): MonthHeadFit {
 /**
  * A day's mark in a week cell (P13): the shift's letter — its code's first, never the whole code, which the mark would
  * cut (#1569) — in its colour, an off day faint; dashed where a pattern previews it; drafted against its own week as held.
+ * While Colour by is on it wears its duty's colour (east-workspace#2172), hollow for a duty with no value and for a
+ * request, which nobody is on.
  */
-function Mark({ ctx, held, day, duties, preview, letters }: { ctx: ViewContext; held: Week; day: number; duties: readonly DayDuty[]; preview: PatternDay | undefined; letters: boolean }) {
-    const { value, styles } = ctx;
+function Mark({ ctx, held, day, duties, preview, letters }: { ctx: ViewContext; held: WeekState; day: number; duties: readonly DayDuty[]; preview: PatternDay | undefined; letters: boolean }) {
+    const { value, styles } = ctx, worn = useSlotStyles("itemColor");
     // While a pattern hovers the cell its seven marks are the pattern's days, dashed (P15).
     if (preview !== undefined) {
         const shift = preview.shift === undefined ? undefined : shiftOf(value, preview.shift);
@@ -1774,9 +1812,10 @@ function Mark({ ctx, held, day, duties, preview, letters }: { ctx: ViewContext; 
     const first = live[0] ?? duties[0];
     if (first === undefined) return <Box as="span" css={styles.mark} data-roster-mark={day} data-off="" />;
     const shift = shiftOf(value, first.a.place.shift);
-    const drafted = first.removed || (() => { const baseline = held.assignments.get(first.id); return baseline === undefined || !ctx.domain.sameAssignment(baseline, first.a); })();
-    return <Box as="span" css={styles.mark} data-roster-mark={day} data-shift={first.a.place.shift} data-removed={live.length === 0 ? "" : undefined} data-drafted={drafted ? "" : undefined}
-        style={live.length === 0 ? undefined : fillOf(shift)} title={`${shift?.label ?? first.a.place.shift}${live.length > 1 ? ` +${live.length - 1}` : ""}`}>{letters ? shiftLetter(shift) : ""}</Box>;
+    const drafted = first.removed || (() => { const baseline = held.held.assignments.get(first.id); return baseline === undefined || !ctx.domain.sameAssignment(baseline, first.a); })();
+    const look = ctx.color.look(held, first, first.removed);
+    return <Box as="span" css={look === undefined ? styles.mark : [styles.mark, worn["tile"]]} data-roster-mark={day} data-shift={first.a.place.shift} data-removed={live.length === 0 ? "" : undefined} data-drafted={drafted ? "" : undefined}
+        style={live.length === 0 ? undefined : fillOf(shift)} {...look?.props} title={colorSaid(`${shift?.label ?? first.a.place.shift}${live.length > 1 ? ` +${live.length - 1}` : ""}`, look)}>{letters ? shiftLetter(shift) : ""}</Box>;
 }
 /**
  * A person's week in the month (P13–P15): seven marks, a drop target for a pattern, a click selecting the person-week;
@@ -1809,7 +1848,7 @@ const MonthCell = memo(function MonthCell({ ctx, person, rowKey, held, days, let
         onClick={() => person !== undefined && ctx.select({ type: "personWeek", key, start: start.getTime() })}>
         {ctx.read.state === "failed" ? null : <Box css={styles.markStrip} data-roster-mark-strip="">
             {SEVEN_DAYS.map(day => unread ? (revealed ? <Box key={day} as="span" css={styles.mark} data-roster-mark={day} data-pending="" /> : null)
-                : <Mark key={day} ctx={ctx} held={held.held} day={day} duties={days[day] ?? NO_DUTIES} preview={previewDays?.[day]} letters={letters} />)}
+                : <Mark key={day} ctx={ctx} held={held} day={day} duties={days[day] ?? NO_DUTIES} preview={previewDays?.[day]} letters={letters} />)}
         </Box>}
     </chakra.button>;
 });
@@ -1998,7 +2037,7 @@ const MonthLaneRow = memo(function MonthLaneRow({ ctx, row, weeks, said, toggle,
     return <Box ref={measure} css={styles.monthRow} data-roster-lane={row.key} data-roster-lane-group={row.group?.key} data-roster-lane-shift={lane.shift.key} data-density={value.settings.density.type}>
         <chakra.button type="button" css={[styles.laneName, styles.laneToggle]} aria-expanded={row.open} data-roster-lane-head="" data-period="month" onClick={() => toggle(row.key)}>
             <FontAwesomeIcon icon={faAngleRight} />
-            <Box as="span" css={styles.laneSwatch} style={fillOf(lane.shift)} />
+            <Box as="span" css={styles.laneSwatch} {...swatchOf(ctx, lane.shift)} />
             <Box as="span" css={styles.laneLabel}>{lane.shift.label}</Box>
         </chakra.button>
         {weeks.map((held, w) => <LaneWeek key={held.start.getTime()} ctx={ctx} row={row} week={held.start} w={w} said={said} />)}
@@ -2135,21 +2174,31 @@ function MonthGrid({ props, ctx }: { props: RosterViewsProps; ctx: ViewContext }
         </PeopleFocusContext.Provider>
     </Box>;
 }
-/** A duty's card on a phone: its name, the source a loaded one came from under it, its times and activity, its issues and its actions. */
+/**
+ * A duty's card on a phone: its name, the source a loaded one came from under it, its times and activity, its issues and
+ * its actions. While Colour by is on it wears its duty's colour (east-workspace#2172): no state of a card fills it, and
+ * its actions, each with a ground of its own, keep their own ink.
+ */
 function AssignmentCard({ ctx, id, assignment, removed }: { ctx: ViewContext; id: string; assignment: Assignment; removed: boolean }) {
     const selection = useContext(SelectionContext);
     const baseline = ctx.held.assignments.get(id);
     const drafted = removed || baseline === undefined || !ctx.domain.sameAssignment(baseline, assignment);
     // What a run of the optimiser did to the duty (#1409, R27): its mark on the card, and its provenance on hover.
     const mark = dutyMark(ctx, id, removed, drafted);
-    return <Box css={ctx.styles.card} data-roster-card={id} data-selected={selection?.type === "assignment" && selection.key === id ? "" : undefined} data-drafted={drafted ? "" : undefined}
+    const look = ctx.color.look(ctx.shown, { id, a: assignment, removed }, false), worn = useSlotStyles("itemColor");
+    // Its colour in words is on its head too, the one part of it a screen reader stops at.
+    const described = useItemDescription(look?.said, undefined, undefined);
+    const title = <Box css={ctx.styles.cardTitle}>{assignmentName(ctx.value, assignment)}{removed && " · removed"}</Box>;
+    return <Box css={look === undefined ? ctx.styles.card : [ctx.styles.card, worn["card"]]} {...look?.props} data-roster-card={id} data-selected={selection?.type === "assignment" && selection.key === id ? "" : undefined} data-drafted={drafted ? "" : undefined}
         data-conflict={ctx.conflicted(id) ? "" : undefined} data-bounds={ctx.bounded(id) ? "" : undefined}
-        data-op={mark?.op} data-fill={mark === undefined ? undefined : "own"} title={mark?.provenance}>
-        <chakra.button type="button" css={ctx.styles.cardHead} onClick={() => ctx.select({ type: "assignment", key: id })}><Box css={ctx.styles.cardTitle}>{assignmentName(ctx.value, assignment)}{removed && " · removed"}</Box>
-            <SourceTag origin={ctx.commands.dutyOrigin(id)} says={ctx.commands.dutySays(id)} size="item" /></chakra.button>
+        data-op={mark?.op} data-fill={mark === undefined ? undefined : "own"} title={colorSaid(mark?.provenance, look)}>
+        <chakra.button type="button" css={ctx.styles.cardHead} onClick={() => ctx.select({ type: "assignment", key: id })} aria-describedby={described.describedBy}>
+            {look?.swatch === undefined ? title : <Box css={ctx.styles.cardTitleRow}><Box as="span" css={worn["swatch"]} {...look.swatch} />{title}</Box>}
+            <SourceTag origin={ctx.commands.dutyOrigin(id)} says={ctx.commands.dutySays(id)} size="item" />
+            {described.words}</chakra.button>
         <Box css={ctx.styles.detail}>{`${ctx.format.time(assignment.start)}–${ctx.format.time(assignment.end)}`}{assignment.activity.type === "some" && ` · ${activityOf(ctx.value, assignment.activity.value)?.label ?? assignment.activity.value}`}</Box>
         {dutyIssues(ctx.issues, id).map((issue, i) => <Box key={i} css={ctx.styles.flag} data-tone={issue.tone.type} data-roster-card-flag="">{issue.title}</Box>)}
-        <AssignmentActions id={id} assignment={assignment} removed={removed} value={ctx.value} start={ctx.start} commands={ctx.commands} styles={ctx.styles} />
+        <AssignmentActions id={id} assignment={assignment} removed={removed} value={ctx.value} start={ctx.start} commands={ctx.commands} styles={ctx.styles} colored={look !== undefined} />
     </Box>;
 }
 /**
@@ -2234,7 +2283,7 @@ const LaneDayLine = memo(function LaneDayLine({ ctx, laneKey, group, lane, day }
     const { selected, label, inspect } = useLaneDay(ctx, group, lane, day);
     return <chakra.button type="button" css={ctx.styles.demandShift} data-roster-lane-day={`${laneKey}.${day}`} data-roster-lane-shift={lane.shift.key}
         data-selected={selected ? "" : undefined} aria-pressed={selected} aria-label={label} onClick={inspect}>
-        <Box as="span" css={ctx.styles.laneSwatch} style={fillOf(lane.shift)} />
+        <Box as="span" css={ctx.styles.laneSwatch} {...swatchOf(ctx, lane.shift)} />
         <Box as="span" css={ctx.styles.laneLabel}>{lane.shift.label}</Box>
         <LaneDayFigures ctx={ctx} figures={lane.days[day]!} index={day} />
     </chakra.button>;

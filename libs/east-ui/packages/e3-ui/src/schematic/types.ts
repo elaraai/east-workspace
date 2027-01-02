@@ -22,6 +22,7 @@
 import {
     ArrayType, BlobType, BooleanType, DictType, EastTypeType, FloatType, FunctionType, NullType, OptionType, StringType, StructType, VariantType,
 } from "@elaraai/east";
+import { ColoringType, ItemColorsType } from "../color/types.js";
 import { KindSideFields } from "../utils/record-kind.js";
 import { StatusLookType } from "../utils/status.js";
 
@@ -417,6 +418,8 @@ export type SchematicCandidateType = typeof SchematicCandidateType;
  * @property color - An override of the status colour: a theme colour token (D14)
  * @property weight - Its footprint's stroke
  * @property fillOpacity - Its footprint's fill
+ * @property locked - Why its kind's `locked` holds it where it is; `none` when it may be moved
+ * @property colors - Its answer to each of its kind's `colorings`, in their order (east-workspace#2172); empty for a kind that lists none
  */
 export const SchematicItemType = StructType({
     position: OptionType(SchematicPointType),
@@ -435,6 +438,7 @@ export const SchematicItemType = StructType({
     weight: OptionType(FloatType),
     fillOpacity: OptionType(FloatType),
     locked: OptionType(StringType),
+    colors: ItemColorsType,
 });
 
 /** Type representing an item's roles. */
@@ -708,6 +712,8 @@ const RowsOf = <E extends StructType>(entry: E) => FunctionType([], OptionType(D
  *
  * @property backlog - Whether its `x` and `y` are Options: its rows with no position are its backlog
  * @property status - How each case of its status shows
+ * @property colorings - The ways it may be coloured, in the app's order (east-workspace#2172): what each of its items answers in its `colors`.
+ *   What one leaves out — a category's values, a range's ends — its source of the slice is asked for. None for a kind whose `color` is a function
  * @property rows - Its stored items a read holds, by key, each its roles and its row: its record read whole, or its narrowing read complete through its source
  * @property rowsOf - Its rows a reader read by area, or by key, as bytes, made its stored items: a window's (#1393)
  * @property paged - The `id` of the paged read its rows are read by key through, for a kind read through its source: what
@@ -727,6 +733,7 @@ export const SchematicItemKindType = StructType({
     ...KindFields,
     backlog: BooleanType,
     status: ArrayType(StructType({ case: StringType, status: SchematicStatusType })),
+    colorings: ArrayType(ColoringType),
     rows: RowsOf(SchematicItemEntryType),
     rowsOf: RowsRead(SchematicItemEntryType),
     paged: OptionType(StringType),

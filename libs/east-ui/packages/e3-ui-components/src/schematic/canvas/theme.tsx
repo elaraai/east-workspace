@@ -21,6 +21,9 @@
  *   dot resolves its own by (`tints.ts`), so the canvas and the cards draw one
  *   colour in each mode, and a value naming no theme colour token draws its
  *   tone (D14, SC26);
+ * - **each colour Colour by gives the items** (east-workspace#2172), marked as
+ *   an item's own element is, so a pin's fill is the card's, in the same
+ *   styles (`item-paints.ts`);
  * - **the links' look** (#1403): the shared links part's own elements
  *   (`linkRibbons`), as the Plan's links layer draws them — the casing's paper,
  *   the muted ink and the strong ink, the ring, the knockout and a selected
@@ -37,8 +40,9 @@
  * @packageDocumentation
  */
 
-import { memo, useLayoutEffect, useMemo, useState, type Ref } from "react";
+import { memo, useLayoutEffect, useMemo, useState, type CSSProperties, type Ref } from "react";
 import { Box, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import type { PaintReading, PaintSpec } from "./item-paints";
 import type { RGB, SchematicLinkLook, SchematicPalette } from "./paint";
 import { tintAttributes, type SchematicTint } from "./tints";
 
@@ -59,22 +63,37 @@ type PaletteRole = (typeof PALETTE_ROLES)[number];
 export interface SchematicProbeProps {
     /** Every colour the drawing names, by its key (`tintsOf`). */
     readonly tints: ReadonlyMap<string, SchematicTint>;
-    /** The colours' keys, in order (`tintsOf`'s signature): the probe draws again only when it moves. */
+    /** Every colour Colour by gives the items, by its key (`itemLooks`); none with nothing on. */
+    readonly paints: ReadonlyMap<string, PaintSpec>;
+    /** The colours' keys, in order ({@link probeSignature}): the probe draws again only when it moves. */
     readonly signature: string;
     /** The probe's element: what {@link readPalette} reads. */
     readonly probeRef: Ref<HTMLDivElement>;
 }
 
 /**
+ * What the probe draws by: every colour the drawing names and every one Colour by gives its items, by their keys.
+ *
+ * @param tints - The drawing's colours' signature (`tintsOf`)
+ * @param paints - The items' colours' (`itemLooks`)
+ * @returns The signature: equal whenever both are
+ */
+export const probeSignature = (tints: string, paints: string): string => (paints === "" ? tints : `${tints}\n\n${paints}`);
+
+/** A colour of the items', as an item's element takes it (`look.ts`). */
+const paintStyle = ({ color, fill, ink }: PaintSpec): CSSProperties => ({ "--item-hue": color, "--item-fill": fill, "--item-ink": ink }) as CSSProperties;
+
+/**
  * The probe: hidden, in the recipe's `probe` slot, one element per palette
- * role, per font and per colour the drawing names (see the module docs). It
+ * role, per font and per colour the drawing names, its items' among them (see
+ * the module docs). It
  * draws again only when the colours named do — a drawing that moves and names
  * the same colours probes nothing new.
  *
  * @param props - The colours, their signature, and where the probe's element goes
  * @returns The probe
  */
-export const SchematicProbe = memo(function SchematicProbe({ tints, probeRef }: SchematicProbeProps) {
+export const SchematicProbe = memo(function SchematicProbe({ tints, paints, probeRef }: SchematicProbeProps) {
     // The recipe's styles, resolved once a recipe: the probe draws again as each window's colours do.
     const recipe = useSlotRecipe({ key: "schematic" });
     const styles = useMemo(() => recipe() as Record<string, SystemStyleObject>, [recipe]);
@@ -84,6 +103,7 @@ export const SchematicProbe = memo(function SchematicProbe({ tints, probeRef }: 
             <span data-font="label" />
             <span data-font="eyebrow" />
             {[...tints].map(([key, tint]) => <span key={key} data-tint={key} {...tintAttributes(tint)} />)}
+            {[...paints].map(([key, paint]) => <span key={key} data-item-paint={key} data-item-color={paint.form} style={paintStyle(paint)} />)}
             <LinkParts />
         </Box>
     );
@@ -185,24 +205,31 @@ export interface ProbeReading {
     readonly palette: SchematicPalette;
     /** Each colour the drawing names, by its key. */
     readonly tints: ReadonlyMap<string, RGB>;
+    /** Each colour Colour by gives the items, by its key. */
+    readonly paints: ReadonlyMap<string, PaintReading>;
 }
 
 /**
  * Reads the probe (see the module docs).
  *
  * @param probe - The probe's element, its children committed
- * @returns The palette and the drawing's colours
+ * @returns The palette, the drawing's colours and the items'
  */
 export function readPalette(probe: HTMLElement): ProbeReading {
     const scratch = probe.ownerDocument.createElement("canvas");
     scratch.width = 1;
     scratch.height = 1;
     const context = scratch.getContext("2d", { willReadFrequently: true });
-    const colourOf = (el: Element | null, property: "color" | "stroke" | "fill" = "color"): RGB =>
+    const colourOf = (el: Element | null, property: "color" | "stroke" | "fill" | "backgroundColor" = "color"): RGB =>
         (el === null ? [0, 0, 0] : rgbOf(getComputedStyle(el)[property], context));
     const roles = Object.fromEntries(PALETTE_ROLES.map((role) => [role, colourOf(probe.querySelector(`[data-role="${role}"]`))])) as Record<PaletteRole, RGB>;
     const tints = new Map<string, RGB>();
     for (const el of probe.querySelectorAll("[data-tint]")) tints.set(el.getAttribute("data-tint") ?? "", colourOf(el));
+    const paints = new Map<string, PaintReading>();
+    for (const el of probe.querySelectorAll("[data-item-paint]")) {
+        const fill = cssOf(colourOf(el, "backgroundColor"));
+        paints.set(el.getAttribute("data-item-paint") ?? "", { color: el.getAttribute("data-item-color") === "step" ? fill : cssOf(colourOf(el, "stroke")), fill, ink: cssOf(colourOf(el)) });
+    }
     return {
         palette: {
             ...roles,
@@ -211,6 +238,7 @@ export function readPalette(probe: HTMLElement): ProbeReading {
             links: readLinkLook(probe, colourOf),
         },
         tints,
+        paints,
     };
 }
 

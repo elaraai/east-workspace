@@ -5,7 +5,7 @@
 
 /**
  * Drawing the rows: each body item as the grid draws it — a run not read yet, a sub row, a proposal, a band, a row a host
- * draws, or the Sheet's own row — with what the optimiser's runs left on it, and each row's share of the grid's
+ * draws, or the Sheet's own row — with what the optimiser's runs left on it, its colour (`use-colors.ts`), and each row's share of the grid's
  * selection and of the fill handle's drag (east-workspace#1915): the range's outline, the handle on its corner, the
  * dashed extent a drag of it will fill and each target cell's coming value, drawn by one layer under the Sheet's rows
  * and a host's alike (`selection-layer.ts`, `SelectionLayer.tsx`). The part of the handle that reaches past its row
@@ -43,6 +43,7 @@ import type { SheetRing } from "./use-ring.js";
 import type { SheetScroll } from "./use-scroll.js";
 import type { SheetRowParts } from "./use-row-parts.js";
 import type { SheetActions } from "./use-actions.js";
+import type { SheetRowColors } from "./use-colors.js";
 import { ariaRowIndexOf, dropText } from "./items.js";
 import { refusedRowOf } from "./refusal.js";
 import { rowLockReason } from "./lock.js";
@@ -73,12 +74,13 @@ const EMPTY_LAYERS = 1024;
  * @param sheetScroll - The scroll's report, the sticky rows, the sizes and the motion
  * @param sheetRowParts - The rows' drop, seams, inserts and runs
  * @param sheetActions - The action host, its overlay and the phone's bottom container
+ * @param sheetColors - Each row's colour, while Colour by is on
  * @returns The row renderer
  */
 export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSession, sheetBody: SheetBody,
     sheetEffects: SheetEffects, sheetGestures: SheetGestures, sheetInput: SheetInput, sheetOpenEditor: SheetOpenEditor,
     sheetViewTabs: SheetViewTabs, sheetRing: SheetRing, sheetScroll: SheetScroll, sheetRowParts: SheetRowParts,
-    sheetActions: SheetActions) {
+    sheetActions: SheetActions, sheetColors: SheetRowColors) {
     const {
         bandPx, columns, driverColumn, folded, gridId, gridTemplate, group, gutterPx, hostGrid, hostLayout, noun,
         registers, rowKeys, rowPx, size, sourceId, subRowPx, viewPx,
@@ -282,6 +284,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                     colCount={colCount}
                     layer={emptyLayerOf(undefined, above, below)}
                     aboveProposal={aboveProposal}
+                    color={sheetColors.sub(item.group)}
                 />
             );
         }
@@ -358,6 +361,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                     foldedGutter={folded}
                     inserts={foldedInserts}
                     marks={marks?.get(item.row.id)}
+                    color={sheetColors.group(item.row)}
                     layer={layerOf(r, false, item.row)}
                 />
                 </SheetRowBoundary>
@@ -393,6 +397,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                         linkCtx={linkCellCtx}
                         wireCtxFor={wireContextAt}
                         actions={rowActions}
+                        color={real === undefined ? undefined : sheetColors.row(real)}
                         onCellDown={onCellDown}
                         onCellDouble={onCellDouble}
                         onCellEnter={onCellEnter}
@@ -461,12 +466,13 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                 inserts={foldedInserts}
                 marks={item.kind === "real" ? marks?.get(lg !== undefined ? lineId(lg.row.id, lg.key) : item.row.id) : undefined}
                 actions={rowActions}
+                color={item.kind !== "real" ? undefined : lg !== undefined ? sheetColors.line(lg) : sheetColors.row(item.row)}
                 layer={layerOf(r, true, item.kind === "real" ? item.row : undefined)}
                 aboveProposal={aboveProposal}
             />
             </SheetRowBoundary>
         );
-    }, [folded, foldedInserts, draftOf, memberships, seamsOn, seamSide, onRowSeamEnter, onSeamLeave, insertPreview, onRowDiscard, body, styles, runLoading, retryRead, rowsNoun, size, rowSpace, ui.selEnd, ui.sel, ui.sugg, ui.gsel, ui.hover, ui.ringless, rect, rangeCols, columns, registers, driverColumn, gridTemplate, rowPx, bandPx, subRowPx, gutterPx, viewPx, group, noun, wr, bandMixed, edit, editorAt, anchorR, nextTarget, onCellDown, onCellDouble, onCellEnter, onRowPick, onTake, onFillRow, onProposalPick, onProposalAccept, onProposalReject, onFold, onSubRows, linkCellCtx, wireContextAt, arriving, gridId, colCount, dropOn, rowDrop, movesGroups, movesLines, movesRows, marks, rowActions, hostGrid, hostLayout, changesOf, canEdit, editingState.available, refusedId, refusedTurn, ranged, sourceId, rowKeys, layerOf, emptyLayerOf]);
+    }, [folded, foldedInserts, draftOf, memberships, seamsOn, seamSide, onRowSeamEnter, onSeamLeave, insertPreview, onRowDiscard, body, styles, runLoading, retryRead, rowsNoun, size, rowSpace, ui.selEnd, ui.sel, ui.sugg, ui.gsel, ui.hover, ui.ringless, rect, rangeCols, columns, registers, driverColumn, gridTemplate, rowPx, bandPx, subRowPx, gutterPx, viewPx, group, noun, wr, bandMixed, edit, editorAt, anchorR, nextTarget, onCellDown, onCellDouble, onCellEnter, onRowPick, onTake, onFillRow, onProposalPick, onProposalAccept, onProposalReject, onFold, onSubRows, linkCellCtx, wireContextAt, arriving, gridId, colCount, dropOn, rowDrop, movesGroups, movesLines, movesRows, marks, rowActions, hostGrid, hostLayout, changesOf, canEdit, editingState.available, refusedId, refusedTurn, ranged, sourceId, rowKeys, layerOf, emptyLayerOf, sheetColors]);
     return { renderRow, headerLayer };
 }
 

@@ -87,6 +87,8 @@ import { RECORD_COLUMN_KINDS } from "./record-columns.js";
 import { dedupeMembers, groupMembers, type SheetMemberUnitsType, type SheetRegisterValue } from "./registers.js";
 import type { SheetAnyOptions, SheetEntriesOptions, SheetGroupedOptions, SheetIndexedOptions, SheetOptions } from "./options.js";
 import { buildSheetEditing } from "./editing-bridge.js";
+import { buildSheetColors } from "./colors-bridge.js";
+import type { ColoringList } from "../color/resolve.js";
 import { unsettableFields } from "./fields.js";
 import { orderedRowSource, type OrderedRowSource } from "../utils/ordered-source.js";
 import { scheduleLastKey, scheduleLastKeyInCase, keyOfText } from "../schedule/window.js";
@@ -108,6 +110,10 @@ export interface SheetInternalOptions {
     sourceId?: SubtypeExprOrValue<StringType>;
     /** The narrowing's chrome: one rail over the sheet's `Slice.bindRecords`, checked by `<Sheet>`. */
     slice?: SubtypeExprOrValue<OptionType<RecordSlicesChromeType>>;
+    /** The rows' colourings (east-workspace#2172), `<Sheet>`'s and `<Record>`'s `color` — a grouped sheet's lines' and loose rows', its groups' own with their declaration. */
+    color?: ColoringList;
+    /** The slice's `rows` source, where the rows are its: whose indexes say a colouring's values and its ends. */
+    part?: ExprType<StructType>;
     /** Binds each of the bridge's functions once in the block the sheet is built in, for every wire function built
      *  from it to refer to (`<Sheet>`'s block); without it each is written where it is used. */
     hold?: SheetHold;
@@ -938,12 +944,23 @@ function buildSheet(
             : keyed
                 ? (collection as unknown as ExprType<DictType<EastType, EastType>>).toArray((_$, v, k) => each(v, idOfKey(k)))
                 : (collection as unknown as ExprType<ArrayType<EastType>>).map((_$, r) => each(r, idAt(r)))) as unknown as ExprType<ArrayType<T>>;
+    // The ways its rows and its groups may be coloured, and what a row answers to each (east-workspace#2172).
+    const colors = buildSheetColors({
+        color: internal.color, rowType, lineType, metas, registers,
+        group: groupDecl === undefined || cellMetas === undefined ? undefined
+            : { color: groupDecl.config.color, rowType: groupType, lines: groupDecl.lines, loose, metas: cellMetas },
+        part: internal.part,
+        whole: resolved.kind === "inline" ? resolved.rows as ExprType<ArrayType<EastType>> | ExprType<DictType<EastType, EastType>> : undefined,
+        hold: internal.hold ?? ((value) => value),
+    });
     // Whether a window carries the stored entries its rows were made from (#1599): on a sheet that writes over rows read
     // a window at a time. Its rows stand at the revision they were read at while their windows are read again — after a
     // Save, or another session's write — and an entry read as a gesture runs is read at the revision now, on its way:
-    // arriving with its window, it is at hand, and a gesture on a row the sheet shows is taken at once. A sheet over rows
-    // held whole reads an entry from them, and one that writes nothing begins no gesture: neither carries any.
-    const carriesEntries = writes && resolved.kind !== "inline";
+    // arriving with its window, it is at hand, and a gesture on a row the sheet shows is taken at once. So it is on one
+    // whose rows may be coloured, which a row answers over its entry, whether or not the sheet writes: each row is drawn
+    // in the colours of the entry it was made from. A sheet over rows held whole reads an entry from them, and one that
+    // writes nothing and colours nothing asks for none: neither carries any.
+    const carriesEntries = (writes || colors.colorsOf !== undefined) && resolved.kind !== "inline";
     const rowsValue = buildCarriedRowSource(
         incoming, SheetRowsCollectionType,
         over(rowOf as unknown as ExprType<FunctionType<[EastType, StringType], typeof SheetRowType>>),
@@ -976,6 +993,10 @@ function buildSheet(
         ...(internal.sourceId !== undefined ? { sourceId: internal.sourceId } : {}),
         unsettable, keyField, rowKey: internal.rowKey, recordSources,
     }, rowOf as unknown as ExprType<FunctionType<[EastType, StringType], typeof SheetRowType>>, driver?.column);
+    const footer = East.value((opts.footer ?? []).map((f) => ({
+        text: f.text,
+        tone: f.tone !== undefined ? some(resolveTag(f.tone, StatusValueType)) : none,
+    })), ArrayType(SheetFooterItemType));
     // The group declaration on the wire (#740).
     const groupValue = groupBridge !== undefined && groupDecl !== undefined && cellMetas !== undefined
         ? East.value(some({
@@ -992,13 +1013,9 @@ function buildSheet(
             noun: optionOf(groupDecl.config.noun, SheetNounType),
             // Loose rows between the groups (#846): a row without a band.
             loose,
+            colorings: colors.groups,
         }), OptionType(SheetGroupType))
         : East.value(none, OptionType(SheetGroupType));
-
-    const footer = East.value((opts.footer ?? []).map((f) => ({
-        text: f.text,
-        tone: f.tone !== undefined ? some(resolveTag(f.tone, StatusValueType)) : none,
-    })), ArrayType(SheetFooterItemType));
     const style = opts.style !== undefined
         ? East.value(some({
             gutterWidth: optionOf(opts.style.gutterWidth, StringType),
@@ -1023,6 +1040,8 @@ function buildSheet(
         rows:          rowsValue,
         editing,
         cellsAt:       bridge.cellsAt !== undefined ? some(bridge.cellsAt) : none,
+        colorings:     colors.rows,
+        colorsOf:      colors.colorsOf !== undefined ? some(colors.colorsOf) : none,
         columns:       columnValues,
         registers:     East.value(new Map(Object.entries(registers).map(([name, register]) => [name, East.value({ members: register.members }, SheetRegisterType)])), DictType(StringType, SheetRegisterType)),
         driver:        driver !== undefined

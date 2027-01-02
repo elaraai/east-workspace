@@ -8,6 +8,8 @@
  * split by, each in its colour; what a bar comes to, and what a run of bars is
  * drawn against; the legend of every run on a surface; and which stage the
  * legend holds up, kept outside React's state so only the bars drawn hear it.
+ * While a colour is chosen for a builder's items, a run's stages step down the
+ * one-hue ramp ({@link oneHue}), so a hue means one thing at a time.
  * The Plan's `Plan.barCells` and the Allocation's summary both draw by it
  * (`stacked-bar.tsx`, `bar-legend.tsx`).
  *
@@ -46,6 +48,8 @@ export interface ResolvedBarStage {
     readonly label: string;
     /** Theme token or CSS colour string (resolved via `resolveColor`). */
     readonly color: string;
+    /** Whether its colour is a step of the one-hue ramp: its legend's swatch is then edged, as a number's step's is. */
+    readonly step?: boolean | undefined;
 }
 
 /** A surface's legend: its caption, and each stage once. */
@@ -76,6 +80,26 @@ export function resolveStages(declared: readonly BarStageValue[], bars: Iterable
     const keys = new Set<string>();
     for (const values of bars) for (const key of values.keys()) keys.add(key);
     return [...keys].sort(compareString).map((key, i) => ({ key, label: key, color: BAR_STAGE_PALETTE[i % BAR_STAGE_PALETTE.length]! }));
+}
+
+/** The ramp's steps stages take, three and more than three: never its palest, which reads as the room a bar has left. */
+const FEW_STEPS = [4, 3, 2] as const, RAMP_STEPS = [5, 4, 3, 2] as const;
+
+/**
+ * A run's stages in one hue, the brand's ramp: what a surface's bars are drawn by while Colour by is on, whatever colours
+ * the app gave them. They step down it from their first; past its last, the rest share that one.
+ *
+ * @param stages - A run's stages
+ * @param among - Every stage of the surface, in its legend's order, so a stage is one colour in each run and in the legend
+ * @returns The run's stages, each in its step
+ */
+export function oneHue(stages: readonly ResolvedBarStage[], among: readonly ResolvedBarStage[] = stages): ResolvedBarStage[] {
+    const steps: readonly number[] = among.length <= FEW_STEPS.length ? FEW_STEPS : RAMP_STEPS;
+    const last = steps.length - 1;
+    return stages.map((stage) => {
+        const place = among.findIndex((one) => stringEqual(one.key, stage.key));
+        return { ...stage, color: `heat.${steps[place < 0 ? last : Math.min(place, last)]!}`, step: true };
+    });
 }
 
 /** What a stage of a bar draws: its amount, where it is a number above nothing. */
@@ -133,23 +157,44 @@ export function legendOf(runs: Iterable<{ readonly title: string | undefined; re
     return stages.length > 0 ? { title, stages } : undefined;
 }
 
-/** External store holding the currently hovered/focused legend stage key (if any). */
+/**
+ * Which entry of a legend is held up, kept outside React's state so only what draws by it hears it: the one under the
+ * pointer or the keyboard, else the one a click holds. A surface's stacked bars have one, and a builder's Colour by another
+ * (`../color/`), so an entry of one never dims what the other draws.
+ */
 export interface BarStageStore {
+    /** The entry held up: the pointed one, else the held one; `undefined` for none. */
     get(): string | undefined;
+    /** The entry a click holds; `undefined` for none. */
+    held(): string | undefined;
+    /** Points at an entry; `undefined` as it is left. */
     set(stage: string | undefined): void;
+    /** Holds an entry until it is let go; `undefined` lets go. */
+    hold(stage: string | undefined): void;
     subscribe(listener: () => void): () => void;
 }
 
+/** Whether two entries are one, or both none. */
+const sameStage = (a: string | undefined, b: string | undefined): boolean =>
+    a === undefined || b === undefined ? a === undefined && b === undefined : stringEqual(a, b);
+
 /** Create one highlight store, a surface's own. */
 export function createBarStageStore(): BarStageStore {
-    let active: string | undefined;
+    let pointed: string | undefined, held: string | undefined;
     const listeners = new Set<() => void>();
+    const notify = () => { for (const listener of [...listeners]) listener(); };
     return {
-        get: () => active,
+        get: () => pointed ?? held,
+        held: () => held,
         set(next) {
-            if (next === active || (next !== undefined && active !== undefined && stringEqual(next, active))) return;
-            active = next;
-            for (const listener of [...listeners]) listener();
+            if (sameStage(next, pointed)) return;
+            pointed = next;
+            notify();
+        },
+        hold(next) {
+            if (sameStage(next, held)) return;
+            held = next;
+            notify();
         },
         subscribe(listener) {
             listeners.add(listener);

@@ -32,7 +32,7 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { BlobType, DateTimeType, DictType, SortedMap, equalFor } from "@elaraai/east";
-import { RosterStatusType } from "@elaraai/e3-ui/internal";
+import { ItemColorsType, RosterStatusType } from "@elaraai/e3-ui/internal";
 import { useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { keptReference, referenceDecoder, type ReferenceRows } from "../shared/schedule/reference.js";
 import { useReadAhead } from "../shared/schedule/use-read-ahead.js";
@@ -43,6 +43,7 @@ import {
 } from "./model.js";
 
 const sameBytes = equalFor(BlobType);
+const sameColors = equalFor(ItemColorsType);
 const samePicker = equalFor(DictType(DateTimeType, RosterStatusType));
 
 /**
@@ -119,16 +120,20 @@ export function initialRosterData(span: Pick<RosterSpan, "start" | "weeks">): Ro
         references: NO_REFERENCES, neighbours: undefined, neighboursError: undefined, loading: true, ready: false, landed: false, error: undefined };
 }
 
-/** Rows read again, each kept as it was where its bytes are: the same object, its row not decoded again. */
-function keptDuties(read: ReadonlyMap<string, { roles: StoredDuty["roles"]; row: Uint8Array }>, held: ReadonlyMap<string, StoredDuty> | undefined,
+/**
+ * Duties read again, each kept as it was where its bytes and its colourings' values are: the same object. A value may
+ * move with no byte of the row, where a colouring reads other data of the page; the row is then not decoded again.
+ */
+function keptDuties(read: ReadonlyMap<string, { roles: StoredDuty["roles"]; row: Uint8Array; colors: StoredDuty["colors"] }>, held: ReadonlyMap<string, StoredDuty> | undefined,
     decode: (bytes: Uint8Array) => unknown): ReadonlyMap<string, StoredDuty> {
     const out = new SortedMap<string, StoredDuty>([], compareString);
     let same = held !== undefined && held.size === read.size;
     for (const [key, entry] of read) {
         const was = held?.get(key);
-        if (was !== undefined && sameBytes(was.bytes, entry.row)) { out.set(key, was); continue; }
+        const unmoved = was !== undefined && sameBytes(was.bytes, entry.row);
+        if (unmoved && sameColors(was.colors, entry.colors)) { out.set(key, was); continue; }
         same = false;
-        out.set(key, { roles: entry.roles, bytes: entry.row, row: decode(entry.row) });
+        out.set(key, { roles: entry.roles, bytes: entry.row, row: unmoved ? was.row : decode(entry.row), colors: entry.colors });
     }
     return same && held !== undefined ? held : out;
 }

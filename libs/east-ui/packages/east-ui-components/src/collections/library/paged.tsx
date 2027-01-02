@@ -130,6 +130,12 @@ export interface PagedLibraryProps<T> {
     onOpen(key: string): void;
     /** ⏎ on a card, by its key: what a card that drops does at once — the Schematic's backlog row placed (#1390, SC13). */
     onEnter?: ((key: string) => void) | undefined;
+    /**
+     * What its host draws on a row's card beside its shared face, as a Library's `extras` does: its tooltip, a figure, a
+     * note, a look, an × and the colour a builder's Colour by gives it. Asked as the rows are drawn, never as a drag
+     * starts or ends; a row it gives nothing keeps the shared face.
+     */
+    extras?: ((row: T) => LibraryCardExtras | undefined) | undefined;
     /** What it says while its source holds no row, in its host's words (`No flows`). */
     empty?: LibraryEmpty | undefined;
     /**
@@ -350,7 +356,7 @@ function landedAt<T>(read: RowsRead<T>, range: { readonly start: number; readonl
  * new revision of the same narrowing, or a new count at the same revision, keeps its view, the last read standing in
  * until the rows in view land at it.
  */
-function PagedRows<T>({ identity, source, id, item, onOpen, onEnter, gallery, across = 1, empty, narrowing, search, noMatch, query, styles, onShowAll }: PagedRowsProps<T>) {
+function PagedRows<T>({ identity, source, id, item, onOpen, onEnter, extras, gallery, across = 1, empty, narrowing, search, noMatch, query, styles, onShowAll }: PagedRowsProps<T>) {
     const words = useFormatters();
     // The rows in view and the narrowing they are of: a new narrowing reads from its start.
     const [viewed, setViewed] = useState<{ readonly identity: string; readonly start: number; readonly end: number }>({ identity, ...FIRST_ROWS });
@@ -451,10 +457,11 @@ function PagedRows<T>({ identity, source, id, item, onOpen, onEnter, gallery, ac
                         }
                         const row = rows.get(index);
                         const card = row === undefined ? undefined : item?.(row);
+                        const given = row === undefined ? undefined : extras?.(row);
                         return <Box css={styles.pagedRow} data-library-position={index}>
                             {card === undefined ? <Skeleton css={styles.pagedSkeleton} aria-label="Loading record" /> :
                                 <LibraryCard libraryId={id} item={card} dimOrder={EMPTY_DIMS} activeDims={EMPTY_DIMS}
-                                    filtered={card.filtered} styles={styles} onCardClick={onOpen ?? noOpen} onCardEnter={onEnter} />
+                                    filtered={card.filtered} styles={styles} onCardClick={onOpen ?? noOpen} onCardEnter={onEnter} extras={given} />
                             }
                         </Box>;
                     }} />

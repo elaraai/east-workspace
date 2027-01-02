@@ -103,10 +103,7 @@ const navOf = (frame: Locator): Locator => frame.locator('[data-frame-slot="tool
 /** What a cell wears: its paper and its ring, once every change of the pointer's or of its state has played. */
 async function wears(cell: Locator): Promise<{ bg: string; shadow: string }> {
     await played(cell);
-    return cell.evaluate((el) => {
-        const s = getComputedStyle(el);
-        return { bg: s.backgroundColor, shadow: s.boxShadow };
-    });
+    return cell.evaluate((el) => ({ bg: getComputedStyle(el).backgroundColor, shadow: getComputedStyle(el, "::after").boxShadow }));
 }
 
 /** The columns whose cells wear the conflict's ring on a row, by their keys. */

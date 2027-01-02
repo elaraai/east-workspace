@@ -32,12 +32,18 @@
  * `tone`, else its status's, else its pattern's, else its surface's ground.
  * A value naming no theme colour token sets nothing, so it draws its tone. The
  * renderer sets data attributes and geometry; this recipe owns every style.
+ *
+ * While Colour by is on (east-workspace#2172) a card wears the `itemColor`
+ * recipe's fill and swatch, its dot and its bar its own; an Index row's dot is
+ * drawn as the canvas draws the item's; and the probe holds each colour the
+ * items take, in the same styles.
  */
 
 import { defineSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { coarseHitArea } from "../../style/hit-area.js";
 import { CONFLICT_RING, conflictRing } from "../conflict-ring.js";
 import { fontAwesomeSize } from "../icon-size.js";
+import { ITEM_LIGHT_FILL, ITEM_STEP_FILL } from "../item-color.js";
 import { refusedEdit } from "../refused-mark.js";
 import { semanticTokens } from "../semantic-tokens.js";
 import { linkRibbons } from "./links/ribbons.js";
@@ -124,6 +130,25 @@ const TINT_PROPERTIES = {
 
 /** An entity's colour: its colour token, else its tone, else its status's, else its pattern's, else its surface's ground. */
 const TINT = "var(--schematic-color, var(--schematic-tone, var(--schematic-status, var(--schematic-pattern, var(--schematic-ground)))))";
+
+/**
+ * An item's dot in the Index while Colour by is on (east-workspace#2172), as the canvas draws it (`canvas/dots.ts`): a
+ * value's colour in its edge of paper, a number's step in a 1px edge of the strong rule, no value's hollow, a tentative
+ * one's an open ring; and whichever it is, edged in its alarm's tone where it is warm or hot.
+ */
+const COLORED_DOT = {
+    "[data-item-color] &": {
+        "--dot-color": "var(--item-hue)", "--dot-ring": "0 0 transparent", "--dot-edge": "0 0 0 1.5px {colors.bg.surface}",
+        background: "var(--dot-color)", boxShadow: "var(--dot-ring), var(--dot-edge)",
+        "&[data-ring]": { "--dot-ring": "inset 0 0 0 1.5px var(--dot-color)", background: "bg.surface" },
+        "&[data-alarm=warning]": { "--dot-edge": "0 0 0 1.5px {colors.status.warn}" },
+        "&[data-alarm=danger]": { "--dot-edge": "0 0 0 1.5px {colors.status.neg}" },
+    },
+    "[data-item-color=step] &": { "--dot-color": "var(--item-fill)", "--dot-edge": "0 0 0 1px {colors.border.strong}" },
+    "[data-item-color=unset] &": {
+        "--dot-color": "{colors.border.strong}", "--dot-ring": "inset 0 0 0 1px var(--dot-color)", "--dot-edge": "0 0 transparent", background: "bg.surface",
+    },
+} satisfies SystemStyleObject;
 
 /** The grid's major rule: the strong rule's ink at 30%, under everything the canvas draws. */
 const GRID_MAJOR = "color-mix(in oklch, {colors.border.strong} 30%, transparent)";
@@ -301,7 +326,9 @@ export const schematicSlotRecipe = defineSlotRecipe({
             minWidth: "84px",
             "&:not([data-boxed])": { maxWidth: "var(--schematic-card-max)" },
             cursor: "pointer",
-            opacity: "calc(var(--schematic-layer-opacity, 1) * var(--schematic-context-opacity, 1))",
+            // How strongly it shows at rest, which the colours' legend dims it from (`item-color.ts`).
+            "--item-rest": "calc(var(--schematic-layer-opacity, 1) * var(--schematic-context-opacity, 1))",
+            opacity: "var(--item-rest)",
             "&[data-locked]": { pointerEvents: "none" },
             "&[data-context]": { pointerEvents: "none" },
             "&[data-context][data-desaturate]": { filter: "grayscale(1)" },
@@ -360,6 +387,8 @@ export const schematicSlotRecipe = defineSlotRecipe({
             gap: "{spacing.1}",
             /* A loaded item's source tag (east-workspace#2079): no wider than the canvas reckons its room by. */
             "& > [data-slot=sourceTag]": { maxWidth: "var(--schematic-tag-max)" },
+            /* A colour's swatch (`itemColor`), 8px before the label: the row's gap, and as much again. */
+            "& > [data-item-swatch]": { marginInlineEnd: "{spacing.1}" },
         },
         itemIcon: {
             color: "fg.muted",
@@ -390,6 +419,11 @@ export const schematicSlotRecipe = defineSlotRecipe({
             flexShrink: "0",
             background: TINT,
             "&[data-ring]": { background: "transparent", boxShadow: `inset 0 0 0 1.5px ${TINT}` },
+            /* On a number's step its tone stands on paper: an edge of it, and an open ring's inside. */
+            "[data-item-color=step] &": {
+                "&:not([data-pending])": { boxShadow: "0 0 0 1.5px {colors.bg.surface}" },
+                "&[data-ring]": { background: "bg.surface", boxShadow: `inset 0 0 0 1.5px ${TINT}, 0 0 0 1.5px {colors.bg.surface}` },
+            },
             /* Its status unread (#1398): the placeholder's fill in its place, at its size, and no colour of its own. */
             "&[data-pending]": { background: "transparent" },
         },
@@ -548,8 +582,10 @@ export const schematicSlotRecipe = defineSlotRecipe({
         /* The theme bridge's probe (`canvas/theme.tsx`): hidden elements the
          * canvas reads its colours and its fonts from, each named by a data
          * attribute — a role of its own marks (`data-role`), a font
-         * (`data-font`), or an entity's colour, through the cards' chain
-         * (`data-tint`) — so the canvas draws what the recipe says. Its links
+         * (`data-font`), an entity's colour, through the cards' chain
+         * (`data-tint`), or a colour Colour by gives the items, filled as an
+         * item's own element is (`data-item-paint`) — so the canvas draws what
+         * the recipe says. Its links
          * (#1403) draw in the shared links part, merged here as the Plan's rows
          * and the Allocation's board merge it, over the part's own elements the
          * probe holds: the Schematic's links read what the Plan's draw with. */
@@ -565,6 +601,7 @@ export const schematicSlotRecipe = defineSlotRecipe({
             '& [data-font="label"]': { fontFamily: "mono", fontSize: "label.sm", fontWeight: "semibold" },
             '& [data-font="eyebrow"]': { fontFamily: "mono", fontSize: "label.xs", fontWeight: "semibold" },
             "& [data-tint]": { ...TINT_PROPERTIES, color: TINT },
+            "& [data-item-paint]": { color: "fg", stroke: "var(--item-hue)", ...ITEM_LIGHT_FILL, ...ITEM_STEP_FILL },
         },
         /* The toolbar's tools: the tool strip, and Connect's menu of the link kinds it draws. */
         tools: {
@@ -682,6 +719,7 @@ export const schematicSlotRecipe = defineSlotRecipe({
             borderRadius: "{radii.full}",
             background: TINT,
             "&[data-ring]": { background: "transparent", boxShadow: `inset 0 0 0 1.5px ${TINT}` },
+            ...COLORED_DOT,
         },
         /* An item's figure, at the row's end. */
         indexMetric: {

@@ -187,18 +187,18 @@ describe("the warehouse: bays, shelves and lines, a kind booking into each side 
         const { read, write } = payload.kinds[0]!.booking;
         for (const row of [split, ...wh.warehouseDeliveryRows.values()]) {
             const bytes = bytesOf(row);
-            assert.ok(sameBytes(write(bytes, read(bytes)), bytes));
+            assert.ok(sameBytes(write(bytes, read(bytes).roles), bytes));
         }
         const runs = payload.kinds[1]!.booking;
         for (const row of wh.warehouseRunRows.values()) {
             const bytes = bytesOf(row);
-            assert.ok(sameBytes(runs.write(bytes, runs.read(bytes)), bytes));
+            assert.ok(sameBytes(runs.write(bytes, runs.read(bytes).roles), bytes));
         }
     });
 
     test("`lands` stays sparse: only the allocation that lands later is there, read and written, whatever else a write changes", () => {
         const { read, write } = payload.kinds[0]!.booking;
-        const roles = read(bytesOf(split));
+        const { roles } = read(bytesOf(split));
         assert.deepEqual([...roles.lands], [["S-A2", new Date("2027-05-11T14:00:00Z")]]);
         const moved: Roles = { ...roles, at: new Date("2027-05-11T08:00:00Z"), end: some(new Date("2027-05-11T09:30:00Z")), lane: "Bay 2" };
         const row = rowOf(write(bytesOf(split), moved));
@@ -209,13 +209,13 @@ describe("the warehouse: bays, shelves and lines, a kind booking into each side 
     test("a kind that names no `lands` reads none, and leaves the row's own field as it was", () => {
         const { read, write } = payload.kinds[1]!.booking;
         const bytes = bytesOf(split);
-        assert.equal(read(bytes).lands.size, 0);
-        assert.equal(rowOf(write(bytes, { ...read(bytes), quantity: 20 })).lands.size, 1);
+        assert.equal(read(bytes).roles.lands.size, 0);
+        assert.equal(rowOf(write(bytes, { ...read(bytes).roles, quantity: 20 })).lands.size, 1);
     });
 
     test("a new booking is its roles and its request's `values`", () => {
         const [deliveries] = payload.kinds;
-        const row = rowOf(deliveries!.booking.create({ ...deliveries!.booking.read(bytesOf(split)), lands: new SortedMap<string, Date>([], byString) }, deliveries!.initial("D-4466")));
+        const row = rowOf(deliveries!.booking.create({ ...deliveries!.booking.read(bytesOf(split)).roles, lands: new SortedMap<string, Date>([], byString) }, deliveries!.initial("D-4466")));
         assert.deepEqual([row.lane, row.end, row.note, row.lands.size], ["Bay 1", split.end, some("booked"), 0]);
     });
 });
@@ -361,7 +361,7 @@ describe("the same component, other boards", () => {
         const row = yardBookingRows.get("3101")!, roles = day.get("3101")!.roles;
         assert.ok(sameStep(roles.hold, row.dryFor) && roles.end.type === "none" && roles.lands.size === 0);
         const bytes = encodeBeast2For(KilnBooking)(row), { read, write } = payload.kinds[0]!.booking;
-        assert.ok(sameBytes(write(bytes, read(bytes)), bytes));
+        assert.ok(sameBytes(write(bytes, read(bytes).roles), bytes));
     });
 
     test("with no `panels` its lanes and its resources are a panel each: the lanes' bins `every`'s, the kilns' whole days, as many around the plan day as `horizon` says", () => {
@@ -709,7 +709,7 @@ describe("the delivery windows: one panel across, an amount in each bin of a boo
     test("a booking's roles hold its amounts, and what they come to on its warehouse; an amount written is its row's own field", () => {
         const { read, write } = payload.kinds[0]!.booking, rowType = windows.DeliveryWindow;
         const encode = encodeBeast2For(rowType), decode = decodeBeast2For(rowType);
-        const bytes = encode(windows.deliveryWindowRows.get("3107")!), roles = read(bytes);
+        const bytes = encode(windows.deliveryWindowRows.get("3107")!), { roles } = read(bytes);
         assert.deepEqual([...roles.amounts], [[may(10), 140], [may(11), 80], [may(12), 60]]);
         assert.deepEqual([[...roles.allocations], roles.quantity, roles.lane], [[["Port DC", 280]], 300, "Port DC"], "280 of 300 are in its days: the rest is unallocated");
         assert.ok(sameBytes(write(bytes, roles), bytes));
@@ -720,7 +720,7 @@ describe("the delivery windows: one panel across, an amount in each bin of a boo
 
     test("one with nothing in any bin is still on its warehouse: unallocated, never unlinked", () => {
         const { read } = payload.kinds[0]!.booking;
-        const roles = read(encodeBeast2For(windows.DeliveryWindow)({ ...windows.deliveryWindowRows.get("3107")!, comes: new SortedMap<Date, number>([], byDate) }));
+        const { roles } = read(encodeBeast2For(windows.DeliveryWindow)({ ...windows.deliveryWindowRows.get("3107")!, comes: new SortedMap<Date, number>([], byDate) }));
         assert.deepEqual([[...roles.allocations], roles.amounts.size], [[["Port DC", 0]], 0]);
     });
 

@@ -72,6 +72,7 @@ import * as rowDrop from "@elaraai/e3-ui/examples/plan/plan";
 import * as events from "@elaraai/e3-ui/examples/plan/plan-events";
 import { PrintJob, PrintStock, planLinkStock, planPrintJobTemplates } from "@elaraai/e3-ui/examples/plan/plan-events";
 import e3 from "@elaraai/e3";
+import type { DatasetKeySearch } from "@elaraai/e3-api-client";
 import type { TreePath } from "@elaraai/e3-types";
 import { rowKeysOf, type E3Request } from "../../e3-web.test-utils.js";
 import { boundFrame } from "../../sheet/frame.test-utils.js";
@@ -148,29 +149,28 @@ function servedOf(request: E3Request): Served | undefined {
     return undefined;
 }
 
+/** A key search as it is asked: its key's text, an index's exact fields then the prefix after them, a key's first letters, or a range from its bound. */
+function soughtOf(search: DatasetKeySearch): string {
+    if ("key" in search) return `seek ${search.key}`;
+    if ("fields" in search) return `seek ${[...search.fields, ...(search.prefix === undefined ? [] : [search.prefix])].join(" ")}`;
+    if ("prefix" in search) return `seek ${search.prefix}`;
+    return `seek ${(search.from ?? search.to ?? []).join(" ")}`;
+}
+
 /**
- * What a request asked: a page's `offset+limit`; a read of rows' keys; a key
- * search's key text, an index's exact fields then the prefix after them, a
- * key's first letters, or a range from its bound — each field its literal,
- * space apart.
+ * What a request asked: a page's `offset+limit`; a read of rows' keys; each
+ * of its key searches, one or a batch's ({@link soughtOf}), its fields each
+ * their literal, space apart.
  */
-function askedOf(request: E3Request): string {
+function askedOf(request: E3Request): string[] {
     const query = request.query;
-    if (request.kind === "page") return `page ${query.get("offset")}+${query.get("limit")}`;
-    if (request.kind === "rows") return `rows ${rowKeysOf(request).join(" ")}`;
-    const key = query.get("key");
-    if (key !== null) return `seek ${key}`;
-    const fields = query.getAll("field");
-    const prefix = query.get("prefix");
-    if (fields.length > 0) return `seek ${[...fields, ...(prefix === null ? [] : [prefix])].join(" ")}`;
-    if (prefix !== null) return `seek ${prefix}`;
-    const from = query.getAll("from");
-    if (from.length > 0) return `seek ${from.join(" ")}`;
-    return `seek ${query.toString()}`;
+    if (request.kind === "page") return [`page ${query.get("offset")}+${query.get("limit")}`];
+    if (request.kind === "rows") return [`rows ${rowKeysOf(request).join(" ")}`];
+    return request.searches.map(soughtOf);
 }
 
 /** The requests of one collection, as `op at`, in order. */
-const of = (served: Served) => h.requests().filter((request) => servedOf(request) === served).map(askedOf);
+const of = (served: Served) => h.requests().filter((request) => servedOf(request) === served).flatMap(askedOf);
 
 /** The works' presses cut to a count — the count written, its task run again — before a Plan mounts or under one. */
 async function pressCount(count: bigint) {
@@ -543,7 +543,7 @@ describe("the jobs placed on the paged presses (#1541)", () => {
 describe("a window of presses that cannot be read (PB55)", () => {
     test("is a run where its rows would be that says so once, with its Retry — the footer's line saying why — read once", async () => {
         // The presses' first window refused, as a request no retry can help is.
-        h.e3.fail((request) => servedOf(request) === "presses" && askedOf(request) === "page 0+200",
+        h.e3.fail((request) => servedOf(request) === "presses" && askedOf(request).includes("page 0+200"),
             { status: 400, type: "bad_request", message: "the first window of presses is refused" });
         const { container } = await h.mount(windowsPlan);
         await settle();
@@ -570,7 +570,7 @@ describe("a window of presses that cannot be read (PB55)", () => {
             await settle();
             const line = () => slot(container, "footer")!.querySelector<HTMLElement>("[data-footer-line]")!;
             // The window past those read so far refused, as a server that fell over refuses: a reason a retry can fix.
-            const refused = (request: E3Request) => servedOf(request) === "presses" && askedOf(request) === "page 600+200";
+            const refused = (request: E3Request) => servedOf(request) === "presses" && askedOf(request).includes("page 600+200");
             const stop = h.e3.fail(refused, { status: 500, type: "internal", message: "the store is down" });
             act(() => { window.scrollTo({ top: 600 * ROW_PX }); });
             await waitFor(() => expect(line().hasAttribute("data-failed")).toBe(true), { timeout: 10_000 });
@@ -1291,7 +1291,7 @@ describe("a window of the rows as the Plan's paging says (#1714)", () => {
         const restore = emulateWindowScroll();
         try {
             const path = pathText(manyPairedPresses.path as TreePath);
-            const pages = () => h.requests().filter((request) => request.kind === "page" && request.dataset === path).map(askedOf);
+            const pages = () => h.requests().filter((request) => request.kind === "page" && request.dataset === path).flatMap(askedOf);
             const offsetOf = (asked: string) => Number(/^page (\d+)\+/.exec(asked)![1]);
             const { container } = await h.mount(manyPairedPlan);
             await settle();
@@ -1320,7 +1320,7 @@ describe("a window of the rows as the Plan's paging says (#1714)", () => {
 
     test("a gesture on an entry in a window of two takes the entry from the window the canvas read, with no read of its own — every read two entries long — and Save writes it", async () => {
         const path = pathText(pairedPresses.path as TreePath);
-        const pages = () => h.requests().filter((request) => request.kind === "page" && request.dataset === path).map(askedOf);
+        const pages = () => h.requests().filter((request) => request.kind === "page" && request.dataset === path).flatMap(askedOf);
         const { container } = await h.mount(pairedPlan, DRAG);
         await settle();
         // The first window and the two read ahead of it: every press, two at a time.

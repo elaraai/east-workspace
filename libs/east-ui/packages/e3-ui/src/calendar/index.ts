@@ -10,6 +10,7 @@ import {
 import { EastUI, type UIElement } from "@elaraai/east-ui";
 import { RecordSliceConfigType, RecordSlicesChromeType, RowSourceType, type RecordSlicesChromeOptions } from "@elaraai/east-ui/internal";
 import { FuncBindingType } from "../bind/func.js";
+import { initialColorOf } from "../color/resolve.js";
 import { VocabularyNounType, vocabularyNoun, type VocabularyNoun } from "../utils/vocabulary.js";
 import type { OptimiseHandle } from "../utils/optimise.js";
 import { recordSources, sliceSourceNames, templatesSource } from "../utils/record-sources.js";
@@ -106,6 +107,8 @@ export function calendarVocabulary(given: CalendarVocabulary | undefined): typeo
  * @property optimise - The app's optimiser, by its `e3.function`'s name and the records it lists in `drafts` (#1409, #1622):
  *   what the Elara eye calls over the window in view, the sessions' unsaved edits of those records sent with the call as
  *   drafts, its answer's patches one edit of the session; `none`, no eye
+ * @property initialColor - The colouring of its event kinds' `colorings` it starts with, by its name (east-workspace#2172); `none`, none of them
+ * @property colorReadOnly - Whether its colours are the app's alone: a person picks what to colour by, and changes none of them (east-workspace#2172)
  * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Calendar's own alone
  */
 export const CalendarPayloadType = StructType({
@@ -114,6 +117,8 @@ export const CalendarPayloadType = StructType({
     narrowed: DictType(StringType, RowSourceType(ArrayType(StringType))),
     canDrop: OptionType(FunctionType([ScheduleCandidateType], OptionType(StringType))),
     optimise: OptionType(FuncBindingType),
+    initialColor: OptionType(StringType),
+    colorReadOnly: BooleanType,
     toolbarItems: ToolbarItemsType,
     onSelect: OptionType(FunctionType([ScheduleEventRefType], NullType)), id: OptionType(StringType),
 });
@@ -225,6 +230,16 @@ export interface CalendarProps {
      */
     optimise?: OptimiseHandle;
     /**
+     * The colouring its Colour by control starts with, by its name in an event kind's `color`. Left out, its events are
+     * drawn with none until a person picks one; a person's own pick, once made, stands over it.
+     */
+    initialColor?: string;
+    /**
+     * Whether its colours are the app's alone; off by default. On, a person still picks what to colour by, and changes no
+     * colour and no end: the menu lists the colourings and opens nothing under them, and what they changed before is not used.
+     */
+    colorReadOnly?: SubtypeExprOrValue<BooleanType>;
+    /**
      * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
      * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
      * leads the row, before the rail and the Calendar's own items; an end item stands after them, before the Elara eye
@@ -251,7 +266,8 @@ export interface CalendarProps {
  *   written in the code or names no source of the slice (templates are records, #1340), or a tab names a source the
  *   slice lacks, or `optimise` is not `Func.bind` of a function from `OptimiseRequest` to `OptimiseResult(E)` over
  *   the event kinds' records (#1409, #1622); `toolbarItems` that is no list of declared items, or that holds an item
- *   with an empty key or two with one key (east-workspace#1844); a `views` or a `viewPeriods` that lists nothing, names none of its own, or leaves out what `view` opens on; more than one resource kind is paged, or an event kind is placed on the paged kind and on
+ *   with an empty key or two with one key (east-workspace#1844); two kinds' colourings of one name that cannot be one, or an
+ *   `initialColor` naming none of them (east-workspace#2172); a `views` or a `viewPeriods` that lists nothing, names none of its own, or leaves out what `view` opens on; more than one resource kind is paged, or an event kind is placed on the paged kind and on
  *   another, or with no source of the slice — its record read whole, or the days in view read through its day index —
  *   each naming the series and summary indexes to declare over the kind's own fields (#1424). The series and summary
  *   indexes an event kind's source lists are refused in the same words as the Calendar is evaluated, the source's
@@ -280,6 +296,7 @@ export function createCalendarPayload(props: CalendarProps): ExprType<typeof Cal
     const events = Object.entries(props.events);
     // The app's optimiser (#1409, #1622), held to the event kinds' records by slot, and to their drafts.
     const optimise = props.optimise === undefined ? undefined : scheduleOptimiseBinding("Calendar", props.optimise, events);
+    const initialColor = initialColorOf("Calendar", events.map(([slot, { color }]) => ({ slot, color })), props.initialColor);
     // Every templates list is a record of its own, naming its source of the slice (#1340): one written in the code,
     // or naming none the slice holds, is refused before a source no list names is, so the refusal says the change. A
     // slice of another kind is refused below, as such.
@@ -334,6 +351,7 @@ export function createCalendarPayload(props: CalendarProps): ExprType<typeof Cal
             narrowed: new Map(narrowing.names.map(source => [source, bound.keys[source] as never])),
             canDrop: props.canDrop === undefined ? none : some(props.canDrop),
             optimise: optimise === undefined ? none : some(optimise),
+            initialColor, colorReadOnly: props.colorReadOnly ?? false,
             toolbarItems: appItems,
             onSelect: props.onSelect === undefined ? none : some(props.onSelect), id: props.id === undefined ? none : some(props.id),
         }, CalendarPayloadType);

@@ -10,15 +10,17 @@
  *
  * 1. **the rail** over its `Slice.bindRecords` — each source's fields, the
  *    presets over them — and, at the row's end, its summary;
- * 2. **the tools**, one strip: Select, Zoom box, Marquee, Connect (while a link
+ * 2. **Colour by** (east-workspace#2172), straight after the filters, where the
+ *    app lists ways to colour its items (`../shared/color/`);
+ * 3. **the tools**, one strip: Select, Zoom box, Marquee, Connect (while a link
  *    kind is editable) and Move (while an item kind is editable); beside it,
  *    while several link kinds are editable, Connect's menu of the kind it
  *    draws;
- * 3. **Zoom** − / + and **Fit**;
- * 4. **Find**, over the item kinds' keys (`find.ts`);
- * 5. **the steps** to the previous and the next item, while something is
+ * 4. **Zoom** − / + and **Fit**;
+ * 5. **Find**, over the item kinds' keys (`find.ts`);
+ * 6. **the steps** to the previous and the next item, while something is
  *    selected;
- * 6. **the history item**, last, where the Schematic edits (#1388).
+ * 7. **the history item**, last, where the Schematic edits (#1388).
  *
  * They fold on one ladder: the rail first, in its own order (#952) — its
  * fields into their chips, then one chip, then its icon — then its summary
@@ -95,6 +97,8 @@ export interface SchematicToolbarProps {
     readonly chrome: ValueTypeOf<RecordSlicesChromeType> | undefined;
     /** What the rail's summary counts each source in, by its name. */
     readonly nouns: Readonly<Record<string, string>> | undefined;
+    /** Colour by's item, straight after the rail (east-workspace#2172); `undefined` for a Schematic whose app lists no colourings. */
+    readonly colorBy?: ToolbarItem | undefined;
     /** The tools the Schematic offers, in order. */
     readonly tools: readonly SchematicTool[];
     /** The tools in force: the tool held, and the link kind Connect draws. */
@@ -220,7 +224,7 @@ function ViewControls({ props, close }: { props: SchematicToolbarProps; close: (
  * @returns The items, a falsy entry for each the Schematic has no use for
  */
 export function useSchematicToolbarItems(props: SchematicToolbarProps): ReadonlyArray<ToolbarItem | false | undefined> {
-    const { words, chrome, nouns, tools, held, links, find, selected, history } = props;
+    const { words, chrome, nouns, colorBy, tools, held, links, find, selected, history } = props;
     // The rail: one over every source of the Schematic's slice, each counted in its own noun.
     const rail = useRecordSlicesToolbarItems(chrome?.slice, {
         ...(nouns === undefined ? {} : { nouns }),
@@ -238,6 +242,7 @@ export function useSchematicToolbarItems(props: SchematicToolbarProps): Readonly
     const toolsVersion = `${held.tool}|${held.link ?? ""}|${tools.join(",")}|${links.map((link) => link.key).join(",")}`;
     return [
         ...rail,
+        colorBy,
         {
             key: "tools",
             // The View's rank and bundle only where there is a View: with nothing to find the chip is the last form.

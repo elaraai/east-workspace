@@ -40,6 +40,8 @@ export interface RowSourceProps {
     reason: string | undefined;
     /** The reason in the sheet's words: what hovering the tag says. */
     says: string | undefined;
+    /** The cell is filled with the row's colour (east-workspace#2172), over which the tag keeps its own ground and ink. */
+    onColor?: boolean | undefined;
 }
 
 /**
@@ -48,8 +50,8 @@ export interface RowSourceProps {
  * @param props - {@link RowSourceProps}
  * @returns The tag; nothing for a row no load wrote, one the app's own rule locks among them
  */
-export const RowSource = memo(function RowSource({ room, sourceId, reason, says }: RowSourceProps) {
+export const RowSource = memo(function RowSource({ room, sourceId, reason, says, onColor }: RowSourceProps) {
     const classOf = useSlotClass();
     const origin = lockOrigin(sourceId, reason);
-    return origin === undefined ? null : <span className={classOf(room)} data-slot="tagRoom"><SourceTag origin={origin} says={says} /></span>;
+    return origin === undefined ? null : <span className={classOf(room)} data-slot="tagRoom" data-item-ground={onColor === true ? "" : undefined}><SourceTag origin={origin} says={says} /></span>;
 });

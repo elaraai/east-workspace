@@ -3096,3 +3096,28 @@ Each wire changed under this rule, with the kind it is.
   other: packages are re-exported, and the dataflow computes each UI task's
   output again under the new type. A UI task's output is not stored state, so no
   repository upgrade step ships with it.
+- **Every builder with items carries the ways they may be coloured (#2172)** —
+  package-borne: a Calendar, a Plan, a Roster, an Allocation, a Schematic, a
+  Flowchart, a Sheet and a Record. Two types are new, in e3-ui's
+  `color/types.ts`: `ColoringType`, one colouring as the app listed it, and
+  `ItemColorsType`, what an item answers to each of its kind's colourings. Each
+  builder's payload gains `initialColor: Option<String>` and `colorReadOnly:
+  Boolean`. `ScheduleKindType` and
+  `PlanEventKindType` gain `colorings`, and `ScheduleItemType`,
+  `PlanEventItemType`, `PlanRunType`, `PlanBucketEventType`, `PlanChipType`,
+  `PlanEventMarkType`, `ScheduleRosterEntryType` and
+  `ScheduleAllocationBookingEntryType` gain `colors`. A Roster's and a booking
+  kind's `read` answers a row's roles and its colours together
+  (`ScheduleRosterReadType`, `ScheduleAllocationBookingReadType`), and a part of
+  an Allocation's board gains `requestColorings` and `requestColors`, by the
+  request's key. `SchematicItemKindType` and the Flowchart's state kind gain
+  `colorings`, and `SchematicItemType` and `FlowchartStateRolesType` gain
+  `colors`. `SheetRootType`, which a Record carries too, gains `colorings` and
+  `colorsOf`, which answers a row's `SheetRowColorsType`, and `SheetGroupType`
+  gains `colorings`. The record slice's handle (`RecordSliceBindType`) gains `ends`
+  and `firstValues`, each a UI platform function of its own, so every page with a
+  record slice changes type, one with no colouring too. A UI value encoded under
+  either type does not decode under the other: packages are re-exported, and the
+  dataflow computes each UI task's output again. A UI task's output is not
+  stored state and no record changes type, so no repository upgrade step ships
+  with it.

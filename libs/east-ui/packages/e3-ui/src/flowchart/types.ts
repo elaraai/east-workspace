@@ -22,6 +22,7 @@ import {
     StructType, VariantType,
 } from "@elaraai/east";
 import { ColorSchemeType, StyleVariantType } from "@elaraai/east-ui/internal";
+import { ColoringType, ItemColorsType } from "../color/types.js";
 import { KindSideFields } from "../utils/record-kind.js";
 
 // ============================================================================
@@ -135,6 +136,8 @@ export type FlowchartFreshnessType = typeof FlowchartFreshnessType;
  * @property lane - The lane it stands in, by its key's text: its `lane` field, printed; `none` for a kind with no `lane`
  * @property order - Its place in its lane: its `order` field; `none` for a kind with no `order`, whose states stand by key
  * @property members - A class of interchangeable states: the ×N badge, its `members` accessor's
+ * @property locked - Why its kind's `locked`, or the load that wrote it, holds it as it is; `none` when it may be edited
+ * @property colors - Its answer to each of its kind's `colorings`, in their order (east-workspace#2172); empty for a kind that lists none
  */
 export const FlowchartStateRolesType = StructType({
     label: StringType,
@@ -142,6 +145,7 @@ export const FlowchartStateRolesType = StructType({
     order: OptionType(FloatType),
     members: OptionType(IntegerType),
     locked: OptionType(StringType),
+    colors: ItemColorsType,
 });
 
 /** Type representing a state's roles. */
@@ -483,6 +487,8 @@ const RowsOf = <E extends StructType>(entry: E) => FunctionType([], OptionType(D
  *   inspector (#1507); `none` for states with none, which keep today's cards
  * @property rowKey - A new state's key's text, from its row's bytes — the kind's `rowKey` (#1549): what a drop, Duplicate and
  *   "+ STATE" make one under, and what a state moves to as an edit changes what it reads; `none` without `rowKey`
+ * @property colorings - The ways its states may be coloured, in the app's order (east-workspace#2172): what each answers in its
+ *   roles' `colors`. What one leaves out — a category's values, a range's ends — the states' source of the slice is asked for
  * @property keyType - Its record's key type: what each key's text is printed from and read back at (#1549)
  */
 export const FlowchartStateKindType = StructType({
@@ -497,6 +503,7 @@ export const FlowchartStateKindType = StructType({
     templatesSource: OptionType(StringType),
     details: OptionType(FlowchartDetailsType),
     rowKey: OptionType(FunctionType([BlobType], StringType)),
+    colorings: ArrayType(ColoringType),
     keyType: EastTypeType,
 });
 

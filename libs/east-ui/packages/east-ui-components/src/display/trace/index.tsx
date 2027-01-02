@@ -32,6 +32,7 @@ import { resolveColor } from "../../collections/shared/helpers.js";
 import { useDensity, type Density } from "../../contracts/density";
 import { usePlotGutter } from "../../contracts/plot-gutter.js";
 import { useFormatters } from "../../format/index.js";
+import { equalStep } from "../equal-step.js";
 
 const traceEqual = equivalentFor(Trace.Types.Trace);
 
@@ -195,10 +196,9 @@ export const EastChakraTrace = memo(function EastChakraTrace({ value, storageKey
                                 // the first two, or three — so it reads paler than a measured one. A value past either
                                 // end of a domain takes that end's level.
                                 const d = scale === "diverge" ? (v - mid) / (Math.max(max - mid, mid - min) || 1) : undefined;
-                                const t = d !== undefined ? Math.min(Math.abs(d), 1) : max > min ? Math.min(1, Math.max(0, (v - min) / (max - min))) : 0.5;
                                 const level = d !== undefined
-                                    ? [0, 1, 3][isFuture ? Math.min(1, Math.floor(t * 2)) : Math.min(2, Math.floor(t * 3))]
-                                    : (isFuture ? Math.min(2, Math.floor(t * 3)) : Math.min(4, Math.floor(t * 5)));
+                                    ? [0, 1, 3][equalStep(Math.abs(d), 0, 1, isFuture ? 2 : 3)]
+                                    : isFuture ? equalStep(v, min, max, 3) : equalStep(v, min, max);
                                 const side = d === undefined ? undefined : d >= 0 ? "above" : "below";
                                 return (
                                     <ChakraBox key={`step.${ti}.${i}`} css={styles.step} style={gap} title={title}

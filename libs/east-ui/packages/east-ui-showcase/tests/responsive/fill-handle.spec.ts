@@ -297,7 +297,7 @@ function drawn(frame: Locator, plan: Plan): Promise<Drawn> {
             handles: handles.map((h) => h.hasAttribute("data-spill") ? "spill" : h.hasAttribute("data-over") ? "over" : h.hasAttribute("data-up") ? "up" : "down"),
             square: measured,
             box,
-            own: active === null ? null : getComputedStyle(active).boxShadow,
+            own: active === null ? null : getComputedStyle(active, "::after").boxShadow,
             extent,
             previews,
             source: source === null ? null : { family: source.family, size: source.size },

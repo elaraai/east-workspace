@@ -20,7 +20,9 @@ import { centredLine } from "../../one-line-box.js";
 import { moveGhostBase } from "../time/move-ghost.js";
 import { timeResizeEdge } from "../time/resize.js";
 import { CONFLICT_RING } from "../../conflict-ring.js";
+import { ITEM_DIM } from "../../item-color.js";
 import { refusedEdit } from "../../refused-mark.js";
+import { PLAN_NO_SWATCH, PLAN_SWATCH_ROOM, planElementColor, planElementColorRings, planHeldSwatch } from "./color.js";
 import { STATE_EDGE, lifecycleStates } from "./states.js";
 import {
     PLAN_STATUS_COLOR, PLAN_STATUS_OPEN_RING, PLAN_STATUS_RING, planElementConflicts, planElementOverlap, planElementStatus, planStatusTones,
@@ -155,6 +157,10 @@ export const elementsBase = {
             prop: { background: "{colors.brandTint}" },
             propRemoved: { background: "transparent", color: "fg.muted" },
         }),
+        // Its colour while Colour by is on (east-workspace#2172): its fill and its line, as sure as its state; a swatch before
+        // the label of one its state fills.
+        ...planElementColor("1.5px"),
+        ...planHeldSwatch({ marginBlock: "calc((100cqh - 9px) / 2)", ...PLAN_NO_SWATCH }),
         // An event its drafts changed (#1196): the tint in a brand border, in its state's place.
         ...planElementDrafted,
         // Its status (#1541, U8): its tone's ring, which rides any state — a warning's is the over-dwell ring — and
@@ -205,6 +211,8 @@ export const elementsBase = {
         ...planElementFocus,
         // A conflict's ring, last: a confirmed bar keeps its inset brand ring inside the warn, an open one its own.
         ...planElementConflicts(BAR_CONFIRMED),
+        // A confirmed one's line in its colour, inside each of those rings.
+        ...planElementColorRings,
         // Refused a drag or a Delete, while its reason stands under it (east-workspace#2079).
         ...refusedEdit,
     },
@@ -222,13 +230,20 @@ export const elementsBase = {
         textOverflow: "ellipsis",
         whiteSpace: "nowrap",
         ...hideShortText,
+        // After a swatch (`planHeldSwatch`) it keeps to the bar's line in what the swatch leaves, where it would wrap off it.
+        "[data-item-color=held] > &": {
+            maxWidth: `calc(100% - ${PLAN_SWATCH_ROOM})`,
+            [`@container (width < calc(${PLAN_SWATCH_ROOM} + 2ch))`]: { display: "none" },
+        },
     },
     // A span's quantity — the label's own weight (#949: one weight per span).
     // It never shrinks: when it does not fit beside the label it wraps out of
-    // the bar's line, whole (#1258).
+    // the bar's line, whole (#1258). On a colour it is at full strength, as the
+    // strongest of them hold 4.5:1 under no fainter ink (east-workspace#2172).
     barQty: {
         ...hideShortText,
         opacity: 0.72,
+        "[data-item-color=value] > &, [data-item-color=step] > &": { opacity: 1 },
         fontWeight: "semibold",
         flexShrink: 0,
         lineHeight: "100cqh",
@@ -639,6 +654,11 @@ export const elementsBase = {
         // the outline is the payload: shrink it, never make it
         // transparent — that would erase the row's whole meaning.
         "&[data-ctx]": { width: "5px", height: "5px"},
+        // Its colour while Colour by is on (east-workspace#2172): the dot in it, a number's step edged as the legend's swatch
+        // is, so the palest shows.
+        "&[data-item-color=value]": { background: "var(--item-hue)" },
+        "&[data-item-color=step]": { background: "var(--item-fill)", boxShadow: "inset 0 0 0 1px {colors.border.strong}" },
+        ...ITEM_DIM,
         // An event its drafts changed (#1196): the tint's ring, round the dot.
         "&[data-draft]": { boxShadow: PLAN_DRAFT_HALO },
         // An event in an overlap pair (#1198): the warn ring, round the dot.
@@ -717,6 +737,10 @@ export const elementsBase = {
         zIndex: 3,
         ...clickable,
         "&[data-kind='exception']": { color: "{colors.status.warn}" },
+        // Its colour while Colour by is on (east-workspace#2172), as the dot's: a step's glyph edged, 1px of its 12.
+        "&[data-item-color=value]": { color: "var(--item-hue)" },
+        "&[data-item-color=step]": { color: "var(--item-fill)", "& path": { stroke: "border.strong", strokeWidth: "1px", vectorEffect: "non-scaling-stroke" } },
+        ...ITEM_DIM,
         // Its status (#1541, U8): the icon in the tone's colour, in its kind's place; a tentative one in the tone's
         // ring, round its box — a solid glyph has no open form — which a drafted halo, an overlap's ring and a
         // conflict's, each after it and as strong, take the place of.
@@ -767,6 +791,8 @@ export const elementsBase = {
         zIndex: 3,
         pointerEvents: "none",
         "&[data-ctx]": { display: "none" },
+        // Dimmed with its glyph while the legend holds another colour up (east-workspace#2172).
+        ...ITEM_DIM,
     },
     // Its words — whole, or ellipsized when the room is short of them; below a letter and the ellipsis not drawn at
     // all, never a sliver of a glyph, as a bar's label (#1264).

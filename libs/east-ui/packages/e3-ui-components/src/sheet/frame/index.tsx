@@ -86,7 +86,7 @@ import type { SheetDropCard, SheetDropHost, SheetDropTemplate } from "../drop.js
 import { SheetFooter } from "../Footer.js";
 import { useSheetKeys } from "../key-order.js";
 import {
-    SheetGrid, SheetProvider, SheetRoot, useSheetFooter, useSheetHistory, useSheetLoading, useSheetOptimise, useSheetToolbarItems, useSheetToolbarRef, type SheetHost,
+    SheetGrid, SheetProvider, SheetRoot, useSheetFooter, useSheetHistory, useSheetLegend, useSheetLoading, useSheetOptimise, useSheetToolbarItems, useSheetToolbarRef, type SheetHost,
 } from "../index.js";
 import { todayUtc } from "../parse/date.js";
 import { authorOf } from "../../shared/records/author.js";
@@ -107,6 +107,8 @@ const payloadEquivalent = equivalentFor(SheetPayloadType);
 /** Whether two sets of the app's words are one. */
 const vocabularyEqual = equalFor(SheetPayloadType.fields.vocabulary);
 const stringEqual = equalFor(StringType);
+/** Whether two payloads start with one colouring. */
+const sameChoice = equalFor(SheetPayloadType.fields.initialColor);
 
 /** No column hidden: what a viewer who has hidden none keeps. */
 const NONE_HIDDEN: readonly string[] = [];
@@ -231,11 +233,14 @@ const SheetPayloadFrame = memo(function SheetPayloadFrame({ value, storageKey }:
     const forms = getSomeorUndefined(value.inspector)?.forms;
     // What the frame hands the parts: the columns the viewer hid, the drops the sheet takes, the sources' nouns, the
     // optimiser, a phone's cell editor, whether the grid is a phone's, the inspector's forms, whether its Autosave
-    // begins on, and whether its toolbar holds Search Records (#1889).
+    // begins on, whether its toolbar holds Search Records (#1889), the colouring it starts with, and whether its colours are the
+    // app's alone (east-workspace#2172).
     const autosave = value.autosave;
     const searchRecords = value.searchRecords;
-    const host = useMemo((): SheetHost => ({ hidden, drop, nouns, optimise, cellEditor, phone, forms, autosave, searchRecords }),
-        [hidden, drop, nouns, optimise, cellEditor, phone, forms, autosave, searchRecords]);
+    const initialColor = useDataStable(value.initialColor, sameChoice);
+    const colorReadOnly = value.colorReadOnly;
+    const host = useMemo((): SheetHost => ({ hidden, drop, nouns, optimise, cellEditor, phone, forms, autosave, searchRecords, initialColor, colorReadOnly }),
+        [hidden, drop, nouns, optimise, cellEditor, phone, forms, autosave, searchRecords, initialColor, colorReadOnly]);
     return (
         <SheetProvider value={value.sheet} storageKey={storageKey} host={host}>
             <SheetFrame value={value} keys={keys} hidden={hidden} onToggleColumn={onToggleColumn} nouns={nouns} frameRef={frameRef} />
@@ -285,6 +290,7 @@ function SheetFrameBody({ value, keys, hidden, onToggleColumn, frameRef, followe
     const items = useSheetToolbarItems();
     const toolbarRef = useSheetToolbarRef();
     const footer = useSheetFooter();
+    const legend = useSheetLegend();
     const loading = useSheetLoading();
     const { session, onAction } = useSheetHistory();
     const optimise = useSheetOptimise();
@@ -358,7 +364,8 @@ function SheetFrameBody({ value, keys, hidden, onToggleColumn, frameRef, followe
                 banners={banners}
                 start={library}
                 end={inspector}
-                footer={<SheetFooter {...footer} saved={saved} recordSlice={rowsPart} />}
+                // The colours' legend stands over the footer (east-workspace#2172).
+                footer={<>{legend}<SheetFooter {...footer} saved={saved} recordSlice={rowsPart} /></>}
                 // A paged source's cold load is the frame's skeleton at the rows' pitch, its footer live and saying what
                 // is read; after it, a read the view waits for leaves everything live and the grid busy (#1398).
                 loading={loading.cold}

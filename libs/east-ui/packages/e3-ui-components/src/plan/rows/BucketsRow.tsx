@@ -30,7 +30,9 @@
  * brand tint in a brand border while its drafts change it (`data-draft`). A
  * locked tile (#1541, U9) takes no move, and a drag of it is refused at it. A
  * tile a load wrote names its source last of its parts, by the same rule
- * (`element-source.tsx`, east-workspace#2079).
+ * (`element-source.tsx`, east-workspace#2079). While a colouring is on, an
+ * event's tile takes its event's colour, its look still saying how sure its
+ * job is (`element-color.tsx`, east-workspace#2172).
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a tile mounting works no style out. Where its author
@@ -54,6 +56,7 @@ import { usePlanDispatch, usePlanGeometry, usePlanScale, type PlanElementRefValu
 import { runStateKey, type PlanRowMove } from "./SpanRow.js";
 import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
+import { PlanItemSwatch, usePlanElementColor } from "./element-color.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
 import { PlanSourceTag, usePlanElementOrigin } from "./element-source.js";
@@ -67,6 +70,7 @@ import type { PlanBucket } from "../scale.js";
 import type { PlanInstantValue } from "../instant.js";
 import { appendAll } from "../reductions.js";
 import { lockedTipFor, tileName } from "../a11y.js";
+import { useItemDescription } from "../../shared/color/describe.js";
 import { statusAttributes } from "../../shared/status.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
@@ -154,6 +158,9 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
     const justify = ev.content.type === "some" && ev.content.value.horizontal.type === "some"
         ? ev.content.value.horizontal.value.type : undefined;
     const color = ev.color.type === "some" ? ev.color.value : undefined;
+    // Its event's colour while a colouring is on (east-workspace#2172): a draft, a removal and a rejection keep their fill.
+    const hue = usePlanElementColor(ev.key, ev.colors, drafted || stateKey === "propRemoved" || stateKey === "rejected");
+    const described = useItemDescription(hue.marks["data-item-said"], handle, optimised?.provenance);
     return (
         <div className={slot(styles.tile)}
             data-event={ev.key}
@@ -168,8 +175,10 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
             data-done={done ? "" : undefined}
             data-progress={progress ? "" : undefined}
             // Its slot of its cell — computed geometry — and its author's colour, a theme token or raw CSS, which the
-            // system says (#817): its own, over its state's look and every other the recipe's layer gives it.
-            style={color !== undefined ? { ...place, background: resolveColor(system, color) } : place}
+            // system says (#817): its own, over its state's look and every other the recipe's layer gives it. An event's
+            // tile has none of its author's, and its event's while a colouring is on.
+            style={{ ...place, ...(color !== undefined ? { background: resolveColor(system, color) } : {}), ...hue.style }}
+            {...hue.marks}
             // Its status (#1541): its tone's ring, and the open ring a tentative one draws as.
             {...statusAttributes(getSomeorUndefined(ev.status))}
             data-overlap={overlap ? "" : undefined}
@@ -189,12 +198,14 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
             data-justify={justify}
             {...handle}
             {...refused}
+            aria-describedby={described.describedBy}
             // Carried by the keyboard (#825) — dimmed as a dragged origin is.
             data-dragging={carried ? "" : undefined}
             data-selected={select.selected ? "" : undefined}
             aria-pressed={select.selectable ? select.selected : undefined}
             onClick={select.onClick}
         >
+            <PlanItemSwatch color={hue} />
             {/* Done, the check is its icon (#1735): a quarter with no room for its label keeps it. */}
             {done ? <FontAwesomeIcon icon={faCheck} data-plan-icon="" data-plan-done="" />
                 : icon !== undefined && <FontAwesomeIcon icon={[icon.prefix as IconPrefix, icon.name as IconName]} data-plan-icon="" />}
@@ -208,6 +219,7 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
                 )
                 : <FontAwesomeIcon icon={faCheck} data-plan-icon="" />}
             <PlanSourceTag origin={origin} />
+            {described.words}
         </div>
     );
 }

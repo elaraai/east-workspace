@@ -53,9 +53,9 @@ const day = (bookings: [string, Row][]): Day => ({ status: variant("draft", null
 const VALUE = {
     lanes: [{ key: "B-1", label: "Bay 1" }, { key: "B-2", label: "Bay 2" }, { key: "B-3", label: "Bay 3" }],
     labels: { reserved: "Reserved" },
-    booking: { kind: { key: "booking" }, read: (bytes: Uint8Array): Roles => { const of = decodeRow(bytes); return { ...bookingOf(of), row: undefined } as unknown as Roles; } },
+    booking: { kind: { key: "booking" }, read: (bytes: Uint8Array) => ({ roles: { ...bookingOf(decodeRow(bytes)), row: undefined } as unknown as Roles, colors: [] }) },
 } as unknown as AllocationValue;
-const DOMAIN = { rowType: Row, encodeRow: encodeRow as (row: unknown) => Uint8Array, decodeRow } as unknown as AllocationDomain;
+const DOMAIN = { rowType: Row, encodeRow: encodeRow as (row: unknown) => Uint8Array, decodeRow, booking: (roles: Roles, of: Row) => ({ ...roles, row: of }) } as unknown as AllocationDomain;
 const CONTEXT = {
     requests: new SortedMap([["LD-1", { key: "LD-1", label: "LD-1" }], ["LD-2", { key: "LD-2", label: "LD-2" }], ["LD-3", { key: "LD-3", label: "LD-3" }]], byString),
     resources: new SortedMap([["K-1", { key: "K-1", label: "Kiln 1" }], ["K-2", { key: "K-2", label: "Kiln 2" }]], byString),

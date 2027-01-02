@@ -58,6 +58,7 @@ import {
     type MatrixFillLiteral,
     type SolidIconPrefix,
 } from "@elaraai/east-ui/internal";
+import { ItemColorsType } from "../color/types.js";
 import {
     PlanAxisType,
     PlanTimePeriodType,
@@ -1055,6 +1056,9 @@ function lockOption(v: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprO
     );
 }
 
+/** What an element of the Plan's `series` answers to its colourings (east-workspace#2172): nothing, as a colouring is an event kind's. */
+const noColors = () => East.value([], ItemColorsType);
+
 /** A run's look, resolved into its fields (#1436) — shared by {@link Plan.run} and a read's `draw`. @internal */
 export function runLookFields(look: PlanRunLook, where = "Plan.run icon") {
     return {
@@ -1065,6 +1069,7 @@ export function runLookFields(look: PlanRunLook, where = "Plan.run icon") {
         moved:    lookOption(look.moved, IntegerType, asInteger),
         icon:     lookOption(look.icon, IconType, (i: PlanIconInput) => resolveIcon(i, where)),
         locked:   lockOption(look.locked),
+        colors:   noColors(),
     };
 }
 
@@ -1109,6 +1114,7 @@ export function bucketEventLookFields(look: PlanBucketEventLook, where = "Plan.e
         content:      lookOption(look.content, PlanContentType, contentOf),
         animation:    lookOption(look.animation, PlanAnimationType, (a: PlanAnimationLiteral) => resolveTag(a, PlanAnimationType)),
         locked:       lockOption(look.locked),
+        colors:       noColors(),
     };
 }
 
@@ -1129,6 +1135,7 @@ export function chipLookFields(look: PlanChipLook, where = "Plan.chip icon") {
         status: statusLook(look.status, "a chip"),
         icon:   lookOption(look.icon, IconType, (i: PlanIconInput) => resolveIcon(i, where)),
         locked: lockOption(look.locked),
+        colors: noColors(),
     };
 }
 
@@ -1140,6 +1147,7 @@ export function eventMarkLookFields(look: PlanEventMarkLook, where = "Plan.mark 
         icon:   lookOption(look.icon, IconType, (i: PlanIconInput) => resolveIcon(i, where)),
         label:  lookOption(look.label, StringType),
         locked: lockOption(look.locked),
+        colors: noColors(),
     };
 }
 

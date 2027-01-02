@@ -77,6 +77,6 @@ export function foundBookingLine(
  * @returns The booking
  */
 export function foundBookingOf(value: Pick<AllocationValue, "booking">, domain: AllocationDomain, id: string, row: unknown): FoundBooking {
-    const roles = value.booking.read(domain.encodeRow(row));
+    const { roles } = value.booking.read(domain.encodeRow(row));
     return { key: id, at: roles.at, lane: roles.lane, request: roles.request.type === "some" ? roles.request.value : undefined, allocations: allocationsOf(roles).map(p => p.key) };
 }

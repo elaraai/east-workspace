@@ -14,12 +14,19 @@
  * What is worked out here is pure: a panel that holds' bins over the period,
  * what its resources' trouble is in words, and what a folded panel lists.
  *
+ * While Colour by is on (east-workspace#2172) a booking wears its colour
+ * wherever it is drawn, and a request its own on its Library card
+ * ({@link bookingLook}, {@link requestLook}).
+ *
  * @packageDocumentation
  */
 
 import { StringType, equalFor, none, some, variant, type EastType } from "@elaraai/east";
 import type { Formatters } from "@elaraai/east-ui-components";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
+import type { BarLegendData } from "../shared/bars/stages.js";
+import type { ItemColors, ItemLook } from "../shared/color/look.js";
+import type { ColorBy, ColorByOptions } from "../shared/color/use-color-by.js";
 import type { PeriodRead } from "../shared/loading.js";
 import { asTimeInstant, timeOfSchedule } from "../shared/schedule/instant.js";
 import { scheduleOverlaps, type ScheduleItemValue } from "../shared/schedule/overlaps.js";
@@ -82,6 +89,8 @@ export interface KindBoard {
     readonly today: { readonly plan: Day; readonly held: Day };
     readonly stored: ReadonlyMap<string, StoredBooking>;
     readonly drafted: DraftedBookings | undefined;
+    /** A booking's answers to the kind's colourings (east-workspace#2172): a draft's as its own row gives them, else the stored ones, one removed among them. */
+    readonly colorsOf: (id: string) => ItemColors;
     readonly commands: AllocationCommands;
     readonly fit: KindFit;
     /** What the narrowing shows of its lanes and its requests. */
@@ -187,8 +196,11 @@ export interface PanelsBoard {
     /** Whether the period has no row and no booking yet: a banner over the board says so, and no panel says it again. */
     readonly notStarted: boolean;
     readonly issues: readonly BoardIssue[];
-    /** Each panel's summary (#2113), as the app works it out over the drafted board. */
+    /** Each panel's summary (#2113), as the app works it out over the drafted board; and the legend of those drawn, every stage once. */
     readonly summaries: PanelSummaries;
+    readonly bars: BarLegendData | undefined;
+    /** Colour by (east-workspace#2172): its control, its legend, and the look of each booking and each request. */
+    readonly color: ColorBy;
     readonly refusals: readonly ScheduleRefusal[];
     /** What the runs of the app's optimiser left on the bookings, by kind and then by key, until Save (#1409); and whether a run's highlight is on. */
     readonly optimised: PanelsOptimised | undefined;
@@ -220,6 +232,52 @@ export interface PanelsBoard {
     /** Opens a panel with a thing of its in view: nothing is selected. */
     readonly reveal: (slot: string, key: string) => void;
 }
+
+// ── Colour by (east-workspace#2172) ──
+
+/** The answers of an item no row is held of: a request the app no longer lists, a booking gone. */
+export const NO_COLORS: ItemColors = [];
+/** What Colour by names a slot's requests by, apart from a booking kind of the same name. */
+const requestsKind = (slot: string): string => `requests\u0000${slot}`;
+
+/**
+ * The board's kinds of item, as Colour by takes them: its booking kinds, in the board's order, then its requests, each slot of
+ * them once, whichever kinds book from it.
+ *
+ * @param payload - The payload's booking kinds
+ * @returns Each kind, its colourings, and the source of the slice its rows come through
+ */
+export function colorKinds({ kinds }: Pick<AllocationPayload, "kinds">): ColorByOptions["kinds"] {
+    const requests = new Map(kinds.map(({ source, requestColorings }) => [source, { key: requestsKind(source), colorings: requestColorings, source }] as const));
+    return [...kinds.map(({ booking: { kind } }) => ({ key: kind.key, colorings: kind.colorings })), ...requests.values()];
+}
+
+/**
+ * A booking's look while a colouring is on: on its card, its Table chip and its row in the side rail.
+ *
+ * @param board - The board
+ * @param kind - The booking's kind
+ * @param id - Its key
+ * @param filled - Whether its state fills it, or it has no box to fill: its swatch alone shows the colour
+ * @returns Its look; `undefined` with none on
+ */
+export const bookingLook = ({ color }: Pick<PanelsBoard, "color">, { slot, colorsOf }: Pick<KindBoard, "slot" | "colorsOf">, id: string, filled: boolean): ItemLook | undefined =>
+    color.look(slot, colorsOf(id), { filled });
+
+/**
+ * A request's look while a colouring is on: on its Library card.
+ *
+ * @param color - Colour by's looks
+ * @param value - The request's kind, as it sees the board
+ * @param request - Its key
+ * @param filled - Whether its card's state fills it: its swatch alone shows the colour
+ * @returns Its look; `undefined` with none on
+ */
+export const requestLook = ({ look }: Pick<ColorBy, "look">, { source, requestColors }: Pick<AllocationValue, "source" | "requestColors">, request: string, filled: boolean): ItemLook | undefined =>
+    look(requestsKind(source), requestColors.get(request) ?? NO_COLORS, { filled });
+
+/** An element's title, its colour in words the last line of it. */
+export const colorTitle = (title: string, look: Pick<ItemLook, "said"> | undefined): string => look?.said === undefined ? title : `${title}\n${look.said}`;
 
 /** A quantity in a kind's unit, in e3-ui's words, a true minus below nothing: `24 pal`, `−3 pal`. */
 export const quantityText = (value: number, unit: string): string => signed(allocationWords().quantity(value, unit));
@@ -489,10 +547,12 @@ export interface RailBox {
     readonly selected: boolean;
     /** What it is, in full. */
     readonly says: string;
+    /** A booking's colour while Colour by is on, on its swatch alone: its row has no box of its own. */
+    readonly color: ItemLook | undefined;
 }
 
 /** What a rail's boxes are worked out from. */
-type BoxBoard = Pick<PanelsBoard, "kinds" | "holderOf" | "selection" | "focus" | "linked" | "day" | "bookings">;
+type BoxBoard = Pick<PanelsBoard, "kinds" | "holderOf" | "selection" | "focus" | "linked" | "day" | "bookings" | "color">;
 
 /** The boxes of a panel that holds: the resources in focus, each with what the booking selected has on it, or the figure it holds on the day. */
 function holderBoxes(board: BoxBoard, holder: HolderBoard): RailBox[] {
@@ -505,12 +565,12 @@ function holderBoxes(board: BoxBoard, holder: HolderBoard): RailBox[] {
         if (kind === undefined || booking === undefined) {
             const view = holder.today(key), held = view === undefined ? holder.loads?.get(key)?.fill ?? 0 : Math.max(view.opening, ...view.steps.map(step => step.after));
             const amount = quantityText(held, "");
-            return { key, code: name, amount, unit: holder.unit, when: undefined, look: "load", linked: undefined, selected: true, says: `${name}: ${quantityText(held, holder.unit)} on ${dayText(board.day)}` };
+            return { key, code: name, amount, unit: holder.unit, when: undefined, look: "load", linked: undefined, selected: true, says: `${name}: ${quantityText(held, holder.unit)} on ${dayText(board.day)}`, color: undefined };
         }
         const quantity = booking.allocations.get(key) ?? 0, amount = quantityText(kind.flow === "out" ? -quantity : quantity, "");
         return {
             key, code: name, amount, unit: holder.unit, when: whenText(landsOn(booking, key), booking.at), look: "load", linked: "direct", selected: false,
-            says: `${name}: ${kind.flow === "in" ? "takes" : "gives"} ${quantityText(quantity, holder.unit)} of ${bookingCode(kind.context, booking, kind.value.labels)}`,
+            says: `${name}: ${kind.flow === "in" ? "takes" : "gives"} ${quantityText(quantity, holder.unit)} of ${bookingCode(kind.context, booking, kind.value.labels)}`, color: undefined,
         };
     });
 }
@@ -528,7 +588,7 @@ function laneBoxes(board: BoxBoard, kind: KindBoard): RailBox[] {
         const lane = kind.value.lanes.find(l => sameKey(l.key, booking.lane))?.label ?? booking.lane;
         boxes.push({ at: booking.at, box: {
             key: id, code, amount: quantityText(quantity, ""), unit: kind.context.unit, when: whenText(booking.at, board.day), look: "card", linked, selected,
-            says: `${code} · ${quantityText(quantity, kind.context.unit)} · ${lane} ${whenText(booking.at, board.day)}`,
+            says: `${code} · ${quantityText(quantity, kind.context.unit)} · ${lane} ${whenText(booking.at, board.day)}`, color: bookingLook(board, kind, id, true),
         } });
     }
     return boxes.sort((a, b) => a.at.getTime() - b.at.getTime() || compareString(a.box.code, b.box.code)).map(({ box }) => box);
@@ -587,7 +647,7 @@ export function laneOverlapIssues(kind: KindBoard): BoardIssue[] {
     const items = [...kind.today.plan.bookings].map(([id, booking]): ScheduleItemValue => ({
         kind: kind.slot, key: id, title: bookingCode(kind.context, booking, kind.value.labels), start: some(asTimeInstant(booking.at)),
         end: booking.end.type === "some" ? some(asTimeInstant(booking.end.value)) : none, resource: some({ kind: kind.lanes, key: booking.lane }),
-        status: none, minutes: 0n, length: 0, due: none, locked: none,
+        status: none, minutes: 0n, length: 0, due: none, locked: none, colors: kind.colorsOf(id),
     }));
     return scheduleOverlaps([items]).pairs.map(({ first, second, to }): BoardIssue => {
         const lane = second.resource.type === "some" ? second.resource.value.key : "", until = timeOfSchedule(to);

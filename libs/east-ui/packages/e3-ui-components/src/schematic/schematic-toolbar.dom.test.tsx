@@ -119,7 +119,7 @@ function racksPart(): Bind {
         choose: (id, values) => choose(id, values.length === 0 ? undefined : variant("values", values)),
         range: (id, from, to) => choose(id, variant("range", { from, to })), prefix: (id, value) => choose(id, variant("prefix", value)),
         clear: (id) => choose(id, undefined), clearAll,
-        count: () => some(read().where.size === 0 ? 7n : 2n), countWhere: () => some(2n), total: () => some(7n), domain: () => none, suggest: () => none,
+        count: () => some(read().where.size === 0 ? 7n : 2n), countWhere: () => some(2n), total: () => some(7n), domain: () => none, ends: () => none, firstValues: () => none, suggest: () => none,
         values: (id) => config.fields.find((f) => f.fieldId === id)!.values.map((value) => ({ ...value, selected: false, count: some(3n), error: none })),
         replaces: () => [], togglePreset: () => null, setResolution: (resolution) => write({ ...read(), resolution }), retry: () => null,
         readEntry: () => some(none), contains: () => some(false), containsRow: () => some(false),

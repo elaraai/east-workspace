@@ -104,15 +104,17 @@ export function PlacementAction({ label, source, value, shown, day, commands, st
     </SliceEditPopover>;
 }
 /** Mutations are explicit and visible in cards and in the inspector. */
-export function EventActions({ item, value, shown, commands, day, styles }: {
+export function EventActions({ item, value, shown, commands, day, styles, colored = false }: {
     item: CalendarItem; value: CalendarValue; shown: CalendarShownResources; commands: CalendarCommands; day: Date; styles: CalendarStyles;
+    /** Whether they stand on a card wearing its colour (east-workspace#2172): each button has a ground of its own, so keeps its own ink. */
+    colored?: boolean;
 }) {
     const kind = value.events.find(kind => kind.key === item.kind)!;
     const [error, setError] = useState<string>();
     const lockedReason = commands.editing.externalLock(kind.key, item.key, item.locked);
     const disabled = !commands.editing.available(kind.key) || lockedReason !== undefined;
     return <>
-        <Box css={styles.actions} data-calendar-event-actions="">
+        <Box css={styles.actions} data-calendar-event-actions="" data-item-ground={colored ? "" : undefined}>
             <PlacementAction label={item.start.type === "none" ? "Schedule" : "Move"} source={{ kind, item }} value={value} shown={shown} day={day} commands={commands} styles={styles} held={lockedReason !== undefined} title={lockedReason} />
             {item.start.type === "some" && <PlacementAction label="Resize" source={{ kind, item }} value={value} shown={shown} day={day} commands={commands} styles={styles} held={lockedReason !== undefined} title={lockedReason} />}
             <Button size="xs" variant="outline" data-calendar-action="duplicate" disabled={disabled} title={lockedReason} onClick={() => setError(commands.duplicate([item]))}>Duplicate</Button>

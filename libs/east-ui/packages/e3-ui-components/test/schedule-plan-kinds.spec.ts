@@ -172,7 +172,7 @@ describe("Schedule.events — Plan's options (PB5)", () => {
             state: variant("proposed", variant("added", null)),
             quantity: some({ value: 40000, unit: some("sheets"), format: some(SHEETS_FORMAT), text: none }),
             lane: none,
-            locked: none, child: none,
+            locked: none, colors: [], child: none,
         }));
     });
 

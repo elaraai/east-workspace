@@ -118,7 +118,7 @@ export function bookingElsewhere(booking: AllocationValue["booking"], domain: Al
         const theirs = editing?.schedule.sessions.find(part => keyEqual(part.kind, slot))?.session.conflicts.get(id)?.source;
         const row = theirs?.type === "some" && isVariant(theirs.value) && theirs.value.type === "value" ? theirs.value.value : undefined;
         if (row === undefined) return undefined;
-        held = { roles: booking.read(domain.encodeRow(row)), row };
+        held = { roles: booking.read(domain.encodeRow(row)).roles, row };
     }
     const read = domain.bookingOf(held.roles, held.row, dayStart(held.roles.at));
     return read.type === "some" ? read.value : undefined;

@@ -27,14 +27,49 @@ contract every new component is drawn against.
       controls (label, value, icon) and muted marks (the muted tone of a
       marker or node, the third segment of a stacked column).
 - [ ] Text and ticks on `--brand-d` are `--paper`.
-- [ ] Chart accent hues (`--teal-500`, `--purple-500`, `--blue-500`, etc.)
-      appear ONLY inside chart marks. Never on chrome, text, borders, or fills.
+- [ ] Accent hues (`--teal-500`, `--purple-500`, `--blue-500`, etc.) appear
+      ONLY inside chart marks and as a builder's item colours (below). Never
+      on text, and never on chrome but the key, menu and legend that name
+      the item colours.
 - [ ] The ONLY tinted background is `--brand-tint`, and it means an
       *active control* (segmented option, active chip, current nav item) or
       a *dirty value* (edited field, the Commit bar). Selected rows and
       cells are `--paper-3`, never tinted. In charts, `--brand-tint` bands
       run at 0.7 opacity. Data fills aside: the heat ramp fills heat cells
-      and map areas, never chrome.
+      and map areas, and an item colour fills the item it is about, never
+      chrome.
+- [ ] Item colours appear ONLY while a builder's Colour by is on, by one
+      field or rule at a time, with their legend over the footer:
+      · **Categories** take, in this order, `--purple-500`, `--orange-500`,
+      `--teal-500`, `--yellow-500`, `--pink-500`, `--blue-500`; the values
+      after the sixth share `--gray-500` as "Others". A value that means
+      good, bad, caution or note takes its valence only when the app names
+      it.
+      · **Numbers** take five equal steps: the heat ramp, orange and blue
+      around a middle, or one to three colours the app names, mixed into the
+      item's paper at 48% at most, the strongest at which words hold.
+      · **On an item** — a 9px swatch, radius 2, before its name, and a fill
+      of 12% of the colour in the item's own paper. On a Plan bar the fill
+      is 48% in progress, 32% confirmed, 12% proposed; on a Roster tile 48%;
+      on a number cell 32%; a canvas dot takes the full colour. A number
+      fills its item with its step, and draws no swatch. Never a stripe down
+      one edge.
+      · **State wins** — an item's outline, dash, ring and glow stay, and
+      where a state fills the item, the swatch alone shows the colour.
+      · **Words stay ink** — on the 12% fill, `--ink-4` steps up to
+      `--ink-3`, and the words of a warning, a danger or a note a step
+      towards `--ink`; on any stronger one every word is `--ink`, or
+      `--paper` on the two darkest heat steps. So every word holds 4.5:1 in
+      both themes. The legend and the item's Tooltip always say the value in
+      words. The legend is three lines at most, and scrolls past them.
+      · **No counts** — neither the legend nor the menu says how many items
+      have a value: they explain the colours.
+- [ ] The Colour by control is led by its key, never an icon: up to three
+      9px swatches 2px apart, or the ramp's five steps at 6 × 9 in a 1px
+      `--rule-strong` edge; three `--rule-strong` swatches when it is off.
+      Its words are the name of what is on; "Colour by" only while it is off.
+      Where an app keeps its colours its own (`colorReadOnly`), the menu is
+      the list of colourings alone: nothing opens under it, and no foot.
 - [ ] Valence washes are 6%:
       `color-mix(in oklch, var(--pos) 6%, transparent)`.
 - [ ] Valence set as text uses the text step — `--pos-text`, `--neg-text`,
@@ -168,7 +203,8 @@ contract every new component is drawn against.
 4. Find every label — mono, 9.5–11px?
 5. Find every shadow — is it the focus ring?
 6. Find every color — semantic and not deprecated? Every tint either
-   `--brand-tint` (active control or dirty value) or a 6% valence wash?
+   `--brand-tint` (active control or dirty value), a 6% valence wash or an
+   item colour?
    Every selected row `--paper-3`? Every valence-coloured word a `-text`
    token?
 7. Find every overlay — is it anchored to the control that opened it? A

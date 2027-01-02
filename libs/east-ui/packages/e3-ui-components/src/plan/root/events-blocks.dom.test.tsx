@@ -20,16 +20,25 @@
  * the block holding its event, once for each kind it is drafted for; and
  * hiding a kind, or showing it again, places none — the shifts' read over
  * their window, beside the blocks, runs again for a switch or an edit alone.
+ *
+ * A block whose placing reads more than its rows — the page's state here, as a
+ * colouring may (east-workspace#2172) — is placed again as that moves, and by
+ * every read after, a block kept while it was out of view with it; while it
+ * holds the same events the canvas is handed nothing new. What it reads in
+ * flight leaves the last events standing, with no failure; what it reads
+ * failing names the block's kind, until it can be read.
  */
 
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
-import { ArrayType, East, SortedMap, StringType, StructType, compareFor, encodeBeast2For, printFor, variant, type ValueTypeOf } from "@elaraai/east";
+import { ArrayType, East, IntegerType, SortedMap, StringType, StructType, compareFor, encodeBeast2For, equalFor, none, printFor, variant, type ValueTypeOf } from "@elaraai/east";
 import { Editing } from "@elaraai/east-ui";
+import { State } from "@elaraai/east-ui/internal";
 import { getRegisteredPlatformImplementations } from "@elaraai/east-ui-components";
+import { getStore } from "@elaraai/east-ui-components/internal";
 import { PlanEventDraftsType, PlanEventPlacedType, PlanEventSeamType, Record, Schedule, createEventSeam, planHideId } from "@elaraai/e3-ui/internal";
 import * as sx from "@elaraai/e3-ui/examples/schedule/schedule";
-import { e3Harness } from "../../e3-web-mount.test-utils.js";
+import { act, e3Harness } from "../../e3-web-mount.test-utils.js";
 import { holdCellRows, releaseCellRows } from "../../shared/schedule/cell-rows.js";
 import type { ScheduleBlockRows, ScheduleCellsRead } from "../../shared/schedule/cells.js";
 import type { ScheduleKindRows } from "../../shared/schedule/editing.js";
@@ -270,5 +279,91 @@ describe("the event kinds placed a block at a time (#1793)", () => {
             expect({ name: one.name, ...since() }).toEqual({ name: one.name, ...one.placed });
             expect(printPlaced(result.current.placed!)).toBe(printPlaced(wholeOf(seam, one.cells, one.hidden)));
         }
+    });
+});
+
+describe("a block whose placing reads more than its rows (#2172)", () => {
+    /** What the page holds: how what a block reads beside its rows stands. */
+    const PAGE_KEY = "events-blocks-page";
+    const [READ_FIRST, READ_AGAIN, IN_FLIGHT, FAILED] = [0n, 1n, 2n, 3n];
+    const pageOf = East.function([], IntegerType, ($) => $.let(State.bind([IntegerType], PAGE_KEY, READ_FIRST)).read());
+    const integerEqual = equalFor(IntegerType);
+    /** Moves it. */
+    const turn = (page: bigint) => act(async () => { getStore().write(PAGE_KEY, encodeBeast2For(IntegerType)(page)); });
+
+    /** The steps' blocks over a seam that reads the page as it places the runs of one: what is placed, and each block placed. */
+    async function readingThePage() {
+        const { seam, kinds } = await placingOver();
+        const page = pageOf.toIR().compile(getRegisteredPlatformImplementations());
+        const reading: PlanEventSeamValue = {
+            place: seam.place,
+            placed: (from, to, drafts, hidden, reads) => {
+                const run = reads.get("run");
+                if (run?.type === "rows" && names.has(run.value)) {
+                    const now = page();
+                    if (integerEqual(now, IN_FLIGHT)) return none;
+                    if (integerEqual(now, FAILED)) throw new Error("the order could not be read");
+                }
+                return seam.placed(from, to, drafts, hidden, reads);
+            },
+        };
+        const events: PlanEventRows = { seam: reading, landings: [], paged: true };
+        const placed: string[] = [];
+        setBlockPlacedProbe((kind, handle) => { placed.push(`${kind} ${names.get(handle)!}`); });
+        const [pa, pb] = [blockOf("pa", PA), blockOf("pb", PB)];
+        const both = readOf([pa, pb], [...PA, ...PB], NO_DRAFTS), first = readOf([pa], PA, NO_DRAFTS);
+        const { result, rerender } = renderHook(({ cells }) => usePlanEventPlaced(events, SCALE, SHOWN, cells.drafts, cells, kinds), { initialProps: { cells: both } });
+        return { lead: () => result.current, show: (cells: ScheduleCellsRead) => rerender({ cells }), both, first, since: () => placed.splice(0).sort() };
+    }
+
+    afterEach(async () => { vi.restoreAllMocks(); await turn(READ_FIRST); });
+
+    const ALL = ["run pa", "run pb", "setup pa", "setup pb"];
+
+    test("is placed again as what it read moves, and by every read after, a block back in view with it; holding the same events, the canvas is handed nothing new", async () => {
+        const { lead, show, both, first, since } = await readingThePage();
+        const opened = lead();
+        expect(since()).toEqual(ALL);
+        await turn(READ_AGAIN);
+        expect(since()).toEqual(ALL);
+        expect(lead()).toBe(opened);
+        // Press B's block out of view as the page moves: placed again once it is back.
+        show(first);
+        expect(since()).toEqual(["run pa", "setup pa"]);
+        await turn(READ_FIRST);
+        expect(since()).toEqual(["run pa", "setup pa"]);
+        show(both);
+        expect(since()).toEqual(ALL);
+        expect(printPlaced(lead().placed!)).toBe(printPlaced(opened.placed!));
+    });
+
+    test("in flight, the last events stand and no failure is said; it is placed once what it reads lands", async () => {
+        const { lead, since } = await readingThePage();
+        const opened = lead();
+        since();
+        await turn(IN_FLIGHT);
+        expect([Object.is(lead().placed, opened.placed), lead().error]).toEqual([true, undefined]);
+        since();
+        await turn(READ_AGAIN);
+        expect(since()).toEqual(ALL);
+        expect([Object.is(lead().placed, opened.placed), lead().error]).toEqual([true, undefined]);
+    });
+
+    test("opening on a read in flight, nothing is placed and no failure said; then it is", async () => {
+        await turn(IN_FLIGHT);
+        const { lead } = await readingThePage();
+        expect([lead().placed, lead().error]).toEqual([undefined, undefined]);
+        await turn(READ_FIRST);
+        expect(keysOn(lead().placed, "span", "pa")).toEqual(["t-7"]);
+    });
+
+    test("one that fails names its kind, the last events standing, until it can be read", async () => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        const { lead } = await readingThePage();
+        const opened = lead();
+        await turn(FAILED);
+        expect([Object.is(lead().placed, opened.placed), lead().error?.reason, lead().error?.kinds]).toEqual([true, "the order could not be read", ["run"]]);
+        await turn(READ_AGAIN);
+        expect([Object.is(lead().placed, opened.placed), lead().error]).toEqual([true, undefined]);
     });
 });

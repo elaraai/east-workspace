@@ -143,7 +143,7 @@ export const lensBenchRows = e3.record("lens_bench_rows", DictType(StringType, L
 });
 
 /** A status register member for the work orders and batches sheets. */
-const IndexedStatus = StructType({ key: StringType, tone: StatusValueType });
+export const IndexedStatus = StructType({ key: StringType, tone: StatusValueType });
 
 /** Parses a yes/no boolean cell on the indexed work orders sheet. */
 const parseUrgent = East.function([StringType, Sheet.Types.DraftContext(IndexedWork)], OptionType(BooleanType), ($, raw, _ctx) => {

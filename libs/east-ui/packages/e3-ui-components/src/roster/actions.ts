@@ -448,7 +448,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
                 if (written === undefined || written.type !== "some") return "This card has no duty action.";
                 bytes = written.value;
             }
-            const read = value.duty.read(bytes, id);
+            const read = value.duty.read(bytes, id).roles;
             if (!sameResource(read.resource, row.roles.resource)) return "A card cannot replace the duty's person.";
             const next = carried(a, row, read, bytes); if (typeof next === "string") return next;
             const invalid = validRoles(a, next.roles); if (invalid !== undefined) return invalid;
@@ -475,7 +475,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
             if (a === undefined || row === undefined) return "This duty is no longer present.";
             const closed = blocked(a.place.day); if (closed !== undefined) return closed;
             const lockedReason = dutyLockReason(id, row.bytes); if (lockedReason !== undefined) return lockedReason;
-            const read = value.duty.read(bytes, id);
+            const read = value.duty.read(bytes, id).roles;
             if (!sameResource(read.resource, row.roles.resource)) return "A duty's own form cannot replace its person.";
             const next = carried(a, row, read, bytes); if (typeof next === "string") return next;
             const invalid = validRoles(a, next.roles); if (invalid !== undefined) return invalid;
@@ -649,7 +649,7 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
                         const written = value.duty.write(row.bytes, roles);
                         if (written.type !== "some") return "This duty cannot be moved there.";
                         changes.push({ kind: duty, id, row: written.value });
-                        candidates.set(id, { ...a, place, start: own.from, end: own.to, hours: value.duty.read(written.value, id).hours, activity: roles.activity });
+                        candidates.set(id, { ...a, place, start: own.from, end: own.to, hours: value.duty.read(written.value, id).roles.hours, activity: roles.activity });
                         days.push({ day, shift: target.value, kind: "set" });
                     }
                     // A second duty that day goes: a pattern's day is one shift.

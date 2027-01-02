@@ -29,6 +29,12 @@
  * a zone's eyebrow always does; every mark and edge is as it was (the loading
  * design's retained card).
  *
+ * While Colour by is on (east-workspace#2172) an item's marks take its colour,
+ * and never its tone: its dot, which says warm, hot and tentative by its edge
+ * (`dots.ts`), its pin's fill and its footprint; and the legend's entry held up
+ * dims every item not its own. A zone, a link, a net, an item drained as
+ * context and every ring about a marker draw as ever.
+ *
  * Its links and nets draw in the shared links look (#1403), through the shared
  * Canvas2D painter (`shared/links/canvas.ts`) the Plan's and the Allocation's
  * look is drawn by on SVG: each routed between the items it joins — orthogonal
@@ -54,7 +60,11 @@ import { placeCaptions, type RibbonCaption } from "../../shared/links/captions.j
 import { LINK_CAPTION_DROP, LINK_CORNER } from "../../shared/links/look.js";
 import type { SchematicDensity } from "../area.js";
 import { type Bbox, bboxOverlaps, pointsBbox, viewportWorldBbox } from "./camera";
+import {
+    DOT_COLOR, DOT_INSIDE, DOT_PAPER, DOT_RING, batchDot, coloredDot, coloredPinDot, dotReach, lastDrawn, paintDot, paintDots, type DotBatch, type DotInks, type DotPart,
+} from "./dots";
 import { statusUnread, type DrawnItem, type DrawnLink, type DrawnNet, type DrawnZone, type SchematicDrawn } from "./drawn";
+import { litAlpha, type ItemPaint } from "./item-paints";
 import { MARKER_DOT_RADIUS, markerHitbox } from "./markers";
 import { PIN_DOT_W, PIN_GAP, PIN_PAD_X } from "./model";
 import {
@@ -276,17 +286,38 @@ export interface PaintInput {
      * stacked by its tone ({@link drawnSeverity}). Absent, every token is the theme's.
      */
     colours?: ReadonlySet<string>;
+    /**
+     * Each item's colour while Colour by is on (east-workspace#2172), by its id: what its markers and its footprint draw
+     * in, its own alarm — warm or hot, by the colour it draws in otherwise ({@link drawnSeverity}) — their edge. Absent,
+     * nothing colours them.
+     */
+    colored?: ReadonlyMap<string, ItemPaint>;
+    /** The legend's entry held up, by its key: every other item draws at {@link litAlpha}'s. Absent, none is. */
+    litEntry?: string;
 }
 
 /** What {@link planMarkers} reads of a frame: what the painter draws the markers not drawn as cards by. */
 export type MarkerInput = Pick<PaintInput,
-    "visibleItems" | "tiers" | "selected" | "dropMark" | "tints" | "effect" | "layerAlpha" | "placeholders" | "colours" | "cam" | "palette">;
+    "visibleItems" | "tiers" | "selected" | "dropMark" | "tints" | "effect" | "layerAlpha" | "placeholders" | "colours" | "colored" | "litEntry" | "cam" | "palette">;
+
+/** One layer of the dots' colours, bottom to top: the edges under them, the filled dots', the open rings', and the alarms' edges. */
+export interface MarkerLayer {
+    /** A number's and its ring's 1px edge, each under its own colour. */
+    readonly unders: DotBatch;
+    /** The filled dots' colours. */
+    readonly fills: DotBatch;
+    /** The open and the hollow dots' rings. */
+    readonly rings: DotBatch;
+    /** The edges that say warm and hot, which no colour of the layer covers. */
+    readonly edges: DotBatch;
+}
 
 /**
  * How the markers not drawn as cards paint in a frame (#1393, ruled 26 Oct 2026, "Legible dots"), bottom to top:
  * every dot's paper — an open dot's inside, a filled dot's ring of it — then every dot's colour a layer at a time, by
  * the severity of the colour each is drawn in, each layer's filled dots then its open rings, each look's dots in the
- * order they came; then what draws on its own — a labelled pin, the marker a drop lands on — and what is selected
+ * order they came, an item Colour by colours in the layer its own colour has, its alarm's edge over that layer's
+ * colours; then what draws on its own — a labelled pin, the marker a drop lands on — and what is selected
  * last, over them all. The painter draws by it, and a tap finds the marker drawn on top by it ({@link topMarker}), so
  * the paint and the hit agree (invariant 9).
  */
@@ -295,8 +326,8 @@ export interface MarkerPlan {
     readonly paperInsides: DotBatch;
     /** Every filled dot's ring of paper. */
     readonly paperRings: DotBatch;
-    /** Each layer's colours, bottom to top: its filled dots', then its open rings'. */
-    readonly layers: readonly { readonly fills: DotBatch; readonly rings: DotBatch }[];
+    /** Each layer's colours, bottom to top. */
+    readonly layers: readonly MarkerLayer[];
     /** What draws on its own after the dots, bottom to top: the pins and a drop's target, then what is selected. */
     readonly alone: readonly DrawnItem[];
     /**
@@ -308,7 +339,21 @@ export interface MarkerPlan {
      * @returns Its colour
      */
     readonly tintOf: (item: DrawnItem, unread: boolean) => string;
+    /**
+     * A marker's colour by Colour by (east-workspace#2172).
+     *
+     * @param item - The item
+     * @returns Its colour; `undefined` with nothing on, and for an item drained as context, which draws as ever
+     */
+    readonly paintOf: (item: DrawnItem) => ItemPaint | undefined;
 }
+
+/** An alarm's tone, as its words, by the severity of the colour an item draws in otherwise: warm's, or hot's; `undefined` for neither. */
+const alarmOf = (severity: StatusTone | undefined, palette: SchematicPalette): string | undefined =>
+    (severity === "warning" ? css(palette.statusWarn) : severity === "danger" ? css(palette.statusNeg) : undefined);
+
+/** What the coloured dots draw in beside their colours. */
+const dotInks = (palette: SchematicPalette): DotInks => ({ paper: css(palette.bgSurface), line: css(palette.borderStrong) });
 
 /**
  * How the markers not drawn as cards paint in a frame (see {@link MarkerPlan}).
@@ -323,7 +368,11 @@ export function planMarkers(input: MarkerInput): MarkerPlan {
     const placeholders = input.placeholders ?? true;
     const dropOn = input.dropMark?.kind === "entity" ? input.dropMark.id : undefined;
     const isExcluded = (key: string): boolean => effect?.excluded.has(key) ?? false;
-    const alphaOf = (key: string): number => (effect !== undefined && isExcluded(key) ? effect.excludedOpacity : 1) * (layerAlpha?.get(key) ?? 1);
+    // An item's colour by Colour by: none drained as context, which draws, and fades, as ever.
+    const paintFor = (key: string): ItemPaint | undefined => (effect !== undefined && isExcluded(key) && effect.excludedDesaturate ? undefined : input.colored?.get(key));
+    const alphaOf = (key: string): number => (effect !== undefined && isExcluded(key) ? effect.excludedOpacity : 1) * (layerAlpha?.get(key) ?? 1)
+        * litAlpha(paintFor(key), input.litEntry);
+    const paintOf = (item: DrawnItem): ItemPaint | undefined => paintFor(item.key);
     const surface = css(p.bgSurface), placeholder = css(p.bgSubtle), muted = css(p.fgMuted);
     const words = new Map<RGB, string>();
     const tintOf = (item: DrawnItem, unread: boolean): string => {
@@ -337,41 +386,61 @@ export function planMarkers(input: MarkerInput): MarkerPlan {
     };
     // The layer each dot's colour draws in: what the narrowing leaves out, a status unread, then the severity of the colour
     // it is drawn in.
-    const layerOf = (item: DrawnItem, unread: boolean): number => {
+    const layerOf = (item: DrawnItem, unread: boolean, severity: StatusTone | undefined): number => {
         if (isExcluded(item.key)) return DOT_CONTEXT_LAYER;
         if (unread) return DOT_UNREAD_LAYER;
-        const severity = drawnSeverity(item, input.colours);
         return severity === undefined ? DOT_NO_STATUS_LAYER : DOT_STATUS_LAYER[severity];
     };
+    // A coloured dot's parts, made once a frame for the dots that share them: thousands of dots, a few looks.
+    const inks = dotInks(p), made = new Map<ItemPaint, Map<string, readonly DotPart[]>>();
+    const partsOf = (paint: ItemPaint, ring: boolean, alarm: string | undefined): readonly DotPart[] => {
+        const look = `${ring ? "ring" : "round"} ${alarm ?? ""}`;
+        let looks = made.get(paint);
+        if (looks === undefined) made.set(paint, looks = new Map());
+        let parts = looks.get(look);
+        if (parts === undefined) looks.set(look, parts = coloredDot(paint, ring, alarm, inks));
+        return parts;
+    };
     const paperInsides: DotBatch = new Map(), paperRings: DotBatch = new Map();
-    const layers = Array.from({ length: DOT_LAYERS }, () => ({ fills: new Map() as DotBatch, rings: new Map() as DotBatch }));
+    const layers: MarkerLayer[] = Array.from({ length: DOT_LAYERS }, () => ({ unders: new Map(), fills: new Map(), rings: new Map(), edges: new Map() }));
     const alone: DrawnItem[] = [];
     for (const item of visibleItems) {
         const tier = tiers.get(item.key) ?? "dot";
         if (tier === "card") continue; // rich card rendered by the React layer
         if (tier !== "dot" || selected.has(item.key) || dropOn === item.key) { alone.push(item); continue; }
+        const alpha = alphaOf(item.key);
+        const x = item.x * cam.ppu + cam.tx, y = item.y * cam.ppu + cam.ty;
+        // Coloured (east-workspace#2172): in its colour at once, its status read or not, and its alarm's edge with its status.
+        const paint = paintOf(item), severity = drawnSeverity(item, input.colours);
+        if (paint !== undefined) {
+            const layer = layers[layerOf(item, false, severity)]!;
+            for (const { place, shape, style } of partsOf(paint, statusRing(item.status), alarmOf(severity, p))) {
+                const batch = place === "inside" ? paperInsides : place === "paper" ? paperRings : place === "under" ? layer.unders
+                    : place === "color" ? layer.fills : place === "ring" ? layer.rings : layer.edges;
+                batchDot(batch, style, shape, alpha, x, y, item.key);
+            }
+            continue;
+        }
         // Its status unread (#1398): its dot in the placeholders' fill once revealed, unseen before — never a status.
         const unread = statusUnread(item);
         if (unread && !placeholders) continue;
         const tint = tintOf(item, unread);
-        const alpha = alphaOf(item.key);
-        const x = item.x * cam.ppu + cam.tx, y = item.y * cam.ppu + cam.ty;
-        const colour = layers[layerOf(item, unread)]!;
+        const colour = layers[layerOf(item, unread, severity)]!;
         // A ring status — a tentative one — is an open ring in its tone, the paper inside it; any other a filled dot, ringed
         // in the paper.
         if (statusRing(item.status)) {
-            batchDot(paperInsides, surface, 0, alpha, x, y, item.key);
-            batchDot(colour.rings, tint, DOT_RING_PX, alpha, x, y, item.key);
+            batchDot(paperInsides, surface, DOT_INSIDE, alpha, x, y, item.key);
+            batchDot(colour.rings, tint, DOT_RING, alpha, x, y, item.key);
         } else {
-            batchDot(paperRings, surface, DOT_PAPER_PX, alpha, x, y, item.key);
-            batchDot(colour.fills, tint, 0, alpha, x, y, item.key);
+            batchDot(paperRings, surface, DOT_PAPER, alpha, x, y, item.key);
+            batchDot(colour.fills, tint, DOT_COLOR, alpha, x, y, item.key);
         }
     }
     // What is selected draws last, over its neighbours: the declutter keeps every other pin clear of every mark, but a
     // selected item takes its form whatever it covers.
     const marked = selected.size === 0 ? alone
         : [...alone.filter((item) => !selected.has(item.key)), ...alone.filter((item) => selected.has(item.key))];
-    return { paperInsides, paperRings, layers, alone: marked, tintOf };
+    return { paperInsides, paperRings, layers, alone: marked, tintOf, paintOf };
 }
 
 /**
@@ -385,15 +454,7 @@ export function planMarkers(input: MarkerInput): MarkerPlan {
  */
 export function topMarker(plan: MarkerPlan, ids: ReadonlySet<string>): string | undefined {
     let top: string | undefined;
-    for (const layer of plan.layers) {
-        for (const batch of [layer.fills, layer.rings]) {
-            for (const widths of batch.values()) {
-                for (const alphas of widths.values()) {
-                    for (const run of alphas.values()) for (const id of run.ids) if (ids.has(id)) top = id;
-                }
-            }
-        }
-    }
+    for (const layer of plan.layers) top = lastDrawn(layer.rings, ids) ?? lastDrawn(layer.fills, ids) ?? top;
     for (const item of plan.alone) if (ids.has(item.key)) top = item.key;
     return top;
 }
@@ -598,76 +659,19 @@ function nearestOnEdge(p: Pt, a: Pt, b: Pt, bulge: number): Pt {
     return Math.hypot(p.x - a.x, p.y - a.y) <= Math.hypot(p.x - b.x, p.y - b.y) ? { x: a.x, y: a.y } : { x: b.x, y: b.y };
 }
 
-/** One look's dots: their centres in screen px, as `x, y, x, y, …`, and their items' ids, in the order they came. */
-interface DotRun {
-    readonly centres: number[];
-    readonly ids: string[];
-}
-
-/**
- * Dots drawn alike, by their look (#1393): their style, then their line's
- * width (a fill's is 0), then their alpha, each look's dots in the order they
- * came.
- */
-type DotBatch = Map<string, Map<number, Map<number, DotRun>>>;
-
-/** Adds a dot to the look it draws in. */
-function batchDot(batch: DotBatch, style: string, width: number, alpha: number, x: number, y: number, id: string): void {
-    let widths = batch.get(style);
-    if (widths === undefined) batch.set(style, widths = new Map());
-    let alphas = widths.get(width);
-    if (alphas === undefined) widths.set(width, alphas = new Map());
-    const run = alphas.get(alpha);
-    if (run === undefined) alphas.set(alpha, { centres: [x, y], ids: [id] });
-    else { run.centres.push(x, y); run.ids.push(id); }
-}
-
-/**
- * Fills or strokes each look's dots as one path, every dot a circle of
- * `radius` about its centre: a draw a look, whatever the number of dots. The
- * caller saves and restores the context about it.
- */
-function paintDots(ctx: CanvasRenderingContext2D, batch: DotBatch, op: "fill" | "stroke", radius: number): void {
-    for (const [style, widths] of batch) {
-        for (const [width, alphas] of widths) {
-            for (const [alpha, { centres }] of alphas) {
-                ctx.globalAlpha = alpha;
-                if (op === "fill") ctx.fillStyle = style;
-                else { ctx.strokeStyle = style; ctx.lineWidth = width; }
-                ctx.beginPath();
-                for (let i = 0; i < centres.length; i += 2) {
-                    const x = centres[i]!, y = centres[i + 1]!;
-                    ctx.moveTo(x + radius, y);
-                    ctx.arc(x, y, radius, 0, Math.PI * 2);
-                }
-                if (op === "fill") ctx.fill();
-                else ctx.stroke();
-            }
-        }
-    }
-}
-
-/** The width of a filled dot's ring of paper, in px: it rings the dot from half of it inside its edge to half outside. */
-const DOT_PAPER_PX = 1.5;
-
-/** The width of an open dot's ring — a status drawn as a ring — in px. */
-const DOT_RING_PX = 2;
-
-/**
- * The radius of a filled dot's colour, in px: what its ring of paper leaves of it, so a dot drawn on its own is
- * its colour within its ring as it ever was, whichever is drawn first.
- */
-export const DOT_COLOUR_RADIUS = MARKER_DOT_RADIUS - DOT_PAPER_PX / 2;
-
 /**
  * How far a dot's drawn shape reaches from its centre, in px (invariant 9): a filled dot's ring of paper half its
- * width past its radius, an open dot's ring half its own. What a tap lands on the dot by, where dots overlap.
+ * width past its radius, an open dot's ring half its own; a coloured one's, what it is made of (`dots.ts`). What a tap
+ * lands on the dot by, where dots overlap.
  *
  * @param item - The item, drawn as a dot
+ * @param input - The items' colours, the theme's colour tokens and the palette, as the frame draws by them
  * @returns Its reach
  */
-export function dotDrawnRadius(item: DrawnItem): number {
-    return MARKER_DOT_RADIUS + (statusRing(item.status) ? DOT_RING_PX : DOT_PAPER_PX) / 2;
+export function dotDrawnRadius(item: DrawnItem, input: Pick<PaintInput, "colored" | "colours" | "palette">): number {
+    const paint = input.colored?.get(item.key);
+    if (paint !== undefined) return dotReach(coloredDot(paint, statusRing(item.status), alarmOf(drawnSeverity(item, input.colours), input.palette), dotInks(input.palette)));
+    return MARKER_DOT_RADIUS + (statusRing(item.status) ? DOT_RING : DOT_PAPER).width / 2;
 }
 
 /** A status's tone, as an item's status names it: what a dot's colour is stacked by. */
@@ -819,6 +823,23 @@ export function captionText(label: string | undefined, metric: string | undefine
     return label !== undefined && metric !== undefined ? `${label} · ${metric}` : label ?? metric;
 }
 
+/**
+ * Whether a marker a frame paints is one of Others, which the colours' legend names while one is drawn
+ * (east-workspace#2172): none drained as context, and no card, which says so itself.
+ *
+ * @param visibleItems - The items in view
+ * @param tiers - What each draws as
+ * @param colored - Each item's colour, by its id
+ * @param effect - What the narrowing draws as context, and whether drained; absent, none
+ * @returns Whether one is
+ */
+export function paintsOthers(
+    visibleItems: readonly DrawnItem[], tiers: ReadonlyMap<string, LodTier>, colored: ReadonlyMap<string, ItemPaint>,
+    effect?: Pick<SchematicPaintEffect, "excluded" | "excludedDesaturate">,
+): boolean {
+    return visibleItems.some(({ key }) => colored.get(key)?.others === true && tiers.get(key) !== "card" && !(effect?.excludedDesaturate === true && effect.excluded.has(key)));
+}
+
 /** Draw the schematic's bulk-shape layer for one frame. Clears first. */
 export function paintSchematic(input: PaintInput): void {
     const { ctx, value, cam, width, height, visibleItems, tiers, selected, selectedZones, centers, palette: p, tints, effect, layerHiddenKeys, layerAlpha, draftLink, connectFlash, selectedLink, dropMark } = input;
@@ -838,7 +859,8 @@ export function paintSchematic(input: PaintInput): void {
     const isExcluded = (key: string): boolean => effect?.excluded.has(key) ?? false;
     const layerHidden = (key: string): boolean => layerHiddenKeys?.has(key) ?? false;
     const contextAlpha = (key: string): number => ((effect !== undefined && isExcluded(key)) ? effect.excludedOpacity : 1);
-    const alphaOf = (key: string): number => contextAlpha(key) * (layerAlpha?.get(key) ?? 1);
+    // The colours' legend holding one up dims every other item (east-workspace#2172).
+    const alphaOf = (key: string): number => contextAlpha(key) * (layerAlpha?.get(key) ?? 1) * litAlpha(desatOf(key) ? undefined : input.colored?.get(key), input.litEntry);
     const desatOf = (key: string): boolean => (effect !== undefined && isExcluded(key) && effect.excludedDesaturate);
     // The matches' emphasis (§10.3): a ring of the brand's mark about a match — steady for `halo`, breathing for
     // `pulse` (0..1 sinusoid) — on an item's marker, a zone's edge, or under a link's or a net's line.
@@ -847,6 +869,9 @@ export function paintSchematic(input: PaintInput): void {
     const emphasised = (key: string): boolean => effect !== undefined && effect.emphasis !== undefined && effect.matches.has(key);
     const ringAlpha = pulse ? 0.14 + 0.30 * (1 - breath) : 0.34;
     const ringGrow = pulse ? breath * 7 : 4;
+    const surface = css(p.bgSurface), muted = css(p.fgMuted), inks = dotInks(p);
+    // How the markers draw (`planMarkers`), and each item's colour by Colour by, which its footprint takes too.
+    const plan = planMarkers(input);
     // The world rect currently on screen — zones / links whose geometry bbox
     // misses it are culled (issue #57, P6). Items are already viewport-culled
     // into `visibleItems` by the React layer's rbush.
@@ -1059,6 +1084,108 @@ export function paintSchematic(input: PaintInput): void {
         ctx.restore();
     }
 
+    // ---- what a number's colour fills (east-workspace#2172) ----------------------
+    // A footprint a number's step fills solid hides what is under it, so it draws here: under the links and the nets that
+    // run over it, and over the box a narrowing draws, which draws first then. With none the box and every footprint keep
+    // their places below.
+    const paintFrame = () => {
+        if (effect?.frame === undefined) return;
+        const pad = 10;
+        const fx = wx(effect.frame.minX) - pad, fy = wy(effect.frame.minY) - pad;
+        const fw = (effect.frame.maxX - effect.frame.minX) * ppu + pad * 2;
+        const fh = (effect.frame.maxY - effect.frame.minY) * ppu + pad * 2;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(fx, fy, fw, fh);
+        ctx.globalAlpha = 0.7;
+        ctx.fillStyle = css(p.brandTint);
+        ctx.fill();
+        ctx.restore();
+        ctx.save();
+        ctx.setLineDash([7, 5]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = css(p.brandSolid);
+        ctx.strokeRect(fx, fy, fw, fh);
+        ctx.setLineDash([]);
+        ctx.restore();
+    };
+    // An item's footprint, under its card. Wrapped in save/restore so one drawn as context can fade (globalAlpha) /
+    // desaturate (grey tint) without leaking state to the next.
+    const paintFootprint = (item: DrawnItem) => {
+        const footprint = getSomeorUndefined(item.footprint);
+        if (footprint === undefined || footprint.type === "rect") return;
+        if ((tiers.get(item.key) ?? "dot") !== "card") return;
+        const isSel = selected.has(item.key);
+        // Its colour by Colour by: a value's in place of its own; a number's step its inside, whole unless the app says how
+        // strong, in a line of the strong rule; no value's the line alone.
+        const paint = plan.paintOf(item);
+        // Its status unread, its colour is the placeholders' fill, once revealed; unseen before (#1398).
+        const unread = paint === undefined && statusUnread(item);
+        if (unread && !placeholders) return;
+        // Its colour token, else its tone, else its status's — the colour its card's dot is.
+        let tint = paint === undefined ? unread ? css(p.bgSubtle) : tintOf(item.key, p.fgMuted) : paint.form === "unset" ? css(p.borderStrong) : paint.color;
+        if (desatOf(item.key)) tint = css(p.fgMuted);
+        const line = paint?.form === "step" ? css(p.borderStrong) : tint;
+        const a = alphaOf(item.key);
+        const fillAlpha = paint?.form === "unset" ? 0 : getSomeorUndefined(item.fillOpacity) ?? (paint?.form === "step" ? 1 : isSel ? 0.24 : 0.12);
+        const stroke = getSomeorUndefined(item.weight) ?? (isSel ? 2.5 : 1.5);
+        const fillShape = () => {
+            if (paint?.form === "unset") return;
+            ctx.save();
+            ctx.globalAlpha = fillAlpha * a;
+            ctx.fillStyle = tint;
+            ctx.fill();
+            ctx.restore();
+        };
+
+        ctx.save();
+        ctx.globalAlpha = a;
+        if (footprint.type === "circle") {
+            ctx.beginPath();
+            ctx.arc(wx(item.x), wy(item.y), footprint.value.radius * ppu, 0, Math.PI * 2);
+            fillShape();
+            ctx.lineWidth = stroke;
+            ctx.strokeStyle = line;
+            ctx.stroke();
+        } else {
+            const pts = placedVertices(item, footprint.value.vertices).map(q => ({ x: wx(q.x), y: wy(q.y), bulge: q.bulge }));
+            if (pts.length > 0) {
+                ctx.beginPath();
+                if (footprint.type === "polygon") {
+                    traceVertices(ctx, pts, true);
+                    fillShape();
+                    ctx.lineWidth = stroke;
+                    ctx.strokeStyle = line;
+                } else {
+                    traceVertices(ctx, pts, false);
+                    const band = footprint.value.width.type === "some" ? footprint.value.width.value * ppu : undefined;
+                    const width = getSomeorUndefined(item.weight) ?? band ?? (isSel ? 2.5 : 1.5);
+                    ctx.lineCap = "round";
+                    // An open one has no inside: its line is the step, edged 1px either side.
+                    if (paint?.form === "step") {
+                        ctx.lineWidth = width + 2;
+                        ctx.strokeStyle = line;
+                        ctx.stroke();
+                    }
+                    ctx.lineWidth = width;
+                    ctx.strokeStyle = tint;
+                }
+                ctx.stroke();
+                ctx.lineCap = "butt";
+            }
+        }
+        ctx.restore();
+    };
+    const solid = input.colored === undefined ? [] : visibleItems.filter((item) => {
+        const footprint = getSomeorUndefined(item.footprint);
+        return (footprint?.type === "circle" || footprint?.type === "polygon") && (tiers.get(item.key) ?? "dot") === "card"
+            && plan.paintOf(item)?.form === "step" && (getSomeorUndefined(item.fillOpacity) ?? 1) >= 1;
+    });
+    if (solid.length > 0) {
+        paintFrame();
+        for (const item of solid) paintFootprint(item);
+    }
+
     // ---- links and nets, in the shared links look (#1403) ------------------------
     // Each routed between the items it joins, its ends on their edges where they
     // draw at the zoom; culled by the box over every item it joins and its bends,
@@ -1263,26 +1390,7 @@ export function paintSchematic(input: PaintInput): void {
     // React layer styles the card element); here we ring only dot / label markers.
     // A zone's, a link's and a net's are drawn with them, above.
     if (effect !== undefined) {
-        if (effect.frame !== undefined) {
-            const pad = 10;
-            const fx = wx(effect.frame.minX) - pad, fy = wy(effect.frame.minY) - pad;
-            const fw = (effect.frame.maxX - effect.frame.minX) * ppu + pad * 2;
-            const fh = (effect.frame.maxY - effect.frame.minY) * ppu + pad * 2;
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(fx, fy, fw, fh);
-            ctx.globalAlpha = 0.7;
-            ctx.fillStyle = css(p.brandTint);
-            ctx.fill();
-            ctx.restore();
-            ctx.save();
-            ctx.setLineDash([7, 5]);
-            ctx.lineWidth = 1.5;
-            ctx.strokeStyle = css(p.brandSolid);
-            ctx.strokeRect(fx, fy, fw, fh);
-            ctx.setLineDash([]);
-            ctx.restore();
-        }
+        if (solid.length === 0) paintFrame();
         if (effect.emphasis !== undefined) {
             for (const item of visibleItems) {
                 if (!effect.matches.has(item.key)) continue;           // matched only
@@ -1317,7 +1425,7 @@ export function paintSchematic(input: PaintInput): void {
             if (tier === "card") continue;
             ctx.beginPath();
             if (tier === "dot") {
-                ctx.arc(wx(item.x), wy(item.y), dotDrawnRadius(item) + 0.5, 0, Math.PI * 2);
+                ctx.arc(wx(item.x), wy(item.y), dotDrawnRadius(item, input) + 0.5, 0, Math.PI * 2);
             } else {
                 const box = markerHitbox(item, "label", cam, (t) => ctx.measureText(unjoined(t)).width);
                 if (box.kind !== "rect") continue;
@@ -1330,60 +1438,8 @@ export function paintSchematic(input: PaintInput): void {
     }
 
     // ---- item footprints (close zoom only — semantic zoom) ------------------
-    // Wrapped in save/restore per item so a footprint drawn as context can fade
-    // (globalAlpha) / desaturate (grey tint) without leaking state to the next.
-    for (const item of visibleItems) {
-        const footprint = getSomeorUndefined(item.footprint);
-        if (footprint === undefined || footprint.type === "rect") continue;
-        if ((tiers.get(item.key) ?? "dot") !== "card") continue;
-        const isSel = selected.has(item.key);
-        // Its status unread, its colour is the placeholders' fill, once revealed; unseen before (#1398).
-        const unread = statusUnread(item);
-        if (unread && !placeholders) continue;
-        // Its colour token, else its tone, else its status's — the colour its card's dot is.
-        let tint = unread ? css(p.bgSubtle) : tintOf(item.key, p.fgMuted);
-        if (desatOf(item.key)) tint = css(p.fgMuted);
-        const a = alphaOf(item.key);
-        const fillAlpha = getSomeorUndefined(item.fillOpacity) ?? (isSel ? 0.24 : 0.12);
-        const stroke = getSomeorUndefined(item.weight) ?? (isSel ? 2.5 : 1.5);
-        const fillShape = () => {
-            ctx.save();
-            ctx.globalAlpha = fillAlpha * a;
-            ctx.fillStyle = tint;
-            ctx.fill();
-            ctx.restore();
-        };
-
-        ctx.save();
-        ctx.globalAlpha = a;
-        if (footprint.type === "circle") {
-            ctx.beginPath();
-            ctx.arc(wx(item.x), wy(item.y), footprint.value.radius * ppu, 0, Math.PI * 2);
-            fillShape();
-            ctx.lineWidth = stroke;
-            ctx.strokeStyle = tint;
-            ctx.stroke();
-        } else {
-            const pts = placedVertices(item, footprint.value.vertices).map(q => ({ x: wx(q.x), y: wy(q.y), bulge: q.bulge }));
-            if (pts.length > 0) {
-                ctx.beginPath();
-                if (footprint.type === "polygon") {
-                    traceVertices(ctx, pts, true);
-                    fillShape();
-                    ctx.lineWidth = stroke;
-                } else {
-                    traceVertices(ctx, pts, false);
-                    const band = footprint.value.width.type === "some" ? footprint.value.width.value * ppu : undefined;
-                    ctx.lineCap = "round";
-                    ctx.lineWidth = getSomeorUndefined(item.weight) ?? band ?? (isSel ? 2.5 : 1.5);
-                }
-                ctx.strokeStyle = tint;
-                ctx.stroke();
-                ctx.lineCap = "butt";
-            }
-        }
-        ctx.restore();
-    }
+    const under = new Set(solid);
+    for (const item of visibleItems) if (!under.has(item)) paintFootprint(item);
 
     // ---- item LOD markers: dots + labelled pins (cards are DOM) --------------
     // The dots not selected draw in batches (#1393), one path a look — its style, its line's width and its alpha — never
@@ -1401,15 +1457,10 @@ export function paintSchematic(input: PaintInput): void {
     // draws on its own too, its ring about it. Its tint — its status unread (#1398), the placeholders' fill; drained as
     // context, the muted ink — each colour's words made once a frame. The order is the plan's (`planMarkers`), which a
     // tap finds the marker drawn on top by (invariant 9).
-    const surface = css(p.bgSurface), muted = css(p.fgMuted);
-    const plan = planMarkers(input);
     ctx.save();
-    paintDots(ctx, plan.paperInsides, "fill", MARKER_DOT_RADIUS);
-    paintDots(ctx, plan.paperRings, "stroke", MARKER_DOT_RADIUS);
-    for (const colour of plan.layers) {
-        paintDots(ctx, colour.fills, "fill", DOT_COLOUR_RADIUS);
-        paintDots(ctx, colour.rings, "stroke", MARKER_DOT_RADIUS);
-    }
+    paintDots(ctx, plan.paperInsides);
+    paintDots(ctx, plan.paperRings);
+    for (const { unders, fills, rings, edges } of plan.layers) for (const batch of [unders, fills, rings, edges]) paintDots(ctx, batch);
     ctx.restore();
     // Each zone's eyebrow, over the dots, in the mono face: its words in the third ink on the canvas's paper.
     for (const brow of eyebrows) {
@@ -1431,6 +1482,8 @@ export function paintSchematic(input: PaintInput): void {
         // Its status unread (#1398): its dot in the placeholders' fill once revealed, unseen before — never a status.
         const unread = statusUnread(item);
         const tint = plan.tintOf(item, unread);
+        // Coloured (east-workspace#2172): in its colour at once, its alarm its edge (`dots.ts`).
+        const paint = plan.paintOf(item), alarm = alarmOf(drawnSeverity(item, input.colours), p);
         const isSel = selected.has(item.key);
         const x = wx(item.x), y = wy(item.y);
 
@@ -1438,19 +1491,21 @@ export function paintSchematic(input: PaintInput): void {
         ctx.globalAlpha = alphaOf(item.key);
         const ring = statusRing(item.status);
         if (tier === "dot") {
-            if (!unread || placeholders) {
+            if (paint !== undefined) paintDot(ctx, coloredDot(paint, ring, alarm, inks), x, y);
+            else if (!unread || placeholders) {
                 ctx.beginPath();
                 ctx.arc(x, y, MARKER_DOT_RADIUS, 0, Math.PI * 2);
                 // A ring status — a tentative one — is an open ring in its tone; any other a filled dot.
                 ctx.fillStyle = ring ? surface : tint;
                 ctx.fill();
-                ctx.lineWidth = ring ? DOT_RING_PX : DOT_PAPER_PX;
+                ctx.lineWidth = (ring ? DOT_RING : DOT_PAPER).width;
                 ctx.strokeStyle = ring ? tint : surface;
                 ctx.stroke();
             }
             if (isSel) {
+                // Clear of a coloured tentative one's alarm, which stands outside its ring.
                 ctx.beginPath();
-                ctx.arc(x, y, 7.5, 0, Math.PI * 2);
+                ctx.arc(x, y, paint !== undefined && ring && alarm !== undefined ? 9 : 7.5, 0, Math.PI * 2);
                 ctx.lineWidth = 2;
                 ctx.strokeStyle = css(p.fg);
                 ctx.stroke();
@@ -1467,13 +1522,16 @@ export function paintSchematic(input: PaintInput): void {
                 ctx.beginPath();
                 ctx.roundRect?.(left, top, w, h, h / 2);
                 if (!ctx.roundRect) ctx.rect(left, top, w, h);
-                ctx.fillStyle = surface;
+                // Its paper, or its colour's light fill, or its number's step.
+                ctx.fillStyle = paint === undefined || paint.form === "unset" ? surface : paint.fill;
                 ctx.fill();
                 ctx.lineWidth = 1;
                 ctx.strokeStyle = isSel ? css(p.fg) : css(p.borderStrong);
                 ctx.stroke();
+                const dot = paint === undefined ? undefined : coloredPinDot(paint, ring, alarm, inks);
                 // Its dot on its item's point — its status unread, the placeholders' fill once revealed, unseen before.
-                if (!unread || placeholders) {
+                if (dot !== undefined) paintDot(ctx, dot, x, y);
+                else if (!unread || placeholders) {
                     ctx.beginPath();
                     ctx.arc(x, y, ring ? PIN_DOT_W / 2 - 0.75 : PIN_DOT_W / 2, 0, Math.PI * 2);
                     if (ring) {
@@ -1485,9 +1543,11 @@ export function paintSchematic(input: PaintInput): void {
                         ctx.fill();
                     }
                 }
-                ctx.fillStyle = wordsInk;
+                // Its words after its dot, in the ink its step takes; with no dot, in the middle of the pill, which is no narrower.
+                const words = unjoined(text), lead = dot?.length === 0 ? (w - ctx.measureText(words).width) / 2 : PIN_PAD_X + PIN_DOT_W + PIN_GAP;
+                ctx.fillStyle = paint?.form === "step" ? paint.ink : wordsInk;
                 ctx.textBaseline = "middle";
-                ctx.fillText(unjoined(text), left + PIN_PAD_X + PIN_DOT_W + PIN_GAP, y);
+                ctx.fillText(words, left + lead, y);
             }
         }
         ctx.restore();

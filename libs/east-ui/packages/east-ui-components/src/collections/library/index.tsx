@@ -3,9 +3,9 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import {
-    Avatar as ChakraAvatar, Box, Button, chakra, Menu as ChakraMenu, Skeleton, useRecipe, useSlotRecipe, type SystemStyleObject,
+    Avatar as ChakraAvatar, Box, Button, chakra, Menu as ChakraMenu, Skeleton, VisuallyHidden, useRecipe, useSlotRecipe, type SystemStyleObject,
 } from "@chakra-ui/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -36,7 +36,8 @@ import { EastChakraComponent } from "../../component";
 import { EmptyStateView } from "../../feedback/empty-state/index.js";
 import { AvatarFallback } from "../../display/avatar/index.js";
 import { FrameMenuLayer } from "../../layout/builder-frame/frame-layer.js";
-import { useSlotClass } from "../../theme/slot-styles.js";
+import type { ItemColorProps, ItemSwatchProps } from "../../contracts/item-color.js";
+import { useSlotClass, useSlotStyles } from "../../theme/slot-styles.js";
 import { PaneFoot, PaneFootHidden } from "../shared/pane-foot.js";
 
 const libraryEqual = equivalentFor(Library.Types.Library);
@@ -168,6 +169,8 @@ export interface LibraryCardExtras {
     strip?: ReactNode;
     /** How it is drawn besides its states: `dashed`, taken off the target and kept to put back; `sunken`, already on it. */
     look?: "dashed" | "sunken" | undefined;
+    /** The colour a builder's Colour by gives it: its light fill or its step, and the swatch before its name. Its `title` says it in words. */
+    color?: LibraryCardColor | undefined;
     /** An × at its end that takes it back: its words, and what it does. */
     remove?: { label: string; onRemove: () => void } | undefined;
     /**
@@ -177,6 +180,20 @@ export interface LibraryCardExtras {
      * foot's end, each a target of its own.
      */
     actions?: LibraryCardActions | undefined;
+}
+
+/** A compact card's colour under a builder's Colour by: what the card is marked by, its swatch, where it draws one, and its words. */
+export interface LibraryCardColor {
+    /** What the card's element is marked by. */
+    readonly props: ItemColorProps;
+    /** The swatch before its name; none for a number's step, which fills the card. */
+    readonly swatch?: ItemSwatchProps | undefined;
+    /**
+     * The colour in words (`Customer · Bolt Books`), which the card's `title` has too. A card that can be dragged is
+     * described by how it is picked up, so a screen reader passes its title over: these are said after that. One that
+     * takes neither a drag nor a click is its text alone to it, and these are the last of that, out of sight.
+     */
+    readonly said?: string | undefined;
 }
 
 /** A gallery card's own buttons (east-workspace#1891): what its host adds to its action. */
@@ -345,8 +362,11 @@ export function setLibraryFaceRenderProbe(fn: (() => void) | undefined): void {
     faceRenderProbe = fn;
 }
 
-/** A card's secondary facts, in the toolbar's order — a compact card's and a gallery card's alike. */
-function LibraryDims({ item, keys, styles }: { item: LibraryItemValue; keys: readonly string[]; styles: SlotStyles }) {
+/** What a part of a coloured card with a ground of its own is marked by: it keeps its own ink (`theme/item-color.ts`). */
+type Ground = { readonly "data-item-ground": "" } | undefined;
+
+/** A card's secondary facts, in the toolbar's order — a compact card's and a gallery card's alike; each chip is a `ground` of its own on a coloured card. */
+function LibraryDims({ item, keys, styles, ground }: { item: LibraryItemValue; keys: readonly string[]; styles: SlotStyles; ground?: Ground }) {
     return keys.map(key => {
         const dim = item.dims.get(key)!;
         return match(dim, {
@@ -366,7 +386,7 @@ function LibraryDims({ item, keys, styles }: { item: LibraryItemValue; keys: rea
             chips: (chips) => (
                 <Box key={key} css={styles.chips} data-library-dim={key}>
                     {chips.map((chip, i) => (
-                        <Box as="span" key={i} css={styles.chip}>{chip}</Box>
+                        <Box as="span" key={i} css={styles.chip} {...ground}>{chip}</Box>
                     ))}
                 </Box>
             ),
@@ -489,8 +509,11 @@ const LibraryCardFace = memo(function LibraryCardFace({ item, visibleDims, grip,
     const icon = getSomeorUndefined(item.icon);
     const tall = visibleDims.length > 0;
     const figure = extras?.figure, note = extras?.note, remove = extras?.remove, strip = extras?.strip;
-    // A figure rides the name's line, as a tall card's status does.
-    const headed = figure !== undefined || (tall && status !== undefined);
+    const color = extras?.color, swatch = color?.swatch, colored = useSlotStyles("itemColor");
+    // A part with a ground of its own keeps its own ink on a coloured card.
+    const ground: Ground = color === undefined ? undefined : { "data-item-ground": "" };
+    // A figure rides the name's line, as a tall card's status does; a swatch leads it.
+    const headed = figure !== undefined || swatch !== undefined || (tall && status !== undefined);
     return (
         <>
             {grip && (
@@ -498,8 +521,8 @@ const LibraryCardFace = memo(function LibraryCardFace({ item, visibleDims, grip,
                     <FontAwesomeIcon icon={faGripVertical} />
                 </Box>
             )}
-            {item.avatar.type === "some" ? <ChakraAvatar.Root size="2xs"><AvatarFallback name={item.avatar.value} /></ChakraAvatar.Root> : icon && (
-                <Box css={styles.iconTile}>
+            {item.avatar.type === "some" ? <ChakraAvatar.Root size="2xs" {...ground}><AvatarFallback name={item.avatar.value} /></ChakraAvatar.Root> : icon && (
+                <Box css={styles.iconTile} {...ground}>
                     <FontAwesomeIcon icon={["fas", icon as IconName]} />
                 </Box>
             )}
@@ -507,22 +530,23 @@ const LibraryCardFace = memo(function LibraryCardFace({ item, visibleDims, grip,
                 {headed ? (
                     // Secondary facts take the body's full width, so the status rides the name's line; a figure always does.
                     <Box css={styles.cardHead}>
+                        {swatch !== undefined && <Box as="span" css={colored.swatch} {...swatch} />}
                         <Box as="span" css={styles.cardLabel}>{item.label}</Box>
                         {figure !== undefined && <Box as="span" css={styles.cardFigure} data-library-figure="">{figure}</Box>}
-                        {tall && status && <Box as="span" css={styles.statusPill} data-tone={status.tone.type}>{status.label}</Box>}
+                        {tall && status && <Box as="span" css={styles.statusPill} data-tone={status.tone.type} {...ground}>{status.label}</Box>}
                     </Box>
                 ) : (
                     <Box as="span" css={styles.cardLabel}>{item.label}</Box>
                 )}
                 {sublabel && <Box as="span" css={styles.cardSublabel}>{sublabel}</Box>}
                 {note !== undefined && <Box as="span" css={styles.cardNote} data-library-note="" {...(note.tone !== undefined ? { "data-tone": note.tone } : {})}>{note.text}</Box>}
-                <LibraryDims item={item} keys={visibleDims} styles={styles} />
+                <LibraryDims item={item} keys={visibleDims} styles={styles} ground={ground} />
                 {strip}
             </Box>
             {((!tall && status) || glyph) && (
                 <Box css={styles.trailing}>
                     {!tall && status && (
-                        <Box as="span" css={styles.statusPill} data-tone={status.tone.type}>
+                        <Box as="span" css={styles.statusPill} data-tone={status.tone.type} {...ground}>
                             {status.label}
                         </Box>
                     )}
@@ -568,12 +592,19 @@ export function LibraryCard({ libraryId, item, dimOrder, activeDims, filtered, s
     // click it ends with). A card that cannot be dragged is a button, so the
     // keyboard clicks it too, the key going no further.
     const click = cardClick(item.key, drag, onCardClick);
+    const color = extras?.color, colored = useSlotStyles("itemColor");
+    // Where its handle describes it, its title is no longer read: its colour's words follow the handle's, from a node out of sight.
+    const saidId = useId(), help = handle?.["aria-describedby"], said = help === undefined ? undefined : color?.said;
+    // A card that is no handle and no button is read by its text alone, and no title of it is: they are the last of that.
+    const read = help === undefined && onCardClick === undefined ? color?.said : undefined;
 
     return (
         <Box
-            css={styles.card}
+            css={color === undefined ? styles.card : [styles.card, colored.card]}
+            {...color?.props}
             data-library-item={item.key}
             {...handle}
+            {...(said !== undefined ? { "aria-describedby": `${help} ${saidId}` } : {})}
             {...click}
             {...(filtered ? { "data-filtered": "" } : {})}
             {...(item.placed ? { "data-placed": "" } : {})}
@@ -584,6 +615,8 @@ export function LibraryCard({ libraryId, item, dimOrder, activeDims, filtered, s
             {...(extras?.title !== undefined ? { title: extras.title } : {})}
         >
             <LibraryCardFace item={item} visibleDims={visibleDims} grip={draggable && drag !== undefined} styles={styles} extras={extras} />
+            {said !== undefined && <span id={saidId} hidden>{said}</span>}
+            {read !== undefined && <VisuallyHidden>{read}</VisuallyHidden>}
         </Box>
     );
 }

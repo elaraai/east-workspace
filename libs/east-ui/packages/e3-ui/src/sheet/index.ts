@@ -29,7 +29,8 @@
  * `seed-bridge.ts` (draft-aware contexts, draft decoding and the `newRow` /
  * `newGroup` defaults) · `editing-bridge.ts` and `editing-types.ts` (the
  * editing session's callbacks and their closed transport, the inline
- * `onUpdate` adapter among them) · `root.ts`, `options.ts` and
+ * `onUpdate` adapter among them) · `colors-bridge.ts` (the ways an app colours
+ * its rows, and what a row answers to each, east-workspace#2172) · `root.ts`, `options.ts` and
  * `column-kind.ts` (the grid's root, the sheet's own options, and each
  * column's wire kind) · `sheet.ts`
  * (`<Sheet>` itself, its payload and its `Sheet` carrier, #1216) with

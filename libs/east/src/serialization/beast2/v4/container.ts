@@ -204,6 +204,13 @@ function irDecoderFor(typeCtx: Map<bigint, ValueDecoder>): ValueDecoder {
 }
 
 /**
+ * The codecs of what functions captured, each held for as long as its type is:
+ * a captured value's type is read with its function's IR, a new object at
+ * every decode, and a codec outlives the values it decoded.
+ */
+type CaptureCodecs<Codec> = WeakMap<EastTypeValue, Codec>;
+
+/**
  * Build a value encoder closure tree for the given type.
  * The tree is built once and reused for every encode call.
  *
@@ -307,7 +314,7 @@ export function buildEncoder(type: EastTypeValue, typeCtx: Map<bigint, ValueEnco
     case "AsyncFunction": {
       // The build's one IR encoder, in its typeCtx so recursive types resolve.
       const fnIrEncoder = irEncoderFor(typeCtx);
-      const captureEncoderCache = new Map<EastTypeValue, ValueEncoder>();
+      const captureEncoderCache: CaptureCodecs<ValueEncoder> = new WeakMap();
 
       return (value: any, writer: BufferWriter, ctx: EncodeContext) => {
         const ir = value[EAST_IR_SYMBOL] as FunctionIR | AsyncFunctionIR | undefined;
@@ -476,7 +483,7 @@ export function buildDecoder(type: EastTypeValue, typeCtx: Map<bigint, ValueDeco
       const isAsync = type.type === "AsyncFunction";
       const fnType = type;
       const fnIrDecoder = irDecoderFor(typeCtx);
-      const captureDecoderCache = new Map<EastTypeValue, ValueDecoder>();
+      const captureDecoderCache: CaptureCodecs<ValueDecoder> = new WeakMap();
 
       return (reader: BufferReader, ctx: DecodeContext) => {
         // A program is never frozen: to compile it, its nodes are marked in

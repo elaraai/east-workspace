@@ -188,8 +188,10 @@ export function TimesFields({ form, baseline, onChange, readOnly = false }: {
         readOnly={readOnly} onChange={(path, next) => onChange(path[0] === "start" ? { start: next as Date } : { end: next as Date })} />;
 }
 /** Every mobile duty exposes its operations without opening the inspector. */
-export function AssignmentActions({ id, assignment, value, start, commands, styles, removed = false }: {
+export function AssignmentActions({ id, assignment, value, start, commands, styles, removed = false, colored = false }: {
     id: string; assignment: Assignment; value: RosterValue; start: Date; commands: RosterCommands; styles: RosterStyles; removed?: boolean;
+    /** Whether they stand on a card wearing its duty's colour (east-workspace#2172): each has a ground of its own, so keeps its own ink. */
+    colored?: boolean;
 }) {
     const [open, setOpen] = useState(false);
     const [form, setForm] = useState<DutyFormValue>(() => dutyForm(assignment));
@@ -199,9 +201,10 @@ export function AssignmentActions({ id, assignment, value, start, commands, styl
     const lockReason = commands.locked ?? dutyLock;
     const locked = lockReason !== undefined;
     if (!commands.availableOn(assignment.place.day) && !locked) return null;
-    if (removed) return <Button size="xs" variant="outline" disabled={locked} title={lockReason} onClick={() => commands.restore(id)}>Restore</Button>;
+    const ground = colored ? "" : undefined;
+    if (removed) return <Button size="xs" variant="outline" data-item-ground={ground} disabled={locked} title={lockReason} onClick={() => commands.restore(id)}>Restore</Button>;
     const change = (next: RolesChange) => setForm(before => ({ ...before, ...next }));
-    return <><Box css={styles.actions} data-roster-assignment-actions="">
+    return <><Box css={styles.actions} data-roster-assignment-actions="" data-item-ground={ground}>
         <SliceEditPopover open={open} onOpenChange={next => { setOpen(next); if (next) { setForm(dutyForm(assignment)); setError(undefined); } }} label="Edit duty"
             trigger={<Button size="xs" variant="outline" disabled={locked} title={lockReason}>Edit</Button>}
             footActions={<><Button size="xs" variant="outline" onClick={() => setOpen(false)}>Cancel</Button><Button size="xs" variant="outline" onClick={() => {

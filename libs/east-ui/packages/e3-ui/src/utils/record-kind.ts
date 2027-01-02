@@ -42,6 +42,7 @@ import {
     StructType, TypeMismatchError, isSubtype, isTypeEqual, none, printType, some, toEastTypeValue, variant,
     type EastType, type ExprType, type NullType, type SubtypeExprOrValue,
 } from "@elaraai/east";
+import { LiteralValueType } from "@elaraai/east/internal";
 import { RecordCommitInfoType } from "@elaraai/e3-types";
 import type { UIComponentType } from "@elaraai/east-ui";
 import {
@@ -52,6 +53,7 @@ import {
     RecordOutcomeType, checkRecordKeyField, externalLockReasonOf, recordExternalSourcesOf, recordSourcesOf, resolvedSolutionSource,
     type RecordBindingSource, type RecordKeyField,
 } from "../bind/record.js";
+import { ItemColorsType } from "../color/types.js";
 import { scheduleAccessor } from "../schedule/accessor.js";
 import { checkKeyField, fieldOf, fieldSetters, keyFieldValue, type KeyField } from "../schedule/fields.js";
 import { keyFieldHints, scheduleEntriesSeam, scheduleRecordSession } from "../schedule/session.js";
@@ -216,6 +218,37 @@ export function lockedBatchOf(
             return result;
         });
     });
+}
+
+/**
+ * Every colouring a kind lists, asked of one row (east-workspace#2172): a
+ * function from the row to its answers, in the kind's order, which a stored
+ * row and a drafted one are both asked by.
+ *
+ * Each is asked in a `try` of its own, as the app's lock is: one that throws
+ * answers Null, as for a row with no value, and costs the row nothing else.
+ *
+ * @param rowType - The type of what each is given: the row's, or its copy's (#1725)
+ * @param colorings - Each colouring's answer of a row (`coloringsOf`)
+ * @returns `(row)` → its answer to each; `undefined` for a kind that lists none (emitting zero IR)
+ */
+export function colorsEvalOf(
+    rowType: EastType,
+    colorings: readonly ExprType<FunctionType<[EastType], LiteralValueType>>[],
+): ExprType<FunctionType<[EastType], ItemColorsType>> | undefined {
+    if (colorings.length === 0) return undefined;
+    return East.function([rowType], ItemColorsType, ($, row) => {
+        const answers = $.let([], ItemColorsType);
+        for (const coloring of colorings) {
+            const ask = $.const(coloring);
+            const answer = $.let(variant("Null", null), LiteralValueType);
+            $.try(($2) => {
+                $2.assign(answer, ask(row));
+            }).catch(() => {});
+            $(answers.pushLast(answer));
+        }
+        return answers;
+    }) as unknown as ExprType<FunctionType<[EastType], ItemColorsType>>;
 }
 
 /**

@@ -27,7 +27,9 @@
  * its drafts change it. A locked mark (#1541, U9) takes no move, and a drag of
  * it is refused at its glyph. A mark a load wrote names its source after its
  * label, in the room that has, or alone there where it has no label
- * (`element-source.tsx`, east-workspace#2079).
+ * (`element-source.tsx`, east-workspace#2079). While a colouring is on, an
+ * event's milestone is in its event's colour (`element-color.tsx`,
+ * east-workspace#2172); an exception stays the warning it is.
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a mark mounting works no style out.
@@ -43,10 +45,12 @@ import { useSlotClass } from "@elaraai/east-ui-components/internal";
 import { usePlanScale, type PlanElementRefValue } from "../context.js";
 import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
+import { usePlanElementColor, type PlanElementColor } from "./element-color.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
 import { PlanSourceTag, usePlanElementOrigin } from "./element-source.js";
 import { lockedTipFor, markName } from "../a11y.js";
+import { useItemDescription } from "../../shared/color/describe.js";
 import { statusAttributes } from "../../shared/status.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
@@ -75,10 +79,30 @@ export interface EventsRowProps {
     move?: PlanRowMove | undefined;
 }
 
+/** One mark: its glyph and, inside the window, what stands beside it — one while it is dimmed, too. */
+function Mark({ mark, x, until, rowKey, rowId, styles, ctx, move }: {
+    mark: MarkValue; x: number; until: number; rowKey: string; rowId: PlanRowId; styles: Styles; ctx: boolean | undefined;
+    move: PlanRowMove | undefined;
+}) {
+    const slot = useSlotClass();
+    const color = usePlanElementColor(mark.key, mark.colors);
+    // A milestone is in its event's colour (east-workspace#2172); an exception is the warning it is, and a decision its own.
+    const worn = mark.kind.type === "milestone" ? color : undefined;
+    return (
+        // The mark and its label, as one: the group draws no box of its own.
+        <span className={slot(styles.markGroup)}>
+            <MarkGlyph mark={mark} x={x} rowKey={rowKey} rowId={rowId} styles={styles} ctx={ctx} move={move} color={worn} />
+            {x >= 0 && x < 1 && <MarkLabel mark={mark} x={x} until={until} styles={styles} ctx={ctx} color={worn} />}
+        </span>
+    );
+}
+
 /** One mark's glyph — a button that moves, where its row takes moves (#825). */
-function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
+function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move, color }: {
     mark: MarkValue; x: number; rowKey: string; rowId: PlanRowId; styles: Styles; ctx: boolean | undefined;
     move: PlanRowMove | undefined;
+    /** Its event's colour; `undefined` for a mark that takes none. */
+    color: PlanElementColor | undefined;
 }) {
     const scale = usePlanScale();
     const words = usePlanWords();
@@ -109,16 +133,19 @@ function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
     // What a run of the optimiser did to its event (#1409, R17), while it is still the run's draft.
     const op = usePlanElementOp(mark.key);
     const optimised = drafted ? op : undefined;
+    const described = useItemDescription(color?.marks["data-item-said"], handle, optimised?.provenance);
     // Every glyph is the same button to a reader (#819) — and, where it
     // moves, the same draggable (#825).
     const common = {
         role: "button", "aria-label": markName(mark, scale, words),
-        "data-mark": mark.key, "data-plan-frac": frac, style: { left: `${x * 100}%` }, tabIndex: -1, onClick: select.onClick,
+        "data-mark": mark.key, "data-plan-frac": frac, style: { left: `${x * 100}%`, ...color?.style }, tabIndex: -1, onClick: select.onClick,
+        ...color?.marks,
         // Its status (#1541): its glyph in its tone, and the open dot a tentative one draws as.
         ...statusAttributes(getSomeorUndefined(mark.status)),
         // A mark that moves takes the recipe's grab cursor, by its handle's `data-draggable`; any other, its hand.
         ...handle,
         ...refused,
+        "aria-describedby": described.describedBy,
         "data-dragging": carried ? "" : undefined,
         "data-locked": isLocked ? "" : undefined,
         "data-plan-note": locked,
@@ -143,6 +170,7 @@ function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
         return (
             <div className={slot(styles.markIcon)} data-kind={mark.kind.type} {...common}>
                 <FontAwesomeIcon icon={[icon.prefix as IconPrefix, icon.name as IconName]} />
+                {described.words}
             </div>
         );
     }
@@ -150,15 +178,17 @@ function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
         return <div className={slot(styles.diamond)} data-ctx={ctxAttr} data-applied={mark.kind.value.applied ? "" : undefined} {...common} />;
     }
     if (mark.kind.type === "exception") return <div className={slot(styles.exceptionTri)} data-ctx={ctxAttr} {...common} />;
-    return <div className={slot(styles.milestoneDot)} data-ctx={ctxAttr} {...common} />;
+    return <div className={slot(styles.milestoneDot)} data-ctx={ctxAttr} {...common}>{described.words}</div>;
 }
 
 /** What stands beside a mark's glyph: its label, then its source's tag, in the room to the next mark; nothing, for one with neither. */
-function MarkLabel({ mark, x, until, styles, ctx }: {
+function MarkLabel({ mark, x, until, styles, ctx, color }: {
     mark: MarkValue; x: number;
     /** Where its room ends: the next mark's place, short of its glyph, or the window's end. */
     until: number;
     styles: Styles; ctx: boolean | undefined;
+    /** Its event's colour, which dims it with its glyph; `undefined` for a mark that takes none. */
+    color: PlanElementColor | undefined;
 }) {
     const slot = useSlotClass();
     const label = mark.label.type === "some" ? mark.label.value : undefined;
@@ -166,7 +196,7 @@ function MarkLabel({ mark, x, until, styles, ctx }: {
     if (label === undefined && origin === undefined) return null;
     return (
         <div className={slot(styles.markLabel)} data-ctx={ctx === true ? "" : undefined} data-mark={mark.key} aria-hidden="true"
-            style={{ left: `calc(${x * 100}% + ${MARK_LABEL_AT}px)`, width: `calc(${(until - x) * 100}% - ${MARK_LABEL_AT + (until < 1 ? MARK_LABEL_AT : 0)}px)` }}>
+            style={{ left: `calc(${x * 100}% + ${MARK_LABEL_AT}px)`, width: `calc(${(until - x) * 100}% - ${MARK_LABEL_AT + (until < 1 ? MARK_LABEL_AT : 0)}px)`, ...color?.style }}>
             {label !== undefined && <span className={slot(styles.markLabelText)}>{label}</span>}
             <PlanSourceTag origin={origin} styles={styles} />
         </div>
@@ -176,7 +206,6 @@ function MarkLabel({ mark, x, until, styles, ctx }: {
 /** The event-row plot content — kind-glyph marks + labels. */
 export function EventsRow({ rowKey, rowId, kind, styles, ctx, move }: EventsRowProps) {
     const scale = usePlanScale();
-    const slot = useSlotClass();
     // Render-bounds cull (#619): overscan marks sit clipped at rest and slide in on a brush pan.
     const placed = kind.marks.flatMap((mark) => {
         const x = scale.fracOf(mark.at);
@@ -191,11 +220,8 @@ export function EventsRow({ rowKey, rowId, kind, styles, ctx, move }: EventsRowP
                 // for a mark outside the window.
                 const next = nextAt[i];
                 return (
-                    // The mark and its label, as one: the group draws no box of its own.
-                    <span key={mark.key} className={slot(styles.markGroup)}>
-                        <MarkGlyph mark={mark} x={x} rowKey={rowKey} rowId={rowId} styles={styles} ctx={ctx} move={move} />
-                        {x >= 0 && x < 1 && <MarkLabel mark={mark} x={x} until={next !== undefined && next < 1 ? next : 1} styles={styles} ctx={ctx} />}
-                    </span>
+                    <Mark key={mark.key} mark={mark} x={x} until={next !== undefined && next < 1 ? next : 1}
+                        rowKey={rowKey} rowId={rowId} styles={styles} ctx={ctx} move={move} />
                 );
             })}
         </>

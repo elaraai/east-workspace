@@ -35,6 +35,11 @@
  * a function of the row, is optional: the Calendar and Plan, which draw it,
  * refuse a kind without one.
  *
+ * A kind may list the ways its builder's Colour by control colours its events
+ * (`color`, east-workspace#2172), which every builder takes. Each event then
+ * carries its answer to each of them, a stored row and a drafted one asked by
+ * the one function of the row (`colorsEvalOf`).
+ *
  * The kind closes the record behind East functions over beast2 bytes
  * ({@link ScheduleKindType}): its events over a window and its backlog, each
  * with the drafts in place; a gesture written into an entry; the author's
@@ -133,10 +138,13 @@ import {
     type BlockBuilder, type EastType, type ExprType, type FunctionType, type ImmutableType, type NullType, type SetType, type SubtypeExprOrValue, type VariantType,
 } from "@elaraai/east";
 import { EventStateType, TimeStepType, type UIComponentType } from "@elaraai/east-ui";
-import { EditingDraftFieldType, EditingReadinessType, Fields, FieldSpecType, TickFormatType, type FieldHints, type RecordSliceConfigType } from "@elaraai/east-ui/internal";
+import { ColorSchemeType, EditingDraftFieldType, EditingReadinessType, Fields, FieldSpecType, TickFormatType, type FieldHints, type RecordSliceConfigType } from "@elaraai/east-ui/internal";
+import type { Coloring } from "../color/helpers.js";
+import { coloringsOf, type ColoringList } from "../color/resolve.js";
+import { ItemColorsType } from "../color/types.js";
 import type { PlanDrawLiteral } from "../plan/types.js";
 import {
-    checkMadeKeys, checkOneKeyRule, keyBuilderOf, lockedBatchOf, lockedEvalOf, newKeyOf, normalizeLockedAccessor,
+    checkMadeKeys, checkOneKeyRule, colorsEvalOf, keyBuilderOf, lockedBatchOf, lockedEvalOf, newKeyOf, normalizeLockedAccessor,
     type KindKeyBuilder, type KindLockedAccessor, type KindRowKeys,
 } from "../utils/record-kind.js";
 import { holdsCase } from "../utils/cases.js";
@@ -152,9 +160,11 @@ import { recordExternalSourcesOf, recordSourcesOf, resolvedSolutionSource, type 
 import { checkEntries, checkIndexWindow, keyText, optionOf, scheduleBacklogWindow, scheduleDayCount, scheduleDayWindow, typeText } from "./window.js";
 import { scheduleNewValues, type ScheduleNewValues } from "./values.js";
 import {
-    PlanEventItemType, PlanEventKindType, PlanEventReadType, ScheduleAllocationBookingEntryType, ScheduleAllocationBookingKindType, ScheduleAllocationBookingType,
+    PlanEventItemType, PlanEventKindType, PlanEventReadType, ScheduleAllocationBookingEntryType, ScheduleAllocationBookingKindType, ScheduleAllocationBookingReadType,
+    ScheduleAllocationBookingType,
     ScheduleAllocationNewBookingType, ScheduleCellReadType, ScheduleClockType, ScheduleDraftsType, ScheduleDurationType, ScheduleInstantType, ScheduleItemType, ScheduleKindType, ScheduleReadyEntryType,
-    ScheduleResourceRefType, ScheduleRosterEntryType, ScheduleRosterKindType, ScheduleRosterNewDutyType, ScheduleRosterRolesType, ScheduleSplitType, ScheduleStatusCasesFor,
+    ScheduleResourceRefType, ScheduleRosterEntryType, ScheduleRosterKindType, ScheduleRosterNewDutyType, ScheduleRosterReadType, ScheduleRosterRolesType, ScheduleSplitType,
+    ScheduleStatusCasesFor,
     ScheduleStatusType, ScheduleWriteType, ScheduleTemplateType, ScheduleReadType, type ScheduleStatusCasesType,
 } from "./types.js";
 
@@ -453,6 +463,14 @@ export interface ScheduleEventsBase<K extends EastType, R extends StructType, F 
      */
     locked?: KindLockedAccessor<R, K>;
     /**
+     * The ways the builder's Colour by control may colour its events, by name (`Color.category`, `Color.range`,
+     * `Color.when`): what a person picks from, in this order. A name another kind of the builder lists too is one line in
+     * the menu, both made by the one helper over the one type; the first kind's words and colours stand. A function is given
+     * the row — on a Plan drawing the kind from the copies a series index holds (#1725), each event's copy, as the event is
+     * drawn — and reads only the fields it holds.
+     */
+    color?: { readonly [name: string]: Coloring<NoInfer<R>> };
+    /**
      * A paged read of a day index over the record (`Data.bindPaged(record, {
      * index, join: true })`), keyed by `Schedule.days`: the kind's events over
      * a window are the rows the index files under the days in view, and the
@@ -698,6 +716,8 @@ export interface ScheduleEventKind<K extends EastType, R extends EastType> {
     readonly resource: KeyFieldRole | undefined;
     /** The source of a Plan's slice it reads through (#1769): its `source`; `undefined`, the one named after its slot. */
     readonly source: string | undefined;
+    /** The ways its events may be coloured, by name: what its builder holds its `initialColor` and its other kinds' to (`initialColorOf`). */
+    readonly color: ColoringList;
     /**
      * Whether it reads the days in view through a day index (`window`, #1199) —
      * the form for a kind with no source of its builder's slice — rather than its
@@ -801,6 +821,7 @@ interface AnyConfig {
     templates?: readonly { key: string; name: string; group?: string; at?: unknown; duration?: unknown; values: unknown }[] | ScheduleTemplates<StructType>;
     ready?: (row: unknown, key: unknown) => unknown;
     locked?: (row: unknown, key: unknown) => unknown;
+    color?: Readonly<Record<string, unknown>>;
     window?: unknown;
     backlogWindow?: unknown;
     entries?: unknown;
@@ -833,6 +854,9 @@ const ALLOCATION_ROLES = ["request", "allocations", "amounts", "hold", "kind"] a
 
 /** The field one of a kind's roles names, under the name of the option that names it; `undefined` for a role the kind is not given. */
 type RoleField = readonly [option: string, field: string | undefined];
+
+/** What gives a row's answer to each way its kind may be coloured (`colorsEvalOf`); `undefined` for a kind that lists none. */
+type KindColors = ExprType<FunctionType<[EastType], ItemColorsType>> | undefined;
 
 /** The ways a kind draws. */
 const DRAWS: readonly string[] = ["span", "buckets", "cards", "marks"];
@@ -2362,6 +2386,12 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         }
     };
 
+    /** A row's answer to each way its kind may be coloured, in order; none for a kind that lists none. */
+    const colorsOf = <O extends EastType>($: BlockBuilder<O>, colors: KindColors, row: ExprType<EastType>): ExprType<ItemColorsType> => {
+        if (colors === undefined) return East.value([], ItemColorsType);
+        const answers = $.const(colors);
+        return answers(row);
+    };
     /**
      * The Calendar's kind, part by part, under its slot and through its source's part, its form `form` — and the
      * function that makes one of its events. Given `cap`, its window — through its source, through its day index or in
@@ -2370,9 +2400,10 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
      * the count its window's read asks first, so none of its own — through its day index, the days' entries the search
      * its window's read asks first answers (an upper bound, never their number: `countExact` false), or in memory. Given
      * `pagedBacklog` (#1424, the Calendar's), a kind with a backlog narrowed through its source reads its window's rows
-     * alone, its builder paging the backlog through the source itself.
+     * alone, its builder paging the backlog through the source itself. `builder` names it in the refusals of its
+     * colourings, which are settled over how it reads the kind.
      */
-    const kindParts = (once: Once, slot: string, part: ScheduleKindPart | undefined, form: typeof formSpecs, cap?: number, pagedBacklog = false,
+    const kindParts = (once: Once, builder: string, slot: string, part: ScheduleKindPart | undefined, form: typeof formSpecs, cap?: number, pagedBacklog = false,
         cardTemplates?: ExprType<ArrayType<ScheduleTemplateType>>, copy?: ScheduleCopy) => {
         const reads = readsOf(once, slot, part, cap, pagedBacklog);
         // What it draws its events from (#1725): their rows, or the copies its source's series index holds of them.
@@ -2393,6 +2424,25 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             }
         })();
         const drawnLocked = copy === undefined ? rowLockedEval : lockedEvalOf(keyType, copy.type, externalSources, drawnUserLocked);
+        // The ways its events may be coloured, and an event's answer to each — of its copy, where it is drawn from one. What a
+        // record read whole holds of a field is every row's, a kind of one case's (#1769) every case's: read once, for a
+        // colouring that needs it.
+        let held: ExprType<DictType<EastType, EastType>> | undefined;
+        const colored = coloringsOf(config.color, {
+            builder, rowType, copy, part,
+            whole: part !== undefined || dayWindow !== undefined ? undefined : () => (held ??= once(readAll())),
+            status: config.status === undefined || statusTable === undefined || statusCases === undefined ? undefined : {
+                field: config.status.field,
+                cases: statusCases.map((c) => {
+                    const look = fieldOf(statusTable, c) as unknown as ExprType<ScheduleStatusType>;
+                    return { case: c, label: look.label, tone: East.value(look.tone, ColorSchemeType) };
+                }),
+            },
+            printed: config.quantity?.format === undefined ? undefined
+                : [{ field: config.quantity.field, format: config.quantity.format as SubtypeExprOrValue<TickFormatType> }],
+        });
+        const colorsEval = colorsEvalOf(copy?.type ?? rowType, colored.of);
+        const colors = colorsEval === undefined ? undefined : once(colorsEval);
         // One event, as every view draws it.
         const itemOf = once(East.function([drawn.entryType as typeof EntryRowType], ScheduleItemType, ($, entry) => {
             const row = entry.row;
@@ -2486,6 +2536,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 length,
                 due,
                 locked,
+                colors: colorsOf($, colors, row),
             } as never, ScheduleItemType);
         }));
         // One event of a row read whole, as the build draws it: its copy's, for a build drawing from copies (#1725).
@@ -2640,6 +2691,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             write,
             ready: ready === undefined ? none : some(ready),
             locked: locked === undefined ? none : some(locked),
+            colorings: colored.colorings,
             externalSources: East.value([...externalSources], ArrayType(StringType)),
             solutionSource: solutionSource === undefined ? none : some(solutionSource),
             editing,
@@ -2668,18 +2720,18 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             // a day index (#1769), which counts every case's: an upper bound on its own.
             countExact: kindCase === undefined ? part !== undefined || dayWindow === undefined : part === undefined && dayWindow === undefined,
         };
-        return { fields: fieldsOfKind, itemOf, reads, drawn, locked: drawnLocked };
+        return { fields: fieldsOfKind, itemOf, reads, drawn, locked: drawnLocked, colors };
     };
 
     // ── The builders over the app's own records (#1367) ─────────────────────
     /**
      * The stored rows overlapping `[from, to)`, by their key's text: each its roles, read by `rolesOf` in the pass that
-     * reads the row, and the row as bytes — through the kind's reads (its source's part, its day index, or the record
+     * reads the row, its colours, and the row as bytes — through the kind's reads (its source's part, its day index, or the record
      * whole), `none` while a read is in flight. Overlap is the views' rule: a row starts before the window ends and
      * ends after it starts, or, of no length, sits inside it. The builder puts its drafts in place itself (`Builder
      * Interfaces Spec.md` §9). The times are plain DateTime fields: both builds refuse Option times.
      */
-    const storedRows = (reads: Reads, EntryType: StructType, rolesOf: ExprType<FunctionType<[EastType, StringType], EastType>>) => {
+    const storedRows = (reads: Reads, EntryType: StructType, rolesOf: ExprType<FunctionType<[EastType, StringType], EastType>>, colors: KindColors) => {
         const RowsType = OptionType(DictType(StringType, EntryType));
         return East.function([DateTimeType, DateTimeType], RowsType, ($, from, to) => {
             const text = $.const(idOf);
@@ -2702,7 +2754,9 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                         $3.if(East.less(start, to).and(() => East.greater(end, from).or(() => East.greaterEqual(start, from))), ($4) => {
                             const id = $4.const(text(key));
                             const entryLocked = lockFn === undefined ? East.value(none, OptionType(StringType)) : lockFn(row, key);
-                            $4(out.insert(id, East.value({ roles: roles(row, id), row: East.Blob.encodeBeast(row, "v2"), locked: entryLocked } as never, EntryType)));
+                            $4(out.insert(id, East.value({
+                                roles: roles(row, id), row: East.Blob.encodeBeast(row, "v2"), locked: entryLocked, colors: colorsOf($4, colors, row as ExprType<EastType>),
+                            } as never, EntryType)));
                         });
                     });
                     $2.assign(result, East.value(some(out), RowsType));
@@ -2781,6 +2835,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         resourceField: resource?.field,
         resource: resource === undefined ? undefined : keyFieldRole(resource),
         source: config.source,
+        color: config.color,
         windowed: dayWindow !== undefined,
         templateValues: valuesType,
         instant: instantKind,
@@ -2797,7 +2852,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
             if (makesEvents) keysMade("events", "Calendar");
             // Its window counted first, and read only within the cap (#1424): past it, no page is read. The Calendar pages
             // a narrowed kind's backlog through its source itself, so its window reads the window's rows alone.
-            return heldKind((once) => East.value(kindParts(once, slot, part, formSpecs, SCHEDULE_EVENT_CAP, true).fields as never, ScheduleKindType));
+            return heldKind((once) => East.value(kindParts(once, "Calendar", slot, part, formSpecs, SCHEDULE_EVENT_CAP, true).fields as never, ScheduleKindType));
         },
         buildRoster(slot: string, part?: ScheduleKindPart): ExprType<ScheduleRosterKindType> {
             return heldKind((once) => {
@@ -2823,7 +2878,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 const who = resource.field;
                 const whoOf = resourceValue;
                 const mapped = rosterRoles.map(([, field]) => field);
-                const parts = kindParts(once, slot, part, formOver(mapped));
+                const parts = kindParts(once, "Roster", slot, part, formOver(mapped));
                 // A new duty's own fields, the ones no role maps (#1526): the kind's `values` of what the Roster decided of it.
                 const own = StructType(Object.entries(fields).filter(([name]) => !mapped.includes(name)));
                 const valuesOf = scheduleNewValues(ScheduleRosterNewDutyType, rowType, own, config.values, where);
@@ -2863,10 +2918,11 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                         hours,
                     } as never, Roles);
                 });
-                // A drafted duty's roles, from its bytes: what `rows` gives a stored one in the pass that reads it.
-                const read = East.function([BlobType, StringType], Roles, ($, bytes, key) => {
+                // A drafted duty's roles and its colours, from its bytes: what `rows` gives a stored one in the pass that reads it.
+                const read = East.function([BlobType, StringType], ScheduleRosterReadType, ($, bytes, key) => {
                     const of = $.const(rolesOf);
-                    return of(bytes.decodeBeast(rowType, "v2") as never, key);
+                    const row = $.const(bytes.decodeBeast(rowType, "v2")) as unknown as ExprType<EastType>;
+                    return East.value({ roles: of(row as never, key), colors: colorsOf($, parts.colors, row) } as never, ScheduleRosterReadType);
                 });
                 // A String group field holds no duty in no group (#1548): its `none` is refused, as a resource the kind
                 // does not take is.
@@ -2919,7 +2975,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 });
                 return East.value({
                     kind: East.value(parts.fields as never, ScheduleKindType),
-                    rows: storedRows(parts.reads, ScheduleRosterEntryType, rolesOf as unknown as ExprType<FunctionType<[EastType, StringType], EastType>>),
+                    rows: storedRows(parts.reads, ScheduleRosterEntryType, rolesOf as unknown as ExprType<FunctionType<[EastType, StringType], EastType>>, parts.colors),
                     read,
                     write,
                     create,
@@ -2967,7 +3023,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 const ValuesType = allocationValues;
                 // Its form over them, and over its quantity, as Plan's is: the board draws the quantity in its Booking section, and a
                 // hint on it holds it to its bounds as a form field's does (#1585).
-                const parts = kindParts(once, slot, part, formOver([...mapped].filter((name) => name !== quantity)));
+                const parts = kindParts(once, "Allocation", slot, part, formOver([...mapped].filter((name) => name !== quantity)));
                 const Roles = ScheduleAllocationBookingType;
                 // A row with the Allocation's roles written from `roles`, and every other field from `source`: the row as it
                 // was, or a new booking's values. A kind with no `kind`, `hold` or `lands` writes none, and its landings are
@@ -2996,10 +3052,11 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     lands: landsField === undefined ? new Map() : fieldOf(row, landsField),
                     hold: holdField === undefined ? variant("days", 1.0) : fieldOf(row, holdField), kind: kindField === undefined ? none : fieldOf(row, kindField),
                 } as never, Roles));
-                // A drafted booking's roles, from its bytes: what `rows` gives a stored one in the pass that reads it.
-                const read = East.function([BlobType], Roles, ($, bytes) => {
+                // A drafted booking's roles and its colours, from its bytes: what `rows` gives a stored one in the pass that reads it.
+                const read = East.function([BlobType], ScheduleAllocationBookingReadType, ($, bytes) => {
                     const of = $.const(rolesOf);
-                    return of(bytes.decodeBeast(rowType, "v2") as never, "");
+                    const row = $.const(bytes.decodeBeast(rowType, "v2")) as unknown as ExprType<EastType>;
+                    return East.value({ roles: of(row as never, ""), colors: colorsOf($, parts.colors, row) } as never, ScheduleAllocationBookingReadType);
                 });
                 // The row with its roles written, and every other field as it was (B1).
                 const write = East.function([BlobType, Roles], BlobType, ($, bytes, roles) => {
@@ -3026,7 +3083,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 });
                 return East.value({
                     kind: East.value(parts.fields as never, ScheduleKindType),
-                    rows: storedRows(parts.reads, ScheduleAllocationBookingEntryType, rolesOf as unknown as ExprType<FunctionType<[EastType, StringType], EastType>>),
+                    rows: storedRows(parts.reads, ScheduleAllocationBookingEntryType, rolesOf as unknown as ExprType<FunctionType<[EastType, StringType], EastType>>, parts.colors),
                     read,
                     write,
                     create,
@@ -3060,7 +3117,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 // A library tab's cards make its events as its own templates do (#1541, U1).
                 if (makesEvents || made !== undefined) keysMade("events", "Plan");
                 // Its window through its source counted first, and read only within the cap (#1039): past it, no page is read.
-                const parts = kindParts(once, slot, part, formSpecs, SCHEDULE_EVENT_CAP, false, made, copy);
+                const parts = kindParts(once, "Plan", slot, part, formSpecs, SCHEDULE_EVENT_CAP, false, made, copy);
                 const quantity = config.quantity;
                 const format = quantity?.format === undefined ? undefined : East.value(quantity.format as SubtypeExprOrValue<TickFormatType>, TickFormatType);
                 // A child row's key as its row's path ends in it: the key's text, as a Plan's rows' paths spell it.

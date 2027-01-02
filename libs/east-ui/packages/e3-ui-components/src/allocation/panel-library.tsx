@@ -19,6 +19,11 @@
  * each with the fit's reason; with a request picked a press on one books it
  * there, and the pick's chip lets it go.
  *
+ * While Colour by is on (east-workspace#2172) a request's card has its colour
+ * as its booking on the panels does, by the requests' own colourings; one
+ * picked, one whose booking is selected and one taken off the plan keep their
+ * own look, and their swatch alone shows it.
+ *
  * @packageDocumentation
  */
 
@@ -32,7 +37,7 @@ import { bookingCode, codeOf } from "./inspector-model.js";
 import { LibraryPane, foundCards, libraryItem, reasonOf, requestCardExtras, type PaneAction, type ResourceCard, type ResourceFits } from "./library.js";
 import { a, one, other, type Noun } from "./nouns.js";
 import { panelRequestCards, panelResourceCards, requestOnto, resourceOnto, type PanelRequestCard } from "./panel-library-cards.js";
-import { binNoun, quantityText, requestsRun, whenText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { binNoun, colorTitle, quantityText, requestLook, requestsRun, whenText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { holdsFor, panelGripKey, panelGripOf, panelLibraryId, panelTargetKey, type PanelCardGrip, type PanelTarget } from "./panels-drag.js";
 
 const sameKey = equalFor(StringType);
@@ -147,7 +152,7 @@ function usePane({ board, narrow, action }: PaneProps, slot: string, press: (key
 
 /** A tab of requests. */
 function RequestsPane(props: PaneProps & { readonly of: RequestsTab }) {
-    const { board, narrow, action, of: { slot, noun, kinds, cards, tab } } = props, { pick, selection } = board;
+    const { board, narrow, action, of: { slot, noun, kinds, cards, tab } } = props, { pick, selection, color: { look: lookOf } } = board;
     const picked = pick === undefined ? undefined : panelGripKey(pick), chosen = selection?.type === "booking" ? selection : undefined;
     /** Whether the booking selected is one of a card's. */
     const holds = (card: PanelRequestCard) => chosen !== undefined && sameKey(chosen.kind, card.slot) && card.bookings.some(id => sameKey(id, chosen.id));
@@ -170,12 +175,21 @@ function RequestsPane(props: PaneProps & { readonly of: RequestsTab }) {
         placed: card.grip !== undefined ? picked !== undefined && sameKey(picked, card.key) : holds(card),
     }));
     const extras = useMemo(() => {
-        const byKey = new Map(cards.map((card): [string, LibraryCardExtras] => {
-            const { commands } = kinds.find(kind => sameKey(kind.slot, card.slot))!;
-            return [card.key, requestCardExtras(card, commands.canEdit() ? commands.unbook : undefined)];
+        const byKey = new Map(cards.map(card => {
+            const { commands, value } = kinds.find(kind => sameKey(kind.slot, card.slot))!;
+            return [card.key, { card, value, plain: requestCardExtras(card, commands.canEdit() ? commands.unbook : undefined) }] as const;
         }));
-        return (item: LibraryItemValue) => byKey.get(item.key);
-    }, [cards, kinds]);
+        // What a card is drawn by is one object until its colour or its state moves, so no other card is drawn again with it.
+        const colored = { rest: new Map<string, LibraryCardExtras>(), placed: new Map<string, LibraryCardExtras>() };
+        return (item: LibraryItemValue): LibraryCardExtras | undefined => {
+            const made = colored[item.placed ? "placed" : "rest"], of = byKey.get(item.key), known = made.get(item.key);
+            if (of === undefined || known !== undefined) return known;
+            const look = requestLook({ look: lookOf }, of.value, of.card.request, item.placed || of.card.kind === "removed");
+            const extras = look === undefined ? of.plain : { ...of.plain, title: colorTitle(of.card.tip, look), color: { props: look.props, swatch: look.swatch, said: look.said } };
+            made.set(item.key, extras);
+            return extras;
+        };
+    }, [cards, kinds, lookOf]);
     const overdue = kinds.map(kind => kind.value.labels.groups.overdue).join("\u0000");
     const groupMark = useCallback((label: string): LibraryGroupMark | undefined => overdue.split("\u0000").includes(label) ? { icon: "triangle-exclamation", label, tone: "warning" } : undefined, [overdue]);
     const { layout } = board.window.view;

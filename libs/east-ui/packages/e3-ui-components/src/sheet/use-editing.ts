@@ -42,6 +42,7 @@ import { SheetRefused, prepareCreation, unsetField } from "./creation.js";
 import { useSheetKeys } from "./key-order.js";
 import { rowLock } from "../shared/lock.js";
 import { closedOver } from "./standing-rows.js";
+import { drawnRows, type DrawnRows, type Lay } from "./drawn-drafts.js";
 import type { EntryVersion, EntryUpdate, Origin, Placement, SheetTransactions } from "./transactions.js";
 import type { SheetEditValue, SheetPagedSourceValue, SheetRowValue } from "./values.js";
 
@@ -54,6 +55,7 @@ const NO_MOVES: ReadonlyMap<string, string> = new Map();
 /** A row as the Sheet's `project` answers it. */
 const decodeRow = decodeBeast2For(Sheet.Types.Row);
 const absent: EntryVersion = { draft: undefined, wire: undefined, place: none };
+const samePlace = equalFor(OptionType(Sheet.Types.EntryPlacement));
 /** A wire row's id — the entry it projects. */
 const sheetRowId = (row: SheetRowValue): string => row.id;
 
@@ -150,6 +152,13 @@ export interface SheetEditingResult {
      * rows read before it — what a sheet's cells from data are read over (#1559).
      */
     layerDrafts: { readonly entries: ReadonlyMap<string, EntryVersion>; readonly drafts: ReadonlyMap<string, Uint8Array> };
+    /** What the sheet remembers of its rows as they are drawn (`drawn-drafts.ts`); `undefined` for one that lists no colourings. */
+    rowsDrawn: DrawnRows | undefined;
+    /**
+     * Whether an entry is drawn from the session's version of it, drafted or as a Save landed it: else as its source's
+     * row, one it holds none of, or drafted and Saved, or took back.
+     */
+    isDrafted: (id: string) => boolean;
     /**
      * The drafts an author's callbacks read the rows over (#1599): each row as its person sees it — the layer's draft of
      * it, else the entry its window was read with — never an entry read on its own at the revision now.
@@ -220,9 +229,11 @@ export interface SheetEditingResult {
  * @param notesDays - Whether the host picks the day the sheet reads its cells at, and says where a draft stands at a day
  *   it does not show (east-workspace#1844): each gesture's entries are noted at the day it was made at, and an answer's
  *   at the day it landed (`draft-days.ts`); off unless given
+ * @param colored - Whether the sheet lists colourings (east-workspace#2172), which read each row as it is drawn: what
+ *   it was drawn from is remembered for them, and for a sheet that lists none nothing is; off unless given
  * @returns The session, its layer and gesture recorder, the drafts, and whether editing is available
  */
-export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue | undefined, rows: readonly SheetRowValue[], positions: readonly number[], storageKey: string, mint?: () => string, recordSlice?: ValueTypeOf<RecordSliceBindType>, replacing = false, retained = false, noun?: string, day?: Date, rowsRead?: SheetRowsRead, keys?: EntryKeys, bounds?: SheetBounds, rowsId?: string, autosave?: boolean, entryOf?: (id: string, at: number) => Uint8Array | undefined, notesDays = false): SheetEditingResult {
+export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue | undefined, rows: readonly SheetRowValue[], positions: readonly number[], storageKey: string, mint?: () => string, recordSlice?: ValueTypeOf<RecordSliceBindType>, replacing = false, retained = false, noun?: string, day?: Date, rowsRead?: SheetRowsRead, keys?: EntryKeys, bounds?: SheetBounds, rowsId?: string, autosave?: boolean, entryOf?: (id: string, at: number) => Uint8Array | undefined, notesDays = false, colored = false): SheetEditingResult {
     const currentRows = replacing ? NO_ROWS : rows;
     const currentPositions = replacing ? NO_POSITIONS : positions;
     const editing = useMemo(() => recordSlice === undefined ? declared : { ...declared, sourceId: recordSlice.sourceId }, [declared, recordSlice]);
@@ -247,6 +258,8 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         return boundedReadiness(fromEastTypeValue(editing.draftType), (id, held) => entryBreaches(bounds, held, lines).map(({ line, at, breach }) =>
             fieldBreachIssue(breach, { entry: id, row: line === undefined ? undefined : BigInt(line), field: at })), () => sessionRef.current?.originals, author);
     }, [editing, currentRows, currentPositions, source, bounds, shown]);
+    // What the rows are drawn from, for the colourings that read them so (`drawn-drafts.ts`): the one switch of it.
+    const rowsDrawn = useMemo(() => (colored ? drawnRows(fromEastTypeValue(editing.draftType)) : undefined), [colored, editing]);
     // A draft the session made itself — carried over to the record's newer value, or settled — drawn as the record
     // would show its entry (the Sheet's own `project`); a draft not yet complete keeps the row it had.
     const wireOf = useMemo(() => {
@@ -254,9 +267,15 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         const encodeEntry = encodeBeast2For(editing.entryType) as (entry: unknown) => Uint8Array;
         return (id: string, draft: unknown, prior: SheetRowValue | undefined): SheetRowValue | undefined => {
             const entry = normalizeDraft(draftType, draft, id).domain;
-            return entry === undefined ? prior : decodeRow(editing.project(encodeEntry(entry), id)) as SheetRowValue;
+            if (entry === undefined) {
+                if (prior !== undefined) rowsDrawn?.kept(prior, draft);
+                return prior;
+            }
+            const row = decodeRow(editing.project(encodeEntry(entry), id)) as SheetRowValue;
+            rowsDrawn?.made(row, draft);
+            return row;
         };
-    }, [editing]);
+    }, [editing, rowsDrawn]);
     // An entry under a key, over a record whose entries hold their own key in a field: its draft and its row with the
     // key there, as the sheet's own `underKey` gives them. None where the record has no such field.
     const keyedAs = useMemo(() => {
@@ -267,9 +286,11 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         return (id: string, version: EntryVersion): EntryVersion => {
             if (version.draft === undefined || version.wire === undefined) return version;
             const keyed = under(encodeDraft(version.draft), encodeWire(version.wire), id);
-            return { draft: decodeDraft(keyed.draft), wire: decodeRow(keyed.row) as SheetRowValue, place: version.place };
+            const moved: EntryVersion = { draft: decodeDraft(keyed.draft), wire: decodeRow(keyed.row) as SheetRowValue, place: version.place };
+            rowsDrawn?.moved(version, moved);
+            return moved;
         };
-    }, [editing]);
+    }, [editing, rowsDrawn]);
     // A new row the session makes another key — another write having added its own under the first (#1583) — goes on
     // under it whole: its draft's identity field, where its draft holds one, its record's key field, and its row with it.
     const underKey = useMemo(() => {
@@ -280,10 +301,11 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
             const renamed = idField !== undefined && idField in fields ? { ...fields, [idField]: variant("value", next) } : fields;
             const draft = isVariant(held) ? variant(held.type, renamed) : renamed;
             const prior = version.wire === undefined ? undefined : { ...version.wire, id: next };
+            rowsDrawn?.moved(version, { draft, wire: prior, place: version.place });
             const moved: EntryVersion = { draft, wire: wireOf(next, draft, prior), place: version.place };
             return keyedAs?.(next, moved) ?? moved;
         };
-    }, [editing, wireOf, keyedAs]);
+    }, [editing, wireOf, keyedAs, rowsDrawn]);
     // The key an entry's row builds, where the app builds a row's key from the row (`rowKey`): from the entry as far as its
     // draft holds it, each field still empty read as its type's empty value — so a row is keyed from the gesture that
     // makes it, whatever of it is typed first.
@@ -396,6 +418,13 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         for (const [id, saved] of session.landed) if (awaiting(id, saved.from)) waiting.push([id, saved]);
         return waiting;
     };
+    /** Whether a version is the one its entry began from: the entry is drawn as its source's row, never from the session's. */
+    const unchanged = useCallback((before: EntryVersion, entry: EntryVersion): boolean =>
+        codecs.draftEqual(before.draft === undefined ? none : some(before.draft), entry.draft === undefined ? none : some(entry.draft)) && samePlace(before.place, entry.place), [codecs]);
+    const isDrafted = useCallback((id: string): boolean => {
+        const entry = session.entries.get(id);
+        return entry === undefined ? session.landed.has(id) : !unchanged(session.originals.get(id) ?? absent, entry);
+    }, [session, unchanged]);
     /** Aggregate the renderer's writes — the draft edits beside them, its new entries seeded as it says — into one transaction at the effect boundary. */
     const record = useCallback((events: readonly SheetEditValue[], placements?: ReadonlyMap<string, Placement>, originOverride?: Origin, draftEdits?: ReadonlyMap<string, DraftEdit>, seeds?: SheetSeeds, named?: string, joins?: string, held?: ReadonlyMap<string, EntryVersion>): boolean => {
         if (replacing || retained || (!events.length && !draftEdits?.size) || !observed || !session.writable) return false;
@@ -405,6 +434,7 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         const updates = new Map<string, TouchedEntry<SheetRowValue>>();
         const inputs = new Map<string, SheetRowValue>();
         const at = day ?? sheetDayOf(new Date());
+        const gesture = rowsDrawn?.gesture();
         let origin: Origin = "typed";
         // What an entry began from: the session's or the drawn rows' — else, for one the sheet no longer draws, what a
         // host held of it while it was drawn (#1579).
@@ -415,12 +445,22 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         const update = (id: string, row: SheetRowValue | undefined, placement?: Placement) => {
             const before = updates.get(id)?.before ?? originalOf(id);
             const current = updates.get(id)?.after ?? before;
-            const prepared = row === undefined ? undefined : prepareCreation(row, current, inputs.get(id), placement ?? current.place, seeded, draftType, mint);
-            if (row !== undefined) inputs.set(id, row);
-            const after: EntryVersion = prepared === undefined ? absent : {
-                draft: codecs.decodeDraft(editing.decode(encodeWire(prepared.row), prepared.draft === undefined ? none : some(codecs.encodeDraft(prepared.draft)), prepared.previous === undefined ? none : some(encodeWire(prepared.previous)), at)),
-                wire: prepared.row, place: placement ?? current.place,
+            if (row === undefined) {
+                gesture?.removed(id);
+                updates.set(id, { before, after: absent });
+                return;
+            }
+            const input = inputs.get(id);
+            inputs.set(id, row);
+            const lay: Lay = (from) => {
+                const prepared = prepareCreation(row, from, input, placement ?? from.place, seeded, draftType, mint);
+                return {
+                    draft: codecs.decodeDraft(editing.decode(encodeWire(prepared.row), prepared.draft === undefined ? none : some(codecs.encodeDraft(prepared.draft)), prepared.previous === undefined ? none : some(encodeWire(prepared.previous)), at)),
+                    wire: prepared.row, place: placement ?? from.place,
+                };
             };
+            const after = lay(current);
+            gesture?.laid(id, current, after, lay);
             updates.set(id, { before, after });
         };
         for (const event of events) {
@@ -440,8 +480,11 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
             const before = updates.get(id)?.before ?? originalOf(id);
             const current = updates.get(id)?.after ?? before;
             if (current.draft === undefined) continue;
-            updates.set(id, { before, after: edit(current) });
+            const after = edit(current);
+            gesture?.laid(id, current, after, edit);
+            updates.set(id, { before, after });
         }
+        gesture?.left(updates, isDrafted);
         // Where the app builds a row's key from the row, each entry stands under the key it builds.
         const moves = rekey(updates, originalOf);
         const arrived = new Set(moves.values());
@@ -477,7 +520,7 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
             if (notesDays) noteDraftDays(session, updates.keys(), at);
         }
         return recorded;
-    }, [session, observed, original, codecs, editing, draftType, mint, replacing, retained, noun, day, keyedAs, rekey, notesDays]);
+    }, [session, observed, original, rowsDrawn, isDrafted, codecs, editing, draftType, mint, replacing, retained, noun, day, keyedAs, rekey, notesDays]);
     const recordVersions = useCallback((updates: readonly EntryUpdate[], origin: Origin, label: string): boolean => {
         if (replacing || updates.length === 0 || !observed || !session.writable) return false;
         session.observeBase(observed.base);
@@ -491,6 +534,7 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         if (keyedAs !== undefined) {
             for (const [id, { before, after }] of touched) if (before.draft === undefined && !arrived.has(id)) touched.set(id, { before, after: keyedAs(id, after) });
         }
+        if (rowsDrawn !== undefined) for (const { after } of touched.values()) if (after.wire !== undefined) rowsDrawn.made(after.wire, after.draft);
         // Fail-closed unified per-row lock check for optimiser / version updates: unconditionally blocks external sources
         // on add/chg/del and blocks chg/del on already-locked rows, while allowing brand-new writable solution-source adds.
         for (const [id, { before }] of touched) {
@@ -508,7 +552,7 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
             if (notesDays) noteDraftDays(session, touched.keys(), day ?? sheetDayOf(new Date()));
         }
         return recorded;
-    }, [editing, session, observed, replacing, keyedAs, rekey, original, notesDays, day]);
+    }, [editing, session, observed, replacing, rowsDrawn, keyedAs, rekey, original, notesDays, day]);
     // The source position each drafted row the rows draw stood at as the layer was last made: what stands through a
     // carry-over (`standing-rows.ts`).
     const stoodRef = useRef<ReadonlyMap<string, number>>(new Map());
@@ -521,7 +565,6 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         const appended: SheetRowValue[] = [];
         const removed = new Set<string>();
         const placements = new Map<string, Placement>();
-        const samePlace = equalFor(OptionType(Sheet.Types.EntryPlacement));
         // The entries drafted away from the source: what a Save landed of one is not drawn while it is.
         const drafted = new Set<string>();
         // A Save's entries, by the revision they were drafted at: while the source's commit is read back, each entry its
@@ -583,8 +626,7 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         const placeOf = new Map([...standsIn].map(([at, id]) => [id, at] as const));
         for (const [id, entry] of session.entries) {
             const before = session.originals.get(id) ?? absent;
-            const same = codecs.draftEqual(before.draft === undefined ? none : some(before.draft), entry.draft === undefined ? none : some(entry.draft));
-            if (same && samePlace(before.place, entry.place)) {
+            if (unchanged(before, entry)) {
                 // The acknowledged source uses fresh positional child keys.
                 // Preserve the session's internal keys by position at this
                 // checked base, so the next edit still finds its hidden fields.
@@ -681,6 +723,6 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         // The version tracks mutations to the session's maps.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [session, version, drafts, codecs, awaiting]);
-    return { session, layer, savedFrom, record, recordVersions, original, drafts, layerDrafts, shown, project: wireOf, readByKeys: pinned?.readCurrentAll,
+    return { session, layer, savedFrom, record, recordVersions, original, drafts, layerDrafts, rowsDrawn, isDrafted, shown, project: wireOf, readByKeys: pinned?.readCurrentAll,
         moved: rekeyed, under, available: available && !replacing && !retained, version };
 }

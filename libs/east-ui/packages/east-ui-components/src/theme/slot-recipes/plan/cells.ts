@@ -19,6 +19,7 @@ import { fontAwesomeSize } from "../../icon-size.js";
 import { centredLine } from "../../one-line-box.js";
 import { CONFLICT_RING_INSET, CONFLICT_RING_INSIDE_FOCUS } from "../../conflict-ring.js";
 import { refusedEdit } from "../../refused-mark.js";
+import { PLAN_NO_SWATCH, PLAN_SWATCH_ROOM, planElementColor, planElementColorRings, planHeldSwatch } from "./color.js";
 import { STATE_EDGE, lifecycleStates } from "./states.js";
 import { planElementConflicts, planElementOverlap, planElementStatus } from "./status.js";
 import { planElementDrafted, planElementFocus, planElementSelected } from "./focus.js";
@@ -330,6 +331,9 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         "&[data-progress]": { background: "brand.emphasized", color: "bg.surface", boxShadow: "none" },
         // Done: its check in the positive (ruled 23 Nov 2026) — but in a mark, whose ink is none.
         "& [data-plan-done]": { color: "{colors.status.pos}" },
+        // Its colour while Colour by is on (east-workspace#2172): the bar's fills, over its own lines — a done one's strong
+        // rule stays — and its check in the ink. One its state fills has a swatch, the first of its parts, and as whole.
+        ...planElementColor("1px"),
         // Stretched down (#1735): its lane's room, 2px inside its rules.
         "&[data-stretch]": { top: "2px", height: "calc(100% - 4px)" },
         // Where its author stands its parts across (`data-justify`), at the tile's own weight: in place of the start.
@@ -361,7 +365,7 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
             padding: 0,
             color: "transparent",
             "& > * + *": { marginInlineStart: 0 },
-            "& > [data-slot=sourceTag]": { display: "none" },
+            "& > [data-slot=sourceTag], & > [data-item-swatch]": { display: "none" },
             "& [data-plan-done]": { color: "transparent" },
             _coarse: { ...LONE_MARK_HALO._coarse, overflow: "visible" },
         },
@@ -375,6 +379,7 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
             color: "transparent",
             padding: 0,
             "& > * + *": { marginInlineStart: 0 },
+            "& > [data-item-swatch]": { display: "none" },
             "& [data-plan-done]": { color: "transparent" },
             borderRadius: "1px",
             transition: "height 380ms cubic-bezier(0.16, 1, 0.3, 1)",
@@ -388,6 +393,8 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         // A conflict's ring, last: a confirmed tile keeps its inset brand ring inside the warn, a done one its strong
         // rule, an open one its own.
         ...planElementConflicts(CONFIRMED, OBSERVED),
+        // A confirmed one's line in its colour, inside each of those rings.
+        ...planElementColorRings,
         // Refused a drag or a Delete, while its reason stands under it (east-workspace#2079).
         ...refusedEdit,
     },
@@ -547,6 +554,9 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
             prop: { background: "{colors.brandTint}" },
             propRemoved: { background: "bg.surface", color: "{colors.status.warn}" },
         }),
+        // Its colour while Colour by is on (east-workspace#2172), as a bar's, its own line 1px.
+        ...planElementColor("1px"),
+        ...planHeldSwatch(PLAN_NO_SWATCH),
         // An event its drafts changed (#1196): the tint in a brand border, in its state's place.
         ...planElementDrafted,
         // Its status (#1541, U8): its tone's ring, and the open ring a tentative one draws as. A confirmed chip
@@ -577,6 +587,8 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         ...planElementFocus,
         // A conflict's ring, last: a confirmed chip keeps its inset brand ring inside the warn, an open one its own.
         ...planElementConflicts(CONFIRMED),
+        // A confirmed one's line in its colour, inside each of those rings.
+        ...planElementColorRings,
         // Refused a drag or a Delete, while its reason stands under it (east-workspace#2079).
         ...refusedEdit,
     },
@@ -587,6 +599,8 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         display: "inline-flex",
         flex: "none",
         "@container (width < 1.25em)": { display: "none" },
+        // After a swatch (`planHeldSwatch`), in what it leaves.
+        "[data-item-color=held] > &": { [`@container (width < calc(${PLAN_SWATCH_ROOM} + 1.25em))`]: { display: "none" } },
     },
     // A chip's label — whole, or ellipsized when it does not fit. Below a
     // letter and the ellipsis — in the chip's mono face each one `ch` wide,
@@ -600,6 +614,9 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         whiteSpace: "nowrap",
         "@container (width < 2ch)": { display: "none" },
         "[data-icon] > &": { "@container (width < calc(1.25em + 4px + 2ch))": { display: "none" } },
+        // After a swatch (`planHeldSwatch`), in what it leaves.
+        "[data-item-color=held] > &": { [`@container (width < calc(${PLAN_SWATCH_ROOM} + 2ch))`]: { display: "none" } },
+        "[data-item-color=held][data-icon] > &": { [`@container (width < calc(${PLAN_SWATCH_ROOM} + 1.25em + 4px + 2ch))`]: { display: "none" } },
     },
     // ── Table cells (K5) — mono numerals per bucket, CENTRED in their
     //    column as the ruler's ticks and the heat values are (#949); the

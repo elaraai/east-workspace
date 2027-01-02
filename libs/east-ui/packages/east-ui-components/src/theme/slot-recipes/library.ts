@@ -31,6 +31,7 @@
 import { defineSlotRecipe } from "@chakra-ui/react";
 import { fieldInRingedControl } from "../field-chrome.js";
 import { coarseHitArea } from "../../style/hit-area.js";
+import { ITEM_SHARE, itemGroundOf } from "../item-color.js";
 import { ON_TOOLBAR_LINE } from "../toolbar-row.js";
 
 /** The mono caps label voice — group heads, the grouping control. */
@@ -359,8 +360,9 @@ export const librarySlotRecipe = defineSlotRecipe({
             "[data-library-phone] &": { minHeight: "56px", gap: "12px", paddingY: "8px", paddingX: "12px", boxSizing: "border-box" },
             "&[data-clickable]": { cursor: "pointer" },
             "&[data-draggable]": { cursor: "grab" },
-            "&[data-filtered]": { opacity: "0.45" },
-            "&[data-dragging]": { opacity: "0.4" },
+            /* Each strength is the card's at rest too, which a colour's legend dims it from (`item-color.ts`). */
+            "&[data-filtered]": { opacity: "0.45", "--item-rest": "0.45" },
+            "&[data-dragging]": { opacity: "0.4", "--item-rest": "0.4" },
             _focusVisible: { outline: "none", boxShadow: "focus" },
             /* Secondary facts under the meta: the grip and tile top-align. */
             "&[data-tall]": { alignItems: "flex-start" },
@@ -492,6 +494,8 @@ export const librarySlotRecipe = defineSlotRecipe({
             fontSize: "10px",
             cursor: "pointer",
             _hover: { color: "fg", background: "bg.subtle" },
+            /* On a number's step it is in the step's ink, so what is under the pointer is a tint of that, never paper. */
+            "[data-item-color=step] &": { _hover: { background: `color-mix(in oklch, currentColor ${ITEM_SHARE.light}%, transparent)` } },
             _focusVisible: { outline: "none", boxShadow: "focus" },
             ...coarseHitArea({ position: true }),
         },
@@ -517,7 +521,7 @@ export const librarySlotRecipe = defineSlotRecipe({
             "&[data-tone=success]": { color: "fg.success" },
             "&[data-tone=warning]": { color: "fg.warning" },
             "&[data-tone=danger]": { color: "fg.danger" },
-            "&[data-tone=info]": { color: "brand.solid" },
+            "&[data-tone=info]": { color: "fg.info" },
             "&[data-tone=neutral]": { color: "fg.subtle" },
         },
         statusPill: {
@@ -531,10 +535,10 @@ export const librarySlotRecipe = defineSlotRecipe({
             paddingY: "1px",
             borderRadius: "{radii.xs}",
             whiteSpace: "nowrap",
-            "&[data-tone=success]": { background: "bg.success.subtle", color: "fg.success" },
-            "&[data-tone=warning]": { background: "bg.warning.subtle", color: "fg.warning" },
-            "&[data-tone=danger]": { background: "bg.danger.subtle", color: "fg.danger" },
-            "&[data-tone=info]": { background: "bg.brand.subtle", color: "brand.fg" },
+            "&[data-tone=success]": { background: "bg.success.subtle", color: "fg.success", ...itemGroundOf("bg.success.subtle") },
+            "&[data-tone=warning]": { background: "bg.warning.subtle", color: "fg.warning", ...itemGroundOf("bg.warning.subtle") },
+            "&[data-tone=danger]": { background: "bg.danger.subtle", color: "fg.danger", ...itemGroundOf("bg.danger.subtle") },
+            "&[data-tone=info]": { background: "bg.info.subtle", color: "fg.info", ...itemGroundOf("bg.info.subtle") },
             "&[data-tone=neutral]": { background: "bg.subtle", color: "fg.muted" },
         },
         meter: {

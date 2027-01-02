@@ -70,12 +70,13 @@ export function pointFrame(p: { x: number; y: number }): { x: number; y: number;
  *
  * @param item - The item
  * @param size - The canvas's size, in CSS px
+ * @param swatch - What its colour's swatch takes of its card's head (`CARD_SWATCH_PX`)
  * @returns The world box
  */
-export function itemFrame(item: DrawnItem, size: { readonly w: number; readonly h: number }): { x: number; y: number; w: number; h: number } {
+export function itemFrame(item: DrawnItem, size: { readonly w: number; readonly h: number }, swatch: number): { x: number; y: number; w: number; h: number } {
     const width = getSomeorUndefined(item.width);
     if (width === undefined || !(width > 0)) return pointFrame(item);
-    const needed = cardContentWidth(item) / width;
+    const needed = cardContentWidth(item, swatch) / width;
     const w = Math.min(8, size.w / (FLY_PAD * needed)), h = Math.min(6, size.h / (FLY_PAD * needed));
     return { x: item.x - w / 2, y: item.y - h / 2, w, h };
 }
@@ -90,6 +91,8 @@ export interface CameraProps {
     readonly H: number;
     /** The items drawn, a hidden layer's left out: the zoom's limit follows the smallest of them held to its own width. */
     readonly items: readonly DrawnItem[];
+    /** What a colour's swatch takes of a card's head (`CARD_SWATCH_PX`): `0` while the cards draw none. */
+    readonly swatch: number;
 }
 
 /**
@@ -99,7 +102,7 @@ export interface CameraProps {
  * @returns The canvas's size and its pixel ratio, the camera's live ref and its snapshot, the fit and Fit's camera, the
  *   zoom's px a world unit and its limit
  */
-export function useCamera({ canvasRef, W, H, items }: CameraProps) {
+export function useCamera({ canvasRef, W, H, items, swatch }: CameraProps) {
     const [size, setSize] = useState<{ w: number; h: number } | null>(null);
     useLayoutEffect(() => {
         const el = canvasRef.current;
@@ -147,10 +150,10 @@ export function useCamera({ canvasRef, W, H, items }: CameraProps) {
         let needed = 0;
         for (const item of items) {
             const width = getSomeorUndefined(item.width);
-            if (width !== undefined && width > 0) needed = Math.max(needed, cardContentWidth(item) / width);
+            if (width !== undefined && width > 0) needed = Math.max(needed, cardContentWidth(item, swatch) / width);
         }
         return Math.max(MAX_ZOOM, Math.min(MAX_PPU, needed) / fit);
-    }, [items, fit]);
+    }, [items, fit, swatch]);
     return { size, dpr, cameraRef, cameraSnapshot, setCameraSnapshot, fit, home, ppu, maxZoom };
 }
 

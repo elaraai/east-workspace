@@ -18,6 +18,10 @@
  *   drag of either end stretches it, a whole bin at a time. Where it would
  *   land is drawn, with the amounts it would have there.
  * - What is over a lane's most in a bin is flagged there, and never refused.
+ * - While Colour by is on (east-workspace#2172) a card is filled with its
+ *   booking's colour, a swatch before its code; an unsaved one, or the one
+ *   selected, has the swatch alone. Its total gives way before its code is
+ *   cut: each bin says its own amount.
  *
  * @packageDocumentation
  */
@@ -28,8 +32,9 @@ import {
 import { Box, chakra } from "@chakra-ui/react";
 import { StringType, equalFor } from "@elaraai/east";
 import { takeKey, useDragEventChip, useDragEventEdge, useDropCell, type CellCoord, type DragPayload } from "@elaraai/east-ui-components";
-import { VirtualRows, useRefusedDrag } from "@elaraai/east-ui-components/internal";
+import { VirtualRows, useRefusedDrag, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import type { CellFieldMove } from "../shared/cell-field.js";
+import { useItemDescription } from "../shared/color/describe.js";
 import { MoveGhost } from "../shared/schedule/move-ghost.js";
 import { SourceTag } from "../shared/source-tag.js";
 import { NowLine } from "../shared/time/now-line.js";
@@ -49,7 +54,7 @@ import { a, lower } from "./nouns.js";
 import { AcrossHead, DayColumn, PendingBar, useAcross, type DaySpan } from "./panel-across.js";
 import type { PanelPlaces } from "./panel-places.js";
 import { acrossRows, acrossSpan, freeStack, type AcrossCard, type AcrossRow } from "./panel-rows.js";
-import { binNoun, binText, bookingFocusId, mostText, opOf, quantityText, runMark, runTitle, startText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { binNoun, binText, bookingFocusId, bookingLook, colorTitle, mostText, opOf, quantityText, runMark, runTitle, startText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { binsOfRequest, panelDropTarget, panelGripCoord, panelLaneCoord, panelLaneDrop, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import { CardBar } from "./panels-over.js";
 import { ReadLine } from "./read-line.js";
@@ -244,6 +249,8 @@ const WindowCard = memo(function WindowCard({ scope, card, over }: { readonly sc
     const lane = kind.value.lanes.find(({ key }) => sameKey(key, booking.lane))?.label ?? booking.lane, held = quantityText(booking.quantity - left, "");
     const tip = `${says} · ${lane} from ${startText(kind, booking.at)}${some ? ` · ${quantityText(left, unit)} unallocated` : ""}${editable ? ` · drag to move it, or an end to change its ${lower(binNoun(kind.bin).other)}` : why === undefined ? "" : ` · ${why}`}`;
     const op = opOf(board, kind, id), stretching = drag.grip?.type === "stretch" && sameKey(drag.grip.kind, slot) && sameKey(drag.grip.booking, id);
+    const look = bookingLook(board, kind, id, draft || selected), worn = useSlotStyles("itemColor"), swatch = look?.swatch !== undefined && <Box as="span" css={worn.swatch} {...look.swatch} />;
+    const title = colorTitle(runTitle(op, tip), look), described = useItemDescription(look?.said, body, title);
     const select = () => board.inspect({ type: "booking", kind: slot, id });
     const flags: ReactNode[] = board.issues.flatMap(({ kind: of, issue }, i) => issue.flag.type === "some" && issue.booking.type === "some" && sameKey(of, slot) && sameKey(issue.booking.value, id)
         ? [<Box key={i} as="span" css={styles.cardMark} data-mark="flag" title={issue.title}>{issue.flag.value}</Box>] : []);
@@ -257,9 +264,9 @@ const WindowCard = memo(function WindowCard({ scope, card, over }: { readonly sc
         if (event.key === " ") drag.arm({ type: "body", kind: slot, booking: id }, first + Math.floor((to - from) / 2));
         body?.onKeyDown?.(event);
     };
-    return <Box {...body} ref={attach} css={styles.rowCard} role="button" tabIndex={0} title={runTitle(op, tip)} aria-label={tip} aria-pressed={selected} data-scope="allocation" data-allocation-card={id} data-allocation-kind={slot}
+    return <Box {...body} {...look?.props} aria-describedby={described.describedBy} ref={attach} css={look === undefined ? styles.rowCard : [styles.rowCard, worn.card]} role="button" tabIndex={0} title={title} aria-label={tip} aria-pressed={selected} data-scope="allocation" data-allocation-card={id} data-allocation-kind={slot}
         data-locked={why !== undefined ? "" : undefined} data-draft={draft ? "" : undefined} data-conflict={kind.conflicted(id) ? "" : undefined} data-bounds={kind.bounded(id) ? "" : undefined} data-selected={selected ? "" : undefined}
-        data-before={first > 0 ? "" : undefined} data-after={after ? "" : undefined} data-stretching={stretching ? "" : undefined} {...runMark(op)} data-draggable={body === undefined ? undefined : ""} style={cardStyle(card, holder.bins.length)}
+        data-before={first > 0 ? "" : undefined} data-after={after ? "" : undefined} data-stretching={stretching ? "" : undefined} {...runMark(op)} data-draggable={body === undefined ? undefined : ""} style={{ ...look?.props.style, ...cardStyle(card, holder.bins.length) }}
         onPointerDown={event => {
             const box = event.currentTarget.getBoundingClientRect(), under = Math.floor((event.clientX - box.left) / Math.max(1, box.width) * (to - from));
             drag.arm({ type: "body", kind: slot, booking: id }, first + Math.max(0, Math.min(to - from - 1, under)));
@@ -268,8 +275,9 @@ const WindowCard = memo(function WindowCard({ scope, card, over }: { readonly sc
         onClick={event => { event.stopPropagation(); select(); }} onKeyDown={onKeyDown}>
         {cut !== undefined && cutBin > 0 && cutBin < to - from ? [{ from: 0, bins: cutBin, quantity: booking.quantity - cut.quantity }, { from: cutBin, bins: to - from - cutBin, quantity: cut.quantity }].map(part =>
             <Box key={part.from} as="span" css={styles.rowCutPart} data-allocation-cut-part="" style={{ "--part-from": part.from, "--part-bins": part.bins } as CSSProperties}>
-                <Box as="span" css={styles.cardCode}>{code}</Box><Box as="span" css={styles.cardQty}>{quantityText(part.quantity, unit)}</Box>
+                {swatch}<Box as="span" css={styles.cardCode}>{code}</Box><Box as="span" css={styles.cardQty}>{quantityText(part.quantity, unit)}</Box>
             </Box>) : <Box as="span" css={styles.cardTop}>
+            {swatch}
             <Box as="span" css={styles.cardCode} data-allocation-code="">{code}</Box>
             {flags}
             {origin !== undefined && <Box as="span" css={styles.cardSource} data-allocation-source=""><SourceTag origin={origin} says={why} size="bare" /></Box>}
@@ -279,6 +287,7 @@ const WindowCard = memo(function WindowCard({ scope, card, over }: { readonly sc
         {cut !== undefined && cutBin > 0 && cutBin < to - from && <Box as="span" css={styles.rowCut} data-allocation-cut="" style={{ "--cut-bin": cutBin } as CSSProperties} />}
         {movable && first === 0 && <CardEnd scope={scope} id={id} lane={booking.lane} edge="start" ghost={ghost} says={says} />}
         {movable && !after && <CardEnd scope={scope} id={id} lane={booking.lane} edge="end" ghost={ghost} says={says} />}
+        {described.words}
     </Box>;
 });
 

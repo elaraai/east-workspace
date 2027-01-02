@@ -18,7 +18,9 @@
  * and so is what a drag or a pick says in a cell; the
  * verdicts, the figures and the commands are the board's (`panels-board.ts`,
  * `panels-drag.ts`). Nothing joins two tables but the rings of what shares the
- * selection's allocation.
+ * selection's allocation. While Colour by is on (east-workspace#2172) a
+ * booking's chip, in either table, is filled with its colour, a swatch before
+ * its code; an unsaved one has the swatch alone.
  *
  * @packageDocumentation
  */
@@ -32,6 +34,7 @@ import { useDragEventChip, useDropCell, usePersistedState, useTrackedEvaluation,
 import {
     LoadingFailedLine, PlaceholderShape, VirtualRows, keptRead, useRefusedDrag, useRowsTop, useSlotStyles, type PlaceholderKind,
 } from "@elaraai/east-ui-components/internal";
+import { ColorWords, useItemDescription } from "../shared/color/describe.js";
 import type { PeriodRead } from "../shared/loading.js";
 import { SourceTag } from "../shared/source-tag.js";
 import { GroupHeading, useGroupCollapse } from "../shared/schedule/group-heading.js";
@@ -52,7 +55,7 @@ import type { AllocationBookingOp } from "./optimise.js";
 import { askRequests, requestAsk, requestSections, requestsReply } from "./panel-table-choices.js";
 import { acrossLine, allocationDrafted, allocationLines, dayBands, landingText, panelBandLine, panelBands, panelRows, rowLines, rowTroubles, type AllocationLine } from "./panel-table-rows.js";
 import {
-    binNoun, bookingFocusId, dayText, lengthText, opOf, quantityText, resourceRun, runMark, runTitle, startText, timeText, troubleText, whenText, type HolderBoard, type KindBoard, type PanelsBoard,
+    binNoun, bookingFocusId, bookingLook, colorTitle, dayText, lengthText, opOf, quantityText, resourceRun, runMark, runTitle, startText, timeText, troubleText, whenText, type HolderBoard, type KindBoard, type PanelsBoard,
 } from "./panels-board.js";
 import { holdsFor, panelDropTarget, panelGripCoord, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import { useRunPlace } from "./run-landing.js";
@@ -381,17 +384,21 @@ function RequestChip({ board, kind, row, id, booking, draft, grips, meta, op }: 
     const chip = useDragEventChip(from, ghost, false, label);
     // Where nothing but its lock stops a drag, a drag of the chip says so at the row.
     const refused = useRefusedDrag(drag.enabled ? lock : undefined, rowOf);
-    const origin = commands.bookingOrigin(id), says = commands.bookingSays(id), committed = kind.held.bookings.has(id);
-    return <Box {...chip} css={styles.tableChip} data-scope="allocation" data-allocation-chip="request" data-draft={draft ? "" : undefined} data-draggable={chip !== undefined ? "" : undefined}
-        data-linked={board.linked(kind.slot, id)} {...runMark(op)} title={runTitle(op, `${code}${meta === undefined ? "" : ` · ${meta}`} · ${quantity}${says !== undefined ? ` · ${says}` : board.narrow ? "" : " · drag onto an empty row to move it"}`)}
+    const origin = commands.bookingOrigin(id), says = commands.bookingSays(id), committed = kind.held.bookings.has(id), look = bookingLook(board, kind, id, draft), worn = useSlotStyles("itemColor");
+    const title = colorTitle(runTitle(op, `${code}${meta === undefined ? "" : ` · ${meta}`} · ${quantity}${says !== undefined ? ` · ${says}` : board.narrow ? "" : " · drag onto an empty row to move it"}`), look);
+    const described = useItemDescription(look?.said, chip, title, true);
+    return <Box {...chip} {...look?.props} aria-describedby={described.describedBy} css={look === undefined ? styles.tableChip : [styles.tableChip, worn.card]} data-scope="allocation" data-allocation-chip="request" data-draft={draft ? "" : undefined} data-draggable={chip !== undefined ? "" : undefined}
+        data-linked={board.linked(kind.slot, id)} {...runMark(op)} title={title}
         onPointerDown={event => { drag.arm({ type: "body", kind: kind.slot, booking: id }); chip?.onPointerDown?.(event); refused?.onPointerDown(event); }}>
         {chip !== undefined ? <Box as="span" css={styles.tableChipIcon} data-icon-role="grip"><FontAwesomeIcon icon={faGripVertical} /></Box>
             : grips && <Box as="span" css={styles.tableChipIcon} data-icon-role="grip-room" aria-hidden="true" />}
+        {look?.swatch !== undefined && <Box as="span" css={worn.swatch} {...look.swatch} />}
         <Box as="span" css={styles.tableChipCode}>{code}</Box>
         {meta !== undefined && <Box as="span" css={styles.tableChipMeta}>{meta}</Box>}
         {editable && <RequestChooser board={board} kind={kind} row={row} trigger={chevron(styles, `Replace ${code} with another ${one(labels.request)}`)} />}
         {editable && <Remove styles={styles} label={committed ? `Remove ${code} from the plan · it moves to ${labels.request.other}` : `Return ${code} to ${labels.request.other}`} onRemove={() => commands.remove(id)} />}
         {origin !== undefined && <Box as="span" css={styles.tableSource} data-allocation-source=""><SourceTag origin={origin} says={says} size="item" /></Box>}
+        {described.words}
     </Box>;
 }
 
@@ -660,23 +667,27 @@ function BeforeRow({ row, ...part }: LedgerPart & { row: Extract<LedgerRow, { ki
 
 /** One move of an open resource: when, its booking, how much, and what is there after it. */
 function MoveRow({ row, ...part }: LedgerPart & { row: Extract<LedgerRow, { kind: "move" }> }) {
+    const worn = useSlotStyles("itemColor");
     const { board, holder } = part, { styles, selection } = board, { move, after, resource } = row, kind = board.kindOf(move.kind), booking = kind?.plan.bookings.get(move.booking);
     if (kind === undefined || booking === undefined) return null;
     const id = move.booking, { commands } = kind, row_ = holder.byKey.get(resource), max = row_?.max ?? 0, name = row_?.label ?? resource, lands = move.flow.type === "in", editable = takesEdit(board, kind, id);
     const selected = selection?.type === "booking" && sameKey(selection.kind, kind.slot) && sameKey(selection.id, id), lane = laneName(kind, booking.lane), when = whenText(booking.at, move.at);
     const origin = commands.bookingOrigin(id), says = commands.bookingSays(id), quantity = quantityText(move.quantity, holder.unit), text = momentText(board, move.at), op = opOf(board, kind, id);
+    const draft = allocationDrafted(kind.held, id, booking, resource), look = bookingLook(board, kind, id, draft);
     return <Box css={[styles.tableRow, styles.ledgerRow]} role="row" data-kind="move" data-allocation-move={ledgerKey(row)} data-locked={says !== undefined ? "" : undefined} data-selected={selected ? "" : undefined}
         onClick={event => { if (onRow(event)) board.inspect({ type: "booking", kind: kind.slot, id }); }}>
         <Box css={styles.ledgerTree} data-last={row.last ? "" : undefined} />
         <Box css={styles.tableLoad}>{lands ? <LandsButton board={board} kind={kind} id={id} code={move.label} editable={editable} resource={resource} name={name} text={text} title={landingText(holder, move.at, board.day, board.period)} />
             : <span>{text}</span>}</Box>
         <Box css={styles.tableCell}>
-            <Box css={styles.tableChip} data-allocation-chip="request" data-draft={allocationDrafted(kind.held, id, booking, resource) ? "" : undefined} data-linked={selected ? "direct" : board.linked(kind.slot, id)}
-                {...runMark(op)} title={runTitle(op, says ?? `${move.label} · ${quantity} · ${lands ? "from" : "to"} ${lane} ${when}`)}>
+            <Box {...look?.props} css={look === undefined ? styles.tableChip : [styles.tableChip, worn.card]} data-allocation-chip="request" data-draft={draft ? "" : undefined} data-linked={selected ? "direct" : board.linked(kind.slot, id)}
+                {...runMark(op)} title={colorTitle(runTitle(op, says ?? `${move.label} · ${quantity} · ${lands ? "from" : "to"} ${lane} ${when}`), look)}>
+                {look?.swatch !== undefined && <Box as="span" css={worn.swatch} {...look.swatch} />}
                 <Box as="span" css={styles.tableChipCode}>{move.label}</Box>
                 <Box as="span" css={styles.tableChipMeta}>{`${lane} · ${when}`}</Box>
                 {editable && <Remove styles={styles} label={`Unlink ${move.label} from ${name}`} onRemove={() => commands.unlink(id, resource)} />}
                 {origin !== undefined && <Box as="span" css={styles.tableSource} data-allocation-source=""><SourceTag origin={origin} says={says} size="item" /></Box>}
+                <ColorWords said={look?.said} />
             </Box>
         </Box>
         <Box css={styles.tableUnits}>{lands ? `+${quantityText(move.quantity, "")}` : ""}</Box>

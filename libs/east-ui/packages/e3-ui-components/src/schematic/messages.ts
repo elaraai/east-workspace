@@ -142,6 +142,13 @@ export interface SchematicMessages extends PagedLoadingMessages, HiddenWords, Lo
      * writes it.
      */
     densityNotice: (p: SchematicCount & { name: string; about: boolean; unfiltered: boolean }) => string;
+    /**
+     * What the colours' legend is headed while every item it would colour draws as its density (east-workspace#2172):
+     * `label` is the colouring's — `Density, of the fullest area — zoom in for Owner`.
+     */
+    densityLegend: (p: { label: string }) => string;
+    /** How full an area the density shades in a step is, 1 the lightest, as a share of the fullest (`densityStep`). */
+    densityShare: (p: { step: 1 | 2 | 3 | 4 | 5 }) => string;
     /** What the rail counts a templates list's source in — `rack templates`: `name` is its kind's, as running text writes it. */
     templatesNoun: (p: { name: string }) => string;
     /** A failed read's Retry, which reads it again. */
@@ -513,6 +520,8 @@ export function schematicMessagesOf(v: SchematicVocabulary): SchematicMessages {
         nextItem: () => "Next item",
         densityNotice: ({ n, count, name, about, unfiltered }) =>
             `Density: ${about ? "about " : ""}${count} ${plural(n, name, `${name}s`)}${unfiltered ? ", the filters not applied" : ""} — zoom in to draw ${plural(n, "it", "them")}`,
+        densityLegend: ({ label }) => `Density, of the fullest area — zoom in for ${label}`,
+        densityShare: ({ step }) => ({ 1: "≤ 6%", 2: "6–13%", 3: "13–25%", 4: "25–50%", 5: "> 50%" })[step],
         templatesNoun: ({ name }) => `${name} ${word(v.templates.other)}`,
         retry: () => "Retry",
         kindNoun: ({ name, plural }) => (plural ? `${name}s` : name),

@@ -25,7 +25,10 @@
  * of its weeks' coverage, the hours alone. With an optimiser bound, the Elara eye
  * (#1409): one run over the week in view, its result landed on the week's
  * duties as one step of the history, and what it left on them marked until
- * Apply. BuilderFrame stays an internal React detail.
+ * Apply. Where the app lists ways to colour its duties, the toolbar has
+ * Colour by straight after the filters (east-workspace#2172), and the footer
+ * the colours' legend over its rail — none on a phone, whose menu lists them
+ * (`../shared/color/`). BuilderFrame stays an internal React detail.
  *
  * Its toolbar takes the app's own items (`toolbarItems`, east-workspace#1844)
  * among its own — a start item leading the row, which has no title, an end
@@ -40,11 +43,12 @@ import { Box, Button, useSlotRecipe } from "@chakra-ui/react";
 import { ArrayType, SortedMap, StringType, equalFor, fromEastTypeValue, isVariant, none, some, variant, type EastType, type option } from "@elaraai/east";
 import { RosterComponent, RosterContextType, RosterIssueType, SCHEDULE_REFERENCE } from "@elaraai/e3-ui/internal";
 import {
-    BannerView, BuilderFrame, SessionBanners, fieldBreachIssue, historyShortcut, implementUIComponent, optimiseMessages, takeKey, typedInto, useContainerBelow, useDataStable,
+    BannerView, BuilderFrame, NARROW_FRAME, SessionBanners, fieldBreachIssue, historyShortcut, implementUIComponent, optimiseMessages, takeKey, typedInto, useContainerBelow, useDataStable,
     useFormatters, useLanding, useLandingStyles, usePersistedState, useTrackedEvaluation, type BuilderFramePanes, type EditIssue, type Formatters, type HistoryAction,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, keptRead } from "@elaraai/east-ui-components/internal";
 import { rowBreaches } from "../shared/bounds.js";
+import { useColorBy } from "../shared/color/use-color-by.js";
 import { PLAIN_FUNC_BINDING } from "../shared/func/use-func-call.js";
 import { useOptimise } from "../shared/func/use-optimise.js";
 import { optimiseLandedCounts, type OptimiseFollow } from "../shared/func/optimise-diff.js";
@@ -67,6 +71,7 @@ import { refusalText, scheduleRefusals } from "../shared/schedule/refusals.js";
 import { useSourceWindow } from "../shared/schedule/source-window.js";
 import { useAppToolbar } from "../shared/toolbar-items.js";
 import { publishChanges, rosterCommands } from "./actions.js";
+import { rosterColor } from "./color.js";
 import { RosterDataReader, initialRosterData, type RosterData } from "./data.js";
 import { useRosterDrag } from "./drag.js";
 import { PERIODS, TARGETS, useRosterEditing, useRosterStanding, type RosterEditing } from "./editing.js";
@@ -260,6 +265,8 @@ function RosterFrame(props: FrameProps) {
     // The frame's panes, as the Roster's own controls open them: a selection's Details, the issues chip's Issues, a Find fix's People.
     const panes = useRef<BuilderFramePanes>(null);
     const narrow = useContainerBelow(main, NARROW_WIDTH);
+    // The frame's own phone, which has no strip of colours over its footer: its toolbar's menu lists them.
+    const phone = useContainerBelow(root, NARROW_FRAME + 1);
     const { onNarrow } = props;
     useLayoutEffect(() => { onNarrow(narrow); }, [narrow, onNarrow]);
     // The week a selection was made in (#1406, P12, P24): a span that still holds it — Week opened from the month's
@@ -449,7 +456,7 @@ function RosterFrame(props: FrameProps) {
             weeks.push({ at: before, held: periodsAt(before) }, { at: after, held: periodsAt(after) });
         }
         return (row, id) => {
-            const roles = source.duty.read(domain.encodeRow(row), id);
+            const { roles } = source.duty.read(domain.encodeRow(row), id);
             for (const { at, held } of weeks) {
                 const placed = domain.placement(roles, row, id, at, context);
                 if (placed.type === "elsewhere") continue;
@@ -563,9 +570,13 @@ function RosterFrame(props: FrameProps) {
     const conflicted = useCallback((id: string) => schedule?.conflicted(dutyKind, id) === true,
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the sessions are mutable: the history's version says they moved
         [schedule, scheduleVersion, dutyKind]);
+    // Colour by (east-workspace#2172): each duty wears what it answers to the colouring that is on.
+    const colorBy = useColorBy({ kinds: [source.duty.kind], initialColor: source.initialColor, readOnly: source.colorReadOnly, chrome: source.slice.type === "some" ? source.slice.value : undefined, storageKey: key });
+    const { colored, look: colorLook } = colorBy;
+    const color = useMemo(() => rosterColor({ colored, look: colorLook }, dutyKind), [colored, colorLook, dutyKind]);
     const viewProps = { value, week, held, start, day: window.day, view: window.view, setView: window.setView, span, weeks: weekStates, openWeek: window.openWeek, opensDay: window.opensDay, opensWeek: window.opensWeek,
         styles, format, narrow, coverage, spanCoverage, hours, pay: weekPay.pay, domain, issues, proposals, selection, select, inspect, commands, drag, onError: setError, read, optimised,
-        lit: landing.lit, conflicted, bounded };
+        lit: landing.lit, conflicted, bounded, color };
     // Search Records (#1398): a person found by their key is selected — in the People layout their row brought into view
     // once the narrowing draws it, and a pick's person given the keyboard there, once the box has let it go: their name
     // takes the focus as ↑ / ↓ give it. One the rail's narrowing hides is shown by clearing just the choices of the
@@ -628,7 +639,7 @@ function RosterFrame(props: FrameProps) {
             const row = theirs?.type === "some" && isVariant(theirs.value) && theirs.value.type === "value" ? theirs.value.value : undefined;
             if (row === undefined) return undefined;
             const bytes = domain.encodeRow(row);
-            duty = { bytes, roles: source.duty.read(bytes, key), row };
+            duty = { bytes, row, ...source.duty.read(bytes, key) };
         }
         for (const at of [duty.roles.start.getTime() - DAY / 2, duty.roles.start.getTime() + DAY / 2]) {
             const from = weekStart(new Date(at), sunday);
@@ -743,7 +754,7 @@ function RosterFrame(props: FrameProps) {
         optimise: optimiseParts.toolbarItem, optimiseEntry: optimiseParts.entry, locked, issuesFlash: landing.lit && optimised !== undefined,
         selectedWeek: pickedStart === undefined ? undefined : new Date(pickedStart),
         status: source.periods.type === "some" ? periodsText(viewed.map(p => p.held)) : undefined, unread: !current, publishing, publishUnit: unit, picker: data.picker,
-        onDisplay: next => props.setDisplay({ ...props.display, ...next }), search });
+        onDisplay: next => props.setDisplay({ ...props.display, ...next }), colorBy: colorBy.item, search });
     // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
     // end item stands before the eye and the history — the Roster's own Publish, which follows the history, still last.
     // The Roster's own items themselves while the app gives none.
@@ -805,8 +816,11 @@ function RosterFrame(props: FrameProps) {
             {props.rangeError !== undefined && <BannerView status="error" title="Week unavailable" description={props.rangeError} />}
             {/* A gesture's error; a read's is said once, in the grid and on the footer's line (#1398, CL11). */}
             {error !== undefined && <Box css={styles.error} role="alert">{error}</Box>}
-        </>} footer={<RosterFooter styles={styles} vocabulary={value.vocabulary} duties={dutyPart} noun={{ singular: `${dutyName} event`, plural: `${dutyName} events` }} line={line}
-            optimise={{ line: optimiseParts.line, legend: optimiseParts.legend }} />}>
+        </>} footer={<>
+            {colorBy.legend({ phone })}
+            <RosterFooter styles={styles} vocabulary={value.vocabulary} duties={dutyPart} noun={{ singular: `${dutyName} event`, plural: `${dutyName} events` }} line={line}
+            optimise={{ line: optimiseParts.line, legend: optimiseParts.legend }} />
+        </>}>
             {/* A failed week's main is not retained: its Retry is in it. The board is the keyboard's surface and its anchor,
                 never a tab stop, as the Calendar's is: a click on a part of it that holds nothing focusable puts the keyboard
                 here, where `[` and `]` step the week, and what Delete takes away leaves it here. */}

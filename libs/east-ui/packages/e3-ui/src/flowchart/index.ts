@@ -267,6 +267,10 @@ const MEMBERS = {
  *   `Flowchart.figure`, `.histogram`, `.list` and `.tags`, in one array drawn
  *   in its order on the cards and labels and shown in full in the inspector,
  *   each where its `show` says.
+ * - **Its colours** (east-workspace#2172): the states' `color` lists the ways
+ *   its Colour by control may colour them, each a `Color.*` of their row type,
+ *   and `initialColor` names the one it opens with. Lines, diamonds and lanes
+ *   take none.
  * - **Its narrowing** (R4) is one `Slice.bindRecords`, `slice={{ slice:
  *   Slice.bindRecords(key, { … }) }}`, its rail on the toolbar: its sources
  *   named `states` and `transitions` — each `Data.bindPaged(record, { indexes

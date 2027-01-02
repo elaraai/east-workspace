@@ -27,6 +27,7 @@ import type { RowOrigin } from "../../shared/lock.js";
 import type { SchematicDropMark } from "../drop.js";
 import type { SchematicNarrowedLook } from "../narrowing.js";
 import { cardTranslateCss } from "./camera";
+import type { ColorBy } from "../../shared/color/use-color-by.js";
 import { SchematicCard, type SchematicCardProps } from "./card";
 import type { DrawnItem } from "./drawn";
 import { SCHEMATIC_CARD_MAX_PX, SCHEMATIC_TAG_MAX_PX, type LodTier, type SchematicTagLine } from "./model";
@@ -59,6 +60,8 @@ export interface SchematicCardLayerProps {
     readonly context: ReadonlySet<string>;
     /** How context draws, and what the matches take. */
     readonly look: SchematicNarrowedLook;
+    /** An item's look by Colour by, by its kind's slot and its answers (east-workspace#2172); `undefined` with nothing on. */
+    readonly colorLook?: ColorBy["look"] | undefined;
     /** The narrowing's matches, by id. */
     readonly matches: ReadonlySet<string>;
     /** The items holding a conflict not yet chosen, by key. */
@@ -97,7 +100,7 @@ export interface SchematicCardLayerProps {
  * @returns The layer
  */
 export function SchematicCardLayer({
-    cardLayerRef, styles, visibleItems, tiers, lod, context, look, matches, conflicted, bounded = NONE_BOUNDED, renderSelected, lockedKeys, lockedRows, tagged, loadedRows, layerAlpha, connectDraft,
+    cardLayerRef, styles, visibleItems, tiers, lod, context, look, colorLook, matches, conflicted, bounded = NONE_BOUNDED, renderSelected, lockedKeys, lockedRows, tagged, loadedRows, layerAlpha, connectDraft,
     dropMark, centers, cardSizesRef, applyCamera,
 }: SchematicCardLayerProps) {
     // Each card's size as the page lays it out (#1403): a ResizeObserver hears each card as it is laid out and as its box
@@ -143,6 +146,10 @@ export function SchematicCardLayer({
                 // stands in values, so a frame the camera moves renders none whose standing holds (#1393).
                 const isContextCard = context.has(item.key);
                 const tagLine = tagged?.get(item.key);
+                const dropTarget = dropMark?.kind === "entity" && stringEqual(dropMark.id, item.key);
+                // Its colour by Colour by: none drained as context, which draws as ever, and its swatch alone while a drop's
+                // mark fills it.
+                const drained = isContextCard && look.desaturate;
                 return (
                     <SchematicCard
                         key={item.key}
@@ -163,7 +170,8 @@ export function SchematicCardLayer({
                         desaturate={isContextCard && look.desaturate}
                         emphasis={look.emphasis !== undefined && matches.has(item.key) ? look.emphasis : undefined}
                         forbidden={connectDraft?.forbidden === item.key}
-                        dropTarget={dropMark?.kind === "entity" && stringEqual(dropMark.id, item.key)}
+                        dropTarget={dropTarget}
+                        color={drained ? undefined : colorLook?.(item.ref.kind, item.colors, { filled: dropTarget })}
                     />
                 );
             })}

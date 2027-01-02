@@ -145,6 +145,15 @@
  * conflict does — the rows read in a component of their own (`bounds.ts`) —
  * and Issues lists a stored row's as a warning; a changed row's holds Save.
  *
+ * Where its app lists ways to colour its items, its toolbar has Colour by
+ * (east-workspace#2172), straight after the filters, and its footer the
+ * colours' legend over its rail — none on a phone, whose menu lists them
+ * (`../shared/color/`). Each item takes the colour it answers on the canvas,
+ * in the Index and in the Backlog, its alarm — warm or hot — kept as its
+ * marker's edge; a template none. A kind drawn as its density is as with none
+ * on, and once every kind the colouring is of is, the legend says what the
+ * density is, and to zoom in.
+ *
  * The layers hide, lock and dim the entities on them as their author defaults
  * say (`canvas/layers.ts`), and the viewer's choices in the Layers tab over
  * them, kept under the Schematic's `id`. The host hears the whole selection through
@@ -161,11 +170,13 @@ import { ArrayType, StringType, compareFor, equalFor, equivalentFor, none, print
 import { RecordSliceWhereType, recordSliceChosen, recordSliceScoped } from "@elaraai/east-ui/internal";
 import { Schematic, schematicAreaIndexes, schematicKeys } from "@elaraai/e3-ui/internal";
 import {
-    BannerView, BuilderFrame, SessionBanners, editingMessages, focusKeySearch, getSomeorUndefined, historyShortcut, historyToolbarItem,
+    BannerView, BuilderFrame, NARROW_FRAME, SessionBanners, editingMessages, focusKeySearch, getSomeorUndefined, historyShortcut, historyToolbarItem,
     implementUIComponent, takeKey, typedInto, useContainerBelow, useDataStable, useFormatters, usePersistedState, useSlicesReactivity,
     type BuilderFramePanes, type EditIssue, type EditingWords, type HistoryAction, type Origin,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, loadingLineText, schematicColorTokens, type LoadingLineText, type LoadingLineValue, keptRead } from "@elaraai/east-ui-components/internal";
+import { useColorBy, type ColorBy } from "../shared/color/use-color-by.js";
+import type { ColorLegendInstead } from "../shared/color/said.js";
 import { DraftedStanding } from "../shared/schedule/drafted-rows.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
 import { FollowSources, type FollowedSources } from "../shared/schedule/follow-sources.js";
@@ -186,7 +197,7 @@ import { backlogEntries } from "./backlog.js";
 import { SchematicBacklogPages, type BacklogAreaKind, type BacklogPageCount } from "./backlog-pages.js";
 import { NO_BREACHES, SchematicBoundsReader } from "./bounds.js";
 import {
-    SchematicCanvas, type SchematicCanvasEditing, type SchematicCanvasFailure, type SchematicCanvasFit, type SchematicCanvasHandle, type SchematicCanvasNarrowing,
+    SchematicCanvas, type SchematicCanvasColors, type SchematicCanvasEditing, type SchematicCanvasFailure, type SchematicCanvasFit, type SchematicCanvasHandle, type SchematicCanvasNarrowing,
 } from "./canvas/view.js";
 import { entityId, keyWordsOf, refOfId, type DrawnItem, type DrawnLink, type DrawnNet, type DrawnZone, type ItemRoles, type SchematicRef } from "./canvas/drawn.js";
 import { layerState } from "./canvas/layers.js";
@@ -230,6 +241,7 @@ const narrowedEqual = equalFor(Schematic.Types.Narrowed);
 const vocabularyEqual = equalFor(Schematic.Types.Payload.fields.vocabulary);
 const stringEqual = equalFor(StringType);
 const compareString = compareFor(StringType);
+const sameSlots = equalFor(ArrayType(StringType));
 const printWhere = printFor(RecordSliceWhereType);
 
 export type { SchematicValue } from "./data.js";
@@ -772,11 +784,30 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         const text = coordinate(held as number, words);
         return unit === undefined ? text : `${text} ${unit}`;
     }, [history, sessions, value.items, value.links, heldRow, unit, words]);
+    // ── Colour by (east-workspace#2172): what the app lists of the items, on the toolbar, over the footer, on each item ──
+    const color = useColorBy({ kinds: value.items, initialColor: value.initialColor, readOnly: value.colorReadOnly, chrome, storageKey: keys.frame });
+    // A kind drawn as its density has no item drawn one by one: each of its, in the Index and the Backlog too, is as with
+    // none on, and with every kind the colouring is of drawn so, the legend says what the density is, and to zoom in.
+    const denseSlots = useDataStable([...data.density.keys()].sort(compareString), sameSlots);
+    const dense = useMemo(() => new Set(denseSlots), [denseSlots]);
+    const { look: lookOf, colored, highlight, on: coloring } = color;
+    const colorLook = useMemo((): ColorBy["look"] => (dense.size === 0 ? lookOf : (kind, colors, options) => (dense.has(kind) ? undefined : lookOf(kind, colors, options))),
+        [dense, lookOf]);
+    const canvasColors = useMemo((): SchematicCanvasColors | undefined => (value.items.every((kind) => kind.colorings.length === 0) ? undefined
+        : { look: colorLook, colored, swatched: colored && coloring?.by.type === "category", highlight }),
+    [value.items, colorLook, colored, coloring, highlight]);
+    const shaded = coloring !== undefined && [...coloring.at.keys()].every((kind) => dense.has(kind)) ? coloring.label : undefined;
+    const densityLegend = useMemo((): ColorLegendInstead | undefined => (shaded === undefined ? undefined : {
+        title: words.m.densityLegend({ label: shaded }),
+        entries: ([1, 2, 3, 4, 5] as const).map((step) => ({ key: String(step), words: words.m.densityShare({ step }), token: `heat.${step}` })),
+    }), [shaded, words]);
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const phone = useContainerBelow(rootRef, NARROW_FRAME + 1);
     const historyItem = editing.edits
         ? historyToolbarItem({ session: history, words: editingWords, editing: false, onIssue, onConflict: onIssue, where, conflictValue, onAction })
         : undefined;
     const items = useSchematicToolbarItems({
-        styles, words, chrome, nouns, tools, held, links: narrow ? NO_LINK_CHOICES : linkChoices, onTools: pickTools, find,
+        styles, words, chrome, nouns, colorBy: color.item, tools, held, links: narrow ? NO_LINK_CHOICES : linkChoices, onTools: pickTools, find,
         onZoom: zoomBy, zoom: zoomRange, onFit: fit, selected, onStep: step, history: historyItem,
     });
     // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
@@ -1116,6 +1147,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         value, zones: shownZones, items: shownItems, backlog, backlogNarrowing, backlogPages: backlogPaged, indexArea, layers: layerValues, layerCounts, layerView,
         onLayerView: setLayerView,
         inView, selected: selection, onReveal: reveal, keys, words, followed, picked, onPick, enter: drop.enter, narrow, off: offKinds, locked: lockedOf,
+        colorLook: colored ? colorLook : undefined,
     });
 
     // ── The drawing's counts and saves: the inspector's Details, with nothing selected (#1391) ──
@@ -1330,7 +1362,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     });
 
     return (
-        <FieldAskProvider value={fieldAsks}><Box css={styles.root} data-schematic="" data-schematic-layout={narrow ? "narrow" : "wide"}>
+        <FieldAskProvider value={fieldAsks}><Box ref={rootRef} css={styles.root} data-schematic="" data-schematic-layout={narrow ? "narrow" : "wide"}>
             {value.inspector && <SchematicInspectedReader value={value} inspected={inspectedRef} areas={areas} windows={inspectedWindows} onRows={setInspectedRows} />}
             {areas.size > 0 && editing.edits && (
                 <SchematicDraftsReader value={value} areas={areas} drafts={canvasDrafts} original={editing.schedule.held} onRead={setDraftsNarrowing} />
@@ -1354,12 +1386,15 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
                     banners={banners}
                     start={library}
                     end={end}
-                    footer={<SchematicFooter words={words} density={data.density} names={kindName} viewport={viewport} extent={value.extent}
-                        refusal={refusal} notices={notices} found={found} line={line} />}
+                    footer={<>
+                        {color.legend({ phone, zoomIn: densityLegend })}
+                        <SchematicFooter words={words} density={data.density} names={kindName} viewport={viewport} extent={value.extent}
+                            refusal={refusal} notices={notices} found={found} line={line} />
+                    </>}
                     liveFooter
                     onKeyDown={onKeyDown}
                 >
-                    <SchematicCanvas ref={canvasRef} value={value} data={drawing} layers={layers} narrowing={canvasNarrowing} conflicted={conflicted} bounded={bounded} lockedRows={lockedRows} loadedRows={loadedRows} tool={held.tool} linkKind={held.link}
+                    <SchematicCanvas ref={canvasRef} value={value} data={drawing} colors={canvasColors} layers={layers} narrowing={canvasNarrowing} conflicted={conflicted} bounded={bounded} lockedRows={lockedRows} loadedRows={loadedRows} tool={held.tool} linkKind={held.link}
                         words={words} editing={canvasEditing} onRefused={setRefusal} onAction={refusal === undefined ? undefined : dropRefusal}
                         onSelection={onSelection} onOpen={value.inspector ? openDetails : undefined}
                         onZoneInView={listsIndex ? setInView : undefined} drop={drop.canvas} connectValues={connectValues}

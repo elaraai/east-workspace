@@ -9,7 +9,8 @@
  * canvas, its kinds, its narrowing and how a narrowed-out row draws, its
  * library's tabs, whether it has an inspector, the app's own words for a
  * transition's kinds (#1516), whether it is read only, whether its Autosave
- * begins on, whether its toolbar holds Search Records (#1885), the app's own
+ * begins on, whether its toolbar holds Search Records (#1885), which of its
+ * states' colourings it starts with (east-workspace#2172), the app's own
  * items in that toolbar (east-workspace#1844), and its name — and every refusal
  * of its props, made when the surface is built. A kind's noun is its own
  * `name`, wherever the Flowchart says it.
@@ -47,6 +48,7 @@ import {
 } from "@elaraai/east";
 import { EastUI, RowSourceType } from "@elaraai/east-ui";
 import { RecordSlicesChromeType, isRecordSlices, type RecordSlicesChromeOptions } from "@elaraai/east-ui/internal";
+import { initialColorOf } from "../color/resolve.js";
 import { optionOf, typeText } from "../schedule/window.js";
 import { recordSources, sliceSourceNames, templatesSource } from "../utils/record-sources.js";
 import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
@@ -94,6 +96,8 @@ export const FlowchartVocabularyType = StructType({ planned: StringType, observe
  * @property readOnly - No gesture, drop or inspector edit; selection stays
  * @property autosave - Whether its Autosave begins on
  * @property searchRecords - Whether its toolbar holds Search Records, Find state (#1885)
+ * @property initialColor - The colouring of its states' `colorings` it starts with, by its name (east-workspace#2172); `none`, none of them
+ * @property colorReadOnly - Whether its colours are the app's alone: a person picks what to colour by, and changes none of them (east-workspace#2172)
  * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the Flowchart's own alone
  * @property name - Keeps the Flowchart's state apart, when a surface holds two
  */
@@ -112,6 +116,8 @@ export const FlowchartPayloadType = StructType({
     readOnly: BooleanType,
     autosave: BooleanType,
     searchRecords: BooleanType,
+    initialColor: OptionType(StringType),
+    colorReadOnly: BooleanType,
     toolbarItems: ToolbarItemsType,
     name: OptionType(StringType),
 });
@@ -220,6 +226,16 @@ export interface FlowchartProps extends FlowchartCanvasOptions {
      */
     searchRecords?: SubtypeExprOrValue<BooleanType> | boolean;
     /**
+     * The colouring its Colour by control starts with, by its name in the states' `color` (east-workspace#2172). Left out,
+     * its states are drawn with none until a person picks one; a person's own pick, once made, stands over it.
+     */
+    initialColor?: string;
+    /**
+     * Whether its colours are the app's alone; off by default. On, a person still picks what to colour by, and changes no
+     * colour and no end: the menu lists the colourings and opens nothing under them, and what they changed before is not used.
+     */
+    colorReadOnly?: SubtypeExprOrValue<BooleanType>;
+    /**
      * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
      * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
      * leads the row, before Find state and the Flowchart's own items; an end item stands after them and the rail, before
@@ -291,8 +307,8 @@ const REMOVED: Readonly<Record<string, string>> = {
 
 /** Every prop `<Flowchart>` takes. */
 const PROPS: ReadonlySet<string> = new Set([
-    "states", "transitions", "lanes", "decisions", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "toolbarItems", "name",
-    "orientation", "freshness", "minimap", "legend", "onSelectState", "onSelectLink", "onSelectTrigger", "onTracePath", "canConnect", "narrow",
+    "states", "transitions", "lanes", "decisions", "slice", "narrowed", "library", "inspector", "vocabulary", "readOnly", "autosave", "searchRecords", "initialColor", "colorReadOnly",
+    "toolbarItems", "name", "orientation", "freshness", "minimap", "legend", "onSelectState", "onSelectLink", "onSelectTrigger", "onTracePath", "canConnect", "narrow",
 ]);
 
 /** The canvas's props, which the payload's `canvas` carries. */
@@ -427,11 +443,12 @@ function sliceSourceRows(narrowing: RecordSlicesChromeOptions, source: string): 
  *   nothing names, a `lanes` or `decisions` source, or the brush; a cards list naming no source of the slice, or its
  *   kind's own; details naming no source of the slice, a kind's own, or one over rows of another type than theirs
  *   (#1522); a `narrowed` of another form; an `inspector` that is no Boolean, and `inspector={false}` beside a
- *   details' read shown in the inspector alone; each of `vocabulary`'s refusals ({@link flowchartVocabulary}); a
- *   `name` that is no string; each of the library's refusals (`library.ts`); each kind's refusals of its binding and
- *   its details (`kinds.ts`, `details.ts`); and a role naming another kind's row holding another type than that kind's
- *   key (#1549) — a state's lane, a transition's ends and its decision, a decision's queue — naming the role, the field,
- *   both kinds and both types
+ *   details' read shown in the inspector alone; each of `vocabulary`'s refusals ({@link flowchartVocabulary}); an
+ *   `initialColor` naming none of its states' colourings (east-workspace#2172); a `name` that is no string; each of the
+ *   library's refusals (`library.ts`); each kind's refusals of its binding, its details and its colourings (`kinds.ts`,
+ *   `details.ts`, `color/resolve.ts`); and a role naming another kind's row holding another type than that kind's key
+ *   (#1549) — a state's lane, a transition's ends and its decision, a decision's queue — naming the role, the field, both
+ *   kinds and both types
  * @internal
  */
 export function createFlowchartPayload(props: object): ExprType<FlowchartPayloadType> {
@@ -553,6 +570,7 @@ export function createFlowchartPayload(props: object): ExprType<FlowchartPayload
         builder: "Flowchart", names,
         what: "its states and its transitions, each by the source named after it, and the cards lists, tabs and details that name a source",
     });
+    const initialColor = initialColorOf("Flowchart", [{ slot: "states", color: states.color }], given.initialColor as FlowchartProps["initialColor"]);
     const library = buildFlowchartLibrary(given.library, {
         kinds: kinds.map(({ sort, kind }): FlowchartLibraryKind => ({ sort, rowType: kind.rowType, templates: kind.hasTemplates })),
         sources: sources.names,
@@ -590,6 +608,7 @@ export function createFlowchartPayload(props: object): ExprType<FlowchartPayload
             readOnly: given.readOnly ?? false,
             autosave: given.autosave ?? false,
             searchRecords: given.searchRecords ?? true,
+            initialColor, colorReadOnly: given.colorReadOnly ?? false,
             toolbarItems: appItems,
             name: name === undefined ? none : some(name),
         } as never, FlowchartPayloadType);

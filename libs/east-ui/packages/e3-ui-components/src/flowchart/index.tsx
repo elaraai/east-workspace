@@ -47,6 +47,10 @@
  *   east-workspace#1844) stand among them — a start item leading the row,
  *   which has no title, an end item before the history — drawn and folded by
  *   the builders' shared part (`../shared/toolbar-items.tsx`);
+ * - **Colour by** (`../shared/color/`, east-workspace#2172), where the app
+ *   lists ways to colour the states: its control straight after the rail, its
+ *   legend over the footer — in its menu on a phone — and each state's look,
+ *   which its card wears (`state-card.tsx`);
  * - **the library** (`library.tsx`), the start pane: the Steps, Transitions
  *   and Lanes tabs and the author's own, their cards dropped onto the canvas
  *   (`use-drop.ts`);
@@ -77,13 +81,14 @@ import { EditingBatchReadinessType } from "@elaraai/east-ui/internal";
 import { Flowchart, flowchartKeys } from "@elaraai/e3-ui/internal";
 import {
     BannerView, BuilderFrame, SessionBanners, fieldBreachText, fieldBreaches, fieldFormMessages, focusKeySearch, getSomeorUndefined, historyShortcut,
-    historyToolbarItem, implementUIComponent, takeKey, typedInto, useContainerBelow, useDataStable, useFormatters,
+    NARROW_FRAME, historyToolbarItem, implementUIComponent, takeKey, typedInto, useContainerBelow, useDataStable, useFormatters,
     type EditIssue, type FieldBreach, type HistoryAction, type Origin,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, loadingLineText, type LoadingLineValue } from "@elaraai/east-ui-components/internal";
 import { lockLeftText, lockText, rowOrigin, sourceLock, useRecordLocks, type LockedRecord } from "../shared/lock.js";
 import { refuseRow } from "../shared/refuse-row.js";
 import { isBounded } from "../shared/bounds.js";
+import { useColorBy } from "../shared/color/use-color-by.js";
 import { pagedLoadingLine } from "../shared/loading.js";
 import { DraftedStanding } from "../shared/schedule/drafted-rows.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
@@ -98,7 +103,7 @@ import { NARROW_WIDTH } from "../shared/schedule/window.js";
 import { keyRefusedText, kindPlural } from "../shared/schedule/words.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
 import {
-    FlowchartCanvasView, type FlowchartCanvasEdit, type FlowchartCanvasFailure, type FlowchartCanvasHandle, type FlowchartLockedRow, type FlowchartReveal,
+    FlowchartCanvasView, type FlowchartCanvasEdit, type FlowchartCanvasFailure, type FlowchartCanvasHandle, type FlowchartReveal,
 } from "./canvas.js";
 import { FlowchartDetailsReader, NO_DETAILS, askDetailsAgain, detailsKindsOf, flowchartDetailsModel, useDrawnKeys, type FlowchartDetailsData } from "./details.js";
 import { draftedRows, landedDrafts, landedRead, type FlowchartDimmed } from "./drafted.js";
@@ -121,6 +126,7 @@ import { useViewerOrientation } from "./orientation.js";
 import { FLOWCHART_SORTS, FlowchartDataReader, INITIAL_FLOWCHART_DATA, SOURCE_SORTS, type FlowchartData, type FlowchartSort } from "./read.js";
 import { selectionEqual, selectionHeld, selectedStates, type FlowchartSelection } from "./selection.js";
 import { followedSources, sourceNouns } from "./sources.js";
+import type { FlowchartLockedRow } from "./state-card.js";
 import { useFlowchartToolbarItems } from "./toolbar.js";
 import { useFlowchartDrop } from "./use-drop.js";
 
@@ -722,8 +728,13 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
     const [zoomRange, setZoomRange] = useState<ZoomRange>(OPENS_ZOOMED);
     const zoomBy = useCallback((factor: number) => canvasRef.current?.zoomBy(factor), []);
     const fit = useCallback(() => canvasRef.current?.fit(), []);
+    // Colour by: the states' colourings, what is on kept where the frame keeps its panes. A phone's frame has no strip for
+    // its legend, which its menu says: the frame's own width, as the frame takes its phone's form by it.
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const phone = useContainerBelow(rootRef, NARROW_FRAME + 1);
+    const color = useColorBy({ kinds: [{ key: "states", colorings: value.states.colorings }], initialColor: value.initialColor, readOnly: value.colorReadOnly, chrome, storageKey: keys.frame });
     const items = useFlowchartToolbarItems({
-        styles, find, orientation, onOrientation: setOrientation, freshness, words, history: historyItem, chrome, nouns: railNouns,
+        styles, find, orientation, onOrientation: setOrientation, freshness, words, history: historyItem, colorBy: color.item, chrome, nouns: railNouns,
         zoom: zoomRange, onZoom: zoomBy, onFit: fit,
     });
     // The app's own items in their places (east-workspace#1844): a start item leads the row, which has no title, and an
@@ -895,7 +906,7 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
         (line?.kind === "failed" ? { message: loadingLineText(line.text), retry: line.onRetry } : undefined), [line]);
 
     return (
-        <FieldAskProvider value={fieldAsks}><Box css={styles.root} data-flowchart-root="" data-flowchart-layout={narrow ? "narrow" : "wide"}>
+        <FieldAskProvider value={fieldAsks}><Box ref={rootRef} css={styles.root} data-flowchart-root="" data-flowchart-layout={narrow ? "narrow" : "wide"}>
             <FlowchartDetailsReader kinds={detailsKinds} drawn={drawn} attempt={attempt} onDetails={setDetails} />
             {/* The frame's one reveal clock: the footer's line shows a read in flight after 150 ms, held 300 ms once shown. */}
             <LoadingReveal waiting={line?.kind === "loading"}>
@@ -909,14 +920,17 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
                     banners={banners}
                     start={start}
                     end={end}
-                    footer={<FlowchartFooter counts={model.counts} pending={edits ? history.pending : undefined} saved={saves.newest?.when}
-                        message={notice} words={words} notices={notices} line={line} />}
+                    footer={<>
+                        {color.legend({ phone })}
+                        <FlowchartFooter counts={model.counts} pending={edits ? history.pending : undefined} saved={saves.newest?.when}
+                            message={notice} words={words} notices={notices} line={line} />
+                    </>}
                     onKeyDown={onKeyDown}
                 >
                     <FlowchartCanvasView ref={canvasRef} canvas={value.canvas} model={model} details={detailsModel} orientation={orientation} reveal={reveal} conflicted={conflicted}
                         bounded={breaches.states} locked={locked}
                         edit={canvasEdits} drop={drop.canvas} selection={selection} onSelect={setSelected} words={words} storageKey={storageKey}
-                        onElement={onCanvasElement} failure={failure} onZoomRange={setZoomRange} />
+                        onElement={onCanvasElement} failure={failure} onZoomRange={setZoomRange} look={color.look} />
                 </BuilderFrame>
             </LoadingReveal>
         </Box></FieldAskProvider>

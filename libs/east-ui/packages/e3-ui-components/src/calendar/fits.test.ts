@@ -4,7 +4,8 @@
  *
  * Which of an event block's parts fit its box, of an event a load wrote
  * (east-workspace#2079): its title keeps its room, its time goes before its
- * source's tag, and the tag before the title.
+ * source's tag, and the tag before the title. And of one whose colour is a
+ * swatch (east-workspace#2172): what stands beside the swatch has its room less.
  */
 
 import { describe, expect, test } from "vitest";
@@ -54,6 +55,23 @@ describe("an event block's fits, of an event a load wrote", () => {
             for (const title of [10, 80, 240]) {
                 expect(fitsIn(width, height, false, "x", true, UNMEASURED).tag, `${width} × ${height}`).toBe(fitsIn(width, height, false, "x", true, { ...LINES, title }).tag);
             }
+        }
+    });
+});
+
+describe("an event block's fits, its colour a swatch of 9px and the 5px after it", () => {
+    test("one row: each part fits where it would with 14px less", () => {
+        for (const [name, [height, chip, along]] of Object.entries(ROWS)) for (const tagged of [false, true]) for (let width = 0; width < 300; width++) {
+            expect(fitsIn(width + 14, height, chip, along, tagged, LINES, true), `${name}, ${width}px`).toEqual(fitsIn(width, height, chip, along, tagged, LINES));
+        }
+    });
+
+    test("a tall event: its first line's parts — its icon, its time and its tag — fit where they would with 14px less, and its title and its resource keep their width", () => {
+        for (const height of [41, 60, 90]) for (const tagged of [false, true]) for (let width = 0; width < 300; width++) {
+            const swatched = fitsIn(width, height, false, "y", tagged, LINES, true), plain = fitsIn(width, height, false, "y", tagged, LINES), less = fitsIn(width - 14, height, false, "y", tagged, LINES);
+            expect([swatched.title, swatched.resource, swatched.wrap, swatched.compact], `${width} × ${height}`).toEqual([plain.title, plain.resource, plain.wrap, plain.compact]);
+            expect([swatched.icon, swatched.tag], `${width} × ${height}`).toEqual([less.icon, plain.title && less.tag]);
+            if (swatched.tag === plain.tag) expect(swatched.time, `${width} × ${height}`).toBe(LINES.time <= width - 14 - 28 - (swatched.tag ? 33 : 0));
         }
     });
 });

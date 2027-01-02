@@ -246,12 +246,13 @@ export interface SheetIndexedOptions<K extends EastType, R extends StructType> e
  * @typeParam P - The group's row type
  * @typeParam F - The lines field
  * @typeParam K - The groups' key type: a record's own, else `String` — the keys `newKey` takes and gives
+ * @typeParam C - The names of the groups' colourings
  * @property group - The group declaration (`Sheet.group`)
  * @property suggest - The row-proposal declaration, over the LINE type
  * @property onUpdate - The whole collection of groups with the edit applied (inline arm only)
  * @property subRows - Read-only sub rows under each LINE, declared over the line type (#844)
  */
-export interface SheetGroupedOptions<P extends StructType, F extends SheetLinesField<P>, K extends EastType = StringType>
+export interface SheetGroupedOptions<P extends StructType, F extends SheetLinesField<P>, K extends EastType = StringType, C extends string = never>
     extends Omit<SheetOptions<P, K>, "group" | "suggest" | "onPatch" | "newRow" | "ready" | "subRows" | "narrow"> {
     /** On a phone: any line column it pins at the left, and how many it shows at once. */
     narrow?: SheetNarrowInput<SheetFieldKey<SheetLineOf<P, F>>>;
@@ -262,7 +263,7 @@ export interface SheetGroupedOptions<P extends StructType, F extends SheetLinesF
     /** Explicit defaults for a new group. */
     newGroup?: SubtypeExprOrValue<FunctionType<[typeof SheetNewGroupType], SheetPatchOf<P>>>;
     /** The group declaration. */
-    group: SheetGroupValue<P, F>;
+    group: SheetGroupValue<P, F, C>;
     /** The row-proposal declaration, over the line type. */
     suggest?: SheetSuggestInput<SheetLineOf<P, F>>;
     /** Observe a gesture with drafts over this group's child array. */
@@ -280,13 +281,14 @@ export interface SheetGroupedOptions<P extends StructType, F extends SheetLinesF
  *
  * @typeParam P - The group's row type
  * @typeParam F - The lines field
+ * @typeParam C - The names of the groups' colourings
  * @property id - The `String` field that identifies an entry — a field of both the group type and the line type (a keyed paged source needs none: its key is the id)
  * @property owned - Entries the upstream system owns — an accessor over the entry
  * @property onUpdate - The whole collection of entries with the batch applied (inline arm only)
  * @property onPatch - Observe one gesture's draft and domain patches over the entries
  * @property onApply - Submit one checked, idempotent batch of entries
  */
-export interface SheetEntriesOptions<P extends StructType, F extends SheetLinesField<P>> extends Omit<SheetGroupedOptions<P, F>, "id" | "owned" | "locked" | "onUpdate" | "onPatch" | "onApply"> {
+export interface SheetEntriesOptions<P extends StructType, F extends SheetLinesField<P>, C extends string = never> extends Omit<SheetGroupedOptions<P, F, StringType, C>, "id" | "owned" | "locked" | "onUpdate" | "onPatch" | "onApply"> {
     /** The `String` field that identifies an entry — a field of both the group type and the line type. */
     id?: SheetStringField<P> & SheetStringField<SheetLineOf<P, F>>;
     /** Entries the upstream system owns — an accessor over the entry. */

@@ -20,13 +20,15 @@ import { ChakraProvider } from "@chakra-ui/react";
 import { DateTimeType, NullType, SortedMap, StringType, compareFor, none, some, toEastTypeValue, variant } from "@elaraai/east";
 import { system, useFormatters } from "@elaraai/east-ui-components";
 import { vi } from "vitest";
+import type { ItemColors } from "../shared/color/look.js";
+import { useColorBy } from "../shared/color/use-color-by.js";
 import { periodRange, type Period } from "../shared/schedule/window.js";
 import { bookingCode } from "./inspector-model.js";
 import { binLength } from "./lane-time.js";
 import { allocationMessages } from "./messages.js";
 import { allocationContext, allocationDomain, compareString, kindValue, type AllocationPayload, type Booking, type Day, type Fit, type Issue, type TimeStep } from "./model.js";
 import { DEFAULT_NOUNS, type Noun, type Nouns } from "./nouns.js";
-import type { HolderBoard, KindBoard, PanelsBoard, SlotShown } from "./panels-board.js";
+import { NO_COLORS, colorKinds, type HolderBoard, type KindBoard, type PanelsBoard, type SlotShown } from "./panels-board.js";
 import type { PanelGrip } from "./panels-drag.js";
 import { focusesOf, type PanelSelection } from "./panels-model.js";
 import { movesByResource, movesOf, stockViews } from "./stock.js";
@@ -65,10 +67,10 @@ const rack = (key: string, label: string, max: number, group: string) => ({
 const HOURS: TimeStep = variant("hours", 1);
 const kindPart = (slot: string, name: string, lanes: string, flow: "in" | "out", every: unknown, parts: object, labels: Partial<Nouns>) => ({
     booking: {
-        kind: { key: slot, name, icon: "box", editing: { keyType: none }, entries: none, fields: [] }, lanes, allocations: "racks", kinded: false, unit: some("t"),
+        kind: { key: slot, name, icon: "box", editing: { keyType: none }, entries: none, fields: [], colorings: [] }, lanes, allocations: "racks", kinded: false, unit: some("t"),
         values: toEastTypeValue(NullType), rowType: toEastTypeValue(NullType), flow: variant(flow, null), span: true, landing: flow === "in",
     },
-    every, narrowed: { lanes: none, requests: none }, check: none, columns: [], labels: { ...DEFAULT_NOUNS, ...labels }, ...parts,
+    every, narrowed: { lanes: none, requests: none }, requestColorings: [], requestColors: map<ItemColors>([]), check: none, columns: [], labels: { ...DEFAULT_NOUNS, ...labels }, ...parts,
 });
 
 /** What a test makes its board of, in place of the board's own. */
@@ -115,7 +117,7 @@ export function payloadOf(options: BoardOptions = {}): AllocationPayload {
         }]]),
         panels: [...(kinds.includes("ins") ? [panel("docks", "Docks", "vertical", variant("minutes", 30))] : []), panel("racks", "Racks", "horizontal", variant("hours", 4)),
             ...(kinds.includes("outs") ? [panel("gates", "Gates", "vertical", HOURS)] : [])],
-        periods: none, optimise: [], reference: none, rules: { under: true }, toolbarItems: [], inspector: true, slice: none, id: none, table: { bands: [] },
+        periods: none, optimise: [], reference: none, rules: { under: true }, initialColor: none, colorReadOnly: false, toolbarItems: [], inspector: true, slice: none, id: none, table: { bands: [] },
         library: options.library ?? [...(kinds.includes("ins") ? [variant("requests", "loads")] : []), ...(kinds.includes("outs") ? [variant("requests", "pulls")] : []), variant("resources", null)],
         labels: { ...DEFAULT_NOUNS, resource: noun("Rack") }, stock: { name: "Stock", before: "On hand", in: "Lands", out: "Drawn", left: "Left" },
         settings: {
@@ -134,9 +136,12 @@ export interface TestBoard { board: PanelsBoard; readonly commands: TestCommands
 
 const NOTHING_FITS: ReadonlyMap<string, Fit> = new Map();
 
+/** Colour by over a board made by hand, whose payload says what it lists. */
+export const useTestColor = (payload: AllocationPayload): PanelsBoard["color"] => useColorBy({ kinds: colorKinds(payload), initialColor: payload.initialColor, readOnly: payload.colorReadOnly, chrome: undefined, storageKey: "test" });
+
 /** The board a render makes: its view, its selection and its pick live, all else the options'. */
 function useTestBoard(payload: AllocationPayload, options: BoardOptions, made: TestBoard): PanelsBoard {
-    const format = useFormatters();
+    const format = useFormatters(), color = useTestColor(payload);
     const [view, setView] = useState<PanelsBoardView>({ layout: options.layout ?? "timeline", date: DAY.getTime(), period: options.period ?? "day", panels: { timeline: [], table: [], last: "" } });
     const [selection, select] = useState<PanelSelection>(), [pick, setPick] = useState<PanelsBoard["pick"]>(), [runPlaces] = useState(() => new RunPlaces());
     const planDay = new Date(view.date), plan = options.plan ?? PLAN, editable = options.editable ?? true;
@@ -150,7 +155,7 @@ function useTestBoard(payload: AllocationPayload, options: BoardOptions, made: T
         const drafted = day(plan[slot]), held = day(HELD[slot]);
         return {
             slot, value, domain: allocationDomain(part.booking.rowType), context: allocationContext(value), keyType: StringType, lanes: part.booking.lanes, holder: part.booking.allocations, flow: part.booking.flow.type,
-            bin: binLength(part.every), plan: drafted, held, today: { plan: today(drafted), held: today(held) }, stored: new Map(), drafted: undefined,
+            bin: binLength(part.every), plan: drafted, held, today: { plan: today(drafted), held: today(held) }, stored: new Map(), drafted: undefined, colorsOf: () => NO_COLORS,
             commands: { canEdit: () => editable, bookingLocked: () => undefined, ...made.commands[slot] }, fit: { ask: () => {}, reply: () => ({ state: "pending" }), error: undefined, retry: () => {} },
             lanesShown: slotShown(part.booking.lanes, value.labels.lane).shown, requestsShown: slotShown(part.source, value.labels.request).shown, conflicted: () => false, bounded: () => false,
         } as unknown as KindBoard;
@@ -171,7 +176,7 @@ function useTestBoard(payload: AllocationPayload, options: BoardOptions, made: T
         window: { view, layouts: payload.settings.views.map(v => v.type), periods: payload.settings.viewPeriods.map(p => p.type), setView, change, day: planDay, range, step: (by: number) => change(was => ({ ...was, date: stepDay(new Date(was.date), was.period, by).getTime() })) },
         kindOf: (slot: string) => kinds.find(kind => kind.slot === slot), holderOf: (slot: string) => holders.find(held => held.slot === slot),
         slots: new Map([...kinds.flatMap(kind => [slotShown(kind.lanes, kind.value.labels.lane), slotShown(kind.value.source, kind.value.labels.request)]), racks].map(slot => [slot.slot, slot] as const)),
-        focus: focusesOf(selection, bookings), editable, current: true, retained: false, issues: (options.issues ?? []).map(issue => ({ kind: "ins", issue })), summaries: { of: () => undefined, failed: [], hold: () => {} }, refusals: [], refuse: () => {}, pick, setPick, toDay: () => {}, reveal: () => {}, focusBooking: () => {},
+        focus: focusesOf(selection, bookings), editable, current: true, retained: false, issues: (options.issues ?? []).map(issue => ({ kind: "ins", issue })), summaries: { of: () => undefined, failed: [], hold: () => {} }, bars: undefined, color, refusals: [], refuse: () => {}, pick, setPick, toDay: () => {}, reveal: () => {}, focusBooking: () => {},
         drag: {
             surface: "test", enabled: editable, grip: options.grip, subject: options.grip ?? pick, arm: made.arm, askAt: () => {}, basis: "", fits, ranks: [...fits.keys()], pending: options.pending ?? false,
             verdict: options.verdict ?? (() => ({ allowed: true, caption: "to there", warn: false, refusal: undefined, pending: false, run: () => true })),

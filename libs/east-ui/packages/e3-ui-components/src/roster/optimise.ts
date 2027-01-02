@@ -297,7 +297,7 @@ function refusal(args: RosterLanding, diff: OptimiseDiff): string | undefined {
     const unit = days ? "day" : "week";
     // A duty's times outside the period: it meets no part of it, as a window's read takes one.
     const outside = (row: unknown, id: string): boolean => {
-        const roles = value.duty.read(domain.encodeRow(row), id);
+        const { roles } = value.duty.read(domain.encodeRow(row), id);
         return !meetsWindow(roles.start, roles.end, request.from, request.to);
     };
     // A duty the request held fixed, by its key at the duties' own key type (east-workspace#1709): its text read back.

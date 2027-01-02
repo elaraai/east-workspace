@@ -234,7 +234,7 @@ function onePair(): PlanOverlaps {
         kind: "job", key, title: `${key} title`,
         start: some(asTimeInstant(new Date(Date.UTC(2026, 9, 20, from)))), end: some(asTimeInstant(new Date(Date.UTC(2026, 9, 20, to)))),
         resource: some({ kind: "presses", key: "b2" }), status: none, minutes: 60n, length: 0, due: none,
-        state: variant("confirmed", null), quantity: none, lane: none, locked: none, child: none,
+        state: variant("confirmed", null), quantity: none, lane: none, locked: none, child: none, colors: [],
     });
     return scheduleOverlaps([[job("J-1018", 6, 12), job("J-1019", 10, 13)]]);
 }
@@ -283,7 +283,7 @@ function Items({ parts, overlaps }: { parts: ChromeParts; overlaps?: PlanOverlap
         // How the frame shows the source being read (#1398): the toolbar never reads it.
         cold: undefined, busy: false, pitch: 42,
         diagnostics: { skipped: 0 },
-        history: undefined, sessions: [], events: undefined, cells: undefined, linksOver: [], over: NOTHING_OVER, tools: undefined, where: (issue) => issue.entry, footer: [], id: undefined, narrow: false,
+        history: undefined, sessions: [], events: undefined, cells: undefined, linksOver: [], over: NOTHING_OVER, barLegend: undefined, tools: undefined, where: (issue) => issue.entry, footer: [], id: undefined, narrow: false,
         // Whether a command writes now: the toolbar's items write nothing of their own.
         writable: true,
         // The inspector's reads: the toolbar takes none.

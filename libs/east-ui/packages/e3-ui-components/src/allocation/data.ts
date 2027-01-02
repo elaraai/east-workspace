@@ -35,7 +35,7 @@ import { useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { keptReference, referenceDecoder, type ReferenceRows } from "../shared/schedule/reference.js";
 import { useReadAhead } from "../shared/schedule/use-read-ahead.js";
 import type { Range } from "../shared/schedule/window.js";
-import { DAY, allocationDomain, byWeek, compareDate, compareString, type AllocationPayload, type Day, type KindPart, type StoredBooking } from "./model.js";
+import { DAY, allocationDomain, byWeek, compareDate, compareString, sameColors, type AllocationPayload, type Day, type KindPart, type StoredBooking } from "./model.js";
 
 const sameBytes = equalFor(BlobType);
 const samePicker = equalFor(DictType(DateTimeType, SchedulePeriodStatusType));
@@ -136,16 +136,16 @@ export function initialAllocationData(reads: AllocationReads): AllocationData {
     return { reads, bookings: NO_BOOKINGS, periods: NO_PERIODS, picker: NO_STATUSES, reference: undefined, loading: true, filtering: false, ready: false, landed: false, error: undefined };
 }
 
-/** Bookings read again, each kept as it was where its bytes are: the same object, its row not decoded again. */
-function keptBookings(read: ReadonlyMap<string, { roles: StoredBooking["roles"]; row: Uint8Array }>, held: ReadonlyMap<string, StoredBooking> | undefined,
+/** Bookings read again, each kept as it was where its bytes and its colours are: the same object, its row not decoded again. */
+function keptBookings(read: ReadonlyMap<string, Pick<StoredBooking, "roles" | "colors"> & { readonly row: Uint8Array }>, held: ReadonlyMap<string, StoredBooking> | undefined,
     decode: (bytes: Uint8Array) => unknown): ReadonlyMap<string, StoredBooking> {
     const out = new SortedMap<string, StoredBooking>([], compareString);
     let same = held !== undefined && held.size === read.size;
     for (const [key, entry] of read) {
-        const was = held?.get(key);
-        if (was !== undefined && sameBytes(was.bytes, entry.row)) { out.set(key, was); continue; }
+        const was = held?.get(key), sameRow = was !== undefined && sameBytes(was.bytes, entry.row);
+        if (sameRow && sameColors(was.colors, entry.colors)) { out.set(key, was); continue; }
         same = false;
-        out.set(key, { roles: entry.roles, bytes: entry.row, row: decode(entry.row) });
+        out.set(key, { roles: entry.roles, colors: entry.colors, bytes: entry.row, row: sameRow ? was.row : decode(entry.row) });
     }
     return same && held !== undefined ? held : out;
 }

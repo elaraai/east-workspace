@@ -42,6 +42,8 @@ import {
 import { EastUI, StatusTokenType, TimeStepType, type UIElement } from "@elaraai/east-ui";
 import { RecordSlicesChromeType, RowSourceType, type RecordSlicesChromeOptions } from "@elaraai/east-ui/internal";
 import { FuncBindingType } from "../bind/func.js";
+import { initialColorOf } from "../color/resolve.js";
+import { ColoringType, ItemColorsType } from "../color/types.js";
 import { scheduleCheck } from "../schedule/index.js";
 import type { ScheduleEventKind } from "../schedule/events.js";
 import { scheduleOptimiseRecords, type ScheduleOptimiseRecords } from "../schedule/optimise.js";
@@ -54,8 +56,8 @@ import { recordSources } from "../utils/record-sources.js";
 import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
 import { firstView, viewsProp, type ViewsProp } from "../utils/views.js";
 import {
-    allocationBookedOf, allocationDurationsOf, allocationHoldsCheck, allocationRequests, allocationRequestsOf, allocationInitial, allocationLanesOf, allocationResourcesOf,
-    allocationStocksOf, isAllocationRequests, type AllocationRequests,
+    allocationBookedOf, allocationDurationsOf, allocationHoldsCheck, allocationRequestColorsOf, allocationRequests, allocationRequestsOf, allocationInitial,
+    allocationLanesOf, allocationResourcesOf, allocationStocksOf, isAllocationRequests, type AllocationRequests,
 } from "./adapters.js";
 import {
     allocationAnswer, allocationCandidates, allocationCheck, allocationFit, allocationLoads, allocationLookahead, allocationSlots,
@@ -226,6 +228,8 @@ const NarrowedType = OptionType(RowSourceType(ArrayType(StringType)));
  * @property source - The `requests` slot it books from, and the slice's source of them: `requests` for a declaration with no slots
  * @property requests - Every request it may book, from `Allocation.requests`' accessors
  * @property durations - How long a booking of each request takes its lane, by the request's key; empty, one bin
+ * @property requestColorings - The ways its requests may be coloured, in the app's order (east-workspace#2172); the bookings' own are `booking.kind.colorings`
+ * @property requestColors - Each request's answer to each of `requestColorings`, in their order, by its key; empty for requests that list none
  * @property booked - The requests a booking of the record has already, whenever it is: one with none in what the board reads is not offered again
  * @property initial - A new booking's own fields, by its request's key, as bytes at the booking kind's `values`: what its `create` takes; `none`, their types' defaults
  * @property narrowed - Each narrowed source's keys, paged through its part of `slice`: the lanes and the requests that show
@@ -241,6 +245,8 @@ export const AllocationKindPartType = StructType({
     source: StringType,
     requests: ArrayType(T.AllocationRequestType),
     durations: DictType(StringType, TimeStepType),
+    requestColorings: ArrayType(ColoringType),
+    requestColors: DictType(StringType, ItemColorsType),
     booked: SetType(StringType),
     initial: FunctionType([StringType], OptionType(BlobType)),
     narrowed: StructType({ lanes: NarrowedType, requests: NarrowedType }),
@@ -280,6 +286,8 @@ export type AllocationHolderType = typeof AllocationHolderType;
  * @property optimise - The app's optimiser, a run for each decision it takes, each by its `e3.function`'s name: what the Elara eye and its menu call over the day in view, each result one edit of the session; none, no eye (#1409)
  * @property reference - The reference record the app's check reads (#1551): its rows in a window, through the slice's `reference` source, as bytes beside their type; `none` without one
  * @property rules - The built-in rules
+ * @property initialColor - The colouring it starts with, of its booking kinds' `colorings` or its requests', by its name (east-workspace#2172); `none`, none of them
+ * @property colorReadOnly - Whether its colours are the app's alone: a person picks what to colour by, and changes none of them (east-workspace#2172)
  * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the board's own alone
  * @property library - The library's tabs, in order
  * @property inspector - Whether the inspector pane shows: the booking kind's own `inspector`, or its form over `fields`, draws in it
@@ -298,6 +306,8 @@ export const AllocationPayloadType = StructType({
     optimise: ArrayType(AllocationOptimiseRunType),
     reference: OptionType(ScheduleReferenceType),
     rules: T.AllocationRulesType,
+    initialColor: OptionType(StringType),
+    colorReadOnly: BooleanType,
     toolbarItems: ToolbarItemsType,
     library: ArrayType(AllocationLibraryTabType),
     inspector: BooleanType,
@@ -441,6 +451,16 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
      * of the run picked. An answer that changes what its run does not decide is refused whole.
      */
     optimise?: OptimiseHandle | Readonly<Record<string, AllocationOptimiseDecision>>;
+    /**
+     * The colouring its Colour by control starts with, by its name in a booking kind's `color` or the requests'. Left out, its bookings and requests are
+     * drawn with none until a person picks one; a person's own pick, once made, stands over it.
+     */
+    initialColor?: string;
+    /**
+     * Whether its colours are the app's alone; off by default. On, a person still picks what to colour by, and changes no
+     * colour and no end: the menu lists the colourings and opens nothing under them, and what they changed before is not used.
+     */
+    colorReadOnly?: SubtypeExprOrValue<BooleanType>;
     /**
      * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
      * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
@@ -991,7 +1011,7 @@ export function createAllocationPayload<E extends AllocationKinds>(props: Alloca
  *   `fit` that is not `Func.bind` of a function from `FitRequest()` to `FitResult()` over the bookings' key type — or, where the resources keep
  *   stock, from `StockFitRequest()` to `StockFitResult` — naming what it
  *   asks and answers (east-workspace#1624, #1709); an `optimise` that is not `Func.bind` of a function from `OptimiseRequest` to `OptimiseResult(D)` over the bookings'
- *   record, naming what it asks and answers (#1409, east-workspace#1622), or runs by name of which one holds no function, or changes nothing or what is no booking kind's; `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); a `views` that lists nothing, names no layout, or leaves out `view.layout`; a `check` of another type; a library tab or a column key listed twice; a label that is empty; the Table's
+ *   record, naming what it asks and answers (#1409, east-workspace#1622), or runs by name of which one holds no function, or changes nothing or what is no booking kind's; `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); two colourings of one name that cannot be one, or an `initialColor` naming none of them (east-workspace#2172); a `views` that lists nothing, names no layout, or leaves out `view.layout`; a `check` of another type; a library tab or a column key listed twice; a label that is empty; the Table's
  *   bands not starting at 0 and rising within the day; a bookings', lanes' or resources' slot named `reference`, and a `check` that
  *   does not go with the slice's reference record (#1551) — a `reference` source and no check, a check over a reference the
  *   slice holds none of, one over the bookings alone beside one, or one over another reference row type; and as `Schedule`'s checks, the booking kind's build
@@ -1136,6 +1156,10 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
     // The fits and the optimiser, each held to the records the board edits: every kind's bookings', and the periods' (#1622,
     // #1624) — a function that reads one lists it in `drafts`.
     const edits = allocationEdits(places.map((place) => place.kind), periods);
+    // The colouring it starts with is one its booking kinds or its requests list, the requests' last.
+    const initialColor = initialColorOf("Allocation", [
+        ...places.map(({ slot, kind }) => ({ slot, color: kind.color })), ...sources.map((slot) => ({ slot, color: requests.slots[slot]!.color })),
+    ], board.initialColor);
     // A check reads the slice's reference record beside the bookings where it has one (#1551): CheckContext(R, P).
     const reference = referenceRowType(board.slice, "Allocation");
     const stockHolder = holders.find((name) => resources[name]!.accessors.stock !== undefined);
@@ -1175,6 +1199,7 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
                 ArrayType(T.AllocationIssueType), `Allocation: \`${check.name}\` is an East function from Allocation.Types.${asked} to Array<Allocation.Types.Issue>`),
             // A new booking's own fields, the ones no role maps: each request's `values`, at the booking kind's (B13).
             initial: allocationInitial(booked, kind.allocationValues),
+            requestColors: allocationRequestColorsOf(booked),
             columns: columnsOver(columnsOf(slot).value as readonly AllocationColumn<EastType>[] | undefined, rowType),
             labels: allocationKindLabels(board.labels, slot, labels),
         };
@@ -1198,13 +1223,15 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
             return source === undefined ? none : some(source as never);
         };
         return East.value({
-            kinds: parts.map(({ place, stocked, source, booked, fit, every, check, initial, columns, labels }) => ({
+            kinds: parts.map(({ place, stocked, source, booked, fit, every, check, initial, requestColors, columns, labels }) => ({
                 // The bookings, narrowed through their own source of the slice when the slice has one.
                 booking: place.kind.buildAllocation(place.slot, bound.parts[place.slot], stocked),
                 lanes: allocationLanesOf(resources[place.lanes]!),
                 every, source,
                 requests: allocationRequestsOf(booked),
                 durations: allocationDurationsOf(booked),
+                requestColorings: requestColors.colorings,
+                requestColors: requestColors.colors,
                 booked: allocationBookedOf(booked),
                 initial,
                 narrowed: { lanes: shown(place.lanes), requests: shown(source) },
@@ -1222,6 +1249,7 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
             optimise,
             reference: reference === undefined ? none : some(scheduleReference(bound.parts[SCHEDULE_REFERENCE]!, reference, "Allocation")),
             rules: { under: board.rules?.under ?? true },
+            initialColor, colorReadOnly: board.colorReadOnly ?? false,
             toolbarItems: appItems,
             library,
             inspector: board.inspector ?? false,

@@ -38,6 +38,13 @@
  *   its description to a screen reader. A row the last gesture was refused
  *   on — its fields would have moved it under a key another row holds — is
  *   marked so (`data-refused`), and flashes: it holds what it held.
+ *   While Colour by is on (east-workspace#2172) a row shows its colour as a
+ *   Sheet's does (`../sheet/colors.ts`): in the cell of the colouring's own
+ *   column, a value as its swatch before the words or a number's step as the
+ *   cell's fill — or, where that column isn't drawn or draws colours of its
+ *   own, as a swatch before the words of the row's first cell that holds data.
+ *   A chip keeps its register's tone, a cell a state fills keeps that fill,
+ *   and nothing else of the row is coloured.
  * - **The header** — the column groups' row, each group's label over a rule
  *   under its columns, the columns before the first group and an unlabelled
  *   group drawing neither, then the header row, the select column's box
@@ -112,7 +119,8 @@ import { faCheck, faChevronRight, faMinus, faUpRightAndDownLeftFromCenter } from
 import type { ValueTypeOf } from "@elaraai/east";
 import type { DensityLiteral } from "@elaraai/east-ui";
 import type { RecordPayloadType } from "@elaraai/e3-ui/internal";
-import type { SlotStyles } from "@elaraai/east-ui-components/internal";
+import { useSlotStyles, type SlotStyles } from "@elaraai/east-ui-components/internal";
+import { useItemDescription } from "../shared/color/describe.js";
 import { lockText } from "../shared/lock.js";
 import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import { rowLockReason } from "../sheet/lock.js";
@@ -124,8 +132,10 @@ import { VariantCell } from "../sheet/cells/VariantCell.js";
 import { calculatedKindOf, isCalculatedNumeric } from "../sheet/calculated.js";
 import { variantInvalidText, variantKindOf, variantSubcellIsBlank } from "../sheet/variant.js";
 import { cellDetail } from "../sheet/detail.js";
-import { namesMember } from "../sheet/Rows.js";
+import { namesMember, probeSheetRowRender } from "../sheet/Rows.js";
 import { RowSource, tagColumnOf } from "../sheet/RowSource.js";
+import { ColorSwatch } from "../sheet/ColorSwatch.js";
+import { cellColorOf, withColorWords } from "../sheet/colors.js";
 import { stepsInPlace } from "../sheet/steps.js";
 import { ActionCellSlot } from "../sheet/actions/ActionCell.js";
 import { actionColumnOf } from "../sheet/actions/model.js";
@@ -308,6 +318,7 @@ function heldPlaces(held: SheetHeldLayout | undefined): readonly (HeldPlace | un
  */
 export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
     const { styles: sheetStyles, r, row, columns, registers, gridTemplate, layout, rowPx, idPrefix, selC, range, editor, draft, changes, refused, writable } = props;
+    probeSheetRowRender(r);
     const { styles, ticks, density, press, rowKeys } = useRecordGrid();
     const words = useSheetWords();
     // Each cell's issue, read out as its description: `{issuePrefix}-{c}`.
@@ -343,14 +354,38 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
     // from data's — washed, empty, and saying so on hover.
     const requiredAt = (at: SheetColumnMeta): boolean =>
         changes?.added === true && editableAt(at) && cellIsBlank(row?.cells.get(at.key)) && changes.missing.has(at.key);
+    // An issue of a cell's: text its type could not read, or what its draft raised.
+    const invalidOf = (at: SheetColumnMeta): string | undefined => {
+        const cell = row?.cells.get(at.key);
+        return cell?.type === "Invalid" ? cell.value : variantInvalidText(cell);
+    };
+    const issueOf = (at: SheetColumnMeta): string | undefined => {
+        const text = invalidOf(at);
+        return text !== undefined ? words.m.issueInvalid({ value: text }) : draft?.issues.get(at.key);
+    };
+    const selected = selC !== undefined || range !== undefined || ticked;
+    // Its colour (east-workspace#2172): the cell it shows in, which a state of the row's or its own may fill, and the words
+    // that say it there — after the issue that describes the cell, where it has one.
+    const wornColor = useSlotStyles("itemColor");
+    const { color } = props;
+    const colorC = color?.look === undefined ? undefined : color.place.c;
+    const colorMeta = colorC === undefined ? undefined : columns.list[colorC];
+    const colored = cellColorOf(color, colorMeta !== undefined && (
+        selected || draft?.pending === true || changes?.dirty.has(colorMeta.key) === true || draft?.bounds?.has(colorMeta.key) === true
+        || invalidOf(colorMeta) !== undefined || requiredAt(colorMeta) || editor?.c === colorC));
+    const colorMark = colored?.look.props ?? color?.mark;
+    const colorSaid = colored?.look.said;
+    const described = useItemDescription(colorSaid,
+        colorMeta !== undefined && issueOf(colorMeta) !== undefined ? { "aria-describedby": `${issuePrefix}-${colorC}` } : undefined, colorSaid);
     return (
         <Box
-            css={styles.row}
-            style={{ gridTemplateColumns: gridTemplate, height: `${rowPx}px` }}
+            {...colorMark}
+            css={color === undefined ? styles.row : [styles.row, wornColor.dim]}
+            style={{ gridTemplateColumns: gridTemplate, height: `${rowPx}px`, ...colorMark?.style }}
             data-slot="row"
             data-row={r}
             data-row-id={id}
-            data-selected={selC !== undefined || range !== undefined || ticked ? "" : undefined}
+            data-selected={selected ? "" : undefined}
             data-ticked={ticked ? "" : undefined}
             data-draft={draft?.pending === true ? "" : undefined}
             data-conflict={draft?.conflicts?.whole === true ? "" : undefined}
@@ -445,8 +480,8 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                 const variantIncomplete = variantSubcellIsBlank(variantKindOf(meta), cell);
                 // A number its field's bounds don't hold (#1585), whatever row holds it: washed as a missing field is, saying the bound.
                 const bounded = draft?.bounds?.has(meta.key) === true;
-                const invalidText = cell?.type === "Invalid" ? cell.value : variantInvalidText(cell);
-                const issue = invalidText !== undefined ? words.m.issueInvalid({ value: invalidText }) : draft?.issues.get(meta.key);
+                const invalidText = invalidOf(meta);
+                const issue = issueOf(meta);
                 const issueId = `${issuePrefix}-${c}`;
                 const detail = row !== undefined ? cellDetail(meta, row.cells, words) : undefined;
                 const member = namesMember(meta) && cell?.type === "String" ? resolveMember(registers, meta.register, cell.value) : undefined;
@@ -463,8 +498,11 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                 // A mark's words: in an empty cell in its place — but an action cell's, whose state draws whatever it holds — else
                 // after the value; a lock's as the Tag either way.
                 const alone = mark !== undefined && action === undefined && cellIsBlank(cell);
+                // The colour the row shows here, where this is the cell it shows in.
+                const shows = c === colorC ? colored : undefined;
+                const painted = shows?.fills === true;
                 const marked = mark === undefined || (mark.words === "" && !locked) ? null
-                    : locked ? <Box as="span" css={styles.lock} data-slot="lock" data-alone={alone ? "" : undefined}>{mark.words}</Box>
+                    : locked ? <Box as="span" css={styles.lock} data-slot="lock" data-alone={alone ? "" : undefined} data-item-ground={painted ? "" : undefined}>{mark.words}</Box>
                         : <Box as="span" css={alone ? styles.absent : styles.note} data-slot="note" data-alone={alone ? "" : undefined}>{mark.words}</Box>;
                 // A conflict not yet chosen says so on hover, as the Issues list words it (east-workspace#1915, B3): a ring that
                 // says nothing of itself reads as a fault. An issue of the cell's own, which typing mends, speaks first.
@@ -472,12 +510,16 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                 const said = required ? m.required({ header: meta.header })
                     : issue ?? (conflicted ? issueText(SESSION_TEXT.conflict, words) : view?.title ?? detail?.title);
                 const held = places[c];
+                // A required cell's one issue is that it is empty: it says so in the Record's words. A mark's words follow, then
+                // on a line of their own the colour's.
+                const ownTitle = mark === undefined ? said : m.marked({ text: said, words: mark.words, lock: locked });
                 return (
                     <Box
                         key={meta.key}
-                        css={styles.cell}
+                        css={painted ? [styles.cell, wornColor.cell] : styles.cell}
                         style={held?.style}
                         data-slot="cell"
+                        data-item-color={painted ? shows.look.props["data-item-color"] : undefined}
                         data-key={meta.key}
                         data-kind={meta.kind}
                         data-active={selC === c && !editing ? "" : undefined}
@@ -496,10 +538,9 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                         data-locked={locked ? "" : undefined}
                         data-conflict={conflicted ? "" : undefined}
                         data-in-range={inRange ? "" : undefined}
-                        // A required cell's one issue is that it is empty: it says so in the Record's words. A mark's words follow.
-                        title={mark === undefined ? said : m.marked({ text: said, words: mark.words, lock: locked })}
+                        title={shows?.look.said === undefined ? ownTitle : withColorWords(ownTitle ?? lockSays, shows.look.said)}
                         aria-invalid={issue !== undefined ? true : undefined}
-                        aria-describedby={issue !== undefined ? issueId : undefined}
+                        aria-describedby={shows !== undefined ? described.describedBy : issue !== undefined ? issueId : undefined}
                         aria-readonly={locked ? true : undefined}
                         role="gridcell"
                         id={`${idPrefix}-${r}-${c}`}
@@ -511,6 +552,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                     >
                         {inRange && selC !== c && <Box as="span" css={styles.rangeWash} data-slot="rangeWash" aria-hidden="true" />}
                         {issue !== undefined && <Box as="span" css={sheetStyles.cellIssue} id={issueId}>{issue}</Box>}
+                        {shows !== undefined && <ColorSwatch swatch={shows.swatch} place={sheetStyles.colorSwatch} />}
                         {alone ? null : (required && meta.kind !== "variant" && meta.kind !== "calculated") ? null : action !== undefined && props.actions !== undefined ? (
                             <ActionCellSlot host={props.actions} r={r} columnKey={meta.key} column={action} row={row} cell={cell}
                                 summary={summary?.type === "String" ? summary.value : ""} selected={selC === c} />
@@ -546,8 +588,9 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                             />
                         )}
                         {marked}
-                        {c === tagC && <RowSource room={styles["tagRoom"]} sourceId={props.sourceId} reason={rowLocked} says={lockSays} />}
+                        {c === tagC && <RowSource room={styles["tagRoom"]} sourceId={props.sourceId} reason={rowLocked} says={lockSays} onColor={painted} />}
                         {editing && editor.node}
+                        {shows !== undefined && described.words}
                     </Box>
                 );
             })}

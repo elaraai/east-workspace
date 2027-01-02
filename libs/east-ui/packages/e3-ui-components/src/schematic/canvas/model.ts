@@ -129,9 +129,16 @@ const MARK_GAP_PX = 6;
 /** How far short of its words a card may fall and still draw whole, in screen px: the float error of a zoom worked out to draw it whole. */
 const WHOLE_SLACK_PX = 1e-6;
 
-/** The width a card's head takes for its words, in screen px: its label, its icon and its dot beside it, and the card's padding. */
-function headWidth(item: SchematicItemValue): number {
-    return item.label.length * 6.6 + (item.icon.type === "some" ? 16 : 0) + (item.status.type === "some" ? 13 : 0) + 20;
+/**
+ * What a colour's swatch takes of a card's head while Colour by colours the items by a category (east-workspace#2172), in
+ * screen px: its 9, and the 8 before the label. Every card is reckoned with it, one with no value too, so a uniform row
+ * of them draws as one.
+ */
+export const CARD_SWATCH_PX = 17;
+
+/** The width a card's head takes for its words, in screen px: its label, its icon, its swatch and its dot beside it, and the card's padding. */
+function headWidth(item: SchematicItemValue, swatch: number): number {
+    return item.label.length * 6.6 + swatch + (item.icon.type === "some" ? 16 : 0) + (item.status.type === "some" ? 13 : 0) + 20;
 }
 
 /**
@@ -141,13 +148,14 @@ function headWidth(item: SchematicItemValue): number {
  * {@link SCHEMATIC_CARD_MAX_PX}.
  *
  * @param item - The item
+ * @param swatch - What its colour's swatch takes of its head ({@link CARD_SWATCH_PX}); none by default
  * @returns Its card's width for its words
  */
-export function cardContentWidth(item: SchematicItemValue): number {
+export function cardContentWidth(item: SchematicItemValue, swatch = 0): number {
     const sublabel = item.sublabel.type === "some" ? item.sublabel.value : undefined;
     return Math.min(SCHEMATIC_CARD_MAX_PX, Math.max(
         88,
-        headWidth(item),
+        headWidth(item, swatch),
         (sublabel?.length ?? 0) * 5.4 + 20,
     ));
 }
@@ -161,19 +169,21 @@ export function cardContentWidth(item: SchematicItemValue): number {
  *
  * @param item - The item
  * @param ppu - The zoom, in px per world unit
+ * @param swatch - What its colour's swatch takes of its head; none by default
  * @returns Whether its card draws whole
  */
-export function cardWhole(item: SchematicItemValue, ppu: number): boolean {
-    return item.width.type !== "some" || item.width.value * ppu + WHOLE_SLACK_PX >= cardContentWidth(item);
+export function cardWhole(item: SchematicItemValue, ppu: number, swatch = 0): boolean {
+    return item.width.type !== "some" || item.width.value * ppu + WHOLE_SLACK_PX >= cardContentWidth(item, swatch);
 }
 
 /** Screen-px footprint of an item rendered at `tier` — a card or a labelled pin, no wider than
  * {@link SCHEMATIC_CARD_MAX_PX}, but a card at its item's own width. A card is centred on its item; a pin's dot stands
- * on it, its words after ({@link PIN_LEAD_PX}). Translation-invariant, so collisions depend on ppu alone. */
-export function tierSize(item: SchematicItemValue, tier: LodTier, ppu: number): { w: number; h: number } {
+ * on it, its words after ({@link PIN_LEAD_PX}). `swatch` is what its colour's takes of a card's head, none by default.
+ * Translation-invariant, so collisions depend on ppu alone. */
+export function tierSize(item: SchematicItemValue, tier: LodTier, ppu: number, swatch = 0): { w: number; h: number } {
     if (tier === "label") return { w: Math.min(SCHEMATIC_CARD_MAX_PX, item.label.length * 6.6 + 2 * PIN_PAD_X + PIN_DOT_W + PIN_GAP), h: PIN_H };
     const sublabel = item.sublabel.type === "some" ? item.sublabel.value : undefined;
-    const w = item.width.type === "some" ? item.width.value * ppu : cardContentWidth(item);
+    const w = item.width.type === "some" ? item.width.value * ppu : cardContentWidth(item, swatch);
     const h = 24
         + (sublabel !== undefined ? 13 : 0)
         + (item.meter.type === "some" ? 8 : 0)
@@ -215,17 +225,17 @@ interface Forms {
 }
 
 /** The forms the items may take at a zoom (see {@link Forms}): what the declutter and the tags' room both read. */
-function formsAt(tree: RBush<CenterBox>, baseLod: LodTier, ppu: number): Forms {
+function formsAt(tree: RBush<CenterBox>, baseLod: LodTier, ppu: number, swatch: number): Forms {
     // How far any card or pin reaches, in world units: what an item's neighbours are searched within.
     let widest = SCHEMATIC_CARD_MAX_PX, tallest = PIN_H;
     for (const { item } of tree.all()) {
-        const card = tierSize(item, "card", ppu);
+        const card = tierSize(item, "card", ppu, swatch);
         widest = Math.max(widest, card.w);
         tallest = Math.max(tallest, card.h);
     }
     const dotReach: Reach = { left: DOT_CLEAR_PX, right: DOT_CLEAR_PX, up: DOT_CLEAR_PX, down: DOT_CLEAR_PX };
     const cardReach = (item: SchematicItemValue, width?: number): Reach => {
-        const { w, h } = tierSize(item, "card", ppu);
+        const { w, h } = tierSize(item, "card", ppu, swatch);
         const half = (width ?? w) / 2;
         return { left: half, right: half, up: h / 2, down: h / 2 };
     };
@@ -238,7 +248,7 @@ function formsAt(tree: RBush<CenterBox>, baseLod: LodTier, ppu: number): Forms {
         return tree.search({ minX: item.x - rx, minY: item.y - ry, maxX: item.x + rx, maxY: item.y + ry })
             .map((hit) => hit.item).filter((other) => other.key !== item.key);
     };
-    const mayCard = (item: SchematicItemValue): boolean => baseLod === "card" && cardWhole(item, ppu);
+    const mayCard = (item: SchematicItemValue): boolean => baseLod === "card" && cardWhole(item, ppu, swatch);
     const cards = new Map<string, boolean>();
     const isCard = (item: SchematicItemValue): boolean => {
         const known = cards.get(item.key);
@@ -300,15 +310,18 @@ function formsAt(tree: RBush<CenterBox>, baseLod: LodTier, ppu: number): Forms {
  * @param baseLod - The zoom's band
  * @param ppu - The zoom, in px per world unit
  * @param selected - What is selected, by id
+ * @param swatch - What a colour's swatch takes of a card's head ({@link CARD_SWATCH_PX}); none by default
  * @returns Each item's tier, by its id
  */
-export function declutterTiers(items: readonly SchematicItemValue[], tree: RBush<CenterBox>, baseLod: LodTier, ppu: number, selected: ReadonlySet<string>): Map<string, LodTier> {
+export function declutterTiers(
+    items: readonly SchematicItemValue[], tree: RBush<CenterBox>, baseLod: LodTier, ppu: number, selected: ReadonlySet<string>, swatch = 0,
+): Map<string, LodTier> {
     const tiers = new Map<string, LodTier>();
     if (baseLod === "dot" || !(ppu > 0)) {
         for (const item of items) tiers.set(item.key, "dot");
         return tiers;
     }
-    const { mayCard, isCard, isPin } = formsAt(tree, baseLod, ppu);
+    const { mayCard, isCard, isPin } = formsAt(tree, baseLod, ppu, swatch);
     for (const item of items) {
         if (selected.has(item.key)) tiers.set(item.key, mayCard(item) ? "card" : "label");
         else tiers.set(item.key, isCard(item) ? "card" : isPin(item) ? "label" : "dot");
@@ -323,12 +336,13 @@ export function declutterTiers(items: readonly SchematicItemValue[], tree: RBush
  *
  * @param item - The item
  * @param ppu - The zoom, in px per world unit
+ * @param swatch - What its colour's swatch takes of its head
  * @returns The width; `undefined` where the card holds no tag beside its label
  */
-function taggedWidth(item: SchematicItemValue, ppu: number): number | undefined {
-    const { w } = tierSize(item, "card", ppu);
+function taggedWidth(item: SchematicItemValue, ppu: number, swatch: number): number | undefined {
+    const { w } = tierSize(item, "card", ppu, swatch);
     const boxed = item.width.type === "some";
-    const label = headWidth(item) + TAG_GAP_PX;
+    const label = headWidth(item, swatch) + TAG_GAP_PX;
     if (label + TAG_LEAST_PX > (boxed ? w + WHOLE_SLACK_PX : SCHEMATIC_CARD_MAX_PX)) return undefined;
     return boxed ? w : Math.min(SCHEMATIC_CARD_MAX_PX, Math.max(w, label + SCHEMATIC_TAG_MAX_PX));
 }
@@ -341,11 +355,12 @@ function taggedWidth(item: SchematicItemValue, ppu: number): number | undefined 
  *
  * @param item - The item
  * @param ppu - The zoom, in px per world unit
+ * @param swatch - What its colour's swatch takes of its head
  * @returns Whether its second line holds the tag; never without one
  */
-function sublabelHoldsTag(item: SchematicItemValue, ppu: number): boolean {
+function sublabelHoldsTag(item: SchematicItemValue, ppu: number, swatch: number): boolean {
     if (item.sublabel.type === "none") return false;
-    const left = tierSize(item, "card", ppu).w - item.sublabel.value.length * SUBLABEL_CHAR_PX - 20 - TAG_GAP_PX;
+    const left = tierSize(item, "card", ppu, swatch).w - item.sublabel.value.length * SUBLABEL_CHAR_PX - 20 - TAG_GAP_PX;
     return left >= (item.width.type === "some" ? TAG_LEAST_PX : SCHEMATIC_TAG_MAX_PX);
 }
 
@@ -370,27 +385,28 @@ export type SchematicTagLine = "label" | "sublabel";
  * @param ppu - The zoom, in px per world unit
  * @param selected - What is selected, by id
  * @param loaded - Whether a load wrote an item's row, by the item's id
+ * @param swatch - What a colour's swatch takes of a card's head ({@link CARD_SWATCH_PX}); none by default
  * @returns The line each card that draws its tag draws it on, by its item's id
  */
 export function taggedCards(
     items: readonly SchematicItemValue[], tree: RBush<CenterBox>, tiers: ReadonlyMap<string, LodTier>, ppu: number, selected: ReadonlySet<string>,
-    loaded: (key: string) => boolean,
+    loaded: (key: string) => boolean, swatch = 0,
 ): ReadonlyMap<string, SchematicTagLine> {
     const tagged = new Map<string, SchematicTagLine>();
     let forms: Forms | undefined;
-    const widthOf = (item: SchematicItemValue): number => (loaded(item.key) ? taggedWidth(item, ppu) : undefined) ?? tierSize(item, "card", ppu).w;
+    const widthOf = (item: SchematicItemValue): number => (loaded(item.key) ? taggedWidth(item, ppu, swatch) : undefined) ?? tierSize(item, "card", ppu, swatch).w;
     const besideLabel = (item: SchematicItemValue): boolean => {
-        const width = taggedWidth(item, ppu);
+        const width = taggedWidth(item, ppu, swatch);
         if (width === undefined) return false;
         // One no wider for its tag covers nothing it did not.
-        if (width <= tierSize(item, "card", ppu).w || selected.has(item.key)) return true;
-        forms ??= formsAt(tree, "card", ppu);
+        if (width <= tierSize(item, "card", ppu, swatch).w || selected.has(item.key)) return true;
+        forms ??= formsAt(tree, "card", ppu, swatch);
         return forms.clearAt(item, width, widthOf);
     };
     for (const item of items) {
         if (tiers.get(item.key) !== "card" || !loaded(item.key)) continue;
         if (besideLabel(item)) tagged.set(item.key, "label");
-        else if (sublabelHoldsTag(item, ppu)) tagged.set(item.key, "sublabel");
+        else if (sublabelHoldsTag(item, ppu, swatch)) tagged.set(item.key, "sublabel");
     }
     return tagged;
 }

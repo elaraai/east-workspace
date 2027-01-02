@@ -8,8 +8,7 @@
  * segment group — a visual's view, its kind, an option, a value's period —
  * filling its row: 24px of names (an icon before one that has it) while it has
  * three segments or fewer, else 32px of icons, each named by its tooltip; a
- * switch for a yes or no; the tooltip an icon-only button carries (NFR-1),
- * as the builder's history bar's; and a heading that folds in place, saying
+ * switch for a yes or no; and a heading that folds in place, saying
  * while closed what it holds set ({@link Fold}, #1960, #1961) — a section's,
  * or a row of a list, as a split value's.
  *
@@ -25,8 +24,8 @@
  * @packageDocumentation
  */
 
-import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { Box, Portal, Tooltip, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Box, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconName } from "@fortawesome/fontawesome-svg-core";
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons";
@@ -34,6 +33,7 @@ import { BooleanType, StringType, defaultValue, equalFor, isValueOf, isVariant, 
 import { Switch, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import { EastChakraSwitch, type SwitchValue } from "@elaraai/east-ui-components";
 import { WordsLine } from "@elaraai/east-ui-components/internal";
+import { Tip } from "../shared/tip.js";
 import { useStudioMessages } from "./messages.js";
 
 type Styles = Record<string, SystemStyleObject>;
@@ -41,21 +41,6 @@ type Styles = Record<string, SystemStyleObject>;
 const stringEqual = equalFor(StringType);
 /** A switch with nothing set: East's default for the shared Switch. */
 const SWITCH: SwitchValue = defaultValue(Switch.Types.Switch);
-
-/**
- * A tooltip naming what it wraps — an icon-only button.
- *
- * @param props - What it says, and the button
- * @returns The button, with its tooltip
- */
-export function Tip({ tip, children }: { tip: string; children: ReactElement }) {
-    return (
-        <Tooltip.Root openDelay={250}>
-            <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
-            <Portal><Tooltip.Positioner><Tooltip.Content>{tip}</Tooltip.Content></Tooltip.Positioner></Portal>
-        </Tooltip.Root>
-    );
-}
 
 /**
  * One segment of a strip.

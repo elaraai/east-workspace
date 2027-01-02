@@ -15,18 +15,19 @@
   --gray-200: #e2e8e8; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
   --gray-300: #cbd5d5; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
   --gray-400: #9bb0b0; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
-  --gray-500: #6b8080; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-500: #6b8080; /* Raw cool green-grey neutral — feeds the aliases; referenced directly only as Others among a builder’s item colours. */
   --gray-600: #4a5f5f; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
   --gray-700: #374848; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
   --gray-800: #253333; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
   --gray-900: #1a2626; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
-  --teal-500: #14b8a6; /* Chart accent — series 2 (after brand-d), inside chart marks only. */
-  --purple-500: #8b5cf6; /* Chart accent — series 3, inside chart marks only. */
-  --blue-500: #3b82f6; /* Chart accent — series 4, inside chart marks only. */
+  --teal-500: #14b8a6; /* Chart accent — series 2 (after brand-d), inside chart marks; item colour 3. */
+  --purple-500: #8b5cf6; /* Chart accent — series 3, inside chart marks; item colour 1. */
+  --blue-500: #3b82f6; /* Chart accent — series 4, inside chart marks; item colour 6. */
   --green-500: #22c55e; /* Raw chart-only accent hue — inside chart marks only, never chrome, text, borders or fills. */
-  --orange-500: #f97316; /* Chart accent — series 5, inside chart marks only. */
+  --orange-500: #f97316; /* Chart accent — series 5, inside chart marks; item colour 2. */
   --red-500: #ef4444; /* Raw chart-only accent hue — inside chart marks only, never chrome, text, borders or fills. */
-  --yellow-500: #eab308; /* Raw chart-only accent hue — inside chart marks only, never chrome, text, borders or fills. */
+  --yellow-500: #eab308; /* Item colour 4, on a builder’s items while Colour by is on; else inside chart marks only, never chrome, text, borders or fills. */
+  --pink-500: #ec4899; /* Item colour 5, on a builder’s items while Colour by is on; never chrome, text, borders or fills. */
   --ink: #111b22; /* Primary text and headings on paper, paper-2, paper-3 and brand-tint — 17.4 / 16.7 / 15.9:1 on paper / -2 / -3 light, 14.2 / 11.9 / 10.1:1 dark. */
   --ink-2: #2b4b55; /* Strong secondary text on paper, paper-2, paper-3 — 9.4 / 8.9 / 8.5:1 light, 10.8 / 9.1 / 7.7:1 dark. */
   --ink-3: #4a5f5f; /* Secondary text and ledes on paper, paper-2, paper-3 — 6.8 / 6.5 / 6.2:1 light, 8.4 / 7.1 / 6.0:1 dark. */

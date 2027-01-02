@@ -105,6 +105,10 @@
  *     lock the design system's Tag — 20 tall, padded 0 8, `bg.subtle` behind
  *     the subtle rule at radius `sm`, mono 10/500 in `fg.muted`, the paper on
  *     a selected row — after the value or alone, cut with an ellipsis.
+ *     Colour by (east-workspace#2172): a cell its row's colour fills wears the
+ *     `itemColor` recipe's `cell`, whatever the pointer does, and a colour that
+ *     fills none is that recipe's swatch, in the Sheet's `colorSwatch`, 8
+ *     before a cell's words, its number or its checkbox.
  *     A loaded row's source's tag at the end of its first cell, 8 after the
  *     value, in the Sheet's room for it (`TAG_ROOM_SLOTS`,
  *     east-workspace#2079) — and none beside a mark's lock where the cell has
@@ -149,7 +153,7 @@
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
-import { CONFLICT_RING_INSET, CONFLICT_RING_INSIDE_FOCUS, conflictRingInset } from "../conflict-ring.js";
+import { CONFLICT_RING_INSET, CONFLICT_RING_INSIDE_FOCUS } from "../conflict-ring.js";
 import { centredCapitals } from "../face-capitals.js";
 import { fieldHeights } from "../field-chrome.js";
 import { fontAwesomeSize } from "../icon-size.js";
@@ -293,6 +297,13 @@ const STUCK_HEADER = {
     "[data-scrolled-under~=start] &[data-held-edge=start]": STUCK_EDGE,
     "[data-scrolled-under~=end] &[data-held-edge=end]": STUCK_EDGE,
 } as const;
+
+/**
+ * What draws a cell's ring: a layer over the cell's content, under the fill handle on its corner and the parts that stick
+ * over it (z 4 and 5). Never the cell's own shadow, which lies under what the cell holds: a control with a fill of its
+ * own there, an action's held open, covered the ring's whole end.
+ */
+const CELL_RING = { content: '""', position: "absolute", inset: "0", pointerEvents: "none", zIndex: "3" } as const;
 
 /** A column group's inset at each end: its label's and its rule's. */
 const GROUP_INSET = "6px";
@@ -521,31 +532,37 @@ export const recordSlotRecipe = defineSlotRecipe({
             ...HELD,
             /* …and, as the columns scroll under it, over its stretch of the row's rule, the select column's cell's too. */
             ...STUCK_CELL,
-            "&[data-steps]": { _hover: { background: "bg.subtle" } },
+            /* …its row's colour kept where that fills it (east-workspace#2172), as a still cell's is below. */
+            "&[data-steps]:where(:not([data-item-color]))": { _hover: { background: "bg.subtle" } },
             /* …its value takes the pointer's hand — a press there steps it, one beside it selects (east-workspace#1915) — and
                in a phone's frame, where the whole cell is its value, the whole cell; a still one's, none. */
             "&[data-steps]:not([data-still]) [data-step-value]": { cursor: "pointer" },
             "[data-phone] &": { "&[data-steps]:not([data-still])": { cursor: "pointer" } },
             "&[data-dirty]": { background: "brandTint", _hover: { background: "brandTint" } },
-            "&[data-active]": { background: "bg.subtle", boxShadow: "{shadows.focusInset}", _hover: { background: "bg.subtle" } },
+            "&[data-active]": { background: "bg.subtle", _hover: { background: "bg.subtle" } },
             /* …and a number its field's bounds don't hold, whatever row holds it (#1585). */
             "&[data-required], &[data-bounds]": { background: REQUIRED_WASH, _hover: { background: REQUIRED_WASH } },
-            "&[data-still]": { cursor: "default", _hover: { background: "transparent" } },
+            "&[data-still]": { cursor: "default" },
+            "&[data-still]:where(:not([data-item-color]))": { _hover: { background: "transparent" } },
             /* …but a still pinned cell keeps its row's paper under the pointer: the columns scroll under it. */
-            "&[data-pinned][data-still]": { _hover: { background: "inherit" } },
+            "&[data-pinned][data-still]:where(:not([data-item-color]))": { _hover: { background: "inherit" } },
             /* …and so does a still held one (east-workspace#1915). */
-            "&[data-held][data-still]": { _hover: { background: "inherit" } },
+            "&[data-held][data-still]:where(:not([data-item-color]))": { _hover: { background: "inherit" } },
             "&[data-still][data-dirty]": { _hover: { background: "brandTint" } },
             "&[data-still][data-active]": { _hover: { background: "bg.subtle" } },
-            /* A conflict not yet chosen: the warn ring inside the cell; active, the brand's 2px at its edge with the warn just inside,
-               as a Plan cell's focus draws them. */
-            ...conflictRingInset,
-            "&[data-conflict][data-active]": { boxShadow: `inset 0 0 0 2px {colors.brand.solid}, ${CONFLICT_RING_INSIDE_FOCUS}` },
+            /* A cell's ring, over what the cell holds — a control held open, one under the pointer, a fill of its own — as the
+               Sheet's is: the active cell's focus ring; a conflict's not yet chosen, the warn ring; and where it is both, the
+               brand's 2px at its edge with the warn just inside, as a Plan cell's focus draws them. Drawn only where there is
+               one. An edit refused on the cell draws its own edge in its place. */
+            "&:is([data-active], [data-conflict]):not([data-edit-refused])": { _after: CELL_RING },
+            "&[data-active]:not([data-edit-refused])": { _after: { boxShadow: "{shadows.focusInset}" } },
+            "&[data-conflict]:not([data-edit-refused])": { _after: { boxShadow: CONFLICT_RING_INSET } },
+            "&[data-conflict][data-active]:not([data-edit-refused])": { _after: { boxShadow: `inset 0 0 0 2px {colors.brand.solid}, ${CONFLICT_RING_INSIDE_FOCUS}` } },
             /* The ring's cell inside a range of more than one cell (east-workspace#1915): the grid's selection layer rings the
                range once, around the whole of it, so the cell's own ring gives way — its paper still the active cell's, and a
                conflict's warn ring inside it as on the range's other cells. */
-            "&[data-active][data-in-range]": { boxShadow: "none" },
-            "&[data-active][data-in-range][data-conflict]": { boxShadow: CONFLICT_RING_INSET },
+            "&[data-active][data-in-range]:not([data-edit-refused])": { _after: { boxShadow: "none" } },
+            "&[data-active][data-in-range][data-conflict]:not([data-edit-refused])": { _after: { boxShadow: CONFLICT_RING_INSET } },
             /* A cell of a range (east-workspace#1915): a stacking context of its own, so its wash stands over its paper and
                under its words. */
             "&[data-in-range]": { isolation: "isolate" },

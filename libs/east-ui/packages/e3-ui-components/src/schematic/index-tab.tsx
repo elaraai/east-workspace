@@ -33,6 +33,8 @@
  *   (for a kind read by area, from its details, read beside it), its label and
  *   its figure; a click flies to the item and selects it. An entity on a
  *   locked layer is flown to and never selected (SC27): the canvas decides.
+ *   While Colour by is on its dot is the canvas's (east-workspace#2172): in its
+ *   item's colour, warm and hot its edge, its hover saying the colour.
  * - **The search** keeps the items whose label, key or kind's name holds it,
  *   under their zones, opened: the tab's own, never the rail's.
  * - **A kind read by area** (#1393, D52) holds only its window, so the tab
@@ -72,11 +74,14 @@ import { faAngleRight } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import { SCHEMATIC_WINDOW_READ_ROWS } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, takeKey, useSlicesReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
-import { LibraryEmptyState, LibrarySearchBox, PaneFoot, PaneFootNote, SEARCH_DELAY_MS, VirtualRows } from "@elaraai/east-ui-components/internal";
+import { LibraryEmptyState, LibrarySearchBox, PaneFoot, PaneFootNote, SEARCH_DELAY_MS, VirtualRows, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { READING } from "./area.js";
 import type { DrawnItem, DrawnZone } from "./canvas/drawn.js";
 import { buildNavTree } from "./canvas/model.js";
+import { drawnSeverity } from "./canvas/paint.js";
 import { itemTint, tintAttributes } from "./canvas/tints.js";
+import { THEME_COLOURS } from "./canvas/use-paint.js";
+import type { ColorBy } from "../shared/color/use-color-by.js";
 import { NO_INDEX_AREA, type IndexAreaKind, type IndexAreaRead, type SchematicIndexArea } from "./index-area.js";
 import { indexRows, indexSearchHolds, indexSections, type IndexRow } from "./index-tree.js";
 import type { SchematicWords } from "./messages.js";
@@ -154,6 +159,8 @@ export interface SchematicIndexTabProps {
     readonly words: SchematicWords;
     /** The item kinds read by area, which the tab reads itself; `undefined` with none. */
     readonly area?: SchematicIndexAreaProps | undefined;
+    /** An item's look while Colour by is on (east-workspace#2172); `undefined` with nothing on. */
+    readonly colorLook?: ColorBy["look"] | undefined;
 }
 
 /** No kind read by the tab: what it tells its host once it is gone. */
@@ -190,7 +197,8 @@ function IndexAreaReader({ area, open, query, onRead, onFailed }: {
  * @param props - The zones and items drawn, the kinds' names, the zone in view, the selection, what a row's click does and the words
  * @returns The tab's body: its search over its tree
  */
-export function SchematicIndexTab({ zones, items, kindName, inView, selected, onReveal, words, area }: SchematicIndexTabProps) {
+export function SchematicIndexTab({ zones, items, kindName, inView, selected, onReveal, words, area, colorLook }: SchematicIndexTabProps) {
+    const worn = useSlotStyles("itemColor");
     const styles = useSlotRecipe({ key: "schematic" })() as unknown as Styles;
     const m = words.m;
     const treeId = useId();
@@ -411,10 +419,16 @@ export function SchematicIndexTab({ zones, items, kindName, inView, selected, on
         }
         const metric = getSomeorUndefined(row.item.metric);
         const status = getSomeorUndefined(row.item.status);
+        // While Colour by is on its dot is drawn as the canvas draws the item's: in its colour, its alarm — warm or hot, by the
+        // colour it draws in otherwise — its edge. Its hover says the colour, which a reader hears as the row's description.
+        const look = colorLook?.(row.item.ref.kind, row.item.colors);
+        const severity = look === undefined ? undefined : drawnSeverity(row.item, THEME_COLOURS);
+        const alarm = severity === "warning" || severity === "danger" ? { "data-alarm": severity } : {};
         return (
-            <Box css={styles.indexRow} {...common} data-index-item="">
+            <Box css={look === undefined ? styles.indexRow : [styles.indexRow, worn.dim]} {...common} {...look?.props} data-index-item=""
+                {...(look === undefined ? {} : { style: { ...common.style, ...look.props.style } })} {...(look?.said === undefined ? {} : { title: look.said })}>
                 <Box as="span" css={styles.indexChevron} data-leaf="" aria-hidden="true" />
-                <Box as="span" css={styles.indexDot} data-index-dot="" {...tintAttributes(itemTint(row.item))} {...(status?.ring === true ? { "data-ring": "" } : {})} aria-hidden="true" />
+                <Box as="span" css={styles.indexDot} data-index-dot="" {...tintAttributes(itemTint(row.item))} {...(status?.ring === true ? { "data-ring": "" } : {})} {...alarm} aria-hidden="true" />
                 <Box as="span" css={styles.indexName} data-index-name="">{row.item.label}</Box>
                 {metric !== undefined && <Box as="span" css={styles.indexMetric} data-index-metric="">{metric}</Box>}
             </Box>

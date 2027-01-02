@@ -39,6 +39,7 @@ import {
 } from "@elaraai/east";
 import type { UIComponentType } from "@elaraai/east-ui";
 import { fieldSelect, type EditingReadinessType, type FieldHint, type FieldHints } from "@elaraai/east-ui/internal";
+import type { Coloring } from "../color/helpers.js";
 import type { PlanDrawLiteral } from "../plan/types.js";
 import { caseValueOf, variantCasesIn } from "../utils/cases.js";
 import type { KindRowKeys } from "../utils/record-kind.js";
@@ -129,6 +130,8 @@ export interface ScheduleCaseKindBase<K extends EastType, R extends StructType, 
     overlaps?: ScheduleOverlapsLiteral;
     /** The app's own lock on one event, of the row, its key and the case's value: `some(reason)` or `true` holds it where it is. */
     locked?: ScheduleCaseAccessor<K, R, V, OptionType<StringType>> | ScheduleCaseAccessor<K, R, V, BooleanType>;
+    /** The ways the Plan's Colour by control may colour its events, by name (`Color.category`, `Color.range`, `Color.when`); given here, over the shared options'. */
+    color?: { readonly [name: string]: Coloring<NoInfer<R>> };
     /** Hints for the inspector's form over this case's own value — a struct case's a hint per field. */
     fields?: V extends NullType ? never : FieldHint<V>;
     /** The kind's own inspector for one event: an East function over the event's row and a writer of the edited row. */
@@ -219,6 +222,11 @@ export interface ScheduleKindsShared<K extends EastType, R extends StructType> e
     overlaps?: ScheduleOverlapsLiteral;
     /** The app's own lock on an event, where a kind gives none of its own: `some(reason)` or `true` holds it where it is. */
     locked?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
+    /**
+     * The ways the Plan's Colour by control may colour the kinds' events, by name, where a kind lists none of its own. What
+     * the record holds of a field — its values, its ends — is every case's, so one customer has one colour across the kinds.
+     */
+    color?: { readonly [name: string]: Coloring<NoInfer<R>> };
 }
 
 /** The record's own options, given in `shared` alone: its session holds them for every kind of it. */

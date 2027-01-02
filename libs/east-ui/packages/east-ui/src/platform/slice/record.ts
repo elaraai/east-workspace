@@ -7,13 +7,13 @@
 import {
     ArrayType, BooleanType, DateTimeType, East, Expr, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType, SetType,
     compareFor, isSubtype, isTypeEqual, isValueOf, none, printFor, printType, some, variant,
-    type ArrayExpr, type EastType, type ExprType, type SubtypeExprOrValue, type ValueTypeOf,
+    type ArrayExpr, type EastType, type ExprType, type SubtypeExprOrValue, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import { IndexedEntryType, IndexedSourceType, type IndexedSource } from "../../contracts/indexed-source.js";
 import { toValueFormat, type SliceFieldFormat } from "./index.js";
 import {
-    planRecordSlice, recordAreaBoxText, recordChoiceNeeds, recordEntriesFields, recordIndexFields, recordPlanIndex, recordScopeAreaIndex,
-    recordScopeSearchIndex,
+    planRecordSlice, recordAreaBoxText, recordChoiceNeeds, recordEntriesFields, recordIndexDeclaration, recordIndexFields, recordPlanIndex,
+    recordScopeAreaIndex, recordScopeSearchIndex,
 } from "./record-plan.js";
 import { readAreaMarker } from "./record-area.js";
 import { readIntervalMarker } from "./record-interval.js";
@@ -195,6 +195,38 @@ export function recordSliceFieldTypes(row: StructType, metadata?: StructType): R
 function label(name: string): string {
     const text = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ");
     return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
+}
+
+/**
+ * What a field's key holds: an optional field's value, any other's key itself.
+ * @param schema - The field's control information.
+ * @param key - A value of the field's key type.
+ * @returns The value; `undefined` where the field is unset.
+ * @internal
+ */
+export function recordSliceHeld(schema: RecordSliceFieldSchema, key: unknown): unknown {
+    if (!schema.optional) return key;
+    const kept = key as option<unknown>;
+    return kept.type === "some" ? kept.value : undefined;
+}
+
+/**
+ * A value's own words, where nothing else names it: a String as it is, a case by its name spelled out, Yes or No, Unset, and
+ * any other as East prints it.
+ * @param schema - The field's control information.
+ * @param key - A value of the field's key type.
+ * @returns The words.
+ * @internal
+ */
+export function recordSliceValueLabel(schema: RecordSliceFieldSchema, key: unknown): string {
+    const held = recordSliceHeld(schema, key);
+    if (held === undefined) return "Unset";
+    switch (schema.kind) {
+        case "string": return held as string;
+        case "boolean": return held as boolean ? "Yes" : "No";
+        case "enum": return label((held as variant<string, null>).type);
+        default: return printFor(schema.inner)(held);
+    }
 }
 
 /** A value written in the code, as the field holds it: a unit variant's case by its name, an optional field's value in its Option, `null` its none. */
@@ -433,23 +465,22 @@ export function bindRecord<K extends EastType, R extends StructType, P extends E
             throw new Error(`Slice.bindRecord: the scope's '${field}' is a Dict field an entries index files, whose keys weigh the rows and narrow none — scope a field an index is led by`);
         }
         if (!indexedFields.has(field) || fieldTypes[field] === undefined) {
-            throw new Error(`Slice.bindRecord: the scope's '${field}' needs an index led by it — by_${field}: index.on(["${field}"]) among the record's indexes, listed in Data.bindPaged's indexes`);
+            throw new Error(`Slice.bindRecord: the scope's '${field}' needs an index led by it — ${recordIndexDeclaration([field])}`);
         }
         scope.set(field, variant("values", scopeValues(field, recordSliceFieldSchema(fieldTypes[field]!, field), list)));
     }
     const scoped = [...scope.keys()];
-    const declare = (path: readonly string[]) => `by_${path.join("_")}: index.on([${path.map(name => JSON.stringify(name)).join(", ")}]) among the record's indexes, listed in Data.bindPaged's indexes`;
     /** A narrowing as the matcher reads it beside the scope: each scoped field an exact choice, whatever its values are when the page runs. */
     const beside = (where: ReadonlyMap<string, ValueTypeOf<RecordSliceChoiceType>>) =>
         new Map<string, ValueTypeOf<RecordSliceChoiceType>>([...where, ...scoped.map(name => [name, variant("values", [""])] as const)]);
     if (scoped.length > 0 && recordPlanIndex(indexes, beside(new Map())) === undefined) {
-        throw new Error(`Slice.bindRecord: the scope (${scoped.map(name => `'${name}'`).join(", ")}) needs one index led by exactly its fields — ${declare(scoped)}`);
+        throw new Error(`Slice.bindRecord: the scope (${scoped.map(name => `'${name}'`).join(", ")}) needs one index led by exactly its fields — ${recordIndexDeclaration(scoped)}`);
     }
     // Search Records seeks the page's keys among the scope's rows (#1621), which run in their keys' order only through a
     // plain index on exactly the scope's fields: an interval, an area or a series index led by them orders them otherwise.
     if (scoped.length > 0 && recordScopeSearchIndex(indexes, scoped) === undefined) {
         throw new Error(`Slice.bindRecord: Search Records finds a row among the scope's (${scoped.map(name => `'${name}'`).join(", ")}) by its key, ` +
-            `through an index on exactly the scope's fields, whose rows run in their keys' order — ${declare(scoped)}`);
+            `through an index on exactly the scope's fields, whose rows run in their keys' order — ${recordIndexDeclaration(scoped)}`);
     }
     // A source read by area — one that lists an area index — reads its window, and the density past it, under the scope
     // only through an area index led by exactly the scope's fields (#1621): any other reads rows the scope does not hold.
@@ -475,7 +506,7 @@ export function bindRecord<K extends EastType, R extends StructType, P extends E
     const schemas = new Map<string, RecordSliceFieldSchema>();
     const fields: ValueTypeOf<RecordSliceFieldType>[] = offered.map(field => {
         if (!indexedFields.has(field) || fieldTypes[field] === undefined) {
-            throw new Error(`Slice.bindRecord: narrowing by '${field}' needs an index on it — by_${field}: index.on(["${field}"]) among the record's indexes, listed in Data.bindPaged's indexes`);
+            throw new Error(`Slice.bindRecord: narrowing by '${field}' needs an index on it — ${recordIndexDeclaration([field])}`);
         }
         if (scoped.length > 0 && weighing.has(field)) {
             throw new Error(`Slice.bindRecord: '${field}' is a Dict field the rail counts by its entries index, across the whole record, and this source is scoped — ` +
@@ -483,7 +514,7 @@ export function bindRecord<K extends EastType, R extends StructType, P extends E
         }
         if (scoped.length > 0 && !answered(field)) {
             throw new Error(`Slice.bindRecord: narrowing by '${field}' beside the scope (${scoped.map(name => `'${name}'`).join(", ")}) needs one index led by the scope's fields, then it — ` +
-                `${declare([...scoped, field])}${options.fields === undefined ? "; or list the fields the rail offers in fields, without it" : ""}`);
+                `${recordIndexDeclaration([...scoped, field])}${options.fields === undefined ? "; or list the fields the rail offers in fields, without it" : ""}`);
         }
         const schema = recordSliceFieldSchema(fieldTypes[field]!, field);
         schemas.set(field, schema);
@@ -494,8 +525,7 @@ export function bindRecord<K extends EastType, R extends StructType, P extends E
             // An authored `{ value, label }`: never an East value, which a field's scalar kinds are none of.
             const labelled = hint !== null && typeof hint === "object" && "label" in hint && "value" in hint ? hint as { value: unknown; label: string } : undefined;
             const value = labelled === undefined ? hint : labelled.value;
-            return { value: literal(schema, value), label: labelled?.label ?? (value === null ? "Unset" : schema.kind === "boolean" ? (value ? "Yes" : "No")
-                : schema.kind === "enum" ? label(value as string) : isValueOf(value, StringType) ? value as string : printFor(schema.inner)(value)) };
+            return { value: literal(schema, value), label: labelled?.label ?? recordSliceValueLabel(schema, written(schema, value)) };
         });
         if (schema.optional && !values.some(value => value.value === printFor(schema.key)(none))) values.unshift({ value: printFor(schema.key)(none), label: "Unset" });
         // An entries field takes several keys, each weighing the rows by its entries (#1522).
@@ -553,7 +583,7 @@ export function bindRecord<K extends EastType, R extends StructType, P extends E
                     `where it overlaps the range, led by the scope's fields — by_${scoped.join("_")}_${from.name.replace(/^by_/, "")}: ` +
                     `index.interval({ on: [${scoped.map(name => JSON.stringify(name)).join(", ")}], ` +
                     `from: "${range}", to: "${from.interval.value.to}" }) among the record's indexes, as '${from.name}' reads it, listed in Data.bindPaged's indexes`
-                : `Slice.bindRecord: the range of '${range}' beside the scope (${named}) needs one index led by the scope's fields, then it — ${declare([...scoped, range])}`);
+                : `Slice.bindRecord: the range of '${range}' beside the scope (${named}) needs one index led by the scope's fields, then it — ${recordIndexDeclaration([...scoped, range])}`);
         }
     }
     // The record's totals the binding lists (#1732): what a horizon reads over the source's range, under its narrowing. Each

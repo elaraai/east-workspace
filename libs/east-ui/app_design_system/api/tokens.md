@@ -112,7 +112,7 @@ color: var(--brand-50, #f0fffe);
 color: #f0fffe;
 ```
 
-### Tokens (48)
+### Tokens (49)
 
 | token | light | dark | usage |
 | --- | --- | --- | --- |
@@ -147,6 +147,7 @@ color: #f0fffe;
 | `--orange-*` | 500 #f97316 | 500 #f97316 |
 | `--red-*` | 500 #ef4444 | 500 #ef4444 |
 | `--yellow-*` | 500 #eab308 | 500 #eab308 |
+| `--pink-*` | 500 #ec4899 | 500 #ec4899 |
 | `--heat-*` | 4 #3a7780, 5 #2b4b55 | 4 #65b2bd, 5 #81ccd5 |
 
 ## Type

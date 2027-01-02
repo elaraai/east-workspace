@@ -15,7 +15,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import { Box } from "@chakra-ui/react";
 import { optimiseMessages, historyToolbarItem } from "@elaraai/east-ui-components";
-import { VirtualRows } from "@elaraai/east-ui-components/internal";
+import { VirtualRows, useSlotClass } from "@elaraai/east-ui-components/internal";
 import { BOTTOM_PAD_PX, stickyRows, type SheetBodyItem, type SheetColumnIndex, type SheetColumnMeta, type SheetGroupIndex, type SheetRegisterIndex } from "./model.js";
 import { clearNarrowing, clearSearch, narrowingEqual, narrowingQuery, writeNarrowing } from "./view-state.js";
 import { none, some, variant, type option } from "@elaraai/east";
@@ -58,6 +58,7 @@ import type { SheetRing } from "./use-ring.js";
 import type { SheetScroll } from "./use-scroll.js";
 import type { SheetRowParts } from "./use-row-parts.js";
 import type { SheetActions } from "./use-actions.js";
+import type { SheetRowColors } from "./use-colors.js";
 import type { SheetRows } from "./use-rows.js";
 import type { SheetInspector } from "./use-inspector.js";
 import type { SheetDrops } from "./use-drops.js";
@@ -98,6 +99,7 @@ interface SheetStickyCopiesProps {
     rowDrop: SheetRowDrop | undefined;
     folded: boolean;
     foldedInserts: ((r: number) => readonly SheetRowAction[]) | undefined;
+    colors: SheetRowColors;
 }
 
 /**
@@ -110,8 +112,10 @@ const SheetStickyCopies = memo(function SheetStickyCopies(props: SheetStickyCopi
     const {
         pinnedFrame, headerRef, body, rowOf, memberships, group, sourceId, rowKeys, styles, columns, registers, driverColumn, gridTemplate,
         bandPx, rowPx, draftOf, onRowDiscard, bandMixed, linkCellCtx, onCellDown, onCellDouble, onCellEnter, onRowPick,
-        onFold, onTake, onFillRow, onSubRows, revealLine, noun, dropOn, rowDrop, folded, foldedInserts,
+        onFold, onTake, onFillRow, onSubRows, revealLine, noun, dropOn, rowDrop, folded, foldedInserts, colors,
     } = props;
+    // The copies lie over the rows they stick above, which a copy the legend dims would show through.
+    const copyClass = useSlotClass()(styles.stickyCopy);
     const stickyLineRef = useRef<HTMLDivElement | null>(null);
     const stickyLineTop = useRef(0);
     const [stickyAt, setStickyAt] = useState<number | undefined>(undefined);
@@ -158,7 +162,7 @@ const SheetStickyCopies = memo(function SheetStickyCopies(props: SheetStickyCopi
     return (
         <>
             {stickyItem !== undefined && stickyItem.kind === "group" && stickyAt !== undefined && (
-                <div style={{ position: "absolute", top: "100%", left: 0, right: 0 }} aria-hidden="true">
+                <div className={copyClass} style={{ position: "absolute", top: "100%", left: 0, right: 0 }} aria-hidden="true">
                     <SheetGroupRow
                         styles={styles}
                         columns={columns}
@@ -190,11 +194,12 @@ const SheetStickyCopies = memo(function SheetStickyCopies(props: SheetStickyCopi
                         dropRow={dropOn ? dropText(stickyItem) : undefined}
                         foldedGutter={folded}
                         inserts={foldedInserts}
+                        color={colors.group(stickyItem.row)}
                     />
                 </div>
             )}
             {stuckLine !== undefined && (
-                <div ref={stickyLineRef} style={{ position: "absolute", left: 0, right: 0, zIndex: -1 }} aria-hidden="true">
+                <div ref={stickyLineRef} className={copyClass} style={{ position: "absolute", left: 0, right: 0, zIndex: -1 }} aria-hidden="true">
                     <SheetRow
                         styles={styles}
                         columns={columns}
@@ -235,6 +240,7 @@ const SheetStickyCopies = memo(function SheetStickyCopies(props: SheetStickyCopi
                         dropRow={dropOn ? stuckLine.dropRow : undefined}
                         foldedGutter={folded}
                         inserts={foldedInserts}
+                        color={colors.line(stuckLine.lg)}
                     />
                 </div>
             )}
@@ -268,6 +274,7 @@ const PHONE_PINNED_ROOT_CSS = { ...PHONE_ROOT_CSS, scrollPaddingLeft: `${PHONE_P
  * @param sheetScroll - The scroll's report, the sizes and the motion
  * @param sheetRowParts - The rows' drop, seams, inserts and runs
  * @param sheetActions - The action host, its overlay and the phone's bottom container
+ * @param sheetColors - Each row's colour, while Colour by is on
  * @param sheetRows - The row renderer
  * @param sheetInspector - The inspector's reads and gestures, and a host's Add and Delete
  * @param sheetDrops - The library's ⏎ and the phone's Library
@@ -277,10 +284,10 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
     sheetBody: SheetBody, sheetMachine: SheetMachine, sheetEffects: SheetEffects, sheetGestures: SheetGestures,
     sheetInput: SheetInput, sheetOpenEditor: SheetOpenEditor, sheetReading: SheetReading, sheetJumps: SheetJumps,
     sheetViewTabs: SheetViewTabs, sheetRing: SheetRing, sheetScroll: SheetScroll, sheetRowParts: SheetRowParts,
-    sheetActions: SheetActions, sheetRows: SheetRows, sheetInspector: SheetInspector,
+    sheetActions: SheetActions, sheetColors: SheetRowColors, sheetRows: SheetRows, sheetInspector: SheetInspector,
     sheetDrops: SheetDrops): SheetParts {
     const {
-        allColumns, bandPx, canInsertGroups, canInsertRows, chrome, columns, copilotOn, decodedRows, driverColumn, folded, gridId,
+        allColumns, bandPx, canInsertGroups, canInsertRows, chrome, colorBy, columns, copilotOn, decodedRows, driverColumn, folded, gridId,
         gridTemplate, group, gutterPx, holds, hostGrid, hostLayout, keyed, lensWanted, loose, minWidth, narrowing, noun,
         numberPx, pagedColumns, pagedSource, pagerColumns, phoneColumns, phoneFrame, pinPx, pinned, railExtras, readOnly, registers,
         rowKeys, rowNumbers, rowPx, rowsPart, setRowNumbers, setViewport, slotPx, sourceId, viewPx, viewport, words,
@@ -405,6 +412,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         flash,
         // A host's own chips after the slices', the Record's hidden columns (east-workspace#1844 A6-9).
         extras: railExtras,
+        color: colorBy.by.item,
     });
     const toolbarItems = useMemo(() => sheetToolbarRow(toolbarParts), [toolbarParts]);
     const toolbar = { items: toolbarItems, parts: toolbarParts, ref: toolbarRef };
@@ -489,6 +497,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         items: value.footer, summary, hint, said, message: ui.msg === null ? "" : noticeText(ui.msg, words), refused: noticeRefuses(ui.msg), loading: line, noun: rowsNoun, onRetry: retrySource,
         optimise: { line: optimiseParts.line, legend: optimiseParts.legend },
     };
+    const legend = colorBy.by.legend({ phone: phoneFrame });
     const history: SheetHistory = { session, onAction: onHistoryAction };
     const optimise: SheetOptimiseParts = { banner: optimiseParts.banner, landing: { ref: landingRoot, attributes: landing.attributes, css: landingStyles.main } };
     // Where a phone's window rests, read as the pager reads it, for a host's header (#1536): a group's label is cut to
@@ -503,7 +512,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
                 <SheetRetry styles={styles} onRetry={retrySource} />
             </Box>
         );
-        return { styles, root, toolbar, grid: null, footer, loading: loadingFacts, history, failure, inspect, enter, optimise, phoneLibrary, entries };
+        return { styles, root, toolbar, grid: null, footer, legend, loading: loadingFacts, history, failure, inspect, enter, optimise, phoneLibrary, entries };
     }
 
     const HostHeader = hostGrid?.Header;
@@ -553,6 +562,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
                     rowDrop={rowDrop}
                     folded={folded}
                     foldedInserts={foldedInserts}
+                    colors={sheetColors}
                 />
             )}
         </Box>
@@ -663,5 +673,5 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
             {actionOverlayNode}
         </>
     );
-    return { styles, root, toolbar, grid, footer, loading: loadingFacts, history, failure: undefined, inspect, enter, optimise, phoneLibrary, entries };
+    return { styles, root, toolbar, grid, footer, legend, loading: loadingFacts, history, failure: undefined, inspect, enter, optimise, phoneLibrary, entries };
 }

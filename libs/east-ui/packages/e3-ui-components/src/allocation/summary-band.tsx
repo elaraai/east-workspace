@@ -12,7 +12,9 @@
  * few words.
  *
  * The bars are the Plan's (`shared/bars`), and their legend is at the
- * builder's foot, one for every panel. One a run of the app's optimiser
+ * builder's foot, one for every panel. While Colour by is on they step down
+ * one hue, whatever colours the app gave them, so a hue on the board means one
+ * thing. One a run of the app's optimiser
  * changed is lit as the cards and the links it changed are, for as long, and
  * the words flash where they are others. The Table has no such columns: it says
  * the title and the words in one line.
@@ -20,7 +22,7 @@
  * @packageDocumentation
  */
 
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Box, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown, faCaretLeft, faCaretRight } from "@fortawesome/free-solid-svg-icons";
@@ -51,8 +53,10 @@ export function SummaryBand({ board, slot, columns, beside, children }: SummaryB
     return summary === undefined ? null : <Band board={board} slot={slot} columns={columns} beside={beside} summary={summary}>{children}</Band>;
 }
 
-function Band({ board: { styles }, slot, columns, beside, summary: { title, made, run: ran, open, toggle }, children }: SummaryBandProps & { readonly summary: SummaryState }) {
-    const run = useBarRun(made?.stages ?? NO_STAGES), note = made?.note;
+function Band({ board: { styles, color: { bars: hued }, bars: legend }, slot, columns, beside, summary: { title, made, run: ran, open, toggle }, children }: SummaryBandProps & { readonly summary: SummaryState }) {
+    // By its place among every stage drawn, a stage is one colour in each panel and in the legend.
+    const stages = useMemo(() => hued(made?.stages ?? NO_STAGES, legend?.stages), [hued, made, legend]);
+    const run = useBarRun(stages), note = made?.note;
     const says = note === undefined ? title : `${title} · ${note.text}`;
     return <Box css={styles.summary} data-allocation-summary={slot} data-open={open ? "" : undefined} data-beside={beside}>
         <Box css={styles.summaryHead}>

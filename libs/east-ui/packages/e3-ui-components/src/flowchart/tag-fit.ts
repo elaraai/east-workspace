@@ -20,6 +20,9 @@
  * - **A lane**: after its header, where a lane of one's own has its ×, as far
  *   as the lane's band reaches; or nowhere.
  *
+ * A state's swatch, while Colour by is on (east-workspace#2172), stands before
+ * its key, or a card with details' name, and takes its room from that line.
+ *
  * A state or a lane with no room for its tag still says why it is locked as
  * the pointer rests on it, and in its Details.
  *
@@ -43,6 +46,8 @@ const NODE_GAP = 6, TITLE_GAP = 8;
 
 /** A character's width: a key's (mono 12), a badge's (mono 9), a card chip's (mono 10), a label's (10.5) and a name's (13). */
 const KEY_CHAR_W = 7.2, BADGE_CHAR_W = 5.4, CHIP_CHAR_W = 6, LABEL_CHAR_W = 5.5, NAME_CHAR_W = 6.8;
+/** A swatch before a key or a name, with the room after it: the `itemColor` recipe's 9, and 8. */
+const SWATCH_W = 9 + 8;
 /** A badge's padding and edge, across; a card chip's padding; and the ↻ before an in-place count, with its space. */
 const BADGE_PAD_W = 8, CHIP_PAD_W = 8, IN_PLACE_W = 14;
 
@@ -56,7 +61,12 @@ export interface TaggedCard {
     readonly members: string | undefined;
     /** Its in-place transitions' count's words; `undefined` for none. */
     readonly inPlace: string | undefined;
+    /** Whether its colour's swatch stands before its key, or its name. */
+    readonly swatch: boolean;
 }
+
+/** What a card's swatch takes of its key's line, or its name's. */
+const swatchWidth = (card: TaggedCard): number => (card.swatch ? SWATCH_W : 0);
 
 /** What a card's badges take of its line, with the gap before each. */
 function badgesWidth(card: TaggedCard, gap: number, chip: { readonly char: number; readonly pad: number }): number {
@@ -72,7 +82,7 @@ function badgesWidth(card: TaggedCard, gap: number, chip: { readonly char: numbe
  */
 export function tagLineOf(card: TaggedCard): "key" | "label" | undefined {
     const left = (used: number): boolean => NODE_LINE_W - used >= NODE_GAP + TAG_LEAST;
-    if (left(card.key.length * KEY_CHAR_W + badgesWidth(card, NODE_GAP, { char: BADGE_CHAR_W, pad: BADGE_PAD_W }))) return "key";
+    if (left(swatchWidth(card) + card.key.length * KEY_CHAR_W + badgesWidth(card, NODE_GAP, { char: BADGE_CHAR_W, pad: BADGE_PAD_W }))) return "key";
     return card.label !== undefined && left(card.label.length * LABEL_CHAR_W) ? "label" : undefined;
 }
 
@@ -84,7 +94,7 @@ export function tagLineOf(card: TaggedCard): "key" | "label" | undefined {
  * @returns Whether its name's line holds the tag too
  */
 export function titleHoldsTag(card: TaggedCard): boolean {
-    const used = (card.label ?? card.key).length * NAME_CHAR_W + badgesWidth(card, TITLE_GAP, { char: CHIP_CHAR_W, pad: CHIP_PAD_W });
+    const used = swatchWidth(card) + (card.label ?? card.key).length * NAME_CHAR_W + badgesWidth(card, TITLE_GAP, { char: CHIP_CHAR_W, pad: CHIP_PAD_W });
     return DETAILS_INNER_W - used >= TITLE_GAP + TAG_LEAST;
 }
 

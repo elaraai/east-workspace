@@ -26,15 +26,19 @@
  *
  * A backlog card names its event's resource as the views do
  * (`resourceLabel`): its row's label — a paged resource kind's once a window
- * the frame holds has it (#1424) — else its key.
+ * the frame holds has it (#1424) — else its key. While Colour by is on it
+ * wears its event's colour, as the event will once it is placed
+ * (east-workspace#2172): its swatch before its title and its light fill, or a
+ * number's step; the card chosen keeps its own fill, its swatch alone showing
+ * the colour. A template has no colour yet.
  */
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Box, Button } from "@chakra-ui/react";
 import { StringType, equalFor, none, some } from "@elaraai/east";
-import { EastChakraLibrary, useFormatters, type BuilderFrameDock, type LibraryEmpty, type LibraryItemValue, type LibraryNarrowing } from "@elaraai/east-ui-components";
+import { EastChakraLibrary, useFormatters, type BuilderFrameDock, type LibraryCardExtras, type LibraryEmpty, type LibraryItemValue, type LibraryNarrowing } from "@elaraai/east-ui-components";
 import { PagedLibrary, narrowedCount, type CountWords } from "@elaraai/east-ui-components/internal";
 import type { BacklogPageCount, CalendarBacklogPages } from "./backlog-pages.js";
-import { scheduleLibrary, scheduleLibraryCard } from "../shared/schedule/library.js";
+import { scheduleCardColor, scheduleLibrary, scheduleLibraryCard } from "../shared/schedule/library.js";
 import { dueGroupOf, durationMinutes } from "../shared/schedule/due.js";
 import type { FollowedSources } from "../shared/schedule/follow-sources.js";
 import { sourceTab, sourcesTab, type SourceShown, type SourceTab } from "../shared/schedule/source-tab.js";
@@ -43,6 +47,7 @@ import { PlacementAction, type CalendarShownResources } from "./controls.js";
 import { eventLock } from "./locks.js";
 import type { CalendarCommands, CalendarSource } from "./actions.js";
 import type { BacklogNarrowing } from "../shared/schedule/backlog.js";
+import type { CalendarLook } from "./views.js";
 import type { CalendarEventPart } from "./window.js";
 import { eventKey, resourceLabel, type CalendarItem, type CalendarKind, type CalendarRow, type CalendarStyles, type CalendarTemplate, type CalendarValue } from "./model.js";
 
@@ -112,6 +117,8 @@ interface LibraryArgs {
      * one: what a backlog card names its event's resource by, as the views do.
      */
     rows: readonly CalendarRow[];
+    /** An event's look while Colour by is on (east-workspace#2172): what its card wears. */
+    look: CalendarLook;
 }
 /**
  * What a tab is, as its pane takes it: its cards, its count (none while it is read), what it says empty, and whether its
@@ -125,10 +132,21 @@ interface TabFacts {
 /** The author-listed tabs, populated from the current bound reads. */
 export function useCalendarLibrary(args: LibraryArgs): BuilderFrameDock | undefined {
     const { value, backlog, backlogRead, backlogRetained, backlogPages, backlogCount, key, narrow, day, now, styles, commands, selection, activeTemplate, onTemplate, templates,
-        backlogNarrowing, followed, shown, rows } = args;
+        backlogNarrowing, followed, shown, rows, look } = args;
     const locked = args.locked === true;
     const format = useFormatters();
     const [chosen, setChosen] = useState<Record<string, string>>({});
+    // What a backlog event's card wears of its colour: the same function while the colours and the cards stand.
+    const chosenBacklog = chosen["backlog"];
+    const pagedColor = useCallback((row: { readonly item: CalendarItem }): LibraryCardExtras | undefined =>
+        scheduleCardColor(look(row.item, chosenBacklog !== undefined && equalFor(StringType)(eventKey(row.item), chosenBacklog))), [look, chosenBacklog]);
+    const backlogColor = useMemo(() => {
+        const events = new Map(backlog.map(item => [eventKey(item), item]));
+        return (card: LibraryItemValue): LibraryCardExtras | undefined => {
+            const item = events.get(card.key);
+            return item === undefined ? undefined : scheduleCardColor(look(item, card.placed));
+        };
+    }, [backlog, look]);
     if (value.library.length === 0) return undefined;
     const { vocabulary } = value;
     const backlogWord = lowerWord(vocabulary.backlog);
@@ -164,7 +182,7 @@ export function useCalendarLibrary(args: LibraryArgs): BuilderFrameDock | undefi
             const count = backlogCount === undefined ? "…" : backlogCount.narrowing ? narrowedCount(format, backlogCount.shown, backlogCount.total, true) : backlogCount.shown;
             return { key: tabKey, label, count, shownCount: backlogCount?.shown, body: <Box css={styles.pane}>
                 <PagedLibrary source={backlogPages} id={calendarLibraryId(key, tabKey)} item={row => ({ ...backlogCard(row.item, chosen[tabKey] !== undefined && equalFor(StringType)(eventKey(row.item), chosen[tabKey]!)), filtered: row.context, draggable: draggable && !row.context && itemLockReason(row.item) === undefined })}
-                    onOpen={id => setChosen(was => ({ ...was, [tabKey]: id }))} empty={{ title: `No ${backlogWord} events` }}
+                    extras={pagedColor} onOpen={id => setChosen(was => ({ ...was, [tabKey]: id }))} empty={{ title: `No ${backlogWord} events` }}
                     noun={{ singular: `${backlogWord} event`, plural: `${backlogWord} events` }}
                     narrowing={narrowed.length === 0 || clear === undefined ? undefined
                         : { empty: { title: `No ${backlogWord} events match the filters`, description: `Change or clear the filters to see more ${backlogWord} events.` }, onClear: clear }} />
@@ -217,7 +235,8 @@ export function useCalendarLibrary(args: LibraryArgs): BuilderFrameDock | undefi
         // it is never swapped out, so its search box keeps its query and its focus.
         return { key: tabKey, label, ...(facts.count === undefined ? {} : { count: facts.count }), ...(tab.type === "backlog" && args.backlogFlash === true ? { flash: true } : {}),
             shownCount: facts.cards.length, body: <Box css={styles.pane} {...facts.pane}>
-            <EastChakraLibrary value={library} storageKey={calendarLibraryId(key, tabKey)} empty={facts.empty} narrowing={facts.narrowing} pending={facts.pending === true} />
+            <EastChakraLibrary value={library} storageKey={calendarLibraryId(key, tabKey)} empty={facts.empty} narrowing={facts.narrowing} pending={facts.pending === true}
+                extras={tab.type === "backlog" ? backlogColor : undefined} />
             {commands !== undefined && (source !== undefined || patch !== undefined) && <Box css={styles.paneFoot}>
                 {source !== undefined && <PlacementAction label={"template" in source ? "Create" : "Schedule"} source={source} value={value} shown={shown} day={day} commands={commands} styles={styles} held={held || sourceLocked !== undefined} title={sourceLocked} />}
                 {patch !== undefined && <Button size="xs" variant="outline" disabled={held || targets.length === 0 || targets.some(item => !commands.editing.available(item.kind))} onClick={() => commands.patch(targets, patch.sets)}>Apply to selected events</Button>}

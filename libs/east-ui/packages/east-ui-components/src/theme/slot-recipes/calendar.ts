@@ -13,7 +13,8 @@
  * along each period (`shadeBar`) and its no-data hatch (`shadeHatch`). A paged resource kind's columns in the Resources
  * view (#1424): each drawn at its own offset in a content box as wide as all of them, only those around the view drawn
  * (`data-paged`); its places not read on the timeline, the shared unloaded run's rows in the timeline's own (`runRow`,
- * `runHead`, `runPlot`).
+ * `runHead`, `runPlot`). An event's colour while Colour by is on (east-workspace#2172) is the `itemColor` recipe's, mixed
+ * into the paper it stands on (`--item-paper`): a block's, a chip's and a bar's the panel's, a card's the surface.
  */
 import { defineSlotRecipe } from "@chakra-ui/react";
 import { fontAwesomeSize } from "../icon-size.js";
@@ -25,7 +26,7 @@ import { BOOKED_FILL, NO_DATA_HATCH } from "./plan/cells.js";
 import { PLAN_OVERLAP_RING, planElementConflict, planElementDrafted, planElementFocus, planElementSelected } from "./plan/focus.js";
 import { retainedColumn, retainedRow } from "./loading.js";
 import { moveGhostSlots, moveGhostBase } from "./time/move-ghost.js";
-import { scheduleAgenda, scheduleAgendaGroup, scheduleAgendaHead, scheduleCard, scheduleCardActions, scheduleCardHead, scheduleCardTitle } from "./schedule-agenda.js";
+import { scheduleAgenda, scheduleAgendaGroup, scheduleAgendaHead, scheduleCard, scheduleCardActions, scheduleCardHead, scheduleCardTitle, scheduleCardTitleRow } from "./schedule-agenda.js";
 import { scheduleGroupBase, scheduleGroupSlots } from "./schedule-group.js";
 import { schedulePaneBase, schedulePaneSlots } from "./schedule-pane.js";
 import { rowsBase } from "./plan/rows.js";
@@ -85,7 +86,7 @@ export const calendarSlotRecipe = defineSlotRecipe({
         "timeGridContent", "timeGutter", "timeLabel", "columns", "column", "hour", "shade", "event", "ghost", "eventTitle",
         "eventTop", "eventIcon", "eventWarning", "eventDetail", "eventResource", ...scheduleGroupSlots, "title", "detail",
         "ruler", "rulerRow", "rulerTick", "rulerLabel", "resize", "month", "monthDay", "dayNumber", "more", "timeline",
-        "timelineRow", "rowHead", "rowPlot", "agenda", "agendaGroup", "agendaHead", "card", "cardHead", "cardTitle",
+        "timelineRow", "rowHead", "rowPlot", "agenda", "agendaGroup", "agendaHead", "card", "cardHead", "cardTitle", "cardTitleRow",
         "actions", ...schedulePaneSlots, "section", "status", "toolbarRange", "rangeTitle", "toolbarText",
         "form", "error", "empty", ...nowSlots, "unreadMeta", "monthWash", "readLine", "shadeBar", "shadeHatch", "runRow", "runHead", "runPlot",
     ],
@@ -133,7 +134,7 @@ export const calendarSlotRecipe = defineSlotRecipe({
         event: {
             ...planElementDrafted, ...planElementSelected, ...planElementFocus, ...planElementConflict,
             position: "absolute", display: "flex", flexDirection: "column", gap: "2px", padding: "4px 6px",
-            borderWidth: "1px", borderColor: "border.strong", borderRadius: "sm", background: "bg.panel", color: "fg",
+            borderWidth: "1px", borderColor: "border.strong", borderRadius: "sm", background: "bg.panel", "--item-paper": "{colors.bg.panel}", color: "fg",
             textAlign: "left", cursor: "pointer", minHeight: "16px", minWidth: "4px", overflow: "hidden",
             "&[data-draggable]": { cursor: "grab" },
             "&[data-compact]": { flexDirection: "row", alignItems: "center", paddingY: 0, gap: "5px" },
@@ -157,8 +158,10 @@ export const calendarSlotRecipe = defineSlotRecipe({
         },
         // A source's tag stands at the end of the time's line, before the overlap's mark, in what the time leaves it: 15 tall on
         // a line of 12, whose height it leaves as it is, so a loaded event's title starts where any other's does. On an event of
-        // one row it stands after the title, up to half the row.
+        // one row it stands after the title, up to half the row. A colour's swatch (`itemColor`, 9px) leads the line; an event
+        // with less room inside its padding than that — half an hour on a week's timeline — has it in its middle, whole.
         eventTop: { display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flexShrink: 0, "[data-compact] &": { display: "contents" },
+            "& > [data-item-swatch]": { marginInlineStart: "min(0px, 50% - 4.5px)" },
             "& > [data-slot=sourceTag]": { order: 3, marginInlineStart: "auto", marginBlock: "-2px -1px", maxWidth: "100%", "[data-compact] &": { marginBlock: "0", maxWidth: "50%" } } },
         // A kind's icon, an event's and its legend item's on the footer's rail (`builderFooter`), where its odd 9px is the
         // rail's odd mark: it stands at the rail's middle beside the kind's name.
@@ -227,8 +230,9 @@ export const calendarSlotRecipe = defineSlotRecipe({
         agendaGroup: { ...scheduleAgendaGroup, "& > :not([data-calendar-card]):not(:first-child)": { paddingInline: "0" } },
         // Its select action lined up with the card's words and its other actions, not centred across it. A Delete it refuses is
         // said over every other ring, as an event's is.
-        card: { ...scheduleCard, "& > button + button": { alignSelf: "flex-start", paddingInline: "0" }, "&[data-overlap]": { boxShadow: PLAN_OVERLAP_RING }, "&[data-overlap]:is([data-conflict], [data-bounds])": { boxShadow: CONFLICT_RING }, ...refusedEdit, "[data-calendar-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
-        cardHead: scheduleCardHead, cardTitle: scheduleCardTitle, actions: scheduleCardActions,
+        // On a number's step that action has no ground to hover: its words are in the step's ink.
+        card: { ...scheduleCard, "& > button + button": { alignSelf: "flex-start", paddingInline: "0" }, "&[data-item-color=step] > button + button": { _hover: { background: "transparent" } }, "&[data-overlap]": { boxShadow: PLAN_OVERLAP_RING }, "&[data-overlap]:is([data-conflict], [data-bounds])": { boxShadow: CONFLICT_RING }, ...refusedEdit, "[data-calendar-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
+        cardHead: scheduleCardHead, cardTitle: scheduleCardTitle, cardTitleRow: scheduleCardTitleRow, actions: scheduleCardActions,
         section: { display: "flex", flexDirection: "column", gap: "12px", padding: "16px", borderBottomWidth: "1px", borderColor: "border.subtle", minWidth: 0 },
         status: INSPECTOR_STATUS,
         toolbarRange: { display: "flex", alignItems: "baseline", gap: "8px", whiteSpace: "nowrap" },

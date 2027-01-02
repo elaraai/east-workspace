@@ -54,11 +54,11 @@ import { schedulePeriods } from "./periods.js";
 import { SCHEDULE_DEF, scheduleResources, type ScheduleResourceKind } from "./resources.js";
 import {
     PlanEventItemType, PlanEventKindType, PlanEventReadType, PlanEventRolesType,
-    ScheduleAllocationBookingEntryType, ScheduleAllocationBookingKindType, ScheduleAllocationRolesType, ScheduleAxisType, ScheduleCandidateType, ScheduleClockType,
-    ScheduleDraftsType, ScheduleDurationType, ScheduleEventRefType, ScheduleFitType, ScheduleGestureType, ScheduleInstantType, ScheduleItemType, ScheduleKindType,
+    ScheduleAllocationBookingEntryType, ScheduleAllocationBookingKindType, ScheduleAllocationBookingReadType, ScheduleAllocationRolesType, ScheduleAxisType, ScheduleCandidateType,
+    ScheduleClockType, ScheduleDraftsType, ScheduleDurationType, ScheduleEventRefType, ScheduleFitType, ScheduleGestureType, ScheduleInstantType, ScheduleItemType, ScheduleKindType,
     ScheduleNewPeriodType, ScheduleOverlapsType, SchedulePeriodStatusType, SchedulePeriodsKindType, ScheduleReadyEntryType, ScheduleResourceRefType, ScheduleResourceRowType,
-    ScheduleRefusalType, ScheduleResourcesType, ScheduleRosterEntryType, ScheduleRosterKindType, ScheduleRosterRolesType, ScheduleStatusCasesFor,
-    ScheduleStatusType, ScheduleTemplateType, ScheduleWriteType,
+    ScheduleRefusalType, ScheduleResourcesType, ScheduleRosterEntryType, ScheduleRosterKindType, ScheduleRosterReadType, ScheduleRosterRolesType,
+    ScheduleStatusCasesFor, ScheduleStatusType, ScheduleTemplateType, ScheduleWriteType,
 } from "./types.js";
 
 export * from "./types.js";
@@ -311,12 +311,16 @@ export interface ScheduleInternalNamespace extends Omit<ScheduleNamespace, "Type
         PlanRead: typeof PlanEventReadType;
         /** The fields an event kind's roles read on a Plan. */
         PlanRoles: typeof PlanEventRolesType;
-        /** One stored duty: its roles and its row. */
+        /** One stored duty: its roles, its colours and its row. */
         RosterEntry: typeof ScheduleRosterEntryType;
+        /** One drafted duty, read from its bytes: its roles and its colours. */
+        RosterRead: typeof ScheduleRosterReadType;
         /** One event kind as the Roster takes it. */
         RosterKind: typeof ScheduleRosterKindType;
-        /** One stored booking: its roles, its end and its landings among them, and its row. */
+        /** One stored booking: its roles, its end and its landings among them, its colours and its row. */
         AllocationEntry: typeof ScheduleAllocationBookingEntryType;
+        /** One drafted booking, read from its bytes: its roles and its colours. */
+        AllocationRead: typeof ScheduleAllocationBookingReadType;
         /** One event kind as the Allocation takes it. */
         AllocationKind: typeof ScheduleAllocationBookingKindType;
         /** A period's status, as a builder reads it from the app's status field (#1367). */
@@ -351,8 +355,10 @@ export const ScheduleInternal: ScheduleInternalNamespace = {
         PlanRead: PlanEventReadType,
         PlanRoles: PlanEventRolesType,
         RosterEntry: ScheduleRosterEntryType,
+        RosterRead: ScheduleRosterReadType,
         RosterKind: ScheduleRosterKindType,
         AllocationEntry: ScheduleAllocationBookingEntryType,
+        AllocationRead: ScheduleAllocationBookingReadType,
         AllocationKind: ScheduleAllocationBookingKindType,
         PeriodStatus: SchedulePeriodStatusType,
         PeriodsKind: SchedulePeriodsKindType,

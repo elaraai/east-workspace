@@ -1095,7 +1095,8 @@ export function usePlanCanvas({
     // or not: in the noun the rail counts each kind in whose own events it could not read — else, none of theirs failing,
     // the rows' — with Retry, which asks those kinds' records again at once (`retryPeriod`: a record read a window at a
     // time refreshed, which rearms what failed, else the kind's source of the slice asked again) — every kind's, where
-    // none of theirs failed. Said there alone, never in the toolbar's chip too: a read's failure is said once.
+    // none of theirs failed — and reads the events again, since what failed may be another record their colours read
+    // (#2172). Said there alone, never in the toolbar's chip too: a read's failure is said once.
     const eventsFailure = lead.error;
     const eventsNoun = useMemo(
         () => (eventsFailure === undefined ? undefined : words.m.eventsFailedNoun({ kinds: eventsFailure.kinds.map((slot) => nouns[slot] ?? slot) })),
@@ -1104,6 +1105,7 @@ export function usePlanCanvas({
         const failed = eventsFailure?.kinds ?? [];
         const asked = failed.length === 0 ? kinds : kinds.filter((kind) => failed.some((slot) => stringEqual(slot, kind.key)));
         retryPeriod(asked.map((kind) => ({ entries: kind.entries, part: eventParts.find((p) => stringEqual(p.kind.key, kind.key))?.part })));
+        eventsFailure?.retry();
     }, [eventsFailure, kinds, eventParts]);
     // A failed read of the rows' nested series (#1438) is said on the same line, after the windows' own failures and
     // before the event kinds': in the rows' noun, with Retry, which asks the failed reads of the rows' record again.
@@ -3342,6 +3344,7 @@ export function usePlanCanvas({
             placings: events !== undefined ? placings : undefined,
             linksOver: linksOverCap,
             over,
+            barLegend,
             tools: toolsChrome,
             footer: data.footer,
             id: getSomeorUndefined(data.id),

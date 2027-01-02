@@ -110,12 +110,19 @@ nothing is decorative.
 - **Heat ramp**: `--heat-1` … `--heat-5`, the one sequential ramp —
   `--brand-d` mixed into `--paper` at 12 / 32 / 56%, then `--brand-d`,
   then `--brand-dd`. Value text `--ink` on steps 1–3, `--paper` on 4–5. It
-  fills Matrix and Calendar heat cells and map areas that encode one
-  measure's magnitude; good / at-risk / bad stays the valence wash.
+  fills Matrix and Calendar heat cells, map areas, and the items a builder
+  colours by a number: one measure's magnitude each time; good / at-risk /
+  bad stays the valence wash.
 - **Inverse**: `--bg-inverse` / `--fg-inverse`, for the Stamp and the
   Tooltip only.
 - **Chart accents** (marks only, in series order): `--brand-d`, then
   `--teal-500`, `--purple-500`, `--blue-500`, `--orange-500`.
+- **Item colours** (only while a builder's Colour by is on, in value
+  order): `--purple-500`, `--orange-500`, `--teal-500`, `--yellow-500`,
+  `--pink-500`, `--blue-500`, then `--gray-500` for Others. A 9px swatch
+  and a light fill on the item, its words in ink, its state's outline kept
+  (`component-rules.md` §1). The order is not the charts': any two items can
+  sit side by side, and the first four stay apart for a colour-blind reader.
 
 ### Type
 
@@ -235,7 +242,8 @@ itself never moves. Under `prefers-reduced-motion` the echo is removed.
 Chrome is mono type on solid `--rule` lines; colour is data only. Series 1
 is `--brand-d`, comparisons teal → purple → blue → orange. Positive driver
 bars are `--pos`, negative `--neg`. Bands are `--brand-tint` at 0.7.
-Sequential fills (heat cells, map areas) are `--heat-1` … `--heat-5`.
+Sequential fills (heat cells, map areas, items coloured by a number) are
+`--heat-1` … `--heat-5`.
 Forecasts, targets and uncertainty are dashed.
 
 ### Backgrounds & imagery
@@ -272,7 +280,8 @@ checklist.
 `--r-sm`, `--r-md`, `--r-lg`, `--r-full`; `--shadow-focus`,
 `--shadow-focus-inset`; `--dur-*`, `--ease-*`. The raw scales
 (`--brand-50`…`--brand-900`, `--gray-*`) feed the aliases and are never
-referenced directly; the accent hues appear only in chart marks.
+referenced directly, but for `--gray-500`, the Others of the item colours;
+the accent hues appear only in chart marks and item colours.
 
 **Deprecated** — kept only so older mocks resolve; never use:
 `--bg-primary`, `--bg-secondary`, `--bg-tertiary`, `--fg-primary`,

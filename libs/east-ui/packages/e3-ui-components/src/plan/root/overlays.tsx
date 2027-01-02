@@ -36,6 +36,9 @@
  *   tooltip (#1264, #1266, #1269) — read from what the page draws as the hover
  *   lands — and a hover card open on the element says more, so the tooltip
  *   gives way to it;
+ * - while a colouring is on (east-workspace#2172), hovering an element in a
+ *   colour says it in words, `Customer · Adze Works`, as the tooltip's last
+ *   line: an element whose label shows whole then says its name over it;
  * - a popover open on an element takes the space over it: no tooltip of the
  *   element, or of anything in it, is drawn while it is open — one open as
  *   the click comes, or asked for after it — since both hang from the
@@ -60,9 +63,9 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import { HoverCard, Popover, Portal, Tooltip } from "@chakra-ui/react";
-import { StringType, equalFor, variant } from "@elaraai/east";
+import { StringType, equalFor, none, variant } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
-import { EastChakraComponent, useHoverCapable } from "@elaraai/east-ui-components";
+import { EastChakraComponent, getSomeorUndefined, useHoverCapable } from "@elaraai/east-ui-components";
 import { useSlotClass, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import type { PlanElementRefValue } from "../context.js";
 import { instantKey, instantOfKey } from "../instant.js";
@@ -71,7 +74,7 @@ import { rowIdOfKey, rowKeyOf } from "../row-key.js";
 import type { PlanScale } from "../scale.js";
 import type { PlanWords } from "../words.js";
 import { usePlanController, usePlanSelector } from "../controller/react.js";
-import type { PlanController, PlanSnapshot } from "../controller/index.js";
+import type { PlanController, PlanSnapshot, PlanTooltip } from "../controller/index.js";
 import { PlanPartBoundary } from "../rows/PartBoundary.js";
 
 type Styles = Record<string, Record<string, unknown>>;
@@ -315,6 +318,43 @@ function labelCut(el: Element, label: HTMLElement): boolean {
     return getComputedStyle(label).display === "none" || offLine || label.scrollWidth > label.clientWidth;
 }
 
+/**
+ * What an element of an event is called: a tile's, a chip's or a mark's label,
+ * as its row holds it — a mark's is drawn beside it, and a strip's not at all.
+ *
+ * @param el - A tile, a chip or a mark
+ * @param ctx - Latest canvas index, scale and words
+ * @returns Its identity and its label, or `undefined` for an element that has none
+ */
+function nameTipOf(el: Element, ctx: PlanRunTooltipContext | undefined): PlanTooltip | undefined {
+    const holder = el.closest("[data-plan-row],[data-plan-card]");
+    const rowKey = holder?.getAttribute("data-plan-row") ?? holder?.getAttribute("data-plan-card");
+    const key = el.getAttribute("data-event") ?? el.getAttribute("data-chip") ?? el.getAttribute("data-mark");
+    if (rowKey === null || rowKey === undefined || key === null) return undefined;
+    const kind = ctx?.index?.byKey.get(rowKey)?.kind;
+    const named = (held: { readonly key: string }) => stringEqual(held.key, key);
+    const label = kind?.type === "buckets" ? getSomeorUndefined(kind.value.events.find(named)?.label ?? none)
+        : kind?.type === "events" ? getSomeorUndefined(kind.value.marks.find(named)?.label ?? none)
+            : kind?.type === "cards" ? kind.value.chips.find(named)?.label : undefined;
+    return label === undefined ? undefined : { key: `${rowKey}|label|${key}`, text: label };
+}
+
+/**
+ * An element's tooltip with its event's colour said last, while a colouring is
+ * on (east-workspace#2172).
+ *
+ * @param el - The element
+ * @param tip - What its tooltip says with no colouring on, if it opens one
+ * @param ctx - Latest canvas index, scale and words
+ * @returns The tooltip: the same for an element in no colour
+ */
+function colorTipOf(el: Element, tip: PlanTooltip | undefined, ctx: PlanRunTooltipContext | undefined): PlanTooltip | undefined {
+    const said = el.getAttribute("data-item-said");
+    if (said === null) return tip;
+    const open = tip ?? nameTipOf(el, ctx);
+    return open === undefined ? undefined : { ...open, said };
+}
+
 /** A stable identity for an open surface — its element's kind, row and key
  *  (a link's, its own key: it belongs to no row). */
 function refKey(ref: PlanElementRefValue): string {
@@ -428,9 +468,9 @@ export function usePlanOverlayHandlers(
                 if (tip !== null && anchors.tooltip !== tip) {
                     clearTimeout(anchors.tipOpen);
                     anchors.tipOpen = setTimeout(() => {
+                        const context = tipContextRef?.current;
                         const open = mark !== null ? tipOf(mark)
-                            : tip.hasAttribute("data-run") ? (runTipOf(tip, tipContextRef?.current) ?? labelTipOf(tip))
-                                : labelTipOf(tip);
+                            : colorTipOf(tip, tip.hasAttribute("data-run") ? (runTipOf(tip, context) ?? labelTipOf(tip)) : labelTipOf(tip), context);
                         if (open === undefined || !tip.isConnected) return;
                         anchors.tooltip = tip;
                         controller.tooltipIntent(open);
@@ -585,7 +625,10 @@ export function PlanOverlays({ anchors, styles, storageKey }: {
                 >
                     <Portal>
                         <Tooltip.Positioner>
-                            <Tooltip.Content data-plan-overlay="tooltip">{tooltip.text}</Tooltip.Content>
+                            <Tooltip.Content data-plan-overlay="tooltip">
+                                {tooltip.text}
+                                {tooltip.said !== undefined && <div data-plan-tip-color="">{tooltip.said}</div>}
+                            </Tooltip.Content>
                         </Tooltip.Positioner>
                     </Portal>
                 </Tooltip.Root>

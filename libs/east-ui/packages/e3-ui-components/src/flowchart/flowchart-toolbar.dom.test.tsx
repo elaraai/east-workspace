@@ -12,7 +12,9 @@
  * flowchart's own: the freshness chip goes, LR · TD folds into its one chip,
  * find state's box folds to its icon, and last the zoom's strip and LR · TD
  * fold into find state's popover, the View, one move, so a phone's row keeps
- * the rail. The zoom's strip — Zoom out, Zoom in and Fit (#1519) — says its
+ * the rail. Where the app lists ways to colour the states, Colour by comes
+ * straight after the filters and folds after the freshness chip has gone, to
+ * its name and then to its key (east-workspace#2172). The zoom's strip — Zoom out, Zoom in and Fit (#1519) — says its
  * words and is off where the zoom stands at either end; on a phone, the View
  * is a button beside Search Records, holding it. jsdom lays nothing out,
  * so each item's width is stubbed by the form it shows, every fold giving room
@@ -32,6 +34,8 @@ import {
 } from "@elaraai/east-ui/internal";
 import { system, UIStore, Toolbar, type KeySearchSource, type ToolbarItem } from "@elaraai/east-ui-components";
 import { getStore, initializeStore, trackKey } from "@elaraai/east-ui-components/internal";
+import { category, named } from "../shared/color/color-slice.test-utils.js";
+import { useColorBy } from "../shared/color/use-color-by.js";
 import { words } from "./rows.test-utils.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
 import { useFlowchartToolbarItems, type FlowchartToolbarProps } from "./toolbar.js";
@@ -52,6 +56,7 @@ const FORM_PX: Record<string, readonly number[]> = {
     freshness: [150],
     "record-slices": [300, 240, 160, 110, 40],
     "record-summary": [120],
+    "color-by": [60, 32],
 };
 
 function widthOf(el: Element): number {
@@ -125,7 +130,7 @@ function statesPart(): Bind {
         choose: (id, values) => choose(id, values.length === 0 ? undefined : variant("values", values)),
         range: (id, from, to) => choose(id, variant("range", { from, to })), prefix: (id, value) => choose(id, variant("prefix", value)),
         clear: (id) => choose(id, undefined), clearAll,
-        count: () => some(read().where.size === 0 ? 20n : 7n), countWhere: () => some(7n), total: () => some(20n), domain: () => none, suggest: () => none,
+        count: () => some(read().where.size === 0 ? 20n : 7n), countWhere: () => some(7n), total: () => some(20n), domain: () => none, ends: () => none, firstValues: () => none, suggest: () => none,
         values: (id) => config.fields.find((f) => f.fieldId === id)!.values.map((value) => ({ ...value, selected: false, count: some(3n), error: none })),
         replaces: () => [], togglePreset: () => null, setResolution: (resolution) => write({ ...read(), resolution }), retry: () => null,
         readEntry: () => some(none), contains: () => some(false), containsRow: () => some(false),
@@ -149,8 +154,10 @@ const FIND: KeySearchSource = {
     find: async () => ({ found: false, row: 0, count: 0 }), listRange: async () => [], jump: () => {}, clear: () => {},
 };
 
-/** What the items take, but for the recipe's styles. */
-type Parts = Omit<FlowchartToolbarProps, "styles">;
+/** What the items take, but for the recipe's styles — and whether the app lists a way to colour the states. */
+type Parts = Omit<FlowchartToolbarProps, "styles" | "colorBy"> & { readonly colored?: boolean };
+/** The states with a way to colour them, and with none. */
+const COLORED = [{ key: "states", colorings: [category("crew", { label: "Crew", values: named("Dock", "Belts") })] }], PLAIN = [{ key: "states", colorings: [] }];
 
 /** The zoom between its ends: Zoom out and Zoom in both on. */
 const ZOOMED: ZoomRange = { atFit: false, atLimit: false };
@@ -166,9 +173,10 @@ function everything(): Parts {
 }
 
 /** The flowchart's items on the frame's one row, as its frame lays them out. */
-function Harness({ parts }: { parts: Parts }) {
+function Harness({ parts: { colored = false, ...parts } }: { parts: Parts }) {
     const styles = useSlotRecipe({ key: "flowchart" })() as Record<string, SystemStyleObject>;
-    return <Toolbar items={useFlowchartToolbarItems({ styles, ...parts })} />;
+    const color = useColorBy({ kinds: colored ? COLORED : PLAIN, initialColor: none, readOnly: false, chrome: undefined, storageKey: RAIL });
+    return <Toolbar items={useFlowchartToolbarItems({ styles, ...parts, colorBy: color.item })} />;
 }
 
 /** Each item's form of its forms, as the toolbar says it folded them, in the row's order. */
@@ -256,6 +264,14 @@ describe("the Flowchart's toolbar items (#1245)", () => {
         expect(c.querySelector("[data-part='dataset-key-search']")).toBeNull();
     });
 
+    test("with a way to colour the states, Colour by comes straight after the filters, and folds to its key once the freshness chip has gone, no row overrun (east-workspace#2172)", () => {
+        const start = new Map([["seek", 0], ["orientation", 0], ["zoom", 0], ["freshness", 0], ["record-slices", 0], ["record-summary", 0], ["color-by", 0]]);
+        const at = LADDER.findIndex((step) => step[0]![0] === "freshness") + 1;
+        const c = walk({ ...everything(), colored: true }, start, [...LADDER.slice(0, at), [["color-by", 1]], ...LADDER.slice(at)]);
+        expect([...stateOf(c).keys()]).toEqual([...start.keys()]);
+        expect(c.querySelector("[data-toolbar-item='color-by'] [data-color-by-trigger]")!.getAttribute("data-form")).toBe("key");
+    });
+
     test("with no rail, LR · TD folds into its chip, its caret Font Awesome's, and find state into its icon, named for it", () => {
         const start = new Map([["seek", 0], ["orientation", 0], ["zoom", 0], ["freshness", 0]]);
         const c = walk({ ...everything(), chrome: undefined }, start, [[["freshness", 1]], [["orientation", 1]], [["seek", 1]]]);
@@ -320,7 +336,7 @@ describe("the zoom's strip (#1519, R42)", () => {
     });
 
     /** What a phone's frame draws of each item: its one phone form where it has one, its widest form otherwise (`BuilderFrame`). */
-    function PhoneRow({ parts }: { parts: Parts }) {
+    function PhoneRow({ parts }: { parts: Omit<Parts, "colored"> }) {
         const styles = useSlotRecipe({ key: "flowchart" })() as Record<string, SystemStyleObject>;
         const items = useFlowchartToolbarItems({ styles, ...parts }).filter((item): item is ToolbarItem => item !== false && item !== undefined);
         return <>{items.map((item) => <div key={item.key} data-phone-item={item.key}>{item.phone === undefined ? item.forms[0] : item.phone.form}</div>)}</>;

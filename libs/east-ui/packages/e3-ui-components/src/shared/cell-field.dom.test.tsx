@@ -62,6 +62,13 @@ describe("what a key does", () => {
     });
 });
 
+test("it is a ground of its own over a cell Colour by fills: its text and its refusal keep their ink", async () => {
+    const { input, type, press, field } = open();
+    await type("x");
+    await press("Enter");
+    expect([field().hasAttribute("data-item-ground"), input().closest("[data-item-ground]") === field(), screen.getByRole("alert").closest("[data-item-ground]") === field()]).toEqual([true, true, true]);
+});
+
 describe("what is refused", () => {
     const refuse = (value: number) => value > 100 ? "At most 100 t: 300 t in all" : undefined;
     test("a number its host takes no such of, in the host's words, until it is typed over; nothing is written", async () => {
