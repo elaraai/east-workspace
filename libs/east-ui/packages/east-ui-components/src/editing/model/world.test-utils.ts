@@ -1143,6 +1143,9 @@ export class ModelClient {
         if (answered) out.resolve(answer);
         else { this.unanswered.add(out.batch.requestId); out.reject(new Error("No answer")); }
         await settled();
+        // Every change of it taken back while it was out: nothing is left to save as the answer comes, and nothing to say.
+        // (Read whole, the drafts are carried over in this very turn, and a change of an earlier Save can be one again.)
+        if (this.drafted() === 0) this.word = undefined;
     }
 
     /**

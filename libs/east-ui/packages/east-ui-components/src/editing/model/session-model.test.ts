@@ -802,6 +802,25 @@ describe("what the harness's own checks got wrong, each replayed", () => {
             await sent.rest();
         });
 
+        it(`a Save whose every change was taken back while it was out, and that is not in, says nothing, also where a change of an earlier Save, which may be in, is then a conflict to choose (${shape})`, async () => {
+            // Read whole, the drafts are carried over as the answer comes. The check looked for something to save only after
+            // that, found the earlier change, and had the session say "not saved" of it, and why: words about the later
+            // Save, over a change that may be in. Read a revision at a time, where the rows come later, it asked for none.
+            // (Found by a reviewer's random lives, 2 Jan 2027.)
+            for (const inline of [true, false]) {
+                const world = await worldAfter({ shape, remotes: 3, inline }, [
+                    // The earlier one lost, sent again, and refused over another session's write
+                    "c0.edit(k1,b)", "c0.save", "c0.lose", "remote.edit(k1,b)", "c0.retry", "c0.edit(k1,b)", "c0.deliver", "c0.undo", "remote.edit(k1,b)",
+                    "c0.save", "c0.see", "c0.undo",
+                ]);
+                const { session } = world.clients[0]!;
+                expect([session.status, session.pending]).toEqual(["applying", 0]);
+                for (const op of ["c0.notSaved(other)", ...(inline ? [] : ["c0.read"])]) await world.run(op);
+                expect([session.status, session.pending, session.unsettled], inline ? "read whole" : "a revision at a time").toEqual(["idle", 1, 1]);
+                await world.rest();
+            }
+        });
+
         it(`a Save drafted over a collection from before its page's own earlier Save, taken for one read after by a host that cannot say, is refused over that earlier Save: counted, and its person is asked (${shape})`, async () => {
             // A row added here and saved; another session's row stands under the key in the collection the page reads
             // meanwhile, and is gone again as the Save lands. The page's host cannot say when it read: its session takes

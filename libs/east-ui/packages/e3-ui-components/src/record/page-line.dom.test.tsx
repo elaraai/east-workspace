@@ -421,6 +421,38 @@ test.each(["in one request", "in two"])("three presses in a row, %s, the second 
     expect(await count()).toBe(3n);
 }, 60_000);
 
+test("a button's press is refused while another's is on its way, so the page says only that one runs, and it is loaded again: the next page says why, once the other is in, until a button is pressed. Loaded once more, a page says nothing of what was said before it", async () => {
+    const net = pageNetwork(h), first = (await h.mount(buttons)).container, why = "the counter holds";
+    await says(first, "idle");
+    let refuse = () => {}, arrive = () => {};
+    const pressed = new Promise<void>((ok) => { refuse = ok; }), late = new Promise<void>((ok) => { arrive = ok; });
+    const saves = () => net.sent.filter((going) => going.saves > 0).length;
+    net.fate = async (going, go) => { if (going.saves > 0) await (saves() === 1 ? pressed : late); return go(); };
+    await click(first, "Take");
+    await waitFor(() => expect(saves()).toBe(1), { timeout: 10_000 });
+    await click(first, "Add");
+    refuse();
+    // The refusal is back: what waited behind it goes
+    await waitFor(() => expect(saves()).toBe(2), { timeout: 10_000 });
+    expect([first.textContent?.includes("running"), first.textContent?.includes(why)]).toEqual([true, false]);
+    await leave();
+    net.reload();
+    const next = (await h.mount(buttons)).container;
+    await says(next, "running");
+    arrive();
+    await says(next, "failed");
+    await act(async () => { await new Promise((ok) => setTimeout(ok, 2_500)); });
+    expect([next.textContent?.includes(why), await count()]).toEqual([true, 1n]);
+    await leave();
+    net.reload();
+    const last = (await h.mount(buttons)).container;
+    await act(async () => { await new Promise((ok) => setTimeout(ok, 2_500)); });
+    expect([last.textContent?.includes("idle"), last.textContent?.includes(why)]).toEqual([true, false]);
+    await click(last, "Add");
+    await says(last, "committed");
+    expect(await count()).toBe(2n);
+}, 60_000);
+
 /** The crew with its Save, beside two buttons that save to the same record and say what it says. */
 const besideButtons = example({
     keywords: ["Record", "mutate", "Button"],

@@ -26,8 +26,10 @@
  * - The word counts every end that a caller is told: also of a Save that had ended before it was asked for, and of one of a
  *   page before that the line doesn't know.
  * - A button's press that is not in is said until a button is pressed, whatever a table's editing session saves meanwhile:
- *   the word never says that all is in. A session's next Save takes the place of its own before, and of nothing else. What a
- *   page has said ends with it, and the next one says what had no outcome as it was left.
+ *   the word never says that all is in. A session's next Save takes the place of its own before, and of nothing else, also
+ *   while another Save is under way.
+ * - What a page has said ends with it, and a press of a button ends nothing else. What a page has not said yet, as a Save was
+ *   still under way, the next one says, and so what had no outcome as the page was left.
  * - The word is read by whoever made one of them. So where it says that one is not in, and some of the others are in, or
  *   may be, it says that too: nobody reads that their Save isn't in which is.
  * - Once requests get through, every Save has an outcome.
@@ -152,10 +154,11 @@ class PlayedRecord {
   }
 }
 
-/** A page in a tab: its line, what it was told last, whether it was left, and the timers it was left with. */
+/** A page in a tab: its line, what it was told last, whether that was with no Save under way, whether it was left, and the timers it was left with. */
 interface Page {
   readonly line: RecordLine;
   word: LineWord;
+  hasSaid: boolean;
   isLeft: boolean;
   timers: [number, { at: number; run: () => void }][];
 }
@@ -180,8 +183,6 @@ class Tab {
   readonly out: Going[] = [];
   /** How often it sent a request, and with how many Saves. */
   readonly sent: number[] = [];
-  /** What was in some request. */
-  readonly carried = new Set<string>();
   /** Saves that may not go yet, by what they do. */
   readonly unchecked = new Set<string>();
   /** What its pages did that they should not have. */
@@ -194,7 +195,7 @@ class Tab {
     let page: Page | undefined;
     const may = (what: string): void => { if (page?.isLeft === true) this.wrong.push(`a page that was left ${what}`); };
     const line = recordLine({
-      late: LATE, wait: WAIT, changed: (word) => { may('speaks'); if (page !== undefined) page.word = word; },
+      late: LATE, wait: WAIT, changed: (word) => { may('speaks'); if (page !== undefined) Object.assign(page, { word, hasSaid: !word.pending }); },
       kept: {
         read: () => this.kept,
         write: (bytes) => { may('keeps'); this.kept = bytes; },
@@ -202,15 +203,12 @@ class Tab {
       },
       send: (request, leaving) => new Promise((answer, fail) => {
         may('sends');
-        for (const what of request.saves.map(whatOf)) {
-          if (!leaving && this.unchecked.has(what)) this.wrong.push(`${what} goes unchecked`);
-          this.carried.add(what);
-        }
+        for (const what of request.saves.map(whatOf)) if (!leaving && this.unchecked.has(what)) this.wrong.push(`${what} goes unchecked`);
         this.sent.push(request.saves.length);
         this.out.push({ page: () => page!, request, leaving, answer, fail });
       }),
     });
-    this.page = page = { line, word: line.word, isLeft: false, timers: [] };
+    this.page = page = { line, word: line.word, hasSaid: false, isLeft: false, timers: [] };
   }
   /** The page is left: nothing of it runs on, unless Back shows it again. */
   private async leave(): Promise<void> {
@@ -299,9 +297,11 @@ class Life {
   private readonly presses: Press[] = [];
   /** Those that the word is to say, where they are not in: until a button is pressed, and a table's until it saves again. */
   private readonly standing = new Set<number>();
-  /** Those of them that may have ended in the page before, where nobody asked for them: what was said there isn't again. */
+  /** Those of them that the page has said, or would have, had they not been in: a button's press ends these. */
+  private readonly said = new Set<number>();
+  /** Those of them, a table's, that may have ended where nobody asked for them: whether the word says them, its session alone may know. */
   private readonly unsure = new Set<number>();
-  /** Those that this page told their makers are not in, in that order. */
+  /** Those that are not in, in the order in which the word has them: what the page before had not said, then what this one told their makers. */
   private ended: number[] = [];
   /** The presses made, or handed in again, since the person was last told of all: the word is read for these, whoever made them. */
   private readonly since = new Set<number>();
@@ -347,13 +347,19 @@ class Life {
   /** The page hands a Save to its line, and is told of it. */
   private async tell(k: number, before: boolean): Promise<void> {
     const { what, isTable, mutation, known } = this.presses[k]!, { page } = this.tab, mine: Known = { at: now };
-    // As the page's runtime does: a button that is pressed after the word was shown with nothing under way is pressed by a
-    // person who was told, and a table's Save takes the place of its own. Of what a session hands in again, nobody pressed
-    // anything
-    if (!before && !page.line.word.pending) {
+    // As the page's runtime does: who presses a button was told what the page has said, and a table's Save takes the place of
+    // its own. Of what a session hands in again, nobody pressed anything
+    if (!before) {
+      const { pending } = page.line.word;
       page.line.told(isTable ? mutation : undefined);
-      for (const other of this.standing) if (!isTable || this.isOwn(other, mutation)) this.standing.delete(other);
-      if (page.line.word.notIn === null) this.since.clear();
+      for (const other of this.standing) {
+        if (!isTable) { if (this.said.has(other)) this.standing.delete(other); continue; }
+        // Of its own, one that has not ended yet can still be said
+        if (!this.isTable(other)) continue;
+        if (!pending || this.ended.includes(other)) this.standing.delete(other);
+        else if (this.unasked.includes(other)) this.unsure.add(other);
+      }
+      if (!pending && page.line.word.notIn === null) this.since.clear();
     }
     this.since.add(k); this.standing.add(k); this.unsure.delete(k);
     known.set(page, mine);
@@ -373,14 +379,6 @@ class Life {
       if (end.type !== 'committed') this.ended.push(k);
     });
     await settled();
-  }
-  /**
-   * Whether a table's next Save of a mutation takes the place of a press. Of one that a page was left with before it was sent
-   * the tab keeps the mutation alone, so there it takes a button's too that is of the table's mutation.
-   */
-  private isOwn(k: number, of: string): boolean {
-    const { what, isTable, mutation } = this.presses[k]!;
-    return mutation === of && (isTable || (this.unasked.includes(k) && !this.tab.carried.has(what)));
   }
   /** The editing session of the page opens, and asks for what it had handed in, by its id. */
   private async open(): Promise<void> {
@@ -448,18 +446,19 @@ class Life {
   }
   /** The page is left for another: one that is loaded, or the one before it, as it was. */
   private async leave(go: () => Promise<void>, forgets = false): Promise<void> {
-    const { tab } = this, isOpen = this.openIn(tab.page), { pending } = tab.line.word;
+    const { tab } = this, isOpen = this.openIn(tab.page);
     // A table's session asks for what it has no answer to. Of a button's, the next page says what this one hasn't
-    const goesOn = [...this.presses.keys()].filter((k) => {
-      if (forgets && !this.isTable(k)) return false;
-      return this.unasked.includes(k) ? pending || this.isTable(k) : isOpen(this.presses[k]!);
-    });
-    this.standing.clear(); this.unsure.clear(); this.ended = [];
+    const unsaid = (k: number): boolean => !forgets && !this.isTable(k) && this.standing.has(k) && !this.said.has(k);
+    const ended = this.ended.filter(unsaid);
+    const goesOn = [...this.presses.keys()].filter((k) => (
+      (this.unasked.includes(k) || isOpen(this.presses[k]!)) && !ended.includes(k) && (this.isTable(k) || unsaid(k))
+    ));
+    const unsure = goesOn.filter((k) => this.isTable(k) && this.unasked.includes(k));
+    this.standing.clear(); this.said.clear(); this.unsure.clear();
     if (forgets) this.since.clear();
-    for (const k of forgets ? [] : goesOn) {
-      this.standing.add(k);
-      if (this.unasked.includes(k)) this.unsure.add(k);
-    }
+    else for (const k of [...ended, ...goesOn]) this.standing.add(k);
+    for (const k of unsure) this.unsure.add(k);
+    this.ended = ended;
     this.unasked = goesOn;
     // What waits for the record's description waits no more: the page that asked for it is gone
     this.checks = [];
@@ -508,6 +507,7 @@ class Life {
       const isOver = end === undefined ? !word.pending && !isIn(k) && !this.unsure.has(k) : end.type !== 'committed';
       if (isOver) assert.notEqual(notIn, null, `${what} is not in, and the word says nothing of it`);
     }
+    if (page.hasSaid) for (const k of standing) this.said.add(k);
     if (notIn === null) return;
     const isSaid = standing.some((k) => this.presses[k]!.mutation === notIn.mutation && (notIn.end.type === 'unknown' || !isIn(k)));
     assert.ok(isSaid, `the word says that ${notIn.mutation} is not in, and it is, or its person was told`);

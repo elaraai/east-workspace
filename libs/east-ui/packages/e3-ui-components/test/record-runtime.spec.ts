@@ -377,6 +377,37 @@ describe("RecordRuntime — what several writes say (east-workspace#2176)", () =
         await h.settle();
         assert.deepEqual(says(handle), ["committed", undefined]);
     });
+
+    test("a table's write is refused while a button's is on its way, and the table makes its next one before that lands: with all in, nothing is said of the first", async () => {
+        const { handle } = await newRuntime();
+        const [refused, button] = [h.e3.hold(mutates("take")), h.e3.hold(mutates("increment"))];
+        const first = handle.commit.take("one", 7n);
+        await refused.holding;
+        handle.mutate.increment(5n);
+        refused.release();
+        assert.equal((await first).type, "failed");
+        await button.holding;
+        const next = handle.commit.take("two", 2n);
+        assert.deepEqual(says(handle), ["running", undefined]);
+        button.release();
+        assert.equal((await next).type, "committed");
+        await h.settle();
+        assert.deepEqual([await h.read(ex.counter), says(handle)], [3n, ["committed", undefined]]);
+    });
+
+    test("a button's press was refused, which the page has said, and a button is pressed while a table's write is on its way: with both in, nothing is said of the first", async () => {
+        const { handle } = await newRuntime();
+        handle.mutate.take(7n);
+        await h.settle();
+        assert.deepEqual(says(handle), ["failed", "the counter holds fewer than that"]);
+        const table = h.e3.hold(mutates("increment"));
+        void handle.commit.increment("one", 5n);
+        await table.holding;
+        handle.mutate.take(2n);
+        table.release();
+        await h.settle();
+        assert.deepEqual([await h.read(ex.counter), says(handle)], [3n, ["committed", undefined]]);
+    });
 });
 
 // =============================================================================

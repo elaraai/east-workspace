@@ -34,10 +34,12 @@ const KeptType = StructType({
   /** The outcomes that no caller has heard, by the Save's id. */
   ended: DictType(StringType, SaveEndType),
   /**
-   * The mutations that the page was left with before they could be sent. What the page has said to its person ends with it:
-   * so beside a button whose press it said was not in, the next page can say that all is in, of what was saved since.
+   * What is not in, and was not said yet: of those made without an id, each that ended while another Save was under way; and
+   * those that the page was left with before they could be sent. `named`: made under an id. What the page has said to its
+   * person ends with it: so beside a button whose press it said was not in, the next page can say that all is in, of what
+   * was saved since.
    */
-  left: ArrayType(StringType),
+  left: ArrayType(StructType({ mutation: StringType, named: BooleanType, end: SaveEndType })),
   /** Whether one made beside these is in, or may be, which its person hasn't been told ({@link LineWord.notIn}). */
   someIn: BooleanType,
 });
@@ -99,11 +101,11 @@ export interface RecordLine {
   /** Whether it was given a Save under an id, and has not told that it isn't in. */
   has(id: string): boolean;
   /**
-   * The word of the Saves before was shown, and is said no longer.
+   * Another Save is made: what the word has said of those before it is over. By default a person pressed a button, having
+   * read it. What ended while a Save was under way was not said yet, and stands.
    *
-   * @param mutation - Of this mutation's Saves that were made under an id alone: an editing session makes its next one,
-   *   which takes the place of its own before, and nobody need have pressed anything. What a button left stands. By
-   *   default a person presses again, and all of it is over
+   * @param mutation - An editing session makes its next Save, of this mutation. It takes the place of its own before, which
+   *   its banner says, so those are over, said here or not. Nobody need have pressed anything, and what a button left stands
    */
   told(mutation?: string): void;
   /** A status answer got through, and said where the record is, or that nothing has changed. */
@@ -207,6 +209,8 @@ export function recordLine(host: RecordLineHost): RecordLine {
   const heardOf = new Map<string, SaveEnd>();
   /** What is not in since its person was last told, in the order it came. */
   let notIn: readonly NotIn[] = [];
+  /** What of it the word has said: what it held as nothing was under way. */
+  let said: readonly NotIn[] = [];
   /** Of those made since the person was last told, one is in, or may be. */
   let someIn = false;
   let isLeft = false;
@@ -246,8 +250,7 @@ export function recordLine(host: RecordLineHost): RecordLine {
     } catch { return []; }
     for (const [id, end] of kept.ended) ended.set(id, end);
     someIn = kept.someIn;
-    // Whether an id was given isn't kept. As if it was, a session's next Save takes the place of what was left of its own
-    for (const mutation of kept.left) notIn = beside(notIn, { mutation, named: true, end: notSaved('page_left') });
+    for (const { mutation, named, end } of kept.left) if (end.type !== 'committed') notIn = beside(notIn, { mutation, named, end });
     return kept.sent.map(({ page, first, since, told, saves }) => {
       const items = saves.map(({ id, mutation, sentAt }): Item => ({
         id: id.type === 'some' ? id.value : hex(16), named: id.type === 'some', mutation, args: undefined,
@@ -260,12 +263,12 @@ export function recordLine(host: RecordLineHost): RecordLine {
   }
 
   function keep(): void {
-    // What still waits as the page is left can't be sent: the next page in the tab says so
-    const left = isLeft ? line.waiting : [];
-    const held = [line.out, line.out?.saves[0]?.sentAt ?? null, ...line.asks, ...ended.values(), ...left], now = [someIn, ...held];
+    // What still waits as the page is left can't be sent: the next page in the tab says so, and what this one had no time to
+    const waits = isLeft ? line.waiting : [], unsaid = notIn.filter((one) => !one.named && !said.includes(one));
+    const held = [line.out, line.out?.saves[0]?.sentAt ?? null, ...line.asks, ...ended.values(), ...unsaid, ...waits], now = [someIn, ...held];
     if (now.length === keptAs.length && now.every((x, i) => Object.is(x, keptAs[i]))) return;
     keptAs = now;
-    const leftAs = left.filter((i) => i.named).map(({ id }): [string, SaveEnd] => [id, notSaved('page_left')]);
+    const leftAs = waits.filter((i) => i.named).map(({ id }): [string, SaveEnd] => [id, notSaved('page_left')]);
     try {
       if (held.every((x) => x === null)) host.kept?.remove();
       else host.kept?.write(encodeKept({
@@ -274,7 +277,7 @@ export function recordLine(host: RecordLineHost): RecordLine {
           saves: saves.map(({ id, named, mutation, sentAt }) => ({ id: named ? some(id) : none, mutation, sentAt })),
         })),
         ended: new SortedMap([...ended, ...leftAs], byText),
-        left: left.map((i) => i.mutation),
+        left: [...unsaid, ...waits.map(({ mutation, named }) => ({ mutation, named, end: notSaved('page_left') }))],
         someIn,
       }));
     } catch { /* a store that is full, or refused: the next page knows of nothing here, and says so */ }
@@ -332,6 +335,8 @@ export function recordLine(host: RecordLineHost): RecordLine {
   /** What may go now goes, one request at a time: a question first, then what waits. */
   function step(): void {
     if (isLeft) return;
+    // With nothing under way, the word says now what is not in
+    if (open.size === 0) said = notIn;
     keep();
     if (flying === null && !isAway()) go();
     host.changed?.(word());
@@ -513,8 +518,9 @@ export function recordLine(host: RecordLineHost): RecordLine {
     save: (given, by) => new Promise((tell) => { save(given, by, tell); }),
     has: (id) => open.has(id) || ended.has(id) || heardOf.has(id),
     told: (mutation) => {
-      notIn = mutation === undefined ? [] : notIn.filter((one) => !one.named || one.mutation !== mutation);
-      if (notIn.length === 0) someIn = false;
+      notIn = notIn.filter((one) => (mutation === undefined ? !said.includes(one) : !one.named || one.mutation !== mutation));
+      // While a Save is under way, one made beside it that is in wasn't said yet either
+      if (notIn.length === 0 && open.size === 0) someIn = false;
     },
     hear: (heard) => {
       const now = heard === undefined ? line.heard : { begun: heard.begun, count: heard.count };
